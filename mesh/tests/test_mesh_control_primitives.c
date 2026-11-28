@@ -66,17 +66,17 @@ static void test_envelope_separates_hello_and_resource_messages(void) {
   mesh_control_envelope_v1_t envelope;
 
   make_envelope(&envelope, MESH_CONTROL_MESSAGE_HELLO);
-  check_int_eq(mesh_control_envelope_validate_v1(&envelope),
+  check_equal(mesh_control_envelope_validate_v1(&envelope),
                MESH_CONTROL_OK);
   envelope.resource_kind = MESH_CONTROL_RESOURCE_NODE;
-  check_int_eq(mesh_control_envelope_validate_v1(&envelope),
+  check_equal(mesh_control_envelope_validate_v1(&envelope),
                MESH_CONTROL_INVALID_ARG);
 
   make_envelope(&envelope, MESH_CONTROL_MESSAGE_INTENT);
-  check_int_eq(mesh_control_envelope_validate_v1(&envelope),
+  check_equal(mesh_control_envelope_validate_v1(&envelope),
                MESH_CONTROL_OK);
   memset(envelope.target_node_id, 0, sizeof(envelope.target_node_id));
-  check_int_eq(mesh_control_envelope_validate_v1(&envelope),
+  check_equal(mesh_control_envelope_validate_v1(&envelope),
                MESH_CONTROL_INVALID_ARG);
 }
 
@@ -86,17 +86,17 @@ static void test_envelope_binds_payload_shape_and_lifetime(void) {
   make_envelope(&envelope, MESH_CONTROL_MESSAGE_OBSERVATION);
   envelope.payload_size = 4u;
   fill_bytes(envelope.payload_digest, sizeof(envelope.payload_digest), 0xa1u);
-  check_int_eq(mesh_control_envelope_validate_v1(&envelope),
+  check_equal(mesh_control_envelope_validate_v1(&envelope),
                MESH_CONTROL_OK);
   memset(envelope.payload_digest, 0, sizeof(envelope.payload_digest));
-  check_int_eq(mesh_control_envelope_validate_v1(&envelope),
+  check_equal(mesh_control_envelope_validate_v1(&envelope),
                MESH_CONTROL_INVALID_ARG);
   envelope.payload_size = MESH_CONTROL_MAX_FRAME_SIZE_V1 + 1u;
-  check_int_eq(mesh_control_envelope_validate_v1(&envelope),
+  check_equal(mesh_control_envelope_validate_v1(&envelope),
                MESH_CONTROL_INVALID_ARG);
   envelope.payload_size = 0u;
   envelope.expires_at_ms = envelope.issued_at_ms;
-  check_int_eq(mesh_control_envelope_validate_v1(&envelope),
+  check_equal(mesh_control_envelope_validate_v1(&envelope),
                MESH_CONTROL_INVALID_ARG);
 }
 
@@ -104,25 +104,25 @@ static void test_function_specs_reject_remote_native_loading(void) {
   mesh_control_function_spec_v1_t spec;
 
   make_function_spec(&spec, MESH_CONTROL_FUNCTION_NATIVE);
-  check_int_eq(mesh_control_function_spec_validate_v1(&spec),
+  check_equal(mesh_control_function_spec_validate_v1(&spec),
                MESH_CONTROL_OK);
   spec.flags &= ~MESH_CONTROL_FUNCTION_FLAG_OUT_OF_PROCESS;
-  check_int_eq(mesh_control_function_spec_validate_v1(&spec),
+  check_equal(mesh_control_function_spec_validate_v1(&spec),
                MESH_CONTROL_INVALID_ARG);
   spec.flags |= MESH_CONTROL_FUNCTION_FLAG_OUT_OF_PROCESS;
   memset(spec.artifact_digest, 0, sizeof(spec.artifact_digest));
-  check_int_eq(mesh_control_function_spec_validate_v1(&spec),
+  check_equal(mesh_control_function_spec_validate_v1(&spec),
                MESH_CONTROL_INVALID_ARG);
 
   make_function_spec(&spec, MESH_CONTROL_FUNCTION_WASM);
-  check_int_eq(mesh_control_function_spec_validate_v1(&spec),
+  check_equal(mesh_control_function_spec_validate_v1(&spec),
                MESH_CONTROL_OK);
   spec.flags = 0u;
-  check_int_eq(mesh_control_function_spec_validate_v1(&spec),
+  check_equal(mesh_control_function_spec_validate_v1(&spec),
                MESH_CONTROL_INVALID_ARG);
 
   make_function_spec(&spec, MESH_CONTROL_FUNCTION_BUILTIN);
-  check_int_eq(mesh_control_function_spec_validate_v1(&spec),
+  check_equal(mesh_control_function_spec_validate_v1(&spec),
                MESH_CONTROL_OK);
 }
 
@@ -139,25 +139,25 @@ static void test_runtime_permissions_are_intersected_and_wasm_can_stay_disabled(
                    MESH_CONTROL_PERMISSION_RUN_NATIVE;
 
   make_function_spec(&spec, MESH_CONTROL_FUNCTION_WASM);
-  check_int_eq(mesh_control_function_authorize_v1(
+  check_equal(mesh_control_function_authorize_v1(
                    &spec, grant, local, &effective),
                MESH_CONTROL_CONFLICT);
-  check_int_eq(effective & MESH_CONTROL_PERMISSION_RUN_WASM, 0u);
+  check_equal(effective & MESH_CONTROL_PERMISSION_RUN_WASM, 0u);
 
   make_function_spec(&spec, MESH_CONTROL_FUNCTION_NATIVE);
-  check_int_eq(mesh_control_function_authorize_v1(
+  check_equal(mesh_control_function_authorize_v1(
                    &spec, grant, local, &effective),
                MESH_CONTROL_OK);
   check_bits(effective, MESH_CONTROL_PERMISSION_RUN_NATIVE);
 
   make_function_spec(&spec, MESH_CONTROL_FUNCTION_BUILTIN);
-  check_int_eq(mesh_control_function_authorize_v1(
+  check_equal(mesh_control_function_authorize_v1(
                    &spec, grant, local, &effective),
                MESH_CONTROL_OK);
 
   spec.desired_state = MESH_CONTROL_FUNCTION_STAGED;
   local = MESH_CONTROL_PERMISSION_MANAGE;
-  check_int_eq(mesh_control_function_authorize_v1(
+  check_equal(mesh_control_function_authorize_v1(
                    &spec, grant, local, &effective),
                MESH_CONTROL_OK);
 }

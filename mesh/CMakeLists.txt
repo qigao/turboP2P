@@ -30,6 +30,13 @@ add_library(mesh SHARED
   src/mesh_stream_cnet_adapter.c
   src/mesh_control_primitives.c
   src/mesh_control_agent_sync.c
+  src/mesh_control_channel.c
+  src/mesh_control_document.c
+  src/mesh_control_state.c
+  src/mesh_control_policy.c
+  src/mesh_control_reconciler.c
+  src/mesh_control_owner.c
+  src/mesh_control_checkpoint.c
   src/mesh_control_durable_outbox.c
   src/mesh_control_durable_outbox_worker.c
   src/mesh_control_controller_session.c
@@ -94,7 +101,17 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/" DESTINATION include
 if(BUILD_TESTS)
   foreach(test_name IN ITEMS test_mesh_paths test_mesh_multi_network
       test_mesh_control_agent_sync test_mesh_control_durable_outbox
-      test_mesh_control_durable_outbox_worker test_mesh_control_controller_session)
+      test_mesh_control_durable_outbox_worker test_mesh_control_controller_session
+      test_mesh_control_primitives
+      test_mesh_control_mmp
+      test_mesh_control_channel
+      test_mesh_control_document
+      test_mesh_control_policy
+      test_mesh_control_state
+      test_mesh_control_reconciler
+      test_mesh_control_owner
+      test_mesh_control_checkpoint
+      test_mesh_control_status)
     add_executable(${test_name} tests/${test_name}.c)
     target_include_directories(${test_name} PRIVATE src tests)
     target_link_libraries(${test_name} PRIVATE

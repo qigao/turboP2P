@@ -2,7 +2,7 @@
 #define MESH_CONTROL_CHANNEL_H
 
 #include "mesh_control_primitives.h"
-#include "ring_buffer_spsc.h"
+#include <queue/ring_buffer_spsc.h>
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -41,7 +41,7 @@ typedef struct {
  * Bounded SPSC ownership-transfer channel. One transport thread is the sole
  * producer and one domain-owner thread is the sole consumer. A pair of these
  * channels provides full duplex communication without sharing mutable Mesh
- * state between Iris callbacks and the Mesh owner loop.
+ * state between transport callbacks and the Mesh owner loop.
  */
 typedef struct {
   ring_spsc_t ring;

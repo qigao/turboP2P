@@ -43,7 +43,7 @@ typedef struct {
 
 /**
  * Single domain owner. Only the owner loop may call process/state APIs. The
- * Iris thread is restricted to publishing immutable messages to inbound.
+ * transport producer is restricted to publishing immutable messages to inbound.
  */
 typedef struct {
   mesh_control_channel_v1_t *inbound;
