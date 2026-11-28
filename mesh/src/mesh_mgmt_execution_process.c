@@ -31,6 +31,7 @@
 
 static const uint8_t REQUEST_MAGIC[4] = {'M', 'E', 'X', 'Q'};
 static const uint8_t RESPONSE_MAGIC[4] = {'M', 'E', 'X', 'R'};
+static const uint8_t PROBE_MAGIC[8] = {'M','E','X','P',0,0,0,1};
 
 static int zero_bytes(const uint8_t *bytes, size_t size) {
   uint8_t value = 0u;
@@ -235,6 +236,54 @@ static size_t read_stdout_all(process_t *child, uint8_t *output,
     if (result == SALTS_EOF) return total;
     if (result != SALTS_OK || total == capacity) return 0u;
   }
+}
+
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_probe_v1(
+    mesh_mgmt_execution_process_v1_t *process) {
+  if (!process || !process->initialized)
+    return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
+  if (!verify_file(process->config.worker_program,process->config.maximum_worker_bytes,
+                   process->config.worker_sha256) ||
+      (process->config.sandbox_program &&
+       !verify_file(process->config.sandbox_program,process->config.maximum_worker_bytes,
+                    process->config.sandbox_sha256)))
+    return MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
+  char address_space[32];
+  (void)snprintf(address_space,sizeof(address_space),"%llu",
+      (unsigned long long)process->config.maximum_address_space_bytes);
+  const char *args[MESH_MGMT_EXECUTION_PROCESS_MAX_SANDBOX_ARGS_V1+4u];
+  size_t argc=0u;
+  if (process->config.sandbox_program) {
+    for (size_t i=0;i<process->config.sandbox_arg_count;++i)
+      args[argc++]=process->config.sandbox_args[i];
+    args[argc++]=process->config.worker_program;
+  }
+  args[argc++]="--mesh-execution-worker-probe-v1";
+  args[argc++]=address_space;
+  args[argc]=NULL;
+  process_options_t options;
+  process_options_init(&options);
+  options.program=process->config.sandbox_program
+      ? process->config.sandbox_program : process->config.worker_program;
+  options.args=args;
+  options.flags=SALTS_PROCESS_PIPE_STDIN|SALTS_PROCESS_CAPTURE_STDOUT|
+      SALTS_PROCESS_CAPTURE_STDERR|SALTS_PROCESS_CLEAN_ENVIRONMENT;
+  options.timeout_ms=5000u;
+  options.max_output_bytes=process->config.maximum_output_bytes;
+  process_t *child=NULL;
+  process_result_t terminal={0};
+  uint8_t response[sizeof(PROBE_MAGIC)+1u];
+  mesh_mgmt_execution_runner_result_t rc=MESH_MGMT_EXECUTION_RUNNER_SANDBOX_FAILED;
+  if (process_spawn(&options,&child)!=SALTS_OK || !child)
+    return rc;
+  int closed=process_close_stdin(child);
+  if (process_wait(child,&terminal)==SALTS_OK &&
+      closed==SALTS_OK && terminal.state==SALTS_PROCESS_EXITED && terminal.exit_code==0 &&
+      read_stdout_all(child,response,sizeof(response))==sizeof(PROBE_MAGIC) &&
+      memcmp(response,PROBE_MAGIC,sizeof(PROBE_MAGIC))==0)
+    rc=MESH_MGMT_EXECUTION_RUNNER_OK;
+  process_destroy(child);
+  return rc;
 }
 
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
@@ -447,8 +496,18 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
   (void)_setmode(_fileno(stdin), _O_BINARY);
   (void)_setmode(_fileno(stdout), _O_BINARY);
 #endif
-  if (mesh_mgmt_execution_linux_close_inherited_v1()!=0 ||
-      argc!=7 || strcmp(argv[1],"--mesh-execution-worker-v1")!=0 ||
+  if (mesh_mgmt_execution_linux_close_inherited_v1()!=0)
+    return 2;
+  if (argc==3 && strcmp(argv[1],"--mesh-execution-worker-probe-v1")==0) {
+    if (sscanf(argv[2],"%llu%c",&address_space,&extra)!=1 ||
+        fgetc(stdin)!=EOF || ferror(stdin) ||
+        mesh_mgmt_execution_linux_limit_v1((uint64_t)address_space,1000u)!=0 ||
+        mesh_mgmt_execution_linux_sandbox_enter_v1(NULL)!=0 ||
+        write(STDOUT_FILENO,PROBE_MAGIC,sizeof(PROBE_MAGIC))!=(ssize_t)sizeof(PROBE_MAGIC))
+      return 3;
+    return 0;
+  }
+  if (argc!=7 || strcmp(argv[1],"--mesh-execution-worker-v1")!=0 ||
       sscanf(argv[4],"%llu%c",&generation,&extra)!=1 || !generation ||
       sscanf(argv[6],"%llu%c",&address_space,&extra)!=1)
     return 2;

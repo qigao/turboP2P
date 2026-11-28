@@ -6,6 +6,7 @@
 #include "mesh_mgmt_execution_sender.h"
 #include "mesh_mgmt_execution_service.h"
 #include "mesh_mgmt_execution_worker.h"
+#include "mesh_mgmt_execution_process.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -34,7 +35,9 @@ typedef enum {
   MESH_MGMT_EXECUTION_NODE_CLOSED = -11,
   MESH_MGMT_EXECUTION_NODE_SEND_FAILED = -12,
   MESH_MGMT_EXECUTION_NODE_EMPTY = -13,
-  MESH_MGMT_EXECUTION_NODE_CONFLICT = -14
+  MESH_MGMT_EXECUTION_NODE_CONFLICT = -14,
+  MESH_MGMT_EXECUTION_NODE_SANDBOX_FAILED = -15,
+  MESH_MGMT_EXECUTION_NODE_PLATFORM_UNSUPPORTED = -16
 } mesh_mgmt_execution_node_result_t;
 
 typedef struct {
@@ -62,19 +65,24 @@ typedef struct {
   uint64_t worker_generation;
   mesh_mgmt_execution_clock_v1_fn clock_now_ms;
   void *clock_context;
-  mesh_mgmt_execution_orchestrator_runner_v1_fn execute_runner;
-  void *execute_runner_context;
+  /* Mandatory isolated worker profile. The Node copies the configuration,
+   * verifies the trusted binary and probes the OS policy before opening Store.
+   * No injectable execution callback or in-process fallback. */
+  mesh_mgmt_execution_process_config_v1_t process;
 } mesh_mgmt_execution_node_config_v1_t;
 
 /**
  * Single-owner composition root for one node's prestaged TurboWasm
- * execution boundary. Submit is called from the MMP event loop; execution and
+ * execution boundary. An unsupported OS cannot initialize an execution Node;
+ * forwarding-only Mesh nodes do not instantiate it. Submit is called from
+ * the MMP event loop; execution and
  * durable store access are serialized by the one-thread worker. Every admitted
  * job reserves one Egress slot until its terminal is consumed. The worker
  * never waits for the MMP owner or drops results on ordinary backpressure.
  */
 typedef struct {
   mesh_mgmt_execution_runner_v1_t runner;
+  mesh_mgmt_execution_process_v1_t process;
   mesh_mgmt_execution_store_v1_t store;
   mesh_mgmt_execution_orchestrator_v1_t orchestrator;
   mesh_mgmt_execution_service_v1_t service;

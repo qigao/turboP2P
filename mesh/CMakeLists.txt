@@ -113,6 +113,7 @@ if(WIN32)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(mesh PRIVATE "LINKER:--no-undefined")
+  target_compile_definitions(mesh PRIVATE MESH_EXECUTION_LINUX_PROCESS=1)
   target_sources(mesh PRIVATE src/mesh_mgmt_execution_process.c
                               src/mesh_mgmt_execution_linux_sandbox.c)
   # Standalone trusted helper does not load the P2P/Mesh shared library,

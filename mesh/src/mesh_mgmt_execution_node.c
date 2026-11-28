@@ -32,6 +32,7 @@ static int config_is_valid(
       config->deployment_capacity < config->deployment_count ||
       config->deployment_capacity >
           MESH_MGMT_EXECUTION_NODE_MAX_DEPLOYMENTS ||
+      !config->process.worker_program ||
       config->store_capacity == 0u ||
       config->tombstone_capacity == 0u ||
       config->tombstone_capacity > MESH_MGMT_EXECUTION_TOMBSTONE_MAX ||
@@ -134,6 +135,9 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
   atomic_init(&node->ack_slot, ACK_SLOT_IDLE);
   if (!config_is_valid(config))
     return MESH_MGMT_EXECUTION_NODE_INVALID_CONFIG;
+#ifndef MESH_EXECUTION_LINUX_PROCESS
+  return MESH_MGMT_EXECUTION_NODE_PLATFORM_UNSUPPORTED;
+#else
   if (mesh_mgmt_execution_runner_init_v1(
           &node->runner, config->deployment_capacity) !=
       MESH_MGMT_EXECUTION_RUNNER_OK)
@@ -141,6 +145,13 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
   result = register_deployments(node, config);
   if (result != MESH_MGMT_EXECUTION_NODE_OK)
     goto failed;
+  if (mesh_mgmt_execution_process_init_v1(&node->process,&config->process)!=
+          MESH_MGMT_EXECUTION_RUNNER_OK ||
+      mesh_mgmt_execution_process_probe_v1(&node->process)!=
+          MESH_MGMT_EXECUTION_RUNNER_OK) {
+    result=MESH_MGMT_EXECUTION_NODE_SANDBOX_FAILED;
+    goto failed;
+  }
   if (mesh_mgmt_execution_store_open_v1(
           &node->store, config->store_path, config->store_capacity,
           config->tombstone_capacity, NULL) !=
@@ -163,8 +174,8 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
   orchestrator_config.verify_grant_context = node;
   orchestrator_config.clock_now_ms = config->clock_now_ms;
   orchestrator_config.clock_context = config->clock_context;
-  orchestrator_config.execute_runner = config->execute_runner;
-  orchestrator_config.execute_runner_context = config->execute_runner_context;
+  orchestrator_config.execute_runner = mesh_mgmt_execution_process_run_v1;
+  orchestrator_config.execute_runner_context = &node->process;
   if (mesh_mgmt_execution_orchestrator_init_v1(
           &node->orchestrator, &orchestrator_config) !=
       MESH_MGMT_EXECUTION_ORCHESTRATOR_OK) {
@@ -213,6 +224,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
 failed:
   mesh_mgmt_execution_node_destroy_v1(node);
   return result;
+#endif
 }
 
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_v1(
@@ -453,6 +465,9 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_destroy_v2(
   mesh_mgmt_execution_service_destroy_v1(&node->service);
   mesh_mgmt_execution_orchestrator_destroy_v1(&node->orchestrator);
   mesh_mgmt_execution_store_close_v1(&node->store);
+#ifdef MESH_EXECUTION_LINUX_PROCESS
+  mesh_mgmt_execution_process_destroy_v1(&node->process);
+#endif
   mesh_mgmt_execution_runner_destroy_v1(&node->runner);
   mesh_mgmt_crypto_wipe(node, sizeof(*node));
   return MESH_MGMT_EXECUTION_NODE_OK;

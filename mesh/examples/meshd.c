@@ -374,7 +374,6 @@ static int g_execution_rpc_configured = 0;
 #ifdef TURBO_P2P_ENABLE_NODE_EXECUTION
 static meshd_execution_config_t g_execution_local_config;
 static mesh_mgmt_execution_node_v1_t g_execution_node;
-static mesh_mgmt_execution_process_v1_t g_execution_process;
 static int g_execution_node_configured = 0;
 #endif
 
@@ -715,7 +714,6 @@ static void meshd_management_reset(void) {
         }
     }
     memset(&g_execution_node, 0, sizeof(g_execution_node));
-    mesh_mgmt_execution_process_destroy_v1(&g_execution_process);
     g_execution_node_configured = 0;
 #endif
     meshd_management_epoch_close(&g_management_epoch_state);
@@ -1147,7 +1145,6 @@ static int meshd_management_start(mesh_network_t *mesh,
                 execution_grant_issuer_key,
                 meshd_execution_clock_now_ms,
                 NULL,
-                &g_execution_process,
                 &node_execution_config) != 0 ||
             mesh_mgmt_execution_node_init_v1(
                 &g_execution_node,

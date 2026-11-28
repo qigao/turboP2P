@@ -53,6 +53,12 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_init_v1(
     mesh_mgmt_execution_process_v1_t *process,
     const mesh_mgmt_execution_process_config_v1_t *config);
 
+/* Synchronous management-thread startup gate. Run the exact configured
+ * trusted helper through the same launcher, clean environment and OS profile.
+ * This is a local availability check, not remote attestation. */
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_probe_v1(
+    mesh_mgmt_execution_process_v1_t *process);
+
 /** Orchestrator runner callback; all input/output is copied and bounded. */
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
     void *context, const mesh_mgmt_execution_runner_v1_t *runner,
