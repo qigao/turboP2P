@@ -200,6 +200,17 @@ mesh_mgmt_execution_orchestrator_execute_v1(
             out_result, orchestrator->result_public_key) !=
             MESH_MGMT_EXECUTION_RESULT_OK)
       return MESH_MGMT_EXECUTION_ORCHESTRATOR_STORE_FAILED;
+    /* Do not return a previously signed result under a substituted policy
+     * epoch or corrupt local result binding. The grant has been reverified. */
+    if (out_result->policy_epoch != grant->policy_epoch ||
+        !mesh_mgmt_crypto_equal_32(out_result->request_digest, request_digest) ||
+        !mesh_mgmt_crypto_equal_16(out_result->command_id, request->command_id) ||
+        !mesh_mgmt_crypto_equal_16(out_result->correlation_id, request->correlation_id) ||
+        !mesh_mgmt_crypto_equal_32(out_result->target_node_id, request->target_node_id) ||
+        !mesh_mgmt_crypto_equal_16(out_result->grant_id, request->grant_id)) {
+      memset(out_result, 0, sizeof(*out_result));
+      return MESH_MGMT_EXECUTION_ORCHESTRATOR_CONFLICT;
+    }
     return MESH_MGMT_EXECUTION_ORCHESTRATOR_OK;
   }
   if (entry.state != MESH_MGMT_EXECUTION_STATE_ACCEPTED)

@@ -1282,6 +1282,12 @@ static void pump(sg_multi_case *sc) {
                           client->runtime.state);
               check_equal(MESH_MGMT_EXECUTION_NODE_BUSY,
                   mesh_mgmt_execution_node_destroy_v2(&f->execution_node));
+              mesh_mgmt_execution_egress_item_v1_t retained = {0};
+              check_equal(MESH_MGMT_EXECUTION_EGRESS_OK,
+                  mesh_mgmt_execution_egress_peek_v1(&f->execution_node.egress, &retained));
+              check_equal(MESH_MGMT_EXECUTION_NODE_BUSY,
+                  mesh_mgmt_execution_node_park_failed_result_v1(
+                      &f->execution_node, retained.target_node_id, &retained.result));
               if (sc->exercise_result_disconnect &&
                   !sc->result_disconnect_triggered) {
                 /* AFTER a production encrypted RESULT has truly entered
@@ -2246,26 +2252,47 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
                   node->response_sender.state);
       check_equal(MESH_MGMT_EXECUTION_NODE_BUSY,
           mesh_mgmt_execution_node_destroy_v2(node));
-      /* TEST-FIXTURE-ONLY explicit abandonment for cleaning this ephemeral
-       * journal. This is NOT a production reconciliation API or an ACK:
-       * a real product must first persist unresolved delivery to its own
-       * durable control WAL before releasing this signed Egress item.
-       * Crucially the production code never does this silently. */
+      mesh_mgmt_execution_egress_item_v1_t retained = {0};
       check_equal(MESH_MGMT_EXECUTION_EGRESS_OK,
-          mesh_mgmt_execution_egress_consume_v1(&node->egress));
-      node->response_sender.runtime = NULL;
-      node->response_sender.egress = NULL;
-      node->response_sender.ticket = 0u;
-      node->response_sender.state = MESH_MGMT_EXECUTION_SEND_IDLE;
+          mesh_mgmt_execution_egress_peek_v1(&node->egress, &retained));
+      mesh_mgmt_execution_result_v1_t wrong = saved;
+      wrong.request_digest[0] ^= 1u;
+      check_equal(MESH_MGMT_EXECUTION_NODE_CONFLICT,
+          mesh_mgmt_execution_node_park_failed_result_v1(node, retained.target_node_id, &wrong));
+      uint8_t wrong_requester[32];
+      memcpy(wrong_requester, retained.target_node_id, sizeof(wrong_requester));
+      wrong_requester[0] ^= 1u;
+      check_equal(MESH_MGMT_EXECUTION_NODE_CONFLICT,
+          mesh_mgmt_execution_node_park_failed_result_v1(node, wrong_requester, &saved));
+      check_equal((size_t)1u, atomic_load(&node->egress.pending));
+      check_equal(MESH_MGMT_EXECUTION_NODE_OK,
+          mesh_mgmt_execution_node_park_failed_result_v1(node, retained.target_node_id, &saved));
+      check_equal((uint64_t)1u, node->parked_results);
+      check_equal((size_t)0u, atomic_load(&node->egress.pending));
+      check_equal(MESH_MGMT_EXECUTION_SEND_IDLE, node->response_sender.state);
+      check_equal(MESH_MGMT_EXECUTION_NODE_CONFLICT,
+          mesh_mgmt_execution_node_park_failed_result_v1(node, retained.target_node_id, &saved));
     } else {
       check_equal((size_t)0u, waiting);
       check_equal((unsigned)1u, old->rpc_result_native_terminals);
       check_equal(MESH_MGMT_EXECUTION_SEND_IDLE,
                   node->response_sender.state);
     }
+    const uint64_t persisted_generation = node->store.journal.generation;
     check_equal(MESH_MGMT_EXECUTION_NODE_OK,
         mesh_mgmt_execution_node_destroy_v2(node));
     check_not_null(old->execution_store_path);
+    /* Reopen the real Store after teardown: releasing a delivery continuation
+     * did not retire the command or its signed result. */
+    mesh_mgmt_execution_store_v1_t reopened = {0};
+    mesh_mgmt_execution_result_v1_t recovered = {0};
+    check_equal(MESH_MGMT_EXECUTION_STORE_OK,
+        mesh_mgmt_execution_store_open_v1(&reopened, old->execution_store_path, 8u, NULL));
+    check_equal(MESH_MGMT_EXECUTION_STORE_OK,
+        mesh_mgmt_execution_store_get_result_v1(&reopened, old->expected_command_id, &recovered));
+    check_equal(saved.signature, recovered.signature, sizeof(saved.signature));
+    check_equal(persisted_generation, reopened.journal.generation);
+    mesh_mgmt_execution_store_close_v1(&reopened);
     (void)snprintf(lock_path, sizeof(lock_path), "%s.lock",
                    old->execution_store_path);
     (void)snprintf(tmp_path, sizeof(tmp_path), "%s.tmp",

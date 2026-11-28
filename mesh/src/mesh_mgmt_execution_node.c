@@ -275,12 +275,76 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_shutdown_v1(
     return MESH_MGMT_EXECUTION_NODE_WORKER_FAILED;
   if (atomic_load_explicit(&node->publication_fault, memory_order_acquire))
     return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
+  node->worker_drained = 1u;
   /* A confirmed native write must first be committed on the sender owner
    * turn. A failure is indeterminate and cannot be silently discarded. */
   if (node->response_sender.state != MESH_MGMT_EXECUTION_SEND_IDLE ||
       (node->egress.initialized &&
        atomic_load_explicit(&node->egress.pending, memory_order_acquire) != 0u))
     return MESH_MGMT_EXECUTION_NODE_BUSY;
+  return MESH_MGMT_EXECUTION_NODE_OK;
+}
+
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_park_failed_result_v1(
+    mesh_mgmt_execution_node_v1_t *node,
+    const uint8_t expected_requester_node_id[32],
+    const mesh_mgmt_execution_result_v1_t *expected_result) {
+  mesh_mgmt_execution_egress_item_v1_t item;
+  mesh_mgmt_execution_result_v1_t stored;
+  mesh_mgmt_execution_sender_pending_v5_t *pending;
+  uint8_t wire[MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1];
+  size_t size = 0u;
+
+  if (!node || !node->initialized || !expected_requester_node_id || !expected_result)
+    return MESH_MGMT_EXECUTION_NODE_INVALID_ARG;
+  pending = &node->response_sender;
+  if (node->accepting || !node->worker_drained ||
+      pending->state == MESH_MGMT_EXECUTION_SEND_IN_FLIGHT ||
+      pending->state == MESH_MGMT_EXECUTION_SEND_WIRE_OK)
+    return MESH_MGMT_EXECUTION_NODE_BUSY;
+  if (pending->state != MESH_MGMT_EXECUTION_SEND_WIRE_FAILED &&
+      pending->state != MESH_MGMT_EXECUTION_SEND_ADMISSION_FAILED)
+    return MESH_MGMT_EXECUTION_NODE_CONFLICT;
+  if (atomic_load_explicit(&node->publication_fault, memory_order_acquire))
+    return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
+  if (pending->egress != &node->egress ||
+      mesh_mgmt_execution_egress_peek_v1(&node->egress, &item) !=
+          MESH_MGMT_EXECUTION_EGRESS_OK)
+    return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
+  if (item.service_result != MESH_MGMT_EXECUTION_SERVICE_OK ||
+      !mesh_mgmt_crypto_equal_32(item.target_node_id, expected_requester_node_id) ||
+      !mesh_mgmt_crypto_equal_32(item.target_node_id, pending->target_node_id) ||
+      !mesh_mgmt_crypto_equal_16(item.command_id, expected_result->command_id) ||
+      !mesh_mgmt_crypto_equal_16(item.command_id, pending->command_id) ||
+      !mesh_mgmt_crypto_equal_16(item.correlation_id, expected_result->correlation_id) ||
+      !mesh_mgmt_crypto_equal_16(item.correlation_id, pending->correlation_id) ||
+      !mesh_mgmt_crypto_equal_32(item.request_digest, expected_result->request_digest) ||
+      !mesh_mgmt_crypto_equal_32(item.request_digest, pending->request_digest))
+    return MESH_MGMT_EXECUTION_NODE_CONFLICT;
+  /* Worker is joined, so this is a read of the sole owner's committed in-memory
+   * snapshot, with no disk I/O or concurrent Store mutation on the I/O owner. */
+  if (mesh_mgmt_execution_store_get_result_v1(&node->store, item.command_id,
+                                               &stored) != MESH_MGMT_EXECUTION_STORE_OK ||
+      mesh_mgmt_execution_result_verify_v1(&stored, node->orchestrator.result_public_key) !=
+          MESH_MGMT_EXECUTION_RESULT_OK)
+    return MESH_MGMT_EXECUTION_NODE_STORE_FAILED;
+  if (mesh_mgmt_execution_result_verify_v1(expected_result,
+          node->orchestrator.result_public_key) != MESH_MGMT_EXECUTION_RESULT_OK ||
+      memcmp(expected_result->signature, stored.signature, sizeof(stored.signature)) != 0 ||
+      !mesh_mgmt_crypto_equal_32(stored.target_node_id, item.executor_node_id) ||
+      mesh_mgmt_execution_command_result_encode_v1(&stored, wire, sizeof(wire), &size) !=
+          MESH_MGMT_EXECUTION_WIRE_OK ||
+      size != item.result_payload_size || memcmp(wire, item.result_payload, size) != 0)
+    return MESH_MGMT_EXECUTION_NODE_CONFLICT;
+  /* Release volatile delivery only. The signed result and command dedupe
+   * record remain durable even across destroy/reopen. No send/ACK is inferred. */
+  if (mesh_mgmt_execution_egress_consume_v1(&node->egress) != MESH_MGMT_EXECUTION_EGRESS_OK)
+    return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
+  pending->runtime = NULL;
+  pending->egress = NULL;
+  pending->ticket = 0u;
+  pending->state = MESH_MGMT_EXECUTION_SEND_IDLE;
+  ++node->parked_results;
   return MESH_MGMT_EXECUTION_NODE_OK;
 }
 

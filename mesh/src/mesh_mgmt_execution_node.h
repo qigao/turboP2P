@@ -33,7 +33,8 @@ typedef enum {
   MESH_MGMT_EXECUTION_NODE_BUSY = -10,
   MESH_MGMT_EXECUTION_NODE_CLOSED = -11,
   MESH_MGMT_EXECUTION_NODE_SEND_FAILED = -12,
-  MESH_MGMT_EXECUTION_NODE_EMPTY = -13
+  MESH_MGMT_EXECUTION_NODE_EMPTY = -13,
+  MESH_MGMT_EXECUTION_NODE_CONFLICT = -14
 } mesh_mgmt_execution_node_result_t;
 
 typedef struct {
@@ -78,11 +79,13 @@ typedef struct {
   mesh_mgmt_execution_sender_pending_v5_t response_sender;
   mesh_mgmt_execution_authorization_input_v1_t authorization_template;
   uint8_t grant_issuer_key[MESH_MGMT_EXECUTION_DIGEST_SIZE];
-  /* Owner-only admitted count; Egress consumed advances only after delivery. */
+  /* Owner-only count; Egress consumption releases a reserved slot, not an ACK. */
   uint64_t admitted;
   atomic_bool publication_fault;
+  uint64_t parked_results;
   uint8_t initialized;
   uint8_t accepting;
+  uint8_t worker_drained;
 } mesh_mgmt_execution_node_v1_t;
 
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
@@ -99,6 +102,20 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_send_next_v1(
 
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_shutdown_v1(
     mesh_mgmt_execution_node_v1_t *node);
+
+/**
+ * Explicitly release a failed wire continuation after shutdown has joined the
+ * Worker. The exact signed RESULT must already be in the healthy durable
+ * Store. Does not delete the journal, mark a remote ACK, initiate a send, or
+ * permit implicit replay. A fresh authorized request may fetch that result.
+ * STATUS without a committed RESULT, a live native callback, a mismatching
+ * identity, and ambiguous storage are not releasable through this API.
+ * Call on the original owner; expected_result is a caller-owned copy.
+ */
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_park_failed_result_v1(
+    mesh_mgmt_execution_node_v1_t *node,
+    const uint8_t expected_requester_node_id[32],
+    const mesh_mgmt_execution_result_v1_t *expected_result);
 
 /* Checked teardown returns BUSY rather than destroying an Egress/Runtime
  * callback context before the original encrypted wire terminal. */

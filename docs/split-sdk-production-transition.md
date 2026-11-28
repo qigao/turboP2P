@@ -155,3 +155,27 @@ MESH_SG_REAL_EXECUTION. Native write terminal and authenticated remote
 result are separate facts. The existing disconnect fixture may explicitly
 abandon an ephemeral retained result for cleanup, not a production ACK.
 A durable remote business ACK and OS sandbox are still open. CI pending.
+
+## Explicit failed-delivery reconciliation
+
+After a native RESULT write failure, the original sender remains fenced.
+After closing admission and joining its Worker, the owner may explicitly
+park the exact failed signed result. It verifies command/correlation/digest,
+requester node, trusted execution signature and byte-identical persisted
+RESULT before releasing the volatile Egress head and its credit. It must
+never release an in-flight callback, STATUS-only response, mismatched
+head or faulted Store. This action is not delivery, does not mark business
+ACK, and does not compact the journal. The original result remains in the
+Store; an explicitly repeated still-authorized command on a fresh Node
+can retrieve it without re-execution. No automatic network replay.
+
+Real multi-SG disconnect regressions now use the checked production park
+API instead of editing sender fields. The tests reject parking in-flight
+and wrong requester/request digest, reopen the same Store after teardown,
+and check the original result signature/generation. The local Node
+regression also repeats the command after a full destroy/reopen.
+
+Remote business ACK still requires a signed requester-bound receipt,
+durable requester acceptance, durable executor-side ACK metadata and
+a separately defined retention/retirement policy. This checkpoint does
+not yet implement that wire protocol or a query after Grant expiry.

@@ -262,7 +262,20 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
                MESH_MGMT_EXECUTION_NODE_OK);
   check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
                MESH_MGMT_EXECUTION_NODE_CLOSED);
-  mesh_mgmt_execution_node_destroy_v1(&node);
+  check_equal(mesh_mgmt_execution_node_destroy_v2(&node), MESH_MGMT_EXECUTION_NODE_OK);
+  /* A fresh Node owns a new Worker; exact authorized duplicate recovers
+   * the original signed result without executing guest instructions again. */
+  check_equal(mesh_mgmt_execution_node_init_v1(&node, &config), MESH_MGMT_EXECUTION_NODE_OK);
+  check_equal(node.store.journal.generation, generation);
+  check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
+              MESH_MGMT_EXECUTION_NODE_OK);
+  check_true(await_signed_worker_result(&node, &item));
+  check_equal(item.service_result, MESH_MGMT_EXECUTION_SERVICE_OK);
+  check_equal(original_signature, item.result.signature, sizeof(original_signature));
+  check_equal(node.store.journal.generation, generation);
+  check_equal(mesh_mgmt_execution_egress_consume_v1(&node.egress), MESH_MGMT_EXECUTION_EGRESS_OK);
+  check_equal(mesh_mgmt_execution_node_shutdown_v1(&node), MESH_MGMT_EXECUTION_NODE_OK);
+  check_equal(mesh_mgmt_execution_node_destroy_v2(&node), MESH_MGMT_EXECUTION_NODE_OK);
   cleanup_store(path);
   free(path);
 }
