@@ -448,13 +448,38 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   runner_code=(int32_t)mesh_mgmt_wire_read_u32(response+8u);
   if (runner_code>MESH_MGMT_EXECUTION_RUNNER_OK ||
       runner_code<MESH_MGMT_EXECUTION_RUNNER_SANDBOX_FAILED ||
-      out->open_handles || out->stdout_bytes || out->stderr_bytes ||
+      out->open_handles || out->stderr_bytes ||
+      out->stdout_bytes>policy->limits.stdout_bytes ||
+      out->stdout_bytes>MESH_MGMT_EXECUTION_OUTPUT_DIGEST_MAX_BYTES_V1 ||
+      out->stdout_bytes>out->copied_guest_bytes ||
+      (out->stdout_bytes &&
+       (!(policy->capabilities&MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE) ||
+        request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_DIGEST ||
+        runner_code!=MESH_MGMT_EXECUTION_RUNNER_OK || out->guest_exit_code!=0 ||
+        zero_bytes(out->stdout_digest,32u))) ||
       out->host_calls>policy->limits.host_calls ||
       out->copied_guest_bytes>policy->limits.copied_guest_bytes ||
       (policy->capabilities==MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1 &&
        (out->host_calls || out->copied_guest_bytes)) ||
       (out->copied_guest_bytes && !out->host_calls) ||
       (runner_code==MESH_MGMT_EXECUTION_RUNNER_OK && out->invocations!=1u)) {
+    memset(out,0,sizeof(*out));
+    result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
+    goto cleanup;
+  }
+  /* Parent checks canonical empty digest whenever no output was committed.
+   * A nonempty digest is the trusted child's attestation of copied bytes,
+   * not independently recoverable data. */
+  uint8_t empty_digest[32];
+  unsigned int digest_size=0u;
+  if (EVP_Digest("",0u,empty_digest,&digest_size,EVP_sha256(),NULL)!=1 ||
+      digest_size!=32u ||
+      (!out->stdout_bytes && !zero_bytes(out->stdout_digest,32u) &&
+       !digest_equal(out->stdout_digest,empty_digest)) ||
+      (!zero_bytes(out->stderr_digest,32u) &&
+       !digest_equal(out->stderr_digest,empty_digest)) ||
+      (runner_code==MESH_MGMT_EXECUTION_RUNNER_OK &&
+       (zero_bytes(out->stdout_digest,32u) || zero_bytes(out->stderr_digest,32u)))) {
     memset(out,0,sizeof(*out));
     result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
     goto cleanup;

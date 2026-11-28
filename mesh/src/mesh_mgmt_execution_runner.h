@@ -102,9 +102,9 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_resolve_v1(
     uint64_t generation, mesh_mgmt_execution_deployment_v1_t *out_deployment,
     char *module_path, size_t module_path_capacity);
 
-/* Validates exact supported capability profile, input kind, effective input
- * budget and SHA-256 of inline bytes. Shared by parent and trusted child;
- * no external object resolution or ambient authority. */
+/* Validates exact supported capability profile, input/output mode, effective
+ * input budget and SHA-256 of inline bytes. Shared by parent and child;
+ * OUTPUT_WRITE only supports a digest, not an external artifact. */
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_validate_input_v1(
     const mesh_mgmt_execution_request_v1_t *request,
     const mesh_mgmt_execution_effective_policy_v1_t *policy);

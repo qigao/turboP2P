@@ -481,7 +481,9 @@ int meshd_execution_config_validate(
       if (config->deployments[index].runtime ==
               MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1 &&
           config->capabilities != MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1 &&
-          config->capabilities != MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1)
+          config->capabilities != MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1 &&
+          config->capabilities != MESH_MGMT_EXECUTION_OUTPUT_WASM_CAPABILITIES_V1 &&
+          config->capabilities != MESH_MGMT_EXECUTION_IO_WASM_CAPABILITIES_V1)
         return -1;
   }
   return 0;
