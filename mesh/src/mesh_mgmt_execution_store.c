@@ -36,6 +36,31 @@ static int zero_bytes(const uint8_t *bytes,size_t size) {
   return combined==0u;
 }
 
+static size_t tombstone_lower_bound(const mesh_mgmt_execution_store_v1_t *store,
+                                    const uint8_t command_id[16]) {
+  size_t lo=0u,hi=store->tombstone_count;
+  while (lo<hi) {
+    size_t mid=lo+(hi-lo)/2u;
+    if (memcmp(store->tombstones[mid].entry.command_id,command_id,16u)<0)
+      lo=mid+1u;
+    else hi=mid;
+  }
+  return lo;
+}
+
+static const mesh_mgmt_execution_tombstone_v1_t *find_tombstone(
+    const mesh_mgmt_execution_store_v1_t *store,const uint8_t command_id[16]) {
+  size_t i=tombstone_lower_bound(store,command_id);
+  return i<store->tombstone_count &&
+      memcmp(store->tombstones[i].entry.command_id,command_id,16u)==0
+      ? &store->tombstones[i] : NULL;
+}
+
+static int compare_tombstones(const void *lhs,const void *rhs) {
+  const mesh_mgmt_execution_tombstone_v1_t *a=lhs,*b=rhs;
+  return memcmp(a->entry.command_id,b->entry.command_id,16u);
+}
+
 static void write_u32(uint8_t *output, uint32_t value) {
   output[0] = (uint8_t)(value >> 24u);
   output[1] = (uint8_t)(value >> 16u);
@@ -127,7 +152,8 @@ static mesh_mgmt_execution_store_result_t read_exact_file(
   const uint64_t max_size =
       EXECUTION_STORE_HEADER_SIZE +
       (uint64_t)MESH_MGMT_EXECUTION_JOURNAL_MAX *
-          EXECUTION_STORE_FULL_RECORD_SIZE_V4;
+          EXECUTION_STORE_FULL_RECORD_SIZE_V4 +
+      (uint64_t)MESH_MGMT_EXECUTION_TOMBSTONE_MAX * EXECUTION_STORE_TOMBSTONE_SIZE_V4;
   fs_stat_t stat;
   file_t file = SALTS_INVALID_FILE;
   uint8_t *bytes = NULL;
@@ -179,15 +205,10 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
   mesh_mgmt_execution_store_result_t result =
       MESH_MGMT_EXECUTION_STORE_IO;
 
-  if (store->journal.count > UINT32_MAX)
-    return MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
-  count = store->journal.count;
-  size=EXECUTION_STORE_HEADER_SIZE;
-  for (index=0u;index<store->journal.capacity;++index) {
-    if (store->journal.entries[index].occupied)
-      size+=store->results[index].retired ? EXECUTION_STORE_TOMBSTONE_SIZE_V4
-                                         : EXECUTION_STORE_FULL_RECORD_SIZE_V4;
-  }
+  count=store->journal.count+store->tombstone_count;
+  size=EXECUTION_STORE_HEADER_SIZE +
+      store->journal.count*EXECUTION_STORE_FULL_RECORD_SIZE_V4 +
+      store->tombstone_count*EXECUTION_STORE_TOMBSTONE_SIZE_V4;
   bytes = (uint8_t *)calloc(1u, size);
   if (!bytes) {
     result = MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
@@ -215,16 +236,6 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
     write_u32(record + 48u, (uint32_t)entry->state);
     write_u32(record + 52u, (uint32_t)entry->result_code);
     write_u64(record + 56u, entry->generation);
-    if (stored_result->retired) {
-      record[65u]=1u;
-      record[66u]=1u;
-      record[EXECUTION_STORE_RETIRED_FLAG_OFFSET]=1u;
-      memcpy(record+EXECUTION_STORE_TOMBSTONE_ACK_OFFSET,stored_result->receipt,
-             MESH_MGMT_EXECUTION_ACK_SIZE_V1);
-      memcpy(record+EXECUTION_STORE_TOMBSTONE_KEY_OFFSET,stored_result->retired_executor_key,32u);
-      offset+=EXECUTION_STORE_TOMBSTONE_SIZE_V4;
-      continue;
-    }
     if (stored_result->occupied) {
       record[EXECUTION_STORE_RESULT_FLAG_OFFSET] = 1u;
       if (mesh_mgmt_execution_result_encode_canonical_v1(
@@ -252,6 +263,21 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
              MESH_MGMT_EXECUTION_ACK_SIZE_V1);
     }
     offset+=EXECUTION_STORE_FULL_RECORD_SIZE_V4;
+  }
+  for (index=0u;index<store->tombstone_count;++index) {
+    const mesh_mgmt_execution_tombstone_v1_t *t=&store->tombstones[index];
+    uint8_t *record=bytes+offset;
+    memcpy(record,t->entry.command_id,16u);
+    memcpy(record+16u,t->entry.request_digest,32u);
+    write_u32(record+48u,(uint32_t)t->entry.state);
+    write_u32(record+52u,(uint32_t)t->entry.result_code);
+    write_u64(record+56u,t->entry.generation);
+    record[65u]=1u;
+    record[66u]=1u;
+    record[EXECUTION_STORE_RETIRED_FLAG_OFFSET]=1u;
+    memcpy(record+EXECUTION_STORE_TOMBSTONE_ACK_OFFSET,t->receipt,sizeof(t->receipt));
+    memcpy(record+EXECUTION_STORE_TOMBSTONE_KEY_OFFSET,t->executor_key,32u);
+    offset+=EXECUTION_STORE_TOMBSTONE_SIZE_V4;
   }
   if (calculate_snapshot_digest(bytes, size, digest) != 0) {
     result = MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
@@ -305,6 +331,7 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
   uint32_t version;
   uint32_t record_size;
   uint64_t generation;
+  size_t active_count=0u;
   size_t offset=EXECUTION_STORE_HEADER_SIZE;
   size_t size = 0u;
   size_t index;
@@ -328,7 +355,7 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
   }
   count = read_u32(bytes + 16u);
   generation = read_u64(bytes + 24u);
-  if (count > store->journal.capacity ||
+  if (count > store->journal.capacity+store->tombstone_capacity ||
       (size_t)count >
           (SIZE_MAX - EXECUTION_STORE_HEADER_SIZE) /
               record_size) {
@@ -345,7 +372,7 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
   }
   if (count > 0u) {
     entries = (mesh_mgmt_execution_journal_entry_v1_t *)calloc(
-        count, sizeof(*entries));
+        store->journal.capacity, sizeof(*entries));
     if (!entries) {
       result = MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
       goto cleanup;
@@ -365,36 +392,43 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
       result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
     }
     offset+=length;
-    memcpy(entries[index].command_id, record, MESH_MGMT_EXECUTION_ID_SIZE);
-    memcpy(entries[index].request_digest, record + 16u,
-           MESH_MGMT_EXECUTION_DIGEST_SIZE);
-    entries[index].state =
-        (mesh_mgmt_execution_state_t)read_u32(record + 48u);
-    entries[index].result_code = read_i32(record + 52u);
-    entries[index].generation = read_u64(record + 56u);
-    entries[index].occupied = 1u;
+    mesh_mgmt_execution_journal_entry_v1_t entry={0};
+    memcpy(entry.command_id,record,16u);
+    memcpy(entry.request_digest,record+16u,32u);
+    entry.state=(mesh_mgmt_execution_state_t)read_u32(record+48u);
+    entry.result_code=read_i32(record+52u);
+    entry.generation=read_u64(record+56u);
+    entry.occupied=1u;
+    if (entry.generation==0u || entry.generation>generation) {
+      result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
+    }
     if (record[EXECUTION_STORE_RETIRED_FLAG_OFFSET]) {
-      mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[index];
       const uint8_t *receipt=record+EXECUTION_STORE_TOMBSTONE_ACK_OFFSET;
       const uint8_t *key=record+EXECUTION_STORE_TOMBSTONE_KEY_OFFSET;
+      if (store->tombstone_count==store->tombstone_capacity) {
+        result=MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED; goto cleanup;
+      }
       if (record[64u]!=0u || record[65u]!=1u || record[66u]!=1u ||
           !zero_bytes(record+68u,4u) ||
-          !mesh_mgmt_execution_state_is_terminal_v1(entries[index].state) ||
+          !mesh_mgmt_execution_state_is_terminal_v1(entry.state) ||
           zero_bytes(key,32u) ||
           mesh_mgmt_execution_ack_validate_receipt_v1(receipt,
               MESH_MGMT_EXECUTION_ACK_SIZE_V1)!=MESH_MGMT_EXECUTION_RESULT_OK ||
-          memcmp(entries[index].command_id,receipt+MESH_MGMT_EXECUTION_ACK_COMMAND_OFFSET_V1,16u)!=0 ||
-          memcmp(entries[index].request_digest,receipt+MESH_MGMT_EXECUTION_ACK_REQUEST_DIGEST_OFFSET_V1,32u)!=0) {
+          memcmp(entry.command_id,receipt+MESH_MGMT_EXECUTION_ACK_COMMAND_OFFSET_V1,16u)!=0 ||
+          memcmp(entry.request_digest,receipt+MESH_MGMT_EXECUTION_ACK_REQUEST_DIGEST_OFFSET_V1,32u)!=0) {
         result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
       }
-      memcpy(meta->requester.mesh_id,receipt+MESH_MGMT_EXECUTION_ACK_MESH_OFFSET_V1,32u);
-      memcpy(meta->requester.node_id,receipt+MESH_MGMT_EXECUTION_ACK_REQUESTER_OFFSET_V1,32u);
-      memcpy(meta->requester.principal_key,receipt+MESH_MGMT_EXECUTION_ACK_PRINCIPAL_OFFSET_V1,32u);
-      memcpy(meta->receipt,receipt,sizeof(meta->receipt));
-      memcpy(meta->retired_executor_key,key,32u);
-      meta->requester_bound=meta->acknowledged=meta->retired=1u;
+      mesh_mgmt_execution_tombstone_v1_t *t=&store->tombstones[store->tombstone_count++];
+      t->entry=entry;
+      memcpy(t->receipt,receipt,sizeof(t->receipt));
+      memcpy(t->executor_key,key,32u);
       continue;
     }
+    if (active_count==store->journal.capacity) {
+      result=MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED; goto cleanup;
+    }
+    const size_t active=active_count++;
+    entries[active]=entry;
     {
       uint8_t has_result = record[EXECUTION_STORE_RESULT_FLAG_OFFSET];
       size_t reserved_index;
@@ -415,7 +449,7 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
       }
       if (has_result) {
         mesh_mgmt_execution_result_v1_t *stored =
-            &store->results[index].result;
+            &store->results[active].result;
         if (mesh_mgmt_execution_result_decode_canonical_v1(
                 record + EXECUTION_STORE_RESULT_CANONICAL_OFFSET,
                 MESH_MGMT_EXECUTION_RESULT_CANONICAL_SIZE_V1,
@@ -429,17 +463,17 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
         if (mesh_mgmt_execution_result_verify_v1(
                 stored, stored->signer_public_key) !=
                 MESH_MGMT_EXECUTION_RESULT_OK ||
-            memcmp(stored->command_id, entries[index].command_id,
+            memcmp(stored->command_id, entries[active].command_id,
                    MESH_MGMT_EXECUTION_ID_SIZE) != 0 ||
-            memcmp(stored->request_digest, entries[index].request_digest,
+            memcmp(stored->request_digest, entries[active].request_digest,
                    MESH_MGMT_EXECUTION_DIGEST_SIZE) != 0 ||
-            stored->state != entries[index].state ||
+            stored->state != entries[active].state ||
             !mesh_mgmt_execution_state_is_terminal_v1(
-                entries[index].state)) {
+                entries[active].state)) {
           result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
           goto cleanup;
         }
-        store->results[index].occupied = 1u;
+        store->results[active].occupied = 1u;
       } else {
         for (reserved_index = EXECUTION_STORE_RESULT_CANONICAL_OFFSET;
              reserved_index < EXECUTION_STORE_REQUESTER_OFFSET;
@@ -450,7 +484,7 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
           }
         }
       }
-      mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[index];
+      mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[active];
       if (record[65u]) {
         memcpy(meta->requester.mesh_id,record+EXECUTION_STORE_REQUESTER_OFFSET,32u);
         memcpy(meta->requester.node_id,record+EXECUTION_STORE_REQUESTER_OFFSET+32u,32u);
@@ -479,8 +513,20 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
   if (offset!=size) {
     result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
   }
+  if (store->tombstone_count>1u)
+    qsort(store->tombstones,store->tombstone_count,sizeof(*store->tombstones),compare_tombstones);
+  for (index=1u;index<store->tombstone_count;++index) {
+    if (compare_tombstones(&store->tombstones[index-1u],&store->tombstones[index])==0) {
+      result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
+    }
+  }
+  for (index=0u;index<active_count;++index) {
+    if (find_tombstone(store,entries[index].command_id)) {
+      result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
+    }
+  }
   if (mesh_mgmt_execution_journal_import_v1(&store->journal, entries,
-                                             count) !=
+                                             active_count) !=
           MESH_MGMT_EXECUTION_OK ||
       store->journal.generation > generation) {
     result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
@@ -519,13 +565,14 @@ static void restore_rollback(mesh_mgmt_execution_store_v1_t *store,
 
 mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_open_v1(
     mesh_mgmt_execution_store_v1_t *store, const char *path,
-    size_t capacity, size_t *out_recovered) {
+    size_t capacity, size_t tombstone_capacity, size_t *out_recovered) {
   fs_stat_t stat;
   size_t recovered = 0u;
   int path_length;
   mesh_mgmt_execution_store_result_t result;
 
-  if (!store || !path || !fs_path_is_absolute(path) ||
+  if (!store || !path || tombstone_capacity>MESH_MGMT_EXECUTION_TOMBSTONE_MAX ||
+      !fs_path_is_absolute(path) ||
       strlen(path) >= MESH_MGMT_EXECUTION_STORE_PATH_MAX)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   memset(store, 0, sizeof(*store));
@@ -548,6 +595,13 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_open_v1(
   if (!store->results || !store->rollback_results) {
     result = MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
     goto failed;
+  }
+  store->tombstone_capacity=tombstone_capacity;
+  if (tombstone_capacity) {
+    store->tombstones=calloc(tombstone_capacity,sizeof(*store->tombstones));
+    if (!store->tombstones) {
+      result=MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED; goto failed;
+    }
   }
   memcpy(store->path, path, strlen(path) + 1u);
   path_length =
@@ -630,6 +684,7 @@ void mesh_mgmt_execution_store_close_v1(
   free(store->rollback_entries);
   free(store->results);
   free(store->rollback_results);
+  free(store->tombstones);
   mesh_mgmt_execution_journal_destroy_v1(&store->journal);
   memset(store, 0, sizeof(*store));
   store->lock_file = SALTS_INVALID_FILE;
@@ -649,10 +704,20 @@ static mesh_mgmt_execution_store_result_t submit(
   mesh_mgmt_execution_result_t journal_result;
   mesh_mgmt_execution_store_result_t result;
 
-  if (!store || !store->open)
+  if (!store || !store->open || !command_id || !request_digest || !out_entry)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   if (store->faulted)
     return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  const mesh_mgmt_execution_tombstone_v1_t *t=find_tombstone(store,command_id);
+  if (t) {
+    *out_entry=t->entry;
+    if (!requester || memcmp(t->entry.request_digest,request_digest,32u)!=0 ||
+        memcmp(t->receipt+MESH_MGMT_EXECUTION_ACK_MESH_OFFSET_V1,requester->mesh_id,32u)!=0 ||
+        memcmp(t->receipt+MESH_MGMT_EXECUTION_ACK_REQUESTER_OFFSET_V1,requester->node_id,32u)!=0 ||
+        memcmp(t->receipt+MESH_MGMT_EXECUTION_ACK_PRINCIPAL_OFFSET_V1,requester->principal_key,32u)!=0)
+      return MESH_MGMT_EXECUTION_STORE_CONFLICT;
+    return MESH_MGMT_EXECUTION_STORE_RETIRED;
+  }
   save_rollback(store, &saved_count, &saved_generation);
   journal_result = mesh_mgmt_execution_journal_submit_v1(
       &store->journal, command_id, request_digest, out_entry);
@@ -665,7 +730,7 @@ static mesh_mgmt_execution_store_result_t submit(
     if (meta->requester_bound != (requester!=NULL) ||
         (requester && memcmp(&meta->requester,requester,sizeof(*requester))!=0))
       return MESH_MGMT_EXECUTION_STORE_CONFLICT;
-    return meta->retired ? MESH_MGMT_EXECUTION_STORE_RETIRED : MESH_MGMT_EXECUTION_STORE_OK;
+    return MESH_MGMT_EXECUTION_STORE_OK;
   }
   if (requester) {
     meta->requester=*requester;
@@ -747,7 +812,8 @@ mesh_mgmt_execution_store_commit_result_v1(
     return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
   index = find_entry_index(store, result->command_id);
   if (index == store->journal.capacity)
-    return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
+    return find_tombstone(store,result->command_id) ? MESH_MGMT_EXECUTION_STORE_RETIRED
+                                                   : MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
   entry = &store->journal.entries[index];
   if (memcmp(entry->request_digest, result->request_digest,
              MESH_MGMT_EXECUTION_DIGEST_SIZE) != 0)
@@ -791,9 +857,8 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_result_v1(
   if (store->faulted)
     return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
   index = find_entry_index(store, command_id);
-  if (index == store->journal.capacity)
-    return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
-  if (store->results[index].retired) {
+  if (index == store->journal.capacity) {
+    if (!find_tombstone(store,command_id)) return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
     memset(out_result,0,sizeof(*out_result));
     return MESH_MGMT_EXECUTION_STORE_RETIRED;
   }
@@ -807,10 +872,15 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_v1(
     const mesh_mgmt_execution_store_v1_t *store,
     const uint8_t command_id[MESH_MGMT_EXECUTION_ID_SIZE],
     mesh_mgmt_execution_journal_entry_v1_t *out_entry) {
-  if (!store || !store->open)
+  if (!store || !store->open || !command_id || !out_entry)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   if (store->faulted)
     return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  const mesh_mgmt_execution_tombstone_v1_t *t=find_tombstone(store,command_id);
+  if (t) {
+    *out_entry=t->entry;
+    return MESH_MGMT_EXECUTION_STORE_OK;
+  }
   return map_journal_result(mesh_mgmt_execution_journal_get_v1(
       &store->journal, command_id, out_entry));
 }
@@ -825,11 +895,12 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_transition_v1(
   mesh_mgmt_execution_result_t journal_result;
   mesh_mgmt_execution_store_result_t result;
 
-  if (!store || !store->open)
+  if (!store || !store->open || !command_id)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   if (store->faulted)
     return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
-  if (mesh_mgmt_execution_state_is_terminal_v1(next_state))
+  if (find_tombstone(store,command_id) ||
+      mesh_mgmt_execution_state_is_terminal_v1(next_state))
     return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
   save_rollback(store, &saved_count, &saved_generation);
   journal_result = mesh_mgmt_execution_journal_transition_v1(
@@ -850,13 +921,14 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_commit_ack_v1(
       !receipt || size!=MESH_MGMT_EXECUTION_ACK_SIZE_V1)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   if (store->faulted) return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  const mesh_mgmt_execution_tombstone_v1_t *t=find_tombstone(store,command_id);
+  if (t)
+    return memcmp(t->executor_key,expected_executor_key,32u)==0 &&
+           memcmp(t->receipt,receipt,size)==0
+        ? MESH_MGMT_EXECUTION_STORE_OK : MESH_MGMT_EXECUTION_STORE_CONFLICT;
   size_t index=find_entry_index(store,command_id);
   if (index==store->journal.capacity) return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
   mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[index];
-  if (meta->retired)
-    return memcmp(meta->retired_executor_key,expected_executor_key,32u)==0 &&
-           memcmp(meta->receipt,receipt,size)==0
-        ? MESH_MGMT_EXECUTION_STORE_OK : MESH_MGMT_EXECUTION_STORE_CONFLICT;
   if (!meta->requester_bound || !meta->occupied ||
       !mesh_mgmt_execution_state_is_terminal_v1(store->journal.entries[index].state))
     return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
@@ -885,6 +957,11 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_ack_v1(
   if (!store || !store->open || !command_id || !output)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   if (store->faulted) return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  const mesh_mgmt_execution_tombstone_v1_t *t=find_tombstone(store,command_id);
+  if (t) {
+    memcpy(output,t->receipt,sizeof(t->receipt));
+    return MESH_MGMT_EXECUTION_STORE_OK;
+  }
   size_t index=find_entry_index(store,command_id);
   if (index==store->journal.capacity || !store->results[index].acknowledged)
     return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
@@ -899,12 +976,13 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_compact_acked_v1(
       zero_bytes(expected_executor_key,32u))
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   if (store->faulted) return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  const mesh_mgmt_execution_tombstone_v1_t *existing=find_tombstone(store,command_id);
+  if (existing)
+    return memcmp(existing->executor_key,expected_executor_key,32u)==0
+        ? MESH_MGMT_EXECUTION_STORE_OK : MESH_MGMT_EXECUTION_STORE_CONFLICT;
   size_t index=find_entry_index(store,command_id);
   if (index==store->journal.capacity) return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
   mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[index];
-  if (meta->retired)
-    return memcmp(meta->retired_executor_key,expected_executor_key,32u)==0
-        ? MESH_MGMT_EXECUTION_STORE_OK : MESH_MGMT_EXECUTION_STORE_CONFLICT;
   if (!meta->requester_bound || !meta->occupied || !meta->acknowledged ||
       !mesh_mgmt_execution_state_is_terminal_v1(store->journal.entries[index].state))
     return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
@@ -916,13 +994,28 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_compact_acked_v1(
   size_t count;
   uint64_t generation;
   save_rollback(store,&count,&generation);
-  memcpy(meta->retired_executor_key,expected_executor_key,32u);
-  memset(&meta->result,0,sizeof(meta->result));
-  meta->occupied=0u;
-  meta->retired=1u;
-  store->journal.entries[index].generation=++store->journal.generation;
+  if (store->tombstone_count==store->tombstone_capacity)
+    return MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
+  const size_t pos=tombstone_lower_bound(store,command_id);
+  memmove(store->tombstones+pos+1u,store->tombstones+pos,
+      (store->tombstone_count-pos)*sizeof(*store->tombstones));
+  mesh_mgmt_execution_tombstone_v1_t *t=&store->tombstones[pos];
+  t->entry=store->journal.entries[index];
+  t->entry.generation=++store->journal.generation;
+  memcpy(t->receipt,meta->receipt,sizeof(t->receipt));
+  memcpy(t->executor_key,expected_executor_key,32u);
+  ++store->tombstone_count;
+  memset(&store->journal.entries[index],0,sizeof(store->journal.entries[index]));
+  memset(meta,0,sizeof(*meta));
+  --store->journal.count;
   mesh_mgmt_execution_store_result_t rc=persist_snapshot(store);
-  if (rc!=MESH_MGMT_EXECUTION_STORE_OK) restore_rollback(store,count,generation);
+  if (rc!=MESH_MGMT_EXECUTION_STORE_OK) {
+    --store->tombstone_count;
+    memmove(store->tombstones+pos,store->tombstones+pos+1u,
+        (store->tombstone_count-pos)*sizeof(*store->tombstones));
+    memset(store->tombstones+store->tombstone_count,0,sizeof(*store->tombstones));
+    restore_rollback(store,count,generation);
+  }
   return rc;
 }
 
@@ -939,6 +1032,8 @@ mesh_mgmt_execution_store_forget_terminal_v1(
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   if (store->faulted)
     return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  if (find_tombstone(store,command_id))
+    return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
   index = find_entry_index(store, command_id);
   if (index == store->journal.capacity)
     return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;

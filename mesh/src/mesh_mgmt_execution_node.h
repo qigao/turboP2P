@@ -45,7 +45,8 @@ typedef struct {
 
 typedef struct {
   const char *store_path;
-  size_t store_capacity;
+  size_t store_capacity; /* active commands */
+  size_t tombstone_capacity; /* permanent retired IDs */
   size_t deployment_capacity;
   size_t worker_queue_capacity;
   size_t egress_capacity;

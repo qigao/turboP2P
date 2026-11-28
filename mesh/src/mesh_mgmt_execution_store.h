@@ -14,6 +14,7 @@ extern "C" {
 
 #define MESH_MGMT_EXECUTION_STORE_VERSION 4u
 #define MESH_MGMT_EXECUTION_STORE_PATH_MAX 4096u
+#define MESH_MGMT_EXECUTION_TOMBSTONE_MAX 16384u
 
 typedef enum {
   MESH_MGMT_EXECUTION_STORE_OK = 0,
@@ -33,9 +34,14 @@ typedef struct {
   mesh_mgmt_execution_result_v1_t result;
   mesh_mgmt_execution_requester_v1_t requester;
   uint8_t receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
-  uint8_t retired_executor_key[32];
-  uint8_t occupied, requester_bound, acknowledged, retired;
+  uint8_t occupied, requester_bound, acknowledged;
 } mesh_mgmt_execution_stored_result_v1_t;
+
+typedef struct {
+  mesh_mgmt_execution_journal_entry_v1_t entry;
+  uint8_t receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+  uint8_t executor_key[32];
+} mesh_mgmt_execution_tombstone_v1_t;
 
 /**
  * Single-writer durable command journal. Calls are synchronous and must not be
@@ -47,6 +53,9 @@ typedef struct {
   mesh_mgmt_execution_journal_entry_v1_t *rollback_entries;
   mesh_mgmt_execution_stored_result_v1_t *results;
   mesh_mgmt_execution_stored_result_v1_t *rollback_results;
+  /* Dense, command-ID-sorted permanent replay index. Independent budget. */
+  mesh_mgmt_execution_tombstone_v1_t *tombstones;
+  size_t tombstone_count, tombstone_capacity;
   char path[MESH_MGMT_EXECUTION_STORE_PATH_MAX];
   char temp_path[MESH_MGMT_EXECUTION_STORE_PATH_MAX + 5u];
   char lock_path[MESH_MGMT_EXECUTION_STORE_PATH_MAX + 6u];
@@ -57,7 +66,7 @@ typedef struct {
 
 mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_open_v1(
     mesh_mgmt_execution_store_v1_t *store, const char *path,
-    size_t capacity, size_t *out_recovered);
+    size_t active_capacity, size_t tombstone_capacity, size_t *out_recovered);
 
 void mesh_mgmt_execution_store_close_v1(
     mesh_mgmt_execution_store_v1_t *store);
@@ -114,7 +123,8 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_result_v1(
  * shed its full RESULT only after the exact signed ACK is durably committed.
  * Keep command/digest/requester and the original signed receipt forever
  * (until a future independently qualified namespace retention policy).
- * Repeating retirement or the identical ACK is idempotent. No slot is freed.
+ * Repeating retirement or the identical ACK is idempotent. Frees one active
+ * slot, consumes one tombstone slot, and never evicts historical identity.
  * The store directory is trusted; checksum is not rollback/tamper protection.
  */
 mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_compact_acked_v1(

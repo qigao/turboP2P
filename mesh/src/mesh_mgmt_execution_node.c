@@ -33,6 +33,8 @@ static int config_is_valid(
       config->deployment_capacity >
           MESH_MGMT_EXECUTION_NODE_MAX_DEPLOYMENTS ||
       config->store_capacity == 0u ||
+      config->tombstone_capacity == 0u ||
+      config->tombstone_capacity > MESH_MGMT_EXECUTION_TOMBSTONE_MAX ||
       config->worker_queue_capacity == 0u ||
       config->worker_queue_capacity >
           MESH_MGMT_EXECUTION_WORKER_MAX_QUEUE_CAPACITY ||
@@ -140,7 +142,8 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
   if (result != MESH_MGMT_EXECUTION_NODE_OK)
     goto failed;
   if (mesh_mgmt_execution_store_open_v1(
-          &node->store, config->store_path, config->store_capacity, NULL) !=
+          &node->store, config->store_path, config->store_capacity,
+          config->tombstone_capacity, NULL) !=
       MESH_MGMT_EXECUTION_STORE_OK) {
     result = MESH_MGMT_EXECUTION_NODE_STORE_FAILED;
     goto failed;
