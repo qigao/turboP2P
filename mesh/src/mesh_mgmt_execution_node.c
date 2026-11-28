@@ -53,6 +53,9 @@ static int config_is_valid(
        ~MESH_MGMT_EXECUTION_NODE_SUPPORTED_CAPABILITIES) != 0u ||
       (config->hard_capabilities &
        ~MESH_MGMT_EXECUTION_NODE_SUPPORTED_CAPABILITIES) != 0u ||
+      (((config->host_capabilities & config->hard_capabilities &
+          MESH_MGMT_EXECUTION_CAP_OBJECT_READ)!=0u) !=
+       (config->object_broker.resource_count!=0u)) ||
       !limits_are_valid(&config->host_limits) ||
       !limits_are_valid(&config->hard_limits) ||
       config->worker_generation == 0u || !config->clock_now_ms)
@@ -152,6 +155,12 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
     result=MESH_MGMT_EXECUTION_NODE_SANDBOX_FAILED;
     goto failed;
   }
+  if (config->object_broker.resource_count &&
+      mesh_mgmt_execution_object_broker_init_v1(&node->object_broker,&config->object_broker)!=
+          MESH_MGMT_EXECUTION_RUNNER_OK) {
+    result=MESH_MGMT_EXECUTION_NODE_OBJECT_BROKER_FAILED;
+    goto failed;
+  }
   if (mesh_mgmt_execution_store_open_v1(
           &node->store, config->store_path, config->store_capacity,
           config->tombstone_capacity, NULL) !=
@@ -176,6 +185,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
   orchestrator_config.clock_context = config->clock_context;
   orchestrator_config.execute_runner = mesh_mgmt_execution_process_run_v1;
   orchestrator_config.execute_runner_context = &node->process;
+  orchestrator_config.object_broker=&node->object_broker;
   if (mesh_mgmt_execution_orchestrator_init_v1(
           &node->orchestrator, &orchestrator_config) !=
       MESH_MGMT_EXECUTION_ORCHESTRATOR_OK) {
@@ -465,6 +475,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_destroy_v2(
   mesh_mgmt_execution_service_destroy_v1(&node->service);
   mesh_mgmt_execution_orchestrator_destroy_v1(&node->orchestrator);
   mesh_mgmt_execution_store_close_v1(&node->store);
+  mesh_mgmt_execution_object_broker_destroy_v1(&node->object_broker);
 #ifdef MESH_EXECUTION_LINUX_PROCESS
   mesh_mgmt_execution_process_destroy_v1(&node->process);
 #endif

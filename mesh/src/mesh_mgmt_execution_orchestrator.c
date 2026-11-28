@@ -1,4 +1,5 @@
 #include "mesh_mgmt_execution_orchestrator.h"
+#include <core/clock.h>
 
 #include "mesh_mgmt_crypto.h"
 
@@ -119,6 +120,7 @@ mesh_mgmt_execution_orchestrator_init_v1(
   orchestrator->clock_context = config->clock_context;
   orchestrator->execute_runner = config->execute_runner;
   orchestrator->execute_runner_context = config->execute_runner_context;
+  orchestrator->object_broker=config->object_broker;
   orchestrator->initialized = 1u;
   return MESH_MGMT_EXECUTION_ORCHESTRATOR_OK;
 }
@@ -195,6 +197,12 @@ mesh_mgmt_execution_orchestrator_execute_v1(
   memcpy(requester.mesh_id,grant->mesh_id,32u);
   memcpy(requester.node_id,requester_node_id,32u);
   memcpy(requester.principal_key,grant->subject_principal,32u);
+  const int object_enabled=(effective_policy.capabilities&MESH_MGMT_EXECUTION_CAP_OBJECT_READ)!=0u;
+  if ((object_enabled || request->input_kind==MESH_MGMT_EXECUTION_INPUT_M3_OBJECT) &&
+      (!object_enabled || !orchestrator->execute_runner ||
+       mesh_mgmt_execution_object_authorize_v1(orchestrator->object_broker,grant,
+          &requester,request,&effective_policy)!=MESH_MGMT_EXECUTION_RUNNER_OK))
+    return MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED;
   store_result = mesh_mgmt_execution_store_submit_bound_v1(
       orchestrator->store, request->command_id, request_digest, &requester, &entry);
   if (store_result != MESH_MGMT_EXECUTION_STORE_OK)
@@ -240,14 +248,38 @@ mesh_mgmt_execution_orchestrator_execute_v1(
   if (started_at_ms == 0u)
     return MESH_MGMT_EXECUTION_ORCHESTRATOR_CLOCK_FAILED;
   memset(&runner_output, 0, sizeof(runner_output));
-  runner_code = orchestrator->execute_runner
-                    ? orchestrator->execute_runner(
-                          orchestrator->execute_runner_context,
-                          orchestrator->runner, request, &effective_policy,
-                          started_at_ms, io, &runner_output)
-                    : mesh_mgmt_execution_runner_run_v1(
-                          orchestrator->runner, request, &effective_policy,
-                          started_at_ms, io, &runner_output);
+  m3_object_snapshot_v1_t snapshot={0};
+  mesh_mgmt_execution_runner_io_v1_t object_io={0};
+  const mesh_mgmt_execution_runner_io_v1_t *runner_io=io;
+  uint64_t run_now=started_at_ms;
+  runner_code=MESH_MGMT_EXECUTION_RUNNER_OK;
+  if (object_enabled) {
+    const uint64_t stage_started=monotonic_ms();
+    runner_code=mesh_mgmt_execution_object_load_v1(orchestrator->object_broker,
+        grant,&requester,request,&effective_policy,&snapshot);
+    const uint64_t elapsed=monotonic_ms()-stage_started;
+    run_now=orchestrator->clock_now_ms(orchestrator->clock_context);
+    if (!run_now || run_now<started_at_ms || run_now>=request->deadline_ms ||
+        elapsed>=effective_policy.limits.timeout_ms ||
+        started_at_ms>=request->deadline_ms ||
+        elapsed>=request->deadline_ms-started_at_ms)
+      runner_code=MESH_MGMT_EXECUTION_RUNNER_TIMEOUT;
+    else {
+      uint64_t remaining=effective_policy.limits.timeout_ms-elapsed;
+      const uint64_t wall=request->deadline_ms-started_at_ms-elapsed;
+      effective_policy.limits.timeout_ms=remaining<wall?remaining:wall;
+    }
+    object_io.object_input=snapshot.bytes;
+    object_io.object_input_size=snapshot.size;
+    runner_io=&object_io;
+  }
+  if (runner_code==MESH_MGMT_EXECUTION_RUNNER_OK)
+    runner_code=orchestrator->execute_runner
+        ?orchestrator->execute_runner(orchestrator->execute_runner_context,
+           orchestrator->runner,request,&effective_policy,run_now,runner_io,&runner_output)
+        :mesh_mgmt_execution_runner_run_v1(orchestrator->runner,request,
+           &effective_policy,run_now,runner_io,&runner_output);
+  m3_object_snapshot_destroy_v1(&snapshot);
   finished_at_ms = orchestrator->clock_now_ms(orchestrator->clock_context);
   if (finished_at_ms < started_at_ms)
     return MESH_MGMT_EXECUTION_ORCHESTRATOR_CLOCK_FAILED;

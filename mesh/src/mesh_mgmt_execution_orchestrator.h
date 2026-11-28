@@ -4,6 +4,7 @@
 #include "mesh_mgmt_execution_result.h"
 #include "mesh_mgmt_execution_runner.h"
 #include "mesh_mgmt_execution_store.h"
+#include "mesh_mgmt_execution_object_broker.h"
 
 #include <stdint.h>
 
@@ -51,6 +52,7 @@ typedef struct {
   /** Optional isolated runner boundary; NULL preserves in-process behavior. */
   mesh_mgmt_execution_orchestrator_runner_v1_fn execute_runner;
   void *execute_runner_context;
+  mesh_mgmt_execution_object_broker_v1_t *object_broker;
 } mesh_mgmt_execution_orchestrator_config_v1_t;
 
 /**
@@ -70,6 +72,7 @@ typedef struct {
   void *clock_context;
   mesh_mgmt_execution_orchestrator_runner_v1_fn execute_runner;
   void *execute_runner_context;
+  mesh_mgmt_execution_object_broker_v1_t *object_broker;
   uint8_t initialized;
 } mesh_mgmt_execution_orchestrator_v1_t;
 

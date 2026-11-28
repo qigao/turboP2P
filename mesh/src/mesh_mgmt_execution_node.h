@@ -20,7 +20,7 @@ extern "C" {
 #define MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES \
   MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1
 #define MESH_MGMT_EXECUTION_NODE_SUPPORTED_CAPABILITIES \
-  MESH_MGMT_EXECUTION_IO_WASM_CAPABILITIES_V1
+  MESH_MGMT_EXECUTION_SUPPORTED_WASM_CAPABILITIES_V1
 
 typedef enum {
   MESH_MGMT_EXECUTION_NODE_OK = 0,
@@ -39,7 +39,8 @@ typedef enum {
   MESH_MGMT_EXECUTION_NODE_EMPTY = -13,
   MESH_MGMT_EXECUTION_NODE_CONFLICT = -14,
   MESH_MGMT_EXECUTION_NODE_SANDBOX_FAILED = -15,
-  MESH_MGMT_EXECUTION_NODE_PLATFORM_UNSUPPORTED = -16
+  MESH_MGMT_EXECUTION_NODE_PLATFORM_UNSUPPORTED = -16,
+  MESH_MGMT_EXECUTION_NODE_OBJECT_BROKER_FAILED = -17
 } mesh_mgmt_execution_node_result_t;
 
 typedef struct {
@@ -71,6 +72,7 @@ typedef struct {
    * verifies the trusted binary and probes the OS policy before opening Store.
    * No injectable execution callback or in-process fallback. */
   mesh_mgmt_execution_process_config_v1_t process;
+  mesh_mgmt_execution_object_broker_config_v1_t object_broker;
 } mesh_mgmt_execution_node_config_v1_t;
 
 /**
@@ -85,6 +87,7 @@ typedef struct {
 typedef struct {
   mesh_mgmt_execution_runner_v1_t runner;
   mesh_mgmt_execution_process_v1_t process;
+  mesh_mgmt_execution_object_broker_v1_t object_broker;
   mesh_mgmt_execution_store_v1_t store;
   mesh_mgmt_execution_orchestrator_v1_t orchestrator;
   mesh_mgmt_execution_service_v1_t service;
