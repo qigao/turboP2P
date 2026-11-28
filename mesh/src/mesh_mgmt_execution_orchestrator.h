@@ -21,6 +21,7 @@ typedef enum {
   MESH_MGMT_EXECUTION_ORCHESTRATOR_STORE_FAILED = -6,
   MESH_MGMT_EXECUTION_ORCHESTRATOR_SIGN_FAILED = -7,
   MESH_MGMT_EXECUTION_ORCHESTRATOR_CLOCK_FAILED = -8,
+  MESH_MGMT_EXECUTION_ORCHESTRATOR_RETIRED = -9,
 } mesh_mgmt_execution_orchestrator_result_t;
 
 typedef int (*mesh_mgmt_execution_verify_grant_v1_fn)(

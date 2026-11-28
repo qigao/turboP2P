@@ -125,6 +125,12 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_send_next_v1(
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_shutdown_v1(
     mesh_mgmt_execution_node_v1_t *node);
 
+/* Offline maintenance after checked shutdown: no Worker, Egress, native
+ * send or ACK completion may still own the result. Runs on management owner,
+ * not a network callback. Store retains permanent replay tombstone. */
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_node_compact_acked_v1(
+    mesh_mgmt_execution_node_v1_t *node,const uint8_t command_id[16]);
+
 /**
  * Explicitly release a failed wire continuation after shutdown has joined the
  * Worker. The exact signed RESULT must already be in the healthy durable

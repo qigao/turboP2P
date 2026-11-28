@@ -13,6 +13,10 @@ extern "C" {
 /* A single canonical TLV (field 1, length 308) wraps the immutable receipt. */
 #define MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1 (4u + MESH_MGMT_EXECUTION_ACK_SIZE_V1)
 #define MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1 244u
+#define MESH_MGMT_EXECUTION_ACK_MESH_OFFSET_V1 20u
+#define MESH_MGMT_EXECUTION_ACK_REQUESTER_OFFSET_V1 52u
+#define MESH_MGMT_EXECUTION_ACK_PRINCIPAL_OFFSET_V1 84u
+#define MESH_MGMT_EXECUTION_ACK_EXECUTOR_OFFSET_V1 116u
 #define MESH_MGMT_EXECUTION_ACK_COMMAND_OFFSET_V1 148u
 #define MESH_MGMT_EXECUTION_ACK_REQUEST_DIGEST_OFFSET_V1 180u
 
@@ -63,6 +67,12 @@ mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_encode_payload
     uint8_t output[MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1]);
 mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_decode_payload_v1(
     const uint8_t *payload, size_t payload_size, const uint8_t **out_receipt);
+
+/* Verify canonical raw receipt structure and its embedded requester signature.
+ * This alone proves neither trusted requester identity nor durable RESULT.
+ * Used for reopening previously authenticated, locally trusted tombstones. */
+mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_validate_receipt_v1(
+    const uint8_t *receipt, size_t size);
 
 /* Validates receipt schema and inner signature against the independently
  * authenticated outer envelope identities. Caller first verifies the envelope

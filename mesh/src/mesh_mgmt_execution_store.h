@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define MESH_MGMT_EXECUTION_STORE_VERSION 3u
+#define MESH_MGMT_EXECUTION_STORE_VERSION 4u
 #define MESH_MGMT_EXECUTION_STORE_PATH_MAX 4096u
 
 typedef enum {
@@ -26,13 +26,15 @@ typedef enum {
   MESH_MGMT_EXECUTION_STORE_NOT_FOUND = -7,
   MESH_MGMT_EXECUTION_STORE_INVALID_STATE = -8,
   MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN = -9,
+  MESH_MGMT_EXECUTION_STORE_RETIRED = -10,
 } mesh_mgmt_execution_store_result_t;
 
 typedef struct {
   mesh_mgmt_execution_result_v1_t result;
   mesh_mgmt_execution_requester_v1_t requester;
   uint8_t receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
-  uint8_t occupied, requester_bound, acknowledged;
+  uint8_t retired_executor_key[32];
+  uint8_t occupied, requester_bound, acknowledged, retired;
 } mesh_mgmt_execution_stored_result_v1_t;
 
 /**
@@ -106,6 +108,18 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_result_v1(
     const mesh_mgmt_execution_store_v1_t *store,
     const uint8_t command_id[MESH_MGMT_EXECUTION_ID_SIZE],
     mesh_mgmt_execution_result_v1_t *out_result);
+
+/**
+ * Explicit single-owner/offline maintenance. A terminal network command may
+ * shed its full RESULT only after the exact signed ACK is durably committed.
+ * Keep command/digest/requester and the original signed receipt forever
+ * (until a future independently qualified namespace retention policy).
+ * Repeating retirement or the identical ACK is idempotent. No slot is freed.
+ * The store directory is trusted; checksum is not rollback/tamper protection.
+ */
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_compact_acked_v1(
+    mesh_mgmt_execution_store_v1_t *store, const uint8_t command_id[16],
+    const uint8_t expected_executor_key[32]);
 
 /**
  * Removes one terminal command after its outcome has been committed to the

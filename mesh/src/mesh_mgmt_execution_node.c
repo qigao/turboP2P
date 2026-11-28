@@ -344,6 +344,20 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_shutdown_v1(
   return MESH_MGMT_EXECUTION_NODE_OK;
 }
 
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_node_compact_acked_v1(
+    mesh_mgmt_execution_node_v1_t *node,const uint8_t command_id[16]) {
+  if (!node || !node->initialized || !command_id)
+    return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (node->accepting || !node->worker_drained ||
+      node->response_sender.state!=MESH_MGMT_EXECUTION_SEND_IDLE ||
+      atomic_load_explicit(&node->publication_fault,memory_order_acquire) ||
+      atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_IDLE ||
+      atomic_load_explicit(&node->egress.pending,memory_order_acquire)!=0u)
+    return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
+  return mesh_mgmt_execution_store_compact_acked_v1(&node->store,command_id,
+      node->orchestrator.result_public_key);
+}
+
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_park_failed_result_v1(
     mesh_mgmt_execution_node_v1_t *node,
     const uint8_t expected_requester_node_id[32],

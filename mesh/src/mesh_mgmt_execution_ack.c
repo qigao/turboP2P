@@ -116,6 +116,21 @@ mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_decode_payload
   return MESH_MGMT_EXECUTION_RESULT_OK;
 }
 
+mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_validate_receipt_v1(
+    const uint8_t *p,size_t size) {
+  if (!p || size!=MESH_MGMT_EXECUTION_ACK_SIZE_V1 ||
+      memcmp(p,ack_domain,sizeof(ack_domain))!=0 ||
+      p[16]!=0u || p[17]!=1u || p[18]!=0u || p[19]!=0u ||
+      !nonzero(p+20u) || !nonzero(p+52u) || !nonzero(p+84u) ||
+      !nonzero(p+116u) || !nonzero_bytes(p+148u,16u) ||
+      !nonzero_bytes(p+164u,16u) || !nonzero(p+180u) || !nonzero(p+212u))
+    return MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA;
+  return mesh_mgmt_ed25519_verify(p+84u,p,
+      MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1,
+      p+MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1)==MESH_MGMT_CRYPTO_OK
+      ? MESH_MGMT_EXECUTION_RESULT_OK : MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED;
+}
+
 mesh_mgmt_execution_result_codec_result_t
 mesh_mgmt_execution_ack_validate_envelope_v1(
     const mesh_mgmt_verified_envelope_v1_t *v) {
@@ -125,18 +140,13 @@ mesh_mgmt_execution_ack_validate_envelope_v1(
       mesh_mgmt_execution_ack_decode_payload_v1(v->frame.payload,
           v->frame.payload_len,&p)!=MESH_MGMT_EXECUTION_RESULT_OK)
     return MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA;
-  if (memcmp(p,ack_domain,sizeof(ack_domain))!=0 ||
-      p[16]!=0u || p[17]!=1u || p[18]!=0u || p[19]!=0u ||
-      !nonzero_bytes(p+148u,16u) || !nonzero_bytes(p+164u,16u) ||
-      !nonzero(p+180u) || !nonzero(p+212u))
-    return MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA;
+  mesh_mgmt_execution_result_codec_result_t rc=
+      mesh_mgmt_execution_ack_validate_receipt_v1(p,MESH_MGMT_EXECUTION_ACK_SIZE_V1);
+  if (rc!=MESH_MGMT_EXECUTION_RESULT_OK) return rc;
   if (!mesh_mgmt_crypto_equal_32(p+20u,v->header.mesh_id_hash) ||
       !mesh_mgmt_crypto_equal_32(p+52u,v->header.origin_node_id) ||
       !mesh_mgmt_crypto_equal_32(p+84u,v->header.origin_principal_key) ||
-      !mesh_mgmt_crypto_equal_32(p+116u,v->header.target_node_id) ||
-      mesh_mgmt_ed25519_verify(v->header.origin_principal_key,p,
-          MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1,
-          p+MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1)!=MESH_MGMT_CRYPTO_OK)
+      !mesh_mgmt_crypto_equal_32(p+116u,v->header.target_node_id))
     return MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED;
   return MESH_MGMT_EXECUTION_RESULT_OK;
 }
