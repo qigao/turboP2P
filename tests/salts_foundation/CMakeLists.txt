@@ -49,6 +49,7 @@ add_library(foundation STATIC
   "${mesh_src}/mesh_stream_source_selector.c"
   "${mesh_src}/m3_object_manifest.c"
   "${mesh_src}/m3_chunk_store.c"
+  "${mesh_src}/m3_object_snapshot.c"
   "${mesh_src}/mesh_media_index.c"
   "${mesh_src}/mesh_media_playlist.c"
   "${mesh_src}/mesh_release.c"
@@ -72,6 +73,7 @@ foreach(test_name IN ITEMS
   test_mesh_stream_transport
   test_mesh_stream_data
   test_mesh_stream_source_selector
+  test_m3_object_snapshot
   test_mesh_media_index
   test_mesh_media_playlist
   test_mesh_release

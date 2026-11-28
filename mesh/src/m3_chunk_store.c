@@ -436,8 +436,6 @@ static int hex_value(char ch) {
     return ch - '0';
   if (ch >= 'a' && ch <= 'f')
     return ch - 'a' + 10;
-  if (ch >= 'A' && ch <= 'F')
-    return ch - 'A' + 10;
   return -1;
 }
 
@@ -470,89 +468,59 @@ static m3_chunk_store_result_t parse_chunk_name(
   return M3_CHUNK_STORE_OK;
 }
 
-static m3_chunk_store_result_t entry_is_directory(
-    const char *path, fs_dirent_type_t type, int *out_is_dir) {
-  fs_stat_t stat;
-
-  if (type == SALTS_FS_DIRENT_DIRECTORY) {
-    *out_is_dir = 1;
-    return M3_CHUNK_STORE_OK;
-  }
-  if (type == SALTS_FS_DIRENT_FILE) {
-    *out_is_dir = 0;
-    return M3_CHUNK_STORE_OK;
-  }
-  if (fs_lstat(path, &stat) != 0)
-    return M3_CHUNK_STORE_IO;
-  *out_is_dir = stat.is_directory && !stat.is_symlink;
-  return M3_CHUNK_STORE_OK;
-}
-
 m3_chunk_store_result_t m3_chunk_store_enumerate_v1(
-    const m3_chunk_store_v1_t *store, m3_chunk_store_enumerate_cb callback,
+    const m3_chunk_store_v1_t *store,m3_chunk_store_enumerate_cb callback,
     void *user_data) {
-  fs_dir_t *root = NULL;
-  fs_dirent_t root_entry;
-  m3_chunk_store_result_t result = M3_CHUNK_STORE_OK;
-
-  if (!store || !store->open || !callback)
-    return M3_CHUNK_STORE_INVALID_ARG;
+  if (!store || !store->open || !callback) return M3_CHUNK_STORE_INVALID_ARG;
   if (store->faulted) return M3_CHUNK_STORE_COMMIT_UNKNOWN;
-  if (fs_opendir(store->chunks_path, &root) != 0)
-    return M3_CHUNK_STORE_IO;
-  while (fs_readdir(root, &root_entry) > 0) {
-    char shard_path[M3_CHUNK_STORE_PATH_MAX];
-    fs_dir_t *shard = NULL;
-    fs_dirent_t entry;
-    int is_dir = 0;
-
-    if (strlen(root_entry.name) != 2u)
-      continue;
-    if (join_path(shard_path, store->chunks_path, root_entry.name) !=
-            M3_CHUNK_STORE_OK ||
-        entry_is_directory(shard_path, root_entry.type, &is_dir) !=
-            M3_CHUNK_STORE_OK ||
-        !is_dir) {
-      continue;
-    }
-    if (fs_opendir(shard_path, &shard) != 0) {
-      result = M3_CHUNK_STORE_IO;
+  fs_root_dir_t *root=NULL;
+  if (fs_root_opendir_self(store->chunks_root,&root)!=0) return M3_CHUNK_STORE_IO;
+  uint64_t root_cookie=0u;
+  int root_rc;
+  char shard_name[72];
+  fs_root_dirent_t root_entry;
+  m3_chunk_store_result_t result=M3_CHUNK_STORE_OK;
+  while ((root_rc=fs_root_readdir(root,root_cookie,shard_name,sizeof(shard_name),&root_entry))>0) {
+    root_cookie=root_entry.next_cookie;
+    fs_stat_t stat;
+    if (strlen(shard_name)!=2u || hex_value(shard_name[0])<0 ||
+        hex_value(shard_name[1])<0 ||
+        fs_root_lstat(store->chunks_root,shard_name,&stat)!=0 ||
+        !stat.is_directory || stat.is_symlink) {
+      result=M3_CHUNK_STORE_CORRUPT;
       break;
     }
-    while (fs_readdir(shard, &entry) > 0) {
-      char chunk_path[M3_CHUNK_STORE_PATH_MAX];
-      fs_stat_t stat;
+    fs_root_dir_t *dir=NULL;
+    if (fs_root_opendir(store->chunks_root,shard_name,&dir)!=0) {
+      result=M3_CHUNK_STORE_IO;
+      break;
+    }
+    char name[72],relative[80];
+    fs_root_dirent_t entry;
+    int rc;
+    uint64_t cookie=0u;
+    while ((rc=fs_root_readdir(dir,cookie,name,sizeof(name),&entry))>0) {
+      cookie=entry.next_cookie;
+      int n=snprintf(relative,sizeof(relative),"%s/%s",shard_name,name);
       m3_chunk_cid_v1_t cid;
-      int is_file = 0;
-
-      if (join_path(chunk_path, shard_path, entry.name) != M3_CHUNK_STORE_OK) {
-        result = M3_CHUNK_STORE_IO;
+      if (n<0 || (size_t)n>=sizeof(relative) ||
+          fs_root_lstat(store->chunks_root,relative,&stat)!=0 ||
+          !stat.is_file || stat.is_symlink || stat.size>store->max_chunk_bytes ||
+          parse_chunk_name(shard_name,name,&stat,&cid)!=M3_CHUNK_STORE_OK) {
+        result=M3_CHUNK_STORE_CORRUPT;
         break;
       }
-      if (entry_is_directory(chunk_path, entry.type, &is_file) !=
-              M3_CHUNK_STORE_OK ||
-          is_file)
-        continue;
-      if (fs_lstat(chunk_path, &stat) != 0 || !stat.is_file ||
-          stat.is_symlink) {
-        result = M3_CHUNK_STORE_CORRUPT;
-        break;
-      }
-      if (parse_chunk_name(root_entry.name, entry.name, &stat, &cid) !=
-          M3_CHUNK_STORE_OK) {
-        result = M3_CHUNK_STORE_CORRUPT;
-        break;
-      }
-      if (callback(&cid, stat.mtime, user_data) != 0) {
-        result = M3_CHUNK_STORE_ABORTED;
+      if (callback(&cid,stat.mtime,user_data)!=0) {
+        result=M3_CHUNK_STORE_ABORTED;
         break;
       }
     }
-    fs_closedir(shard);
-    if (result != M3_CHUNK_STORE_OK)
-      break;
+    if (rc<0 && result==M3_CHUNK_STORE_OK) result=M3_CHUNK_STORE_IO;
+    if (fs_root_closedir(dir)!=0 && result==M3_CHUNK_STORE_OK) result=M3_CHUNK_STORE_IO;
+    if (result!=M3_CHUNK_STORE_OK) break;
   }
-  fs_closedir(root);
+  if (root_rc<0 && result==M3_CHUNK_STORE_OK) result=M3_CHUNK_STORE_IO;
+  if (fs_root_closedir(root)!=0 && result==M3_CHUNK_STORE_OK) result=M3_CHUNK_STORE_IO;
   return result;
 }
 

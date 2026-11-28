@@ -78,6 +78,7 @@ add_library(mesh SHARED
   src/mesh_stream_source_selector.c
   src/m3_object_manifest.c
   src/m3_chunk_store.c
+  src/m3_object_snapshot.c
   src/mesh_media_index.c
   src/mesh_media_playlist.c
   src/mesh_release.c
@@ -138,7 +139,7 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/" DESTINATION include
   FILES_MATCHING PATTERN "*.h")
 
 if(BUILD_TESTS)
-  set(mesh_native_tests test_mesh_paths test_mesh_multi_network
+  set(mesh_native_tests test_mesh_paths test_mesh_multi_network test_m3_object_snapshot
       test_mesh_control_agent_sync test_mesh_control_durable_outbox
       test_mesh_control_durable_outbox_worker test_mesh_control_controller_session
       test_mesh_control_primitives

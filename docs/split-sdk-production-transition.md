@@ -468,3 +468,28 @@ writes, missing permission, wrong output mode, shared quotas, invalid
 guest source, nonzero exit and partial-output discard. Restricted child
 and real CNet ACK reconnect/retirement tests use combined I/O and exact
 SHA-256 of output. Exact-head CI pending.
+
+## First M3 broker substrate: verified local immutable object snapshots
+
+After CI #173 (digest-only output), restore the preexisting M3 v1 chunk
+CAS layout through the released SaltsBase FS API. One process-exclusive
+owner, retained no-follow root handles, full chunk digest verification,
+exclusive staging, Salts durable replace and ambiguous-publication fence.
+Retain trusted local CAS directory/ancestor assumption for pathname-based
+durable publication. Directory-creation durability and replica receipts
+remain separate qualification; this is not activation of M3 distributed
+storage, namespace resolver, Raft or FlowMQ.
+
+Add a bounded, owned, read-only object snapshot: the trusted caller must
+already authorize the exact SHA-256 Object CID and length; the manifest
+must match it. Reconstruct manifest chunks in order, checking every
+complete chunk and the final whole-object digest, with no partial
+publication. Cap one snapshot at min(authorized byte budget,16 MiB),
+1024 chunks and 1024 placement entries. Reads are exact bounded copies;
+no path, native handle or guest pointer is exposed. The snapshot survives
+CAS close/change and must be destroyed explicitly. This is a local
+staging substrate, not yet an Execution Node input binding or a remote
+authorization API. Tests exercise actual CAS publish/reopen, exclusive
+owner, idempotency, enumeration, missing/altered chunks, swapped order,
+wrong CID, limit and range rejection, final symlink denial and independent
+snapshot lifetime. No new WASM capability or external I/O enabled.

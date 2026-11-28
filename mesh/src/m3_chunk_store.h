@@ -52,7 +52,8 @@ m3_chunk_store_result_t m3_chunk_cid_calculate_v1(
 /**
  * Open one process-exclusive local CAS rooted at an absolute host path.
  *
- * The root parent must already exist. The store creates and validates its
+ * The caller zero-initializes store before open; the root parent must already
+ * exist. The store creates and validates its
  * versioned internal directories without following symbolic links. The CAS
  * directory and its ancestors are trusted local administrative assets;
  * callers serialize all operations with the exclusive store owner.
