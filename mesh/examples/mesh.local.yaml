@@ -6,7 +6,7 @@ identity_secret_hex: 02020202020202020202020202020202020202020202020202020202020
 listen_port: 9994
 bootstrap_peers:
   - 161.97.65.129:9993
-ice_enabled: true
+ice_enabled: false # selected-pair transport unavailable until protected
 stream_enabled: false
 stun_servers:
   - stun:161.97.65.129:3479

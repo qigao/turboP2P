@@ -13,9 +13,6 @@ static void sleep_ms(int ms) {
     Sleep(ms);
 }
 
-static uint64_t now_ms(void) {
-    return GetTickCount64();
-}
 #else
 #include <unistd.h>
 #include <time.h>
@@ -23,28 +20,11 @@ static void sleep_ms(int ms) {
     usleep((useconds_t)ms * 1000);
 }
 
-static uint64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
-}
 #endif
 
 typedef struct {
     int packet_received_count;
 } mesh_packet_counter_t;
-
-typedef struct {
-    mesh_network_t *node1;
-    mesh_network_t *node2;
-    mesh_diag_info_t diag1;
-    mesh_diag_info_t diag2;
-    int auth_seen;
-    int candidate_seen;
-    int eoc_seen;
-    int checks_started;
-    int ice_connected;
-} mesh_ice_two_node_progress_t;
 
 static void on_packet_received_counting(const uint8_t *data, size_t len, void *user_data) {
     mesh_packet_counter_t *counter = (mesh_packet_counter_t *)user_data;
@@ -282,263 +262,113 @@ static int mesh_test_wait_for_peer_pair(mesh_network_t **nodes,
     return 0;
 }
 
-static void mesh_test_capture_ice_two_node_progress(mesh_ice_two_node_progress_t *progress) {
-    if (!progress || !progress->node1 || !progress->node2) {
-        return;
-    }
-
-    memset(&progress->diag1, 0, sizeof(progress->diag1));
-    memset(&progress->diag2, 0, sizeof(progress->diag2));
-    mesh_get_diag_info(progress->node1, &progress->diag1);
-    mesh_get_diag_info(progress->node2, &progress->diag2);
-
-    progress->auth_seen =
-        (progress->diag1.ice_auth_messages_tx > 0 && progress->diag1.ice_auth_messages_rx > 0 &&
-         progress->diag2.ice_auth_messages_tx > 0 && progress->diag2.ice_auth_messages_rx > 0);
-    progress->candidate_seen =
-        (progress->diag1.ice_candidate_messages_tx > 0 &&
-         progress->diag1.ice_candidate_messages_rx > 0 &&
-         progress->diag2.ice_candidate_messages_tx > 0 &&
-         progress->diag2.ice_candidate_messages_rx > 0);
-    progress->eoc_seen =
-        (progress->diag1.ice_end_of_candidates_tx > 0 &&
-         progress->diag1.ice_end_of_candidates_rx > 0 &&
-         progress->diag2.ice_end_of_candidates_tx > 0 &&
-         progress->diag2.ice_end_of_candidates_rx > 0);
-    progress->checks_started =
-        (progress->diag1.ice_checks_started > 0 && progress->diag2.ice_checks_started > 0 &&
-         progress->diag1.ice_last_check_local_candidate_count > 0 &&
-         progress->diag1.ice_last_check_remote_candidate_count > 0 &&
-         progress->diag2.ice_last_check_local_candidate_count > 0 &&
-         progress->diag2.ice_last_check_remote_candidate_count > 0);
-    progress->ice_connected =
-        (progress->diag1.ice_connected_peer_count == 1 &&
-         progress->diag2.ice_connected_peer_count == 1 &&
-         progress->diag1.last_ice_selected_local_endpoint[0] != '\0' &&
-         progress->diag1.last_ice_selected_remote_endpoint[0] != '\0' &&
-         progress->diag2.last_ice_selected_local_endpoint[0] != '\0' &&
-         progress->diag2.last_ice_selected_remote_endpoint[0] != '\0');
-}
-
 static void test_ice_runtime_lifecycle(void) {
-    const char *stun_servers[] = {"stun:stun.cloudflare.com:3478"};
-    mesh_config_t mesh_config;
-    mesh_ice_config_t ice_config = {stun_servers, 1, 0};
-    mesh_diag_info_t diagnostics;
-    mesh_network_t *mesh = NULL;
-
-    mesh_config_init(&mesh_config);
-    mesh_config.virtual_ip = "10.42.0.199";
-    mesh_config.listen_port = 20999;
-    mesh = mesh_create(&mesh_config);
+    mesh_config_t config;
+    mesh_ice_config_t ice_config = {NULL, 0, 1};
+    mesh_diag_info_t diagnostics = {0};
+    mesh_config_init(&config);
+    config.virtual_ip = "10.42.0.199";
+    config.listen_port = 20999;
+    check(mesh_test_security_configure(&config, 0));
+    mesh_network_t *mesh = mesh_create(&config);
     check_not_null(mesh);
-    if (!mesh) {
-        return;
-    }
-
-    check_int_eq(mesh_ice_setup(mesh, &ice_config), MESH_OK);
-    check_int_eq(mesh_ice_enable(mesh), MESH_OK);
-    check_int_eq(mesh_ice_enable(mesh), MESH_OK);
-    check_int_eq(mesh_get_diag_info(mesh, &diagnostics), MESH_OK);
-    check_int_eq(diagnostics.ice_enabled, 1);
-    check_int_eq(mesh_ice_setup(mesh, &ice_config), MESH_ERR_BUSY);
-
-    check_int_eq(mesh_ice_disable(mesh), MESH_OK);
-    check_int_eq(mesh_ice_disable(mesh), MESH_OK);
-    check_int_eq(mesh_get_diag_info(mesh, &diagnostics), MESH_OK);
-    check_int_eq(diagnostics.ice_enabled, 0);
-
-    ice_config.stun_servers = NULL;
-    ice_config.stun_server_count = 0;
-    ice_config.allow_loopback = 1;
-    check_int_eq(mesh_ice_setup(mesh, &ice_config), MESH_OK);
-    check_int_eq(mesh_ice_enable(mesh), MESH_OK);
-    check_int_eq(mesh_ice_disable(mesh), MESH_OK);
-
+    if (!mesh) return;
+    check_int_eq(MESH_OK, mesh_ice_setup(mesh, &ice_config));
+    check_int_eq(MESH_ERR_UNSUPPORTED, mesh_ice_enable(mesh));
+    check_int_eq(MESH_ERR_UNSUPPORTED, mesh_ice_enable(mesh));
+    check_int_eq(MESH_OK, mesh_get_diag_info(mesh, &diagnostics));
+    check_int_eq(0, diagnostics.ice_enabled);
+    check_uint_eq(0, diagnostics.ice_peer_count);
+    check_int_eq(MESH_OK, mesh_ice_disable(mesh));
+    check_int_eq(MESH_OK, mesh_ice_disable(mesh));
     mesh_destroy(mesh);
+
+    config.enable_ice = 1;
+    mesh = mesh_create(&config);
+    check(mesh == NULL);
+    if (mesh) mesh_destroy(mesh);
+    check_int_eq(MESH_ERR_INVALID_ARG, mesh_ice_enable(NULL));
 }
 
-static void test_ice_signaling_two_nodes(void) {
+static void test_ice_rejected_two_nodes_keep_p2p(void) {
     const char *bootstrap_peers[] = {"127.0.0.1:20891"};
     mesh_ice_config_t ice_config = {NULL, 0, 1};
-    mesh_network_t *node1 = NULL;
-    mesh_network_t *node2 = NULL;
+    mesh_config_t cfg1, cfg2;
+    mesh_network_t *node1 = NULL, *node2 = NULL;
     mesh_network_t *nodes[2] = {NULL};
-    mesh_ice_two_node_progress_t progress;
-    mesh_peer_info_t node1_peer_info = {0};
-    mesh_peer_info_t node2_peer_info = {0};
-    mesh_packet_counter_t node1_packets = {0};
+    mesh_peer_info_t peer1 = {0}, peer2 = {0};
+    mesh_diag_info_t diag1 = {0}, diag2 = {0};
+    mesh_packet_counter_t received = {0};
     uint8_t packet[60];
-    uint64_t deadline_ms = 0;
-    int node1_started = 0;
-    int node2_started = 0;
-    int peers_ready = 0;
-    int packet_sent = 0;
-    int packet_delivered = 0;
-    int selected_pair_cap_negotiated = 0;
+    int ready = 0, sent = 0;
 
-    printf("\n[TEST] test_ice_signaling_two_nodes\n");
-
-    mesh_config_t cfg1;
     mesh_config_init(&cfg1);
     cfg1.virtual_ip = "10.42.9.11";
     cfg1.virtual_prefix = 16;
     cfg1.listen_port = 20891;
     check(mesh_test_security_configure(&cfg1, 0));
     cfg1.on_packet_received = on_packet_received_counting;
-    cfg1.user_data = &node1_packets;
+    cfg1.user_data = &received;
 
-    mesh_config_t cfg2;
     mesh_config_init(&cfg2);
     cfg2.virtual_ip = "10.42.9.12";
     cfg2.virtual_prefix = 16;
     cfg2.listen_port = 20892;
-    check(mesh_test_security_configure(&cfg2, 1));
     cfg2.bootstrap_peers = bootstrap_peers;
     cfg2.bootstrap_count = 1;
-
-    mesh_test_build_ipv4_packet(packet, sizeof(packet),
-                                10, 42, 9, 12,
-                                10, 42, 9, 11);
+    check(mesh_test_security_configure(&cfg2, 1));
+    mesh_test_build_ipv4_packet(packet, sizeof(packet), 10, 42, 9, 12, 10, 42, 9, 11);
 
     node1 = mesh_create(&cfg1);
-    check_not_null(node1);
-    node1_started = (mesh_start(node1) == MESH_OK);
-    check(node1_started);
-    sleep_ms(300);
-
     node2 = mesh_create(&cfg2);
+    check_not_null(node1);
     check_not_null(node2);
-    node2_started = (mesh_start(node2) == MESH_OK);
-    check(node2_started);
-
+    if (!node1 || !node2) goto cleanup;
+    if (mesh_start(node1) != MESH_OK) goto cleanup;
+    sleep_ms(300);
+    if (mesh_start(node2) != MESH_OK) goto cleanup;
     nodes[0] = node1;
     nodes[1] = node2;
-    for (int i = 0; node1_started && node2_started && i < 80; i++) {
+    for (int i = 0; i < 80; ++i) {
         mesh_test_poll_many(nodes, 2, 1, 100, 40);
-        if (mesh_get_peer_count(node1) == 1 && mesh_get_peer_count(node2) == 1) {
-            peers_ready = 1;
+        if (mesh_get_peer_count(node1) == 1 && mesh_get_peer_count(node2) == 1 &&
+            mesh_get_peer_info(node1, 0, &peer1) == MESH_OK &&
+            mesh_get_peer_info(node2, 0, &peer2) == MESH_OK &&
+            peer1.is_connected && peer2.is_connected &&
+            strcmp(peer1.virtual_ip, cfg2.virtual_ip) == 0 &&
+            strcmp(peer2.virtual_ip, cfg1.virtual_ip) == 0) {
+            ready = 1;
             break;
         }
     }
-    check(peers_ready);
-    if (peers_ready) {
-        check_int_eq(mesh_ice_setup(node1, &ice_config), MESH_OK);
-        check_int_eq(mesh_ice_setup(node2, &ice_config), MESH_OK);
-        check_int_eq(mesh_ice_enable(node1), MESH_OK);
-        check_int_eq(mesh_ice_enable(node2), MESH_OK);
-    }
+    if (!ready) goto cleanup;
+    check_int_eq(MESH_OK, mesh_ice_setup(node1, &ice_config));
+    check_int_eq(MESH_OK, mesh_ice_setup(node2, &ice_config));
+    check_int_eq(MESH_ERR_UNSUPPORTED, mesh_ice_enable(node1));
+    check_int_eq(MESH_ERR_UNSUPPORTED, mesh_ice_enable(node2));
+    sent = mesh_send_packet(node2, packet, sizeof(packet)) == MESH_OK;
+    for (int i = 0; sent && received.packet_received_count == 0 && i < 50; ++i)
+        mesh_test_poll_many(nodes, 2, 1, 100, 20);
 
-    memset(&progress, 0, sizeof(progress));
-    progress.node1 = node1;
-    progress.node2 = node2;
-
-    deadline_ms = now_ms() + 15000;
-    while (now_ms() < deadline_ms) {
-        mesh_test_poll_many(nodes, 2, 1, 100, 40);
-        mesh_test_capture_ice_two_node_progress(&progress);
-
-        if (progress.diag1.ice_peer_count == 1 &&
-            progress.diag2.ice_peer_count == 1 &&
-            progress.ice_connected) {
-            break;
-        }
-    }
-
-    printf("[TEST] ICE wait done: peers=(%u,%u) connected=%d auth=%d candidate=%d eoc=%d checks=%d\n",
-           progress.diag1.ice_peer_count, progress.diag2.ice_peer_count,
-           progress.ice_connected, progress.auth_seen, progress.candidate_seen,
-           progress.eoc_seen, progress.checks_started);
-
-    if (mesh_get_peer_info(node1, 0, &node1_peer_info) == MESH_OK &&
-        mesh_get_peer_info(node2, 0, &node2_peer_info) == MESH_OK) {
-        selected_pair_cap_negotiated =
-            ((node1_peer_info.capabilities & MESH_CAP_SELECTED_PAIR_IP) != 0 &&
-             (node1_peer_info.negotiated_capabilities & MESH_CAP_SELECTED_PAIR_IP) != 0 &&
-             (node2_peer_info.capabilities & MESH_CAP_SELECTED_PAIR_IP) != 0 &&
-             (node2_peer_info.negotiated_capabilities & MESH_CAP_SELECTED_PAIR_IP) != 0);
-    }
-
-    if (progress.ice_connected) {
-        uint64_t diag_deadline_ms = now_ms() + 3000;
-        while (now_ms() < diag_deadline_ms) {
-            if (progress.auth_seen && progress.candidate_seen &&
-                progress.eoc_seen && progress.checks_started) {
-                break;
-            }
-            mesh_test_poll_many(nodes, 2, 1, 100, 20);
-            mesh_test_capture_ice_two_node_progress(&progress);
-        }
-
-        packet_sent = (mesh_send_packet(node2, packet, sizeof(packet)) == MESH_OK);
-        for (int i = 0; packet_sent && i < 50; i++) {
-            mesh_poll(node1, 100);
-            mesh_poll(node2, 100);
-            sleep_ms(20);
-            if (node1_packets.packet_received_count > 0) {
-                packet_delivered = 1;
-                break;
-            }
-        }
-    }
-
-    if (node2) {
-        mesh_stop(node2);
-    }
-    if (node1) {
-        mesh_stop(node1);
-    }
-    printf("[TEST] ICE entering destroy: sent=%d delivered=%d\n", packet_sent, packet_delivered);
-    sleep_ms(200);
+    check_int_eq(MESH_OK, mesh_get_peer_info(node1, 0, &peer1));
+    check_int_eq(MESH_OK, mesh_get_peer_info(node2, 0, &peer2));
+    check_uint_eq(0, (peer1.capabilities | peer2.capabilities |
+                      peer1.negotiated_capabilities | peer2.negotiated_capabilities) &
+                     MESH_CAP_SELECTED_PAIR_IP);
+    check_int_eq(MESH_OK, mesh_get_diag_info(node1, &diag1));
+    check_int_eq(MESH_OK, mesh_get_diag_info(node2, &diag2));
+    check_int_eq(0, diag1.ice_enabled);
+    check_int_eq(0, diag2.ice_enabled);
+    check_uint_eq(0, diag1.ice_peer_count);
+    check_uint_eq(0, diag2.ice_peer_count);
+    check_uint_eq(0, diag1.ice_auth_messages_tx);
+    check_uint_eq(0, diag2.ice_auth_messages_tx);
+cleanup:
     mesh_test_stop_destroy(&node2);
     mesh_test_stop_destroy(&node1);
-
-    if (!(progress.diag1.ice_peer_count == 1 &&
-          progress.diag2.ice_peer_count == 1 &&
-          progress.auth_seen &&
-          progress.candidate_seen &&
-          progress.eoc_seen &&
-          progress.checks_started &&
-          progress.ice_connected)) {
-        printf("[TEST] ICE diag summary: peers=(%u,%u) auth=(%u,%u/%u,%u) "
-               "cand=(%u,%u/%u,%u) eoc=(%u,%u/%u,%u) checks=(%u,%u) "
-               "selected=(%s,%s/%s,%s)\n",
-               progress.diag1.ice_peer_count, progress.diag2.ice_peer_count,
-               progress.diag1.ice_auth_messages_tx, progress.diag1.ice_auth_messages_rx,
-               progress.diag2.ice_auth_messages_tx, progress.diag2.ice_auth_messages_rx,
-               progress.diag1.ice_candidate_messages_tx, progress.diag1.ice_candidate_messages_rx,
-               progress.diag2.ice_candidate_messages_tx, progress.diag2.ice_candidate_messages_rx,
-               progress.diag1.ice_end_of_candidates_tx, progress.diag1.ice_end_of_candidates_rx,
-               progress.diag2.ice_end_of_candidates_tx, progress.diag2.ice_end_of_candidates_rx,
-               progress.diag1.ice_checks_started, progress.diag2.ice_checks_started,
-               progress.diag1.last_ice_selected_local_endpoint,
-               progress.diag1.last_ice_selected_remote_endpoint,
-               progress.diag2.last_ice_selected_local_endpoint,
-               progress.diag2.last_ice_selected_remote_endpoint);
-    }
-
-    check_int_eq(1, progress.diag1.ice_enabled);
-    check_int_eq(1, progress.diag2.ice_enabled);
-    check_int_eq(1, progress.diag1.ice_peer_count);
-    check_int_eq(1, progress.diag2.ice_peer_count);
-    check(progress.auth_seen);
-    check(progress.candidate_seen);
-    check(progress.eoc_seen);
-    check(progress.checks_started);
-    check(progress.ice_connected);
-    check(selected_pair_cap_negotiated);
-    check(progress.diag1.ice_candidate_messages_tx >=
-          progress.diag1.ice_last_check_local_candidate_count);
-    check(progress.diag2.ice_candidate_messages_tx >=
-          progress.diag2.ice_last_check_local_candidate_count);
-    check(progress.diag1.ice_candidate_messages_rx >=
-          progress.diag1.ice_last_check_remote_candidate_count);
-    check(progress.diag2.ice_candidate_messages_rx >=
-          progress.diag2.ice_last_check_remote_candidate_count);
-    check_int_eq(1, (int)progress.diag1.peer_connect_events);
-    check_int_eq(1, (int)progress.diag2.peer_connect_events);
-    check(packet_sent);
-    check(packet_delivered);
+    check(ready);
+    check(sent);
+    check(received.packet_received_count > 0);
 }
 
 static void test_routed_ice_fails_closed_without_end_to_end_identity(void) {
@@ -596,11 +426,11 @@ static void test_routed_ice_fails_closed_without_end_to_end_identity(void) {
     check(mesh_test_security_configure(&node2_cfg, 1));
     node2_cfg.bootstrap_peers = bootstrap_peers;
     node2_cfg.bootstrap_count = 1;
-    node2_cfg.enable_ice = 1;
     node2_cfg.ice_allow_loopback = 1;
     node2 = mesh_create(&node2_cfg);
     check_not_null(node2);
     node2_started = (mesh_start(node2) == MESH_OK);
+    check_int_eq(MESH_ERR_UNSUPPORTED, mesh_ice_enable(node2));
 
     mesh_config_t node3_cfg;
     mesh_config_init(&node3_cfg);
@@ -610,13 +440,13 @@ static void test_routed_ice_fails_closed_without_end_to_end_identity(void) {
     check(mesh_test_security_configure(&node3_cfg, 2));
     node3_cfg.bootstrap_peers = bootstrap_peers;
     node3_cfg.bootstrap_count = 1;
-    node3_cfg.enable_ice = 1;
     node3_cfg.ice_allow_loopback = 1;
     node3_cfg.on_packet_received = on_packet_received_counting;
     node3_cfg.user_data = &node3_packets;
     node3 = mesh_create(&node3_cfg);
     check_not_null(node3);
     node3_started = (mesh_start(node3) == MESH_OK);
+    check_int_eq(MESH_ERR_UNSUPPORTED, mesh_ice_enable(node3));
 
     nodes[0] = leader;
     nodes[1] = node2;
@@ -3106,11 +2936,11 @@ spec("mesh path regressions") {
     }
 
     describe("ice signaling") {
-        it("supports runtime setup enable disable and re-enable") {
+        it("rejects activation and leaves ICE disabled") {
             test_ice_runtime_lifecycle();
         }
 
-        it("exchanges ice signaling on two nodes") { test_ice_signaling_two_nodes(); }
+        it("rejects ICE on two nodes while preserving the existing P2P path") { test_ice_rejected_two_nodes_keep_p2p(); }
 
         it("rejects routed ice until origin identity is authenticated end to end") {
             test_routed_ice_fails_closed_without_end_to_end_identity();

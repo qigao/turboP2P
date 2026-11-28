@@ -423,8 +423,6 @@ static void mesh_ice_on_gathering_changed(turbo_ice_agent_t *agent,
 static void mesh_ice_on_candidate_discovered(turbo_ice_agent_t *agent,
                                              const ice_candidate_t *candidate,
                                              void *user_data);
-static void mesh_ice_on_data_received(turbo_ice_agent_t *agent, const void *data,
-                                      size_t len, void *user_data);
 static void mesh_ice_handle_auth(mesh_peer_t *peer, const char *payload);
 static void mesh_ice_handle_candidate(mesh_peer_t *peer, const char *candidate_sdp);
 static void mesh_ice_handle_end_of_candidates(mesh_peer_t *peer);
@@ -582,9 +580,8 @@ static int mesh_p2p_peer_identity_is_verified(p2p_peer_t *p2p_peer,
 static uint32_t mesh_local_capabilities(const mesh_network_t *mesh) {
     uint32_t capabilities = MESH_CAP_LOCAL_DEFAULT;
 
-    if (mesh && mesh->ice_enabled) {
-        capabilities |= MESH_CAP_SELECTED_PAIR_IP;
-    }
+    /* The old selected-pair capability carried unauthenticated IP bytes.
+     * Reserve its wire value until a protected datagram path is implemented. */
     if (mesh && mesh->stream_enabled) {
         capabilities |= MESH_CAP_STREAM_V1;
     }
@@ -2042,24 +2039,6 @@ static void mesh_ice_on_candidate_discovered(turbo_ice_agent_t *agent,
     }
 }
 
-static void mesh_ice_on_data_received(turbo_ice_agent_t *agent, const void *data,
-                                      size_t len, void *user_data) {
-    mesh_peer_t *peer = (mesh_peer_t *)user_data;
-    (void)agent;
-
-    if (!peer || !peer->mesh || !data || len == 0) {
-        return;
-    }
-
-    if (!mesh_peer_has_capability(peer, MESH_CAP_SELECTED_PAIR_IP)) {
-        TLOG_DEBUG("Dropping ICE selected-pair payload from {} without negotiated capability",
-                   peer->virtual_ip);
-        return;
-    }
-
-    mesh_handle_ip_packet(peer->mesh, peer, (const uint8_t *)data, len);
-}
-
 static void mesh_ice_gather_task(coro_t *co, void *arg) {
     mesh_peer_t *peer = (mesh_peer_t *)arg;
     (void)co;
@@ -2154,7 +2133,7 @@ static void mesh_ice_init_peer(mesh_network_t *mesh, mesh_peer_t *peer) {
     callbacks.on_state_change = mesh_ice_on_state_changed;
     callbacks.on_gathering_change = mesh_ice_on_gathering_changed;
     callbacks.on_candidate = mesh_ice_on_candidate_discovered;
-    callbacks.on_data = mesh_ice_on_data_received;
+    /* ICE is path discovery, not an authenticated IP data receiver. */
     callbacks.user_data = peer;
     ice_agent_set_callbacks(peer->ice_agent, &callbacks);
     ice_agent_set_allow_loopback(peer->ice_agent, mesh->ice_allow_loopback ? 1 : 0);
@@ -3557,10 +3536,6 @@ static int mesh_send_to_peer(mesh_peer_t *peer, const void *data, size_t len) {
         return MESH_ERR_INVALID_ARG;
     }
 
-    if (mesh_peer_has_active_ice_path(peer)) {
-        return ice_agent_send(peer->ice_agent, data, len) >= 0 ? MESH_OK : MESH_ERR_NETWORK;
-    }
-
     if (!peer->p2p_peer) {
         return MESH_ERR_NETWORK;
     }
@@ -4170,43 +4145,9 @@ int mesh_ice_setup(mesh_network_t *mesh, const mesh_ice_config_t *config) {
 }
 
 int mesh_ice_enable(mesh_network_t *mesh) {
-    mesh_peer_t *peer = NULL;
-
-    if (!mesh) {
-        return MESH_ERR_INVALID_ARG;
-    }
-    if (mesh->ice_enabled) {
-        return MESH_OK;
-    }
-    if (mesh->ice_ctx) {
-        return MESH_ERR_BUSY;
-    }
-
-    mesh->ice_ctx = coro_context_create(NULL);
-    if (!mesh->ice_ctx) {
-        return MESH_ERR_NO_MEMORY;
-    }
-#if defined(__linux__) && !defined(__ANDROID__)
-    coro_context_set_udp_backend(mesh->ice_ctx, TURBO_UDP_BACKEND_EPOLL);
-#elif defined(_WIN32)
-    coro_context_set_udp_backend(mesh->ice_ctx, TURBO_UDP_BACKEND_IOCP);
-#endif
-    mesh->ice_enabled = 1;
-
-    peer = mesh->peers;
-    while (peer) {
-        mesh_peer_refresh_negotiated_capabilities(peer);
-        if (peer->p2p_peer) {
-            mesh_send_hello(mesh, peer->p2p_peer);
-        }
-        if (peer->announced && peer->is_connected &&
-            mesh_peer_has_capability(peer, MESH_CAP_SELECTED_PAIR_IP)) {
-            mesh_ice_init_peer(mesh, peer);
-        }
-        peer = peer->next;
-    }
-
-    return MESH_OK;
+    /* Do not report enabled or allocate a legacy ICE owner until the
+     * selected path authenticates the peer and protects application data. */
+    return mesh ? MESH_ERR_UNSUPPORTED : MESH_ERR_INVALID_ARG;
 }
 
 int mesh_ice_disable(mesh_network_t *mesh) {
@@ -4319,7 +4260,7 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
     mesh_ice_config_t ice_config;
     int identity_source_count;
 
-    if (!config) {
+    if (!config || config->enable_ice) {
         return NULL;
     }
     identity_source_count = (config->identity_private_key != NULL) +
@@ -4677,10 +4618,6 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
         return NULL;
     }
     if (!mesh_update_node_id_from_p2p(mesh)) {
-        mesh_destroy(mesh);
-        return NULL;
-    }
-    if (config->enable_ice && mesh_ice_enable(mesh) != MESH_OK) {
         mesh_destroy(mesh);
         return NULL;
     }

@@ -4362,7 +4362,9 @@ static int meshd_run(const char *config_path,
     mesh_mgmt_crypto_wipe(transport_private_key,
                           sizeof(transport_private_key));
     if (ret != 0 || !g_mesh) {
-        fprintf(stderr, "Failed to create mesh\n");
+        fprintf(stderr, "%s\n", g_config.ice_enabled
+                ? "ICE selected-pair transport is unsupported; set ice_enabled: false"
+                : "Failed to create mesh");
         tunnel_destroy(g_tunnel);
         g_tunnel = NULL;
         meshd_free_tunnel_config(&tun_cfg);

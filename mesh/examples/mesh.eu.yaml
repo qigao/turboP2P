@@ -6,7 +6,7 @@ virtual_prefix: 16
 identity_secret_hex: 0101010101010101010101010101010101010101010101010101010101010101
 listen_port: 9993
 bootstrap_peers: []
-ice_enabled: true
+ice_enabled: false # selected-pair transport unavailable until protected
 stream_enabled: false
 stun_servers:
   - stun:161.97.65.129:3479

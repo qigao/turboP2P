@@ -56,7 +56,7 @@ extern "C" {
 #define MESH_PROTOCOL_MAJOR         1
 #define MESH_PROTOCOL_MINOR         0
 #define MESH_CAP_ROUTED_CONTROL     (1u << 0) /* Reserved until routed origin auth exists */
-#define MESH_CAP_SELECTED_PAIR_IP   (1u << 1)
+#define MESH_CAP_SELECTED_PAIR_IP   (1u << 1) /* Retired unprotected wire capability; do not advertise */
 #define MESH_CAP_SIGNED_ROUTES      (1u << 2) /* Reserved */
 #define MESH_CAP_POLICY_EPOCH       (1u << 3) /* Reserved */
 #define MESH_CAP_STREAM_V1          (1u << 4)
@@ -141,6 +141,7 @@ typedef struct {
  *
  * Every array/count pair requires a non-negative count. A positive count
  * requires a non-NULL array; invalid pairs make mesh_create() fail.
+ * enable_ice must be zero until the protected selected-pair transport exists.
  */
 typedef struct {
     const char *virtual_ip;         /* Our virtual IP (e.g., "10.42.0.5") */
@@ -165,7 +166,7 @@ typedef struct {
     const char *identity_secret_hex;
 
     /* Direct-path discovery */
-    int enable_ice;                 /* Enable ICE candidate signaling */
+    int enable_ice;                 /* Reserved: nonzero makes mesh_create fail */
     const char **ice_stun_servers;  /* Array of stun:host:port strings */
     int ice_stun_count;
     int ice_allow_loopback;         /* Useful for local validation */
@@ -437,14 +438,7 @@ CXX_C_API void mesh_stop(mesh_network_t *mesh);
  * Call this from the mesh event-loop thread, not concurrently with mesh_poll().
  * Existing configuration is preserved if validation or allocation fails.
  *
- * Example:
- * @code
- * const char *servers[] = {"stun:stun.cloudflare.com:3478"};
- * mesh_ice_config_t ice = {servers, 1, 0};
- * if (mesh_ice_setup(mesh, &ice) == MESH_OK) {
- *     mesh_ice_enable(mesh);
- * }
- * @endcode
+ * Configuration remains inactive while the selected-pair transport is unsupported.
  *
  * @param mesh Mesh handle
  * @param config ICE configuration copied by this call
@@ -453,13 +447,12 @@ CXX_C_API void mesh_stop(mesh_network_t *mesh);
 CXX_C_API int mesh_ice_setup(mesh_network_t *mesh, const mesh_ice_config_t *config);
 
 /**
- * Enable ICE and create its runtime resources.
- *
- * The operation is idempotent. Existing connected peers are initialized for
- * ICE immediately. Call from the mesh event-loop thread.
+ * Request ICE activation. The unprotected selected-pair IP transport is retired.
+ * No ICE owner is created and no capability is advertised until a protected
+ * transport is implemented. Existing P2P peers are unaffected.
  *
  * @param mesh Mesh handle
- * @return MESH_OK, MESH_ERR_INVALID_ARG, MESH_ERR_NO_MEMORY, or MESH_ERR_BUSY
+ * @return MESH_ERR_UNSUPPORTED for a valid handle; MESH_ERR_INVALID_ARG for NULL
  */
 CXX_C_API int mesh_ice_enable(mesh_network_t *mesh);
 
