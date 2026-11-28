@@ -196,6 +196,96 @@ static void test_atomically_persists_terminal_result(void) {
   free(path);
 }
 
+static void test_mixed_tombstone_and_live_records(void) {
+  mesh_mgmt_execution_store_v1_t store={0};
+  mesh_mgmt_execution_journal_entry_v1_t entry={0};
+  mesh_mgmt_execution_result_v1_t result={0},restored={0};
+  mesh_mgmt_execution_requester_v1_t requester={0},wrong;
+  uint8_t command[16],digest[32],other_command[16],other_digest[32],third[16];
+  uint8_t requester_key[32],receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1],
+      actual[MESH_MGMT_EXECUTION_ACK_SIZE_V1],bad_key[32];
+  fs_stat_t before={0},after={0};
+  char *path=tt_make_temp_file("mesh-execution-tombstone",".bin");
+  check_not_null(path);
+  if (!path) return;
+  cleanup_store_files(path);
+  memset(command,0x11,16u);
+  memset(digest,0x22,32u);
+  memset(other_command,0x33,16u);
+  memset(other_digest,0x44,32u);
+  memset(third,0x55,16u);
+  memset(requester.mesh_id,0x42,32u);
+  memset(requester.node_id,0x32,32u);
+  memset(requester_key,0x71,32u);
+  check_equal(mesh_mgmt_ed25519_public_from_private(requester_key,requester.principal_key),
+              MESH_MGMT_CRYPTO_OK);
+  make_signed_result(&result,command,digest);
+  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u,NULL),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,command,digest,&requester,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_transition_v1(&store,command,MESH_MGMT_EXECUTION_STATE_STAGING,0,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_transition_v1(&store,command,MESH_MGMT_EXECUTION_STATE_RUNNING,0,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_commit_result_v1(&store,&result,&entry),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_submit_v1(&store,other_command,other_digest,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_compact_acked_v1(&store,command,result.signer_public_key),
+              MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
+  check_equal(mesh_mgmt_execution_ack_build_v1(&requester,&result,result.signer_public_key,
+          requester_key,receipt),MESH_MGMT_EXECUTION_RESULT_OK);
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&store,command,result.signer_public_key,
+          receipt,sizeof(receipt)),MESH_MGMT_EXECUTION_STORE_OK);
+  const uint64_t ack_generation=store.journal.generation;
+  memcpy(bad_key,result.signer_public_key,32u);
+  bad_key[0]^=1u;
+  check_equal(mesh_mgmt_execution_store_compact_acked_v1(&store,command,bad_key),
+              MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  check_equal(store.journal.generation,ack_generation);
+  check_equal(fs_stat(path,&before),0);
+  check_equal(mesh_mgmt_execution_store_compact_acked_v1(&store,command,result.signer_public_key),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(fs_stat(path,&after),0);
+  check_equal(before.size,64u+2u*980u);
+  check_equal(after.size,64u+412u+980u);
+  check_equal(store.journal.generation,ack_generation+1u);
+  check_equal(store.journal.count,2u);
+  mesh_mgmt_execution_store_close_v1(&store);
+  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u,NULL),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(store.journal.generation,ack_generation+1u);
+  check_equal(mesh_mgmt_execution_store_get_result_v1(&store,command,&restored),
+              MESH_MGMT_EXECUTION_STORE_RETIRED);
+  check_equal(mesh_mgmt_execution_store_get_v1(&store,other_command,&entry),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(entry.state,MESH_MGMT_EXECUTION_STATE_ACCEPTED);
+  check_equal(mesh_mgmt_execution_store_get_ack_v1(&store,command,actual),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(actual,receipt,sizeof(receipt));
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&store,command,result.signer_public_key,
+      receipt,sizeof(receipt)),MESH_MGMT_EXECUTION_STORE_OK);
+  actual[sizeof(actual)-1u]^=1u;
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&store,command,result.signer_public_key,
+      actual,sizeof(actual)),MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&store,command,bad_key,
+      receipt,sizeof(receipt)),MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,command,digest,&requester,&entry),
+              MESH_MGMT_EXECUTION_STORE_RETIRED);
+  wrong=requester;
+  wrong.node_id[0]^=1u;
+  check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,command,digest,&wrong,&entry),
+              MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,command,other_digest,&requester,&entry),
+              MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  check_equal(mesh_mgmt_execution_store_submit_v1(&store,command,digest,&entry),
+              MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  check_equal(mesh_mgmt_execution_store_forget_terminal_v1(&store,command),
+              MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
+  check_equal(mesh_mgmt_execution_store_submit_v1(&store,third,digest,&entry),
+              MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED);
+  check_equal(store.journal.generation,ack_generation+1u);
+  mesh_mgmt_execution_store_close_v1(&store);
+  cleanup_store_files(path);
+  free(path);
+}
+
 spec("mesh management durable execution journal E2") {
   describe("single-writer persistence") {
     it("persists dedupe and makes interrupted work indeterminate") {
@@ -206,6 +296,9 @@ spec("mesh management durable execution journal E2") {
     }
     it("commits terminal state and signed result in one snapshot") {
       test_atomically_persists_terminal_result();
+    }
+    it("compacts ACKed results, keeps replay fence and reopens mixed records") {
+      test_mixed_tombstone_and_live_records();
     }
   }
 }

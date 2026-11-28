@@ -309,3 +309,33 @@ close race; the invariant is exactly one durable ACK generation mutation,
 one guest execution, and the recovered identical ACK after executor reopen.
 No claim of deterministic packet loss, automatic retry, or ACK-of-ACK.
 Exact-head CI pending.
+
+## Explicit ACKed RESULT retirement and permanent replay tombstones
+
+Do not delete command IDs on ACK, timeout, or Grant expiry. A new Grant
+or request may reuse an ID; a time-based removal alone cannot prevent
+re-execution. Add v4 variable-record executor snapshot (strictly rejects
+v1-v3). Full records remain 980 bytes; retired records contain the common
+72-byte prefix, original 308-byte signed receipt and 32-byte original
+trusted executor signer key (412 bytes, saves 568 bytes per record).
+Compaction requires a terminal network-bound command, complete RESULT,
+durably committed ACK and exact trusted signer verification. Use explicit
+maintenance after checked Node shutdown, no pending Worker/ACK/Egress
+or native terminal. Atomically replace the snapshot and retain failure
+fencing. Reopen validates record sizes, exact count/consumption, checksum,
+receipt structure/signature and command/digest binding. Local storage
+remains trusted; this is not protection against malicious rollback.
+Old valid ACK is idempotent against the tombstone; changed receipt or
+signer is rejected. A repeated authenticated exact command receives
+nonretryable RETIRED STATUS (9); mismatched requester/digest conflicts.
+No guest reexecution, no automatic retirement or expiry. Tombstones
+still occupy bounded journal slots; disk shrink is not capacity release.
+A future replay-safe namespace/floor or separate bounded tombstone index
+must address long-running capacity. The requester retains its actual
+RESULT/ACK, and its Inbox retention remains independent.
+
+Tests include mixed full/tombstone snapshot reopen, byte-size reduction,
+no pre-ACK or live-worker retirement, invalid signer/receipt, retained
+capacity and dedupe, and real WASM/ACK reconnect followed by compaction,
+restart, fresh duplicate ACK and actual MMP RETIRED STATUS on replay.
+Exact-head qualification pending.

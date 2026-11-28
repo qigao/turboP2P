@@ -355,6 +355,9 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   uint8_t invalid[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
   check_equal(mesh_mgmt_execution_store_get_ack_v1(&node.store,command.request.command_id,actual),
               MESH_MGMT_EXECUTION_STORE_NOT_FOUND);
+  check_equal(mesh_mgmt_execution_node_compact_acked_v1(&node,command.request.command_id),
+              MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
+  check_equal(node.store.journal.generation,generation);
   check_equal(mesh_mgmt_execution_ack_build_v1(&requester,&decoded,
       node.orchestrator.result_public_key,TEST_NODE_EXECUTION_PRIVATE_KEY,ack),
       MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED);
@@ -481,6 +484,42 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(original_signature, item.result.signature, sizeof(original_signature));
   check_equal(node.store.journal.generation, generation);
   check_equal(mesh_mgmt_execution_egress_consume_v1(&node.egress), MESH_MGMT_EXECUTION_EGRESS_OK);
+  /* An acknowledged RESULT still cannot be retired while the Worker is live. */
+  check_equal(mesh_mgmt_execution_node_compact_acked_v1(&node,command.request.command_id),
+              MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
+  check_equal(mesh_mgmt_execution_node_shutdown_v1(&node), MESH_MGMT_EXECUTION_NODE_OK);
+  fs_stat_t before={0},after={0};
+  check_equal(fs_stat(path,&before),0);
+  check_equal(mesh_mgmt_execution_node_compact_acked_v1(&node,command.request.command_id),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  ++generation;
+  check_equal(node.store.journal.generation,generation);
+  check_equal(fs_stat(path,&after),0);
+  check_equal(before.size-after.size,568u);
+  check_equal(node.store.journal.count,1u);
+  check_equal(mesh_mgmt_execution_node_compact_acked_v1(&node,command.request.command_id),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(node.store.journal.generation,generation);
+  check_equal(mesh_mgmt_execution_store_get_result_v1(&node.store,command.request.command_id,&decoded),
+              MESH_MGMT_EXECUTION_STORE_RETIRED);
+  check_equal(mesh_mgmt_execution_node_destroy_v2(&node), MESH_MGMT_EXECUTION_NODE_OK);
+
+  check_equal(mesh_mgmt_execution_node_init_v1(&node,&config),MESH_MGMT_EXECUTION_NODE_OK);
+  check_equal(node.store.journal.generation,generation);
+  check_equal(mesh_mgmt_execution_store_get_ack_v1(&node.store,command.request.command_id,actual),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(ack,actual,sizeof(ack));
+  check_equal(mesh_mgmt_execution_node_try_submit_v1(&node,&command),MESH_MGMT_EXECUTION_NODE_OK);
+  check_true(await_signed_worker_result(&node,&item));
+  check_equal(item.service_result,MESH_MGMT_EXECUTION_SERVICE_RETIRED);
+  check_equal(item.result_payload_size,0u);
+  check_equal(node.store.journal.generation,generation);
+  check_equal(mesh_mgmt_execution_egress_consume_v1(&node.egress),MESH_MGMT_EXECUTION_EGRESS_OK);
+  check_equal(mesh_mgmt_execution_node_try_submit_v1(&node,&wrong_command),MESH_MGMT_EXECUTION_NODE_OK);
+  check_true(await_signed_worker_result(&node,&item));
+  check_equal(item.service_result,MESH_MGMT_EXECUTION_SERVICE_CONFLICT);
+  check_equal(node.store.journal.generation,generation);
+  check_equal(mesh_mgmt_execution_egress_consume_v1(&node.egress),MESH_MGMT_EXECUTION_EGRESS_OK);
   check_equal(mesh_mgmt_execution_node_shutdown_v1(&node), MESH_MGMT_EXECUTION_NODE_OK);
   check_equal(mesh_mgmt_execution_node_destroy_v2(&node), MESH_MGMT_EXECUTION_NODE_OK);
   cleanup_store(path);

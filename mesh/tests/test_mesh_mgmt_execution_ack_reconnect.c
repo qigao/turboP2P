@@ -24,7 +24,8 @@ typedef struct endpoint {
   runtime_callbacks_t random;
   p2p_peer_t *peer;
   uint8_t secret[32],public_key[32];
-  unsigned established,closed,failures,requests,results,acks;
+  unsigned established,closed,failures,requests,results,acks,retired;
+  mesh_mgmt_execution_status_v1_t retired_status;
   mesh_mgmt_execution_node_v1_t *executor;
   mesh_mgmt_execution_inbox_v1_t *inbox;
 } endpoint;
@@ -38,7 +39,7 @@ static int on_event(void *context,p2p_peer_t *peer,const uint8_t remote[32],
     ++ep->established;
   } else if (event->type==MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_REQUEST_SHADOW) {
     mesh_mgmt_execution_shadow_command_v1_t command={0};
-    if (!ep->executor || ep->requests ||
+    if (!ep->executor || ep->requests>=2u ||
         mesh_mgmt_agent_runtime_execution_command_from_event_v1(
             &ep->runtime,peer,event,TEST_NOW_MS,&command)!=MESH_MGMT_EXECUTION_CONSUMER_OK ||
         mesh_mgmt_execution_node_try_submit_v1(ep->executor,&command)!=MESH_MGMT_EXECUTION_NODE_OK)
@@ -52,6 +53,16 @@ static int on_event(void *context,p2p_peer_t *peer,const uint8_t remote[32],
         mesh_mgmt_execution_inbox_try_accept_v1(ep->inbox,2u,&response)!=MESH_MGMT_EXECUTION_INBOX_OK)
       return -1;
     ++ep->results;
+  } else if (event->type==MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_STATUS_SHADOW) {
+    mesh_mgmt_execution_response_v1_t response={0};
+    if (!ep->inbox || ep->retired ||
+        mesh_mgmt_agent_runtime_execution_response_from_event_v1(
+            &ep->runtime,peer,event,&response)!=MESH_MGMT_EXECUTION_RESPONSE_CONSUMER_OK ||
+        response.kind!=MESH_MGMT_KIND_COMMAND_STATUS ||
+        response.status.code!=MESH_MGMT_EXECUTION_STATUS_RETIRED)
+      return -1;
+    ep->retired_status=response.status;
+    ++ep->retired;
   } else if (event->type==MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_ACK) {
     if (!ep->executor ||
         mesh_mgmt_execution_node_try_submit_ack_v1(ep->executor,event)!=MESH_MGMT_EXECUTION_NODE_OK)
@@ -411,6 +422,54 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
         MESH_MGMT_EXECUTION_WORKER_OK);
     check_equal(stats.submitted,(uint64_t)(1u+expected));
     check_equal(stats.completed,stats.submitted);
+
+    /* Offline compaction preserves the exact ACK and a permanent dedupe
+     * tombstone. Restart the execution owner and deliberately send another
+     * fresh ACK and the original signed COMMAND_REQUEST over real MMP. */
+    check_equal(mesh_mgmt_execution_node_compact_acked_v1(&node,binding.command_id),
+        MESH_MGMT_EXECUTION_STORE_OK);
+    check_equal(node.store.journal.generation,result_generation+2u);
+    check_equal(mesh_mgmt_execution_node_destroy_v2(&node),MESH_MGMT_EXECUTION_NODE_OK);
+    check_equal(mesh_mgmt_execution_node_init_v1(&node,&nc),MESH_MGMT_EXECUTION_NODE_OK);
+    check_equal(mesh_mgmt_ack_delivery_prepare_v1(&delivery,&recovered,&ic.requester,
+        binding.result_signer_public_key),MESH_MGMT_ACK_DELIVERY_OK);
+    check_equal(mesh_mgmt_ack_delivery_try_send_v1(&delivery,&requester.runtime),
+        MESH_MGMT_ACK_DELIVERY_OK);
+    deadline=monotonic_ms()+WAIT_MS;
+    while ((delivery.state==MESH_MGMT_ACK_DELIVERY_IN_FLIGHT || commits<expected+1u) &&
+           monotonic_ms()<deadline) {
+      poll_pair(&requester,&executor);
+      take_executor_ack(&node,&binding,&commits);
+    }
+    check_equal(mesh_mgmt_ack_delivery_try_take_v1(&delivery,&second),MESH_MGMT_ACK_DELIVERY_OK);
+    check_equal(second.native_status,P2P_OK);
+    check_equal(commits,expected+1u);
+    check_equal(node.store.journal.generation,result_generation+2u);
+    check_equal(mesh_mgmt_agent_runtime_send_execution_request_v1(&requester.runtime,
+        binding.target_node_id,payload,size),MESH_MGMT_AGENT_RUNTIME_OK);
+    result_wire_ok=0;
+    deadline=monotonic_ms()+WAIT_MS;
+    while ((!result_wire_ok || !requester.retired) && monotonic_ms()<deadline) {
+      poll_pair(&requester,&executor);
+      if (executor.requests==2u && !result_wire_ok) {
+        mesh_mgmt_execution_node_result_t rc=mesh_mgmt_execution_node_send_next_v1(
+            &node,&executor.runtime);
+        if (rc==MESH_MGMT_EXECUTION_NODE_OK) result_wire_ok=1;
+        else check_true(rc==MESH_MGMT_EXECUTION_NODE_BUSY || rc==MESH_MGMT_EXECUTION_NODE_EMPTY);
+      }
+    }
+    check_equal(result_wire_ok,1);
+    check_equal(executor.requests,2u);
+    check_equal(requester.results,1u);
+    check_equal(requester.retired,1u);
+    check_equal(requester.retired_status.command_id,binding.command_id,16u);
+    check_equal(requester.retired_status.correlation_id,binding.correlation_id,16u);
+    check_equal(requester.retired_status.request_digest,binding.request_digest,32u);
+    check_true(!mesh_mgmt_execution_status_is_retryable_v1(requester.retired_status.code));
+    check_equal(mesh_mgmt_execution_node_shutdown_v1(&node),MESH_MGMT_EXECUTION_NODE_OK);
+    check_equal(node.store.journal.generation,result_generation+2u);
+    check_equal(mesh_mgmt_execution_store_get_result_v1(&node.store,binding.command_id,&accepted.result),
+        MESH_MGMT_EXECUTION_STORE_RETIRED);
     check_equal(mesh_mgmt_agent_runtime_destroy_v2(&executor.runtime),MESH_MGMT_AGENT_RUNTIME_OK);
     check_equal(mesh_mgmt_agent_runtime_destroy_v2(&requester.runtime),MESH_MGMT_AGENT_RUNTIME_OK);
     check_equal(mesh_mgmt_execution_inbox_close_v1(&inbox),MESH_MGMT_EXECUTION_INBOX_OK);
@@ -421,7 +480,9 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(mesh_mgmt_execution_store_get_ack_v1(&reopened,binding.command_id,persisted),
         MESH_MGMT_EXECUTION_STORE_OK);
     check_equal(persisted,recovered.ack,sizeof(persisted));
-    check_equal(reopened.journal.generation,result_generation+1u);
+    check_equal(reopened.journal.generation,result_generation+2u);
+    check_equal(mesh_mgmt_execution_store_get_result_v1(&reopened,binding.command_id,&accepted.result),
+        MESH_MGMT_EXECUTION_STORE_RETIRED);
     mesh_mgmt_execution_store_close_v1(&reopened);
     cleanup_file(store_path);
     cleanup_file(inbox_path);
