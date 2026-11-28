@@ -1,6 +1,6 @@
 #include "p2p_cnet_node_fixture.h"
 #include <cnet/sg_host.h>
-#include <salts/native_io_sharded.h>
+#include <native_io_sharded.h>
 #include <stdio.h>
 
 enum { HOST_SHARDS = 2u, HOST_BATCH = 16u, HOST_TIMEOUT = 10000u };

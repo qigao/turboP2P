@@ -5,7 +5,7 @@
 #include <string.h>
 #include <time.h>
 #include "../security/p2p_private_key_executor.h"
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 static int p2p_node_identity_is_mutable_locked(const p2p_node_t *node) {
     return !node->server && !node->network_context && !node->peers_table && node->peer_count == 0 &&
