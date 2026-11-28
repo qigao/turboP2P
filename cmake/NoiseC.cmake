@@ -8,6 +8,7 @@ function(turbo_p2p_configure_noise_c)
     return()
   endif()
 
+  set(_noise_expected_revision "cfe25410979a87391bb9ac8d4d4bef64e9f268c6")
   if(TURBO_P2P_NOISE_C_SOURCE_DIR)
     get_filename_component(_noise_source
                            "${TURBO_P2P_NOISE_C_SOURCE_DIR}" ABSOLUTE)
@@ -19,8 +20,7 @@ function(turbo_p2p_configure_noise_c)
     FetchContent_Declare(
       turbo_p2p_noise_c
       GIT_REPOSITORY https://github.com/rweather/noise-c.git
-      GIT_TAG master
-      GIT_SHALLOW TRUE
+      GIT_TAG "${_noise_expected_revision}"
       GIT_PROGRESS TRUE)
     FetchContent_MakeAvailable(turbo_p2p_noise_c)
     set(_noise_source "${turbo_p2p_noise_c_SOURCE_DIR}")
@@ -35,6 +35,9 @@ function(turbo_p2p_configure_noise_c)
     OUTPUT_STRIP_TRAILING_WHITESPACE)
   if(NOT _noise_revision_result EQUAL 0)
     message(FATAL_ERROR "Cannot determine Noise-C source revision")
+  endif()
+  if(NOT _noise_revision STREQUAL _noise_expected_revision)
+    message(FATAL_ERROR "Noise-C must match pinned revision ${_noise_expected_revision}; got ${_noise_revision}")
   endif()
   message(STATUS "Noise-C source revision: ${_noise_revision}")
   execute_process(
