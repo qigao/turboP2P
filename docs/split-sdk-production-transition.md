@@ -112,3 +112,25 @@ provider claim/result handling, remote signed RESULT/ACK, OS isolation,
 capability-gated host functions and the remaining platform profiles still
 need actual product qualification. The import-free guest is deliberately
 not a remotely downloadable arbitrary executable.
+
+## WASM worker and result persistence checkpoint
+
+Restore the native execution Store, Orchestrator, Service, Worker, Egress
+and Sender into the actual Mesh shared library. The Store uses the current
+SaltsBase filesystem APIs and durable namespace publication, an open-file
+writer lock on POSIX, and fences reads/mutations on ambiguous publication.
+A missing file is distinguished from a failed lookup; an existing corrupt
+snapshot is not overwritten. Interrupted RUNNING work remains
+FAILED_INDETERMINATE rather than silently executed again. The store format
+has integrity checks and signed results; local journal tamper/rollback
+resistance still requires a separately trusted storage/key policy.
+
+Restore the existing Store and Orchestrator regressions. The first successful
+command runs a real import-free TurboWasm guest on the bounded Worker, with
+a genuinely signed issuer Grant, durable signed RESULT and exact duplicate
+recovery after reopen. Preserve the existing queue pressure, Egress and
+sender checks; those sender checks are local callback/transport fixtures,
+not a real CNet session. Native CI on this checkpoint is pending. This
+does not yet activate the execution Node's network dispatch or an OS
+sandbox. Egress full currently rejects publication (durable RESULT stays
+in Store); explicit retry/credit and business ACK gates remain open.

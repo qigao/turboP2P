@@ -20,6 +20,12 @@ add_library(mesh SHARED
   src/mesh_mgmt_execution_wire.c
   src/mesh_mgmt_execution.c
   src/mesh_mgmt_execution_runner.c
+  src/mesh_mgmt_execution_store.c
+  src/mesh_mgmt_execution_orchestrator.c
+  src/mesh_mgmt_execution_service.c
+  src/mesh_mgmt_execution_worker.c
+  src/mesh_mgmt_execution_egress.c
+  src/mesh_mgmt_execution_sender.c
   src/mesh_mgmt_execution_result.c
   src/mesh_mgmt_dispatch.c
   src/mesh_mgmt_execution_consumer.c
@@ -128,7 +134,8 @@ if(BUILD_TESTS)
       test_mesh_control_wal
       test_mesh_control_wal_worker
       test_mesh_control_checkpoint_store test_mesh_control_agent_service
-      test_mesh_mgmt_execution_runner)
+      test_mesh_mgmt_execution_runner
+      test_mesh_mgmt_execution_store test_mesh_mgmt_execution_orchestrator)
     add_executable(${test_name} tests/${test_name}.c)
     target_include_directories(${test_name} PRIVATE src tests)
     target_link_libraries(${test_name} PRIVATE
@@ -150,6 +157,9 @@ if(BUILD_TESTS)
   target_link_libraries(test_mesh_mgmt_execution_runner PRIVATE TurboWasm::Runtime)
   target_compile_definitions(test_mesh_mgmt_execution_runner PRIVATE
     MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
+    MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
+  add_dependencies(test_mesh_mgmt_execution_orchestrator mesh_execution_success_guest)
+  target_compile_definitions(test_mesh_mgmt_execution_orchestrator PRIVATE
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_link_libraries(test_mesh_control_agent_service PRIVATE CHttp::Client)
   target_link_libraries(test_mesh_control_controller_session PRIVATE CHttp::Client CHttp::App OpenSSL::Crypto)

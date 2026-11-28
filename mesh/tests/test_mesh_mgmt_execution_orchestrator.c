@@ -3,6 +3,8 @@
 #include "mesh_mgmt_execution_orchestrator.h"
 #include "mesh_mgmt_execution_service.h"
 #include "mesh_mgmt_execution_worker.h"
+#include "mesh_mgmt_crypto.h"
+#include <threads/threads.h>
 #include "tinytest.h"
 
 #include <stdio.h>
@@ -12,6 +14,7 @@
 typedef struct {
   uint64_t now_ms;
   unsigned int verifies;
+  uint8_t issuer_key[32];
 } test_context_t;
 
 static void fill_bytes(uint8_t *bytes, size_t size, uint8_t value) {
@@ -27,39 +30,21 @@ static int verify_grant(void *context,
                         const mesh_mgmt_execution_grant_v1_t *grant,
                         uint64_t now_ms) {
   test_context_t *test = (test_context_t *)context;
-  (void)grant;
-  (void)now_ms;
   test->verifies++;
-  return 0;
-}
-
-static mesh_mgmt_execution_runner_result_t test_execute_runner(
-    void *context, const mesh_mgmt_execution_runner_v1_t *runner,
-    const mesh_mgmt_execution_request_v1_t *request,
-    const mesh_mgmt_execution_effective_policy_v1_t *effective_policy,
-    uint64_t now_ms, const mesh_mgmt_execution_runner_io_v1_t *io,
-    mesh_mgmt_execution_runner_output_v1_t *out) {
-  (void)context;
-  (void)runner;
-  (void)request;
-  (void)effective_policy;
-  (void)now_ms;
-  (void)io;
-  memset(out, 0, sizeof(*out));
-  out->guest_exit_code = 7;
-  out->invocations = 1u;
-  return MESH_MGMT_EXECUTION_RUNNER_OK;
+  return mesh_mgmt_execution_grant_verify_v1(grant, test->issuer_key, now_ms) ==
+         MESH_MGMT_EXECUTION_WIRE_OK ? 0 : -1;
 }
 
 typedef struct {
-  turbo_mutex_t mutex;
-  turbo_cond_t condition;
+  sync_mutex_t mutex;
+  sync_cond_t condition;
   unsigned int started;
   unsigned int completed;
   int release_callbacks;
   mesh_mgmt_execution_service_result_t service_result;
   mesh_mgmt_execution_result_v1_t result;
   size_t payload_size;
+  const void *thread_token;
 } worker_test_context_t;
 
 typedef struct {
@@ -90,29 +75,30 @@ static void worker_completion(
 
   (void)command;
   (void)result_payload;
-  turbo_mutex_lock(&worker_context->mutex);
+  sync_mutex_lock(&worker_context->mutex);
   worker_context->started++;
+  worker_context->thread_token = sync_thread_current_token();
   worker_context->service_result = service_result;
   worker_context->result = *result;
   worker_context->payload_size = result_payload_size;
-  turbo_cond_broadcast(&worker_context->condition);
+  sync_cond_broadcast(&worker_context->condition);
   while (!worker_context->release_callbacks) {
-    turbo_cond_wait(&worker_context->condition, &worker_context->mutex);
+    sync_cond_wait(&worker_context->condition, &worker_context->mutex);
   }
   worker_context->completed++;
-  turbo_cond_broadcast(&worker_context->condition);
-  turbo_mutex_unlock(&worker_context->mutex);
+  sync_cond_broadcast(&worker_context->condition);
+  sync_mutex_unlock(&worker_context->mutex);
 }
 
 static int wait_for_worker_start(worker_test_context_t *context) {
   int wait_result = 0;
 
-  turbo_mutex_lock(&context->mutex);
+  sync_mutex_lock(&context->mutex);
   while (context->started == 0u && wait_result == 0) {
-    wait_result = turbo_cond_timedwait(
+    wait_result = sync_cond_timedwait(
         &context->condition, &context->mutex, 5u * 1000u * 1000u * 1000u);
   }
-  turbo_mutex_unlock(&context->mutex);
+  sync_mutex_unlock(&context->mutex);
   return wait_result == 0;
 }
 
@@ -131,15 +117,15 @@ static void fill_limits(mesh_mgmt_execution_limits_v1_t *limits) {
 }
 
 static void cleanup_store_files(const char *path) {
-  char lock_path[TURBO_FS_MAX_PATH + 6u];
-  char temp_path[TURBO_FS_MAX_PATH + 5u];
+  char lock_path[SALTS_FS_MAX_PATH + 6u];
+  char temp_path[SALTS_FS_MAX_PATH + 5u];
 
   (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
   (void)snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
   /* Only remove files that exist; unlink/stat of a missing file logs ERROR. */
-  if (turbo_fs_access(path, TURBO_FS_ACCESS_EXISTS) == 0) (void)turbo_fs_unlink(path);
-  if (turbo_fs_access(lock_path, TURBO_FS_ACCESS_EXISTS) == 0) (void)turbo_fs_unlink(lock_path);
-  if (turbo_fs_access(temp_path, TURBO_FS_ACCESS_EXISTS) == 0) (void)turbo_fs_unlink(temp_path);
+  if (fs_access(path, SALTS_FS_ACCESS_EXISTS) == 0) (void)fs_unlink(path);
+  if (fs_access(lock_path, SALTS_FS_ACCESS_EXISTS) == 0) (void)fs_unlink(lock_path);
+  if (fs_access(temp_path, SALTS_FS_ACCESS_EXISTS) == 0) (void)fs_unlink(temp_path);
 }
 
 static void test_executes_once_and_replays_signed_result(void) {
@@ -185,20 +171,20 @@ static void test_executes_once_and_replays_signed_result(void) {
   if (!path)
     return;
   cleanup_store_files(path);
-  check_int_eq(mesh_mgmt_execution_runner_module_digest_v1(
-                   MESH_TEST_EXECUTION_WASM, 1024u * 1024u,
+  check_equal(mesh_mgmt_execution_runner_module_digest_v1(
+                   MESH_TEST_EXECUTION_SUCCESS_WASM, 1024u * 1024u,
                    module_digest, NULL),
                MESH_MGMT_EXECUTION_RUNNER_OK);
   memset(&deployment, 0, sizeof(deployment));
   fill_bytes(deployment.deployment_id, sizeof(deployment.deployment_id), 4u);
   deployment.generation = 1u;
   memcpy(deployment.module_digest, module_digest, sizeof(module_digest));
-  deployment.module_path = MESH_TEST_EXECUTION_WASM;
-  check_int_eq(mesh_mgmt_execution_runner_init_v1(&runner, 1u),
+  deployment.module_path = MESH_TEST_EXECUTION_SUCCESS_WASM;
+  check_equal(mesh_mgmt_execution_runner_init_v1(&runner, 1u),
                MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_int_eq(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
+  check_equal(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
                MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_int_eq(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
 
   memset(&grant, 0, sizeof(grant));
@@ -219,8 +205,12 @@ static void test_executes_once_and_replays_signed_result(void) {
   fill_limits(&grant.max_limits);
   grant.not_before_ms = 900u;
   grant.expires_at_ms = 5000u;
-  fill_bytes(grant.issuer_key, sizeof(grant.issuer_key), 6u);
-  fill_bytes(grant.signature, sizeof(grant.signature), 7u);
+  uint8_t issuer_private_key[32];
+  fill_bytes(issuer_private_key, sizeof(issuer_private_key), 0x61u);
+  check_equal(mesh_mgmt_ed25519_public_from_private(issuer_private_key, context.issuer_key),
+              MESH_MGMT_CRYPTO_OK);
+  check_equal(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
+              MESH_MGMT_EXECUTION_WIRE_OK);
 
   memset(&request, 0, sizeof(request));
   request.version = MESH_MGMT_EXECUTION_SCHEMA_V1;
@@ -258,237 +248,291 @@ static void test_executes_once_and_replays_signed_result(void) {
   config.verify_grant_context = &context;
   config.clock_now_ms = test_clock;
   config.clock_context = &context;
-  config.execute_runner = test_execute_runner;
-  check_int_eq(mesh_mgmt_execution_orchestrator_init_v1(
+  check_equal(mesh_mgmt_execution_orchestrator_init_v1(
                    &orchestrator, &config),
                MESH_MGMT_EXECUTION_ORCHESTRATOR_OK);
 
   terminal_generation = store.journal.generation;
   grant.operation = MESH_MGMT_EXECUTION_OPERATION_RUN_PRESTAGED_NATIVE;
-  check_int_eq(mesh_mgmt_execution_orchestrator_execute_v1(
+  check_equal(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
+              MESH_MGMT_EXECUTION_WIRE_OK);
+  check_equal(mesh_mgmt_execution_orchestrator_execute_v1(
                    &orchestrator, &grant, &request, &authorization, NULL,
                    &first_result),
                MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
-  check_uint_eq(store.journal.generation, terminal_generation);
+  check_equal(store.journal.generation, terminal_generation);
   grant.operation = MESH_MGMT_EXECUTION_OPERATION_RUN_PRESTAGED_WASM;
+  check_equal(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
+              MESH_MGMT_EXECUTION_WIRE_OK);
 
-  check_int_eq(mesh_mgmt_execution_orchestrator_execute_v1(
-                   &orchestrator, &grant, &request, &authorization, NULL,
-                   &first_result),
-               MESH_MGMT_EXECUTION_ORCHESTRATOR_OK);
-  check_int_eq(first_result.state, MESH_MGMT_EXECUTION_STATE_FAILED);
-  check_int_eq(first_result.guest_exit_code, 7);
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(
+  /* The first execution is a real TurboWasm invocation on the actual Worker.
+   * The submitting thread must not run the guest or persistence inline. */
+  memset(&command, 0, sizeof(command));
+  command.grant = grant;
+  command.request = request;
+  fill_bytes(command.reply_node_id, sizeof(command.reply_node_id), 11u);
+  check_equal(mesh_mgmt_execution_request_digest_v1(&command.request, command.request_digest),
+              MESH_MGMT_EXECUTION_RESULT_OK);
+  memset(&service_config, 0, sizeof(service_config));
+  service_config.orchestrator = &orchestrator;
+  service_config.enabled = 1u;
+  check_equal(mesh_mgmt_execution_service_init_v1(&service, &service_config),
+              MESH_MGMT_EXECUTION_SERVICE_OK);
+  memset(&worker_context, 0, sizeof(worker_context));
+  sync_mutex_init(&worker_context.mutex);
+  sync_cond_init(&worker_context.condition);
+  check_not_null(worker_context.mutex);
+  check_not_null(worker_context.condition);
+  worker_context.release_callbacks = 1;
+  memset(&worker_config, 0, sizeof(worker_config));
+  worker_config.service = &service;
+  worker_config.queue_capacity = 2u;
+  worker_config.completion = worker_completion;
+  worker_config.completion_context = &worker_context;
+  check_equal(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
+              MESH_MGMT_EXECUTION_WORKER_OK);
+  const void *submitter = sync_thread_current_token();
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(&worker, &command, &authorization),
+              MESH_MGMT_EXECUTION_WORKER_OK);
+  check_equal(mesh_mgmt_execution_worker_shutdown_v1(&worker), MESH_MGMT_EXECUTION_WORKER_OK);
+  check_equal(worker_context.completed, 1u);
+  check_true(worker_context.thread_token != submitter);
+  check_equal(worker_context.service_result, MESH_MGMT_EXECUTION_SERVICE_OK);
+  check_equal(worker_context.payload_size, MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1);
+  first_result = worker_context.result;
+  check_equal(first_result.state, MESH_MGMT_EXECUTION_STATE_SUCCEEDED);
+  check_equal(first_result.guest_exit_code, 0);
+  check_equal(first_result.usage.invocations, 1u);
+  check_equal(first_result.usage.modules_loaded, 1u);
+  mesh_mgmt_execution_worker_destroy_v1(&worker);
+  sync_cond_destroy(&worker_context.condition);
+  sync_mutex_destroy(&worker_context.mutex);
+  mesh_mgmt_execution_service_destroy_v1(&service);
+  check_equal(mesh_mgmt_execution_result_verify_v1(
                    &first_result, orchestrator.result_public_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
   terminal_generation = store.journal.generation;
 
-  check_int_eq(mesh_mgmt_execution_orchestrator_execute_v1(
+  check_equal(mesh_mgmt_execution_orchestrator_execute_v1(
                    &orchestrator, &grant, &request, &authorization, NULL,
                    &repeated_result),
                MESH_MGMT_EXECUTION_ORCHESTRATOR_OK);
-  check_mem_eq(repeated_result.signature, first_result.signature,
+  check_equal(repeated_result.signature, first_result.signature,
                sizeof(first_result.signature));
-  check_uint_eq(store.journal.generation, terminal_generation);
-  check_uint_eq(context.verifies, 3u);
+  check_equal(store.journal.generation, terminal_generation);
+  check_equal(context.verifies, 3u);
+  /* Reopen the real persisted snapshot before testing explicit duplicates. */
+  mesh_mgmt_execution_orchestrator_destroy_v1(&orchestrator);
+  mesh_mgmt_execution_store_close_v1(&store);
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(store.journal.generation, terminal_generation);
+  check_equal(mesh_mgmt_execution_orchestrator_init_v1(&orchestrator, &config),
+              MESH_MGMT_EXECUTION_ORCHESTRATOR_OK);
+  check_equal(mesh_mgmt_execution_orchestrator_execute_v1(
+      &orchestrator, &grant, &request, &authorization, NULL, &repeated_result),
+      MESH_MGMT_EXECUTION_ORCHESTRATOR_OK);
+  check_equal(repeated_result.signature, first_result.signature,
+              sizeof(first_result.signature));
+  check_equal(store.journal.generation, terminal_generation);
 
   memset(&command, 0, sizeof(command));
   command.grant = grant;
   command.request = request;
   fill_bytes(command.reply_node_id, sizeof(command.reply_node_id), 11u);
-  check_int_eq(mesh_mgmt_execution_request_digest_v1(
+  check_equal(mesh_mgmt_execution_request_digest_v1(
                    &command.request, command.request_digest),
                MESH_MGMT_EXECUTION_RESULT_OK);
 
   memset(&service_config, 0, sizeof(service_config));
   service_config.orchestrator = &orchestrator;
-  check_int_eq(mesh_mgmt_execution_service_init_v1(&service, &service_config),
+  check_equal(mesh_mgmt_execution_service_init_v1(&service, &service_config),
                MESH_MGMT_EXECUTION_SERVICE_OK);
   terminal_generation = store.journal.generation;
-  check_int_eq(mesh_mgmt_execution_service_execute_v1(
+  check_equal(mesh_mgmt_execution_service_execute_v1(
                    &service, &command, &authorization, NULL, result_payload,
                    sizeof(result_payload), &result_payload_size,
                    &service_result),
                MESH_MGMT_EXECUTION_SERVICE_DISABLED);
-  check_uint_eq(store.journal.generation, terminal_generation);
+  check_equal(store.journal.generation, terminal_generation);
   mesh_mgmt_execution_service_destroy_v1(&service);
 
   service_config.enabled = 1u;
-  check_int_eq(mesh_mgmt_execution_service_init_v1(&service, &service_config),
+  check_equal(mesh_mgmt_execution_service_init_v1(&service, &service_config),
                MESH_MGMT_EXECUTION_SERVICE_OK);
-  check_int_eq(mesh_mgmt_execution_service_execute_v1(
+  check_equal(mesh_mgmt_execution_service_execute_v1(
                    &service, &command, &authorization, NULL, result_payload,
                    sizeof(result_payload) - 1u, &result_payload_size,
                    &service_result),
                MESH_MGMT_EXECUTION_SERVICE_RESOURCE_EXHAUSTED);
-  check_size_eq(result_payload_size,
+  check_equal(result_payload_size,
                 MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1);
-  check_uint_eq(store.journal.generation, terminal_generation);
+  check_equal(store.journal.generation, terminal_generation);
 
   command.request_digest[0] ^= 0xffu;
-  check_int_eq(mesh_mgmt_execution_service_execute_v1(
+  check_equal(mesh_mgmt_execution_service_execute_v1(
                    &service, &command, &authorization, NULL, result_payload,
                    sizeof(result_payload), &result_payload_size,
                    &service_result),
                MESH_MGMT_EXECUTION_SERVICE_INVALID_COMMAND);
-  check_uint_eq(store.journal.generation, terminal_generation);
+  check_equal(store.journal.generation, terminal_generation);
   command.request_digest[0] ^= 0xffu;
 
-  check_int_eq(mesh_mgmt_execution_service_execute_v1(
+  check_equal(mesh_mgmt_execution_service_execute_v1(
                    &service, &command, &authorization, NULL, result_payload,
                    sizeof(result_payload), &result_payload_size,
                    &service_result),
                MESH_MGMT_EXECUTION_SERVICE_OK);
-  check_size_eq(result_payload_size,
+  check_equal(result_payload_size,
                 MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1);
-  check_uint_eq(store.journal.generation, terminal_generation);
-  check_mem_eq(service_result.signature, first_result.signature,
+  check_equal(store.journal.generation, terminal_generation);
+  check_equal(service_result.signature, first_result.signature,
                sizeof(first_result.signature));
-  check_int_eq(mesh_mgmt_execution_command_result_decode_v1(
+  check_equal(mesh_mgmt_execution_command_result_decode_v1(
                    result_payload, result_payload_size, &decoded_result),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_mem_eq(decoded_result.signature, first_result.signature,
+  check_equal(decoded_result.signature, first_result.signature,
                sizeof(first_result.signature));
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(
+  check_equal(mesh_mgmt_execution_result_verify_v1(
                    &decoded_result, decoded_result.signer_public_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
 
   memset(&worker_context, 0, sizeof(worker_context));
-  turbo_mutex_init(&worker_context.mutex);
-  turbo_cond_init(&worker_context.condition);
+  sync_mutex_init(&worker_context.mutex);
+  sync_cond_init(&worker_context.condition);
   memset(&worker_config, 0, sizeof(worker_config));
   worker_config.service = &service;
   worker_config.completion = worker_completion;
   worker_config.completion_context = &worker_context;
-  check_int_eq(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
+  check_equal(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
                MESH_MGMT_EXECUTION_WORKER_INVALID_ARG);
   worker_config.queue_capacity =
       MESH_MGMT_EXECUTION_WORKER_MAX_QUEUE_CAPACITY + 1u;
-  check_int_eq(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
+  check_equal(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
                MESH_MGMT_EXECUTION_WORKER_INVALID_ARG);
   worker_config.queue_capacity = 2u;
-  check_int_eq(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
+  check_equal(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_worker_try_submit_v1(
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(
                    &worker, &command, &authorization),
                MESH_MGMT_EXECUTION_WORKER_OK);
   check_true(wait_for_worker_start(&worker_context));
-  check_int_eq(mesh_mgmt_execution_worker_try_submit_v1(
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(
                    &worker, &command, &authorization),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_worker_try_submit_v1(
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(
                    &worker, &command, &authorization),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_worker_try_submit_v1(
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(
                    &worker, &command, &authorization),
                MESH_MGMT_EXECUTION_WORKER_FULL);
 
-  turbo_mutex_lock(&worker_context.mutex);
+  sync_mutex_lock(&worker_context.mutex);
   worker_context.release_callbacks = 1;
-  turbo_cond_broadcast(&worker_context.condition);
-  turbo_mutex_unlock(&worker_context.mutex);
-  check_int_eq(mesh_mgmt_execution_worker_shutdown_v1(&worker),
+  sync_cond_broadcast(&worker_context.condition);
+  sync_mutex_unlock(&worker_context.mutex);
+  check_equal(mesh_mgmt_execution_worker_shutdown_v1(&worker),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_worker_try_submit_v1(
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(
                    &worker, &command, &authorization),
                MESH_MGMT_EXECUTION_WORKER_CLOSED);
-  check_int_eq(mesh_mgmt_execution_worker_get_stats_v1(
+  check_equal(mesh_mgmt_execution_worker_get_stats_v1(
                    &worker, &worker_stats),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_size_eq(worker_stats.queue_capacity, 2u);
-  check_uint_eq(worker_stats.submitted, 3u);
-  check_uint_eq(worker_stats.started, 3u);
-  check_uint_eq(worker_stats.completed, 3u);
-  check_uint_eq(worker_stats.rejected, 1u);
-  check_uint_eq(worker_stats.queued, 0u);
-  check_uint_eq(worker_context.started, 3u);
-  check_uint_eq(worker_context.completed, 3u);
-  check_int_eq(worker_context.service_result,
+  check_equal(worker_stats.queue_capacity, 2u);
+  check_equal(worker_stats.submitted, 3u);
+  check_equal(worker_stats.started, 3u);
+  check_equal(worker_stats.completed, 3u);
+  check_equal(worker_stats.rejected, 1u);
+  check_equal(worker_stats.queued, 0u);
+  check_equal(worker_context.started, 3u);
+  check_equal(worker_context.completed, 3u);
+  check_equal(worker_context.service_result,
                MESH_MGMT_EXECUTION_SERVICE_OK);
-  check_size_eq(worker_context.payload_size,
+  check_equal(worker_context.payload_size,
                 MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1);
-  check_mem_eq(worker_context.result.signature, first_result.signature,
+  check_equal(worker_context.result.signature, first_result.signature,
                sizeof(first_result.signature));
-  check_uint_eq(store.journal.generation, terminal_generation);
+  check_equal(store.journal.generation, terminal_generation);
   mesh_mgmt_execution_worker_destroy_v1(&worker);
-  turbo_cond_destroy(&worker_context.condition);
-  turbo_mutex_destroy(&worker_context.mutex);
+  sync_cond_destroy(&worker_context.condition);
+  sync_mutex_destroy(&worker_context.mutex);
 
-  check_int_eq(mesh_mgmt_execution_egress_init_v1(&egress, 0u),
+  check_equal(mesh_mgmt_execution_egress_init_v1(&egress, 0u),
                MESH_MGMT_EXECUTION_EGRESS_INVALID_ARG);
-  check_int_eq(mesh_mgmt_execution_egress_init_v1(&egress, 3u),
+  check_equal(mesh_mgmt_execution_egress_init_v1(&egress, 3u),
                MESH_MGMT_EXECUTION_EGRESS_INVALID_ARG);
-  check_int_eq(mesh_mgmt_execution_egress_init_v1(&egress, 2u),
+  check_equal(mesh_mgmt_execution_egress_init_v1(&egress, 2u),
                MESH_MGMT_EXECUTION_EGRESS_OK);
   memset(&worker_config, 0, sizeof(worker_config));
   worker_config.service = &service;
   worker_config.queue_capacity = 4u;
   worker_config.completion = mesh_mgmt_execution_egress_completion_v1;
   worker_config.completion_context = &egress;
-  check_int_eq(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
+  check_equal(mesh_mgmt_execution_worker_init_v1(&worker, &worker_config),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_worker_try_submit_v1(
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(
                    &worker, &command, &authorization),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_worker_try_submit_v1(
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(
                    &worker, &command, &authorization),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_worker_try_submit_v1(
+  check_equal(mesh_mgmt_execution_worker_try_submit_v1(
                    &worker, &command, &authorization),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_worker_shutdown_v1(&worker),
+  check_equal(mesh_mgmt_execution_worker_shutdown_v1(&worker),
                MESH_MGMT_EXECUTION_WORKER_OK);
-  check_int_eq(mesh_mgmt_execution_egress_get_stats_v1(
+  check_equal(mesh_mgmt_execution_egress_get_stats_v1(
                    &egress, &egress_stats),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_size_eq(egress_stats.capacity, 2u);
-  check_size_eq(egress_stats.pending, 2u);
-  check_uint_eq(egress_stats.published, 2u);
-  check_uint_eq(egress_stats.rejected_full, 1u);
-  check_int_eq(mesh_mgmt_execution_egress_try_pop_v1(
+  check_equal(egress_stats.capacity, 2u);
+  check_equal(egress_stats.pending, 2u);
+  check_equal(egress_stats.published, 2u);
+  check_equal(egress_stats.rejected_full, 1u);
+  check_equal(mesh_mgmt_execution_egress_try_pop_v1(
                    &egress, &egress_item),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_mem_eq(egress_item.target_node_id, command.reply_node_id,
+  check_equal(egress_item.target_node_id, command.reply_node_id,
                sizeof(egress_item.target_node_id));
-  check_mem_eq(egress_item.command_id, request.command_id,
+  check_equal(egress_item.command_id, request.command_id,
                sizeof(egress_item.command_id));
-  check_mem_eq(egress_item.correlation_id, request.correlation_id,
+  check_equal(egress_item.correlation_id, request.correlation_id,
                sizeof(egress_item.correlation_id));
-  check_int_eq(egress_item.service_result,
+  check_equal(egress_item.service_result,
                MESH_MGMT_EXECUTION_SERVICE_OK);
-  check_size_eq(egress_item.result_payload_size,
+  check_equal(egress_item.result_payload_size,
                 MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1);
-  check_int_eq(mesh_mgmt_execution_command_result_decode_v1(
+  check_equal(mesh_mgmt_execution_command_result_decode_v1(
                    egress_item.result_payload,
                    egress_item.result_payload_size, &decoded_result),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(
+  check_equal(mesh_mgmt_execution_result_verify_v1(
                    &decoded_result, decoded_result.signer_public_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_int_eq(mesh_mgmt_execution_egress_try_pop_v1(
+  check_equal(mesh_mgmt_execution_egress_try_pop_v1(
                    &egress, &egress_item),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_int_eq(mesh_mgmt_execution_egress_try_pop_v1(
+  check_equal(mesh_mgmt_execution_egress_try_pop_v1(
                    &egress, &egress_item),
                MESH_MGMT_EXECUTION_EGRESS_EMPTY);
-  check_int_eq(mesh_mgmt_execution_egress_close_v1(&egress),
+  check_equal(mesh_mgmt_execution_egress_close_v1(&egress),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_int_eq(mesh_mgmt_execution_egress_try_push_v1(
+  check_equal(mesh_mgmt_execution_egress_try_push_v1(
                    &egress, &command, MESH_MGMT_EXECUTION_SERVICE_OK,
                    result_payload, result_payload_size, &service_result),
                MESH_MGMT_EXECUTION_EGRESS_CLOSED);
-  check_int_eq(mesh_mgmt_execution_egress_get_stats_v1(
+  check_equal(mesh_mgmt_execution_egress_get_stats_v1(
                    &egress, &egress_stats),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_size_eq(egress_stats.pending, 0u);
-  check_uint_eq(egress_stats.consumed, 2u);
-  check_uint_eq(egress_stats.rejected_closed, 1u);
+  check_equal(egress_stats.pending, 0u);
+  check_equal(egress_stats.consumed, 2u);
+  check_equal(egress_stats.rejected_closed, 1u);
   mesh_mgmt_execution_worker_destroy_v1(&worker);
   mesh_mgmt_execution_egress_destroy_v1(&egress);
 
-  check_int_eq(mesh_mgmt_execution_egress_init_v1(&egress, 2u),
+  check_equal(mesh_mgmt_execution_egress_init_v1(&egress, 2u),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_int_eq(mesh_mgmt_execution_egress_try_push_v1(
+  check_equal(mesh_mgmt_execution_egress_try_push_v1(
                    &egress, &command, MESH_MGMT_EXECUTION_SERVICE_OK,
                    result_payload, result_payload_size, &service_result),
                MESH_MGMT_EXECUTION_EGRESS_OK);
@@ -529,52 +573,52 @@ static void test_executes_once_and_replays_signed_result(void) {
          command.reply_node_id, sizeof(command.reply_node_id));
   result_connection.dispatcher.session.remote_certificate.managed_node_id[0] ^=
       1u;
-  check_int_eq(mesh_mgmt_execution_sender_send_next_v1(
+  check_equal(mesh_mgmt_execution_sender_send_next_v1(
                    &egress, &result_signer, &result_connection),
                MESH_MGMT_EXECUTION_SENDER_TARGET_MISMATCH);
-  check_int_eq(mesh_mgmt_execution_egress_get_stats_v1(
+  check_equal(mesh_mgmt_execution_egress_get_stats_v1(
                    &egress, &egress_stats),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_size_eq(egress_stats.pending, 1u);
+  check_equal(egress_stats.pending, 1u);
   result_connection.dispatcher.session.remote_certificate.managed_node_id[0] ^=
       1u;
-  check_int_eq(mesh_mgmt_execution_sender_send_next_v1(
+  check_equal(mesh_mgmt_execution_sender_send_next_v1(
                    &egress, &result_signer, &result_connection),
                MESH_MGMT_EXECUTION_SENDER_OK);
-  check_size_eq(sender_io.sends, 1u);
-  check_int_eq(mesh_mgmt_envelope_verify_v1(
+  check_equal(sender_io.sends, 1u);
+  check_equal(mesh_mgmt_envelope_verify_v1(
                    sender_io.frame, sender_io.frame_size, &sent_envelope),
                MESH_MGMT_ENVELOPE_OK);
-  check_int_eq(sent_envelope.frame.kind, MESH_MGMT_KIND_COMMAND_RESULT);
-  check_mem_eq(sent_envelope.header.target_node_id, command.reply_node_id,
+  check_equal(sent_envelope.frame.kind, MESH_MGMT_KIND_COMMAND_RESULT);
+  check_equal(sent_envelope.header.target_node_id, command.reply_node_id,
                sizeof(command.reply_node_id));
-  check_int_eq(mesh_mgmt_execution_egress_get_stats_v1(
+  check_equal(mesh_mgmt_execution_egress_get_stats_v1(
                    &egress, &egress_stats),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_size_eq(egress_stats.pending, 0u);
+  check_equal(egress_stats.pending, 0u);
   mesh_mgmt_execution_egress_destroy_v1(&egress);
 
   memset(&empty_result, 0, sizeof(empty_result));
-  check_int_eq(mesh_mgmt_execution_egress_init_v1(&egress, 2u),
+  check_equal(mesh_mgmt_execution_egress_init_v1(&egress, 2u),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_int_eq(mesh_mgmt_execution_egress_try_push_v1(
+  check_equal(mesh_mgmt_execution_egress_try_push_v1(
                    &egress, &command, MESH_MGMT_EXECUTION_SERVICE_BUSY,
                    NULL, 0u, &empty_result),
                MESH_MGMT_EXECUTION_EGRESS_OK);
-  check_int_eq(mesh_mgmt_execution_sender_send_next_v1(
+  check_equal(mesh_mgmt_execution_sender_send_next_v1(
                    &egress, &result_signer, &result_connection),
                MESH_MGMT_EXECUTION_SENDER_OK);
-  check_int_eq(mesh_mgmt_envelope_verify_v1(
+  check_equal(mesh_mgmt_envelope_verify_v1(
                    sender_io.frame, sender_io.frame_size, &sent_envelope),
                MESH_MGMT_ENVELOPE_OK);
-  check_int_eq(sent_envelope.frame.kind, MESH_MGMT_KIND_COMMAND_STATUS);
-  check_int_eq(mesh_mgmt_execution_command_status_decode_v1(
+  check_equal(sent_envelope.frame.kind, MESH_MGMT_KIND_COMMAND_STATUS);
+  check_equal(mesh_mgmt_execution_command_status_decode_v1(
                    sent_envelope.frame.payload,
                    sent_envelope.frame.payload_len, &sent_status),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_int_eq(sent_status.code, MESH_MGMT_EXECUTION_STATUS_BUSY);
+  check_equal(sent_status.code, MESH_MGMT_EXECUTION_STATUS_BUSY);
   check_true(mesh_mgmt_execution_status_is_retryable_v1(sent_status.code));
-  check_mem_eq(sent_status.request_digest, command.request_digest,
+  check_equal(sent_status.request_digest, command.request_digest,
                sizeof(command.request_digest));
   mesh_mgmt_execution_egress_destroy_v1(&egress);
   mesh_mgmt_execution_service_destroy_v1(&service);
