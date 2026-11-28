@@ -1,182 +1,19 @@
-name: Set up Salts SDKs
-description: Restore the current Salts and SaltsUtils native SDKs from GitHub Packages and prepare the TurboP2P foundation toolchain.
+name: Restore pinned split Salts SDK family
+description: Restore original published Linux Clang x64 SDK archives with the shared curl downloader.
 runs:
   using: composite
   steps:
-    - name: Set up .NET for GitHub Packages
-      uses: actions/setup-dotnet@v4
+    - uses: actions/checkout@v4
       with:
-        dotnet-version: '8.0.x'
-
-    - name: Configure shared vcpkg binary cache
-      uses: qigao/vcpkg-cache/.github/actions/setup-vcpkg-cache@master
+        repository: qigao/vcpkg-cache
+        ref: ec58174a83d92c8423feeb9d4aac05219bb03424
+        path: build/ci-infrastructure/vcpkg-cache
+        persist-credentials: false
+    - uses: actions/setup-python@v5
       with:
-        mode: read
-
-
-    - name: Restore re2c from the shared published cache
-      uses: qigao/vcpkg-cache/.github/actions/setup-re2c-tools@master
-
-    - name: Verify canonical vcpkg binary cache
+        python-version: '3.12'
+    - name: Restore locked upstream inputs
       shell: bash
-      run: |
-        set -euo pipefail
-        test -n "${VCPKG_ROOT:-}"
-        test -n "${QIGAO_VCPKG_TOOLCHAIN_FILE:-}"
-        test -f "$QIGAO_VCPKG_TOOLCHAIN_FILE"
-        case "${VCPKG_BINARY_SOURCES:-}" in
-          *nugetconfig*) ;;
-          *) echo "shared vcpkg NuGet cache is not configured" >&2; exit 1 ;;
-        esac
-        test "${VCPKG_NUGET_REPOSITORY:-}" = "https://github.com/qigao/vcpkg-cache"
-
-    - name: Restore Salts SDK graph
-      shell: bash
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-      run: |
-        set -euo pipefail
-        packages="$RUNNER_TEMP/qigao-native-sdk"
-        config="$RUNNER_TEMP/NuGet.Config"
-        project="$RUNNER_TEMP/qigao-native-sdk.csproj"
-
-        cat > "$config" <<'EOF'
-        <?xml version="1.0" encoding="utf-8"?>
-        <configuration>
-          <packageSources><clear /></packageSources>
-        </configuration>
-        EOF
-
-        dotnet nuget add source https://nuget.pkg.github.com/qigao/index.json \
-          --name github --username qigao --password "$GITHUB_TOKEN" \
-          --store-password-in-clear-text --configfile "$config"
-
-        cat > "$project" <<'EOF'
-        <Project Sdk="Microsoft.NET.Sdk">
-          <PropertyGroup>
-            <TargetFramework>net8.0</TargetFramework>
-            <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
-          </PropertyGroup>
-          <ItemGroup>
-            <PackageReference Include="Salts.Native" Version="2.3.0-*" />
-            <PackageReference Include="SaltsUtils.Native" Version="4.3.0-*" />
-          </ItemGroup>
-        </Project>
-        EOF
-
-        dotnet restore "$project" --packages "$packages" --configfile "$config" --no-cache --force-evaluate
-
-        # The versions are floated within the requested release families, but
-        # the selected installed SDKs must actually be from those families.
-        python3 - "$RUNNER_TEMP/obj/project.assets.json" <<'PY'
-        import json
-        import sys
-
-        with open(sys.argv[1], encoding="utf-8") as stream:
-            libraries = json.load(stream)["libraries"]
-        for package, release in (("Salts.Native", "2.3.0"),
-                                 ("SaltsUtils.Native", "4.3.0")):
-            versions = [name.split("/", 1)[1]
-                        for name in libraries
-                        if name.lower().startswith(package.lower() + "/")]
-            if len(versions) != 1 or not versions[0].startswith(release):
-                raise SystemExit(f"{package}: expected one {release} release, got {versions}")
-            print(f"Resolved {package} {versions[0]}")
-        PY
-
-        sdk_root() {
-          local package="$1"
-          local rid="$2"
-          local roots=()
-          local root
-          while IFS= read -r root; do
-            roots+=("$root")
-          done < <(
-            find "$packages/$package" -mindepth 3 -maxdepth 3 -type d \
-              -path "*/sdk/$rid" -print
-          )
-          if [ "${#roots[@]}" -ne 1 ]; then
-            printf 'expected exactly one restored %s SDK for %s, found %s\n' \
-              "$package" "$rid" "${#roots[@]}" >&2
-            return 1
-          fi
-          printf '%s' "${roots[0]}"
-        }
-        salts_root="$(sdk_root salts.native linux-x64)"
-        salts_utils_root="$(sdk_root saltsutils.native linux-x64)"
-        test -f "$salts_root/lib/cmake/Salts/SaltsConfig.cmake"
-        test -f "$salts_root/include/cmeta/function.h"
-        test -f "$salts_utils_root/lib/cmake/SaltsUtils/SaltsUtilsConfig.cmake"
-        test -f "$salts_utils_root/lib/cmake/SaltsUtils/SaltsUtilsTargets.cmake"
-        test -f "$salts_utils_root/include/salts/crypto.h"
-
-        # The floating Salts 2.3 RC.2 family now owns Unicode 17, whereas
-        # the older SaltsUtils 4.3 RC.1 also exports the same CMake target.
-        # Never mask this partial-import failure by filtering exports, creating
-        # an alias or pinning RC.1. Fail before compilation with a clear
-        # paired-release diagnostic, and require the canonical ownership cutover.
-        salts_export="$salts_root/lib/cmake/Salts/SaltsTargets.cmake"
-        utils_export="$salts_utils_root/lib/cmake/SaltsUtils/SaltsUtilsTargets.cmake"
-        test -f "$salts_export"
-        if grep -Eq '^[[:space:]]*add_library\(Salts::Unicode[[:space:]]' "$salts_export" &&
-           grep -Eq '^[[:space:]]*add_library\(Salts::Unicode[[:space:]]' "$utils_export"; then
-          echo "::error::Incompatible latest released Salts/SaltsUtils SDK pair: both export Salts::Unicode. Complete the SaltsUtils #610 ownership cutover/release; never pin or ignore a duplicate imported target."
-          exit 1
-        fi
-
-        {
-          echo "SALTS_ROOT=$salts_root"
-          echo "SALTS_UTILS_ROOT=$salts_utils_root"
-          echo "LD_LIBRARY_PATH=$salts_utils_root/lib:$salts_utils_root/bin:$salts_root/lib"
-        } >> "$GITHUB_ENV"
-
-    - name: Prepare TurboP2P foundation toolchain
-      shell: bash
-      run: |
-        set -euxo pipefail
-        sudo apt-get update
-        sudo apt-get install -y ninja-build pkg-config libssl-dev
-        test -x "$VCPKG_ROOT/vcpkg"
-        test -n "${RE2C_ROOT:-}"
-        "$RE2C_ROOT/bin/re2c" --version
-
-    - name: Restore required GmSSL provider from canonical vcpkg cache
-      shell: bash
-      run: |
-        set -euo pipefail
-        # SaltsUtils 4.3's latest floating SDK now exports a GmSSL
-        # find_dependency() contract. Resolve its REAL canonical vcpkg port,
-        # not a fake imported target, SDK copy, fallback or older RC pin.
-        test -f "$VCPKG_OVERLAY_PORTS/gmssl/vcpkg.json"
-        test -x "$VCPKG_ROOT/vcpkg"
-        # vcpkg-cache's public action intentionally materializes ONLY ABI-
-        # relevant ports/triplets/cmake, not its root vcpkg.json. TurboP2P's
-        # checked-in root manifest uses the SAME published registry baseline
-        # as vcpkg-cache's Linux GmSSL warm-cache job. Use that manifest's
-        # baseline to reproduce the cached gmssl/vcpkg-cmake ABI, without
-        # installing the unrelated product manifest dependencies.
-        test -f "$GITHUB_WORKSPACE/vcpkg.json"
-        manifest="$RUNNER_TEMP/qigao-gmssl-sdk-closure"
-        mkdir -p "$manifest"
-        python3 - "$GITHUB_WORKSPACE/vcpkg.json" \
-                    "$manifest/vcpkg.json" <<'PY'
-        import json
-        import sys
-        with open(sys.argv[1], encoding="utf-8") as source:
-            canonical = json.load(source)
-        baseline = canonical["builtin-baseline"]
-        if not baseline or not isinstance(baseline, str):
-            raise SystemExit("missing canonical vcpkg registry baseline")
-        with open(sys.argv[2], "w", encoding="utf-8") as target:
-            json.dump({"name": "qigao-gmssl-sdk-closure",
-                       "version-string": "1",
-                       "dependencies": ["gmssl"],
-                       "builtin-baseline": baseline}, target)
-        PY
-        "$VCPKG_ROOT/vcpkg" install \
-          --x-manifest-root="$manifest" \
-          --x-install-root="$VCPKG_ROOT/installed" \
-          --triplet x64-linux --only-binarycaching
-        config="$VCPKG_ROOT/installed/x64-linux/share/gmssl/GmSSLConfig.cmake"
-        test -f "$config"
-        echo "GmSSL provider: $config"
+      run: python ci/restore_split_sdks.py
+    - uses: qigao/vcpkg-cache/.github/actions/setup-llvm-native@v0.1.9
+    - uses: qigao/vcpkg-cache/.github/actions/setup-ccache@v0.1.9

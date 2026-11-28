@@ -29,7 +29,7 @@ foreach(test_source ${TUNNEL_TEST_SOURCES})
 
     target_link_libraries(${test_name}
         PRIVATE Salts::Core
-                Salts::Platform Salts::CNet
+                Salts::Core Salts::CNet
                 Salts::TinyTest)
 
     if(WIN32)
@@ -57,7 +57,7 @@ target_compile_definitions(test_proxy_cnet PRIVATE TUNNEL_STATIC
   TUNNEL_TEST_TLS_CERT_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../mesh/tests/data/cnet-server-cert.pem"
   TUNNEL_TEST_TLS_KEY_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../mesh/tests/data/cnet-server-key.pem"
   TUNNEL_TEST_TLS_CA_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../mesh/tests/data/cnet-ca-cert.pem")
-target_link_libraries(test_proxy_cnet PRIVATE Salts::Core Salts::Platform Salts::CNet Salts::TinyTest)
+target_link_libraries(test_proxy_cnet PRIVATE Salts::Core Salts::CNet Salts::TinyTest)
 set_target_properties(test_proxy_cnet PROPERTIES LINKER_LANGUAGE CXX FOLDER "tunnel/tests")
 add_test(NAME test_proxy_cnet COMMAND test_proxy_cnet)
 set_tests_properties(test_proxy_cnet PROPERTIES TIMEOUT 60)

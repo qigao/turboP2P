@@ -77,7 +77,7 @@ function(turbo_p2p_configure_noise_c)
     PUBLIC "${_noise_source}/include"
     PRIVATE "${_noise_source}/src"
             "${_noise_source}/src/protocol")
-  target_link_libraries(noise_protocol PRIVATE Salts::Platform monocypher)
+  target_link_libraries(noise_protocol PRIVATE Salts::Core monocypher)
   # Noise-C's fingerprint helper uses private SHA-256 routines whose generic
   # names collide with the crypto SDK. Namespace both definitions and callers
   # inside this target without changing upstream sources or consumer headers.

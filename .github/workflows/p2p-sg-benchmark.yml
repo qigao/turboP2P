@@ -30,8 +30,7 @@ jobs:
           cmake -S tests/salts_foundation -B build/p2p-sg-benchmark -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DP2P_SG_BUILD_BENCHMARKS=ON \
-            -DCMAKE_TOOLCHAIN_FILE="$QIGAO_VCPKG_TOOLCHAIN_FILE" \
-            -DVCPKG_MANIFEST_MODE=OFF
+            -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE"
           cmake --build build/p2p-sg-benchmark --parallel 2 --target \
             bench_p2p_sg_1 bench_p2p_sg_2 bench_p2p_sg_4_1 bench_p2p_sg_4 \
             bench_p2p_sg_1_async bench_p2p_sg_2_async \

@@ -122,7 +122,7 @@ add_library(mesh_control_outbox STATIC
 target_include_directories(mesh_control_outbox PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mesh_control_outbox
-  PUBLIC mesh_control_primitives Salts::CSTL PRIVATE Salts::Platform)
+  PUBLIC mesh_control_primitives CMeta::CSTL PRIVATE Salts::Core)
 set_property(TARGET mesh_control_outbox PROPERTY FOLDER "mesh/internal")
 
 add_library(mesh_control_durable_outbox STATIC
@@ -863,7 +863,7 @@ if(TURBO_P2P_ENABLE_NODE_EXECUTION)
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(mesh_mgmt_execution_runner
     PUBLIC mesh_mgmt_execution
-    PRIVATE OpenSSL::Crypto TurboWasm::Runtime Salts::Platform)
+    PRIVATE OpenSSL::Crypto TurboWasm::Runtime Salts::Core)
   set_property(TARGET mesh_mgmt_execution_runner PROPERTY FOLDER "mesh/internal")
 
   add_library(mesh_mgmt_execution_orchestrator STATIC
@@ -951,7 +951,7 @@ if(TURBO_P2P_ENABLE_NODE_EXECUTION)
   target_include_directories(mesh_mgmt_execution_worker PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(mesh_mgmt_execution_worker
-    PUBLIC mesh_mgmt_execution_service Salts::Concurrency)
+    PUBLIC mesh_mgmt_execution_service Salts::Core)
   set_property(TARGET mesh_mgmt_execution_worker PROPERTY FOLDER "mesh/internal")
 
   add_library(mesh_mgmt_execution_egress STATIC
@@ -960,7 +960,7 @@ if(TURBO_P2P_ENABLE_NODE_EXECUTION)
   target_include_directories(mesh_mgmt_execution_egress PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(mesh_mgmt_execution_egress
-    PUBLIC mesh_mgmt_execution_worker Salts::Concurrency)
+    PUBLIC mesh_mgmt_execution_worker Salts::Core)
   set_property(TARGET mesh_mgmt_execution_egress PROPERTY FOLDER "mesh/internal")
 
   add_library(mesh_mgmt_execution_sender STATIC
@@ -1027,7 +1027,7 @@ add_library(mesh_mgmt_peer_signer STATIC
 target_include_directories(mesh_mgmt_peer_signer PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mesh_mgmt_peer_signer PUBLIC
-  mesh_mgmt_peer mesh_mgmt_identity mesh_mgmt_session Salts::Platform Salts::Core)
+  mesh_mgmt_peer mesh_mgmt_identity mesh_mgmt_session Salts::Core)
 set_property(TARGET mesh_mgmt_peer_signer PROPERTY FOLDER "mesh/internal")
 
 # Signed MMP composition over a caller-owned CNet TLS 1.3 connection.
@@ -1071,7 +1071,7 @@ target_include_directories(mesh_mgmt_agent_router PUBLIC
 target_link_libraries(mesh_mgmt_agent_router PUBLIC
   mesh_mgmt_p2p_peer
   mesh_mgmt_execution_disabled_responder
-  mesh_mgmt_execution_response_consumer Salts::CSTL PRIVATE Salts::Platform)
+  mesh_mgmt_execution_response_consumer CMeta::CSTL PRIVATE Salts::Core)
 set_property(TARGET mesh_mgmt_agent_router PROPERTY FOLDER "mesh/internal")
 
 # Bounded, identity-keyed management endpoint state. Verified discovery input,
@@ -1082,8 +1082,8 @@ add_library(mesh_mgmt_endpoint_pool STATIC
 target_include_directories(mesh_mgmt_endpoint_pool PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mesh_mgmt_endpoint_pool PUBLIC
-  mesh_mgmt_crypto TurboP2P::P2P Salts::CSTL Salts::CNet
-  PRIVATE Salts::Platform)
+  mesh_mgmt_crypto TurboP2P::P2P CMeta::CSTL Salts::CNet
+  PRIVATE Salts::Core)
 set_property(TARGET mesh_mgmt_endpoint_pool PROPERTY FOLDER "mesh/internal")
 
 # ACE host-side Configurator: DataBind is limited to startup/admission.
@@ -1131,7 +1131,7 @@ add_library(mesh_mgmt_endpoint_publisher STATIC
 target_include_directories(mesh_mgmt_endpoint_publisher PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mesh_mgmt_endpoint_publisher PUBLIC
-  mesh_mgmt_endpoint_record mesh_mgmt_peer_signer TurboP2P::P2P Salts::Platform)
+  mesh_mgmt_endpoint_record mesh_mgmt_peer_signer TurboP2P::P2P Salts::Core)
 set_property(TARGET mesh_mgmt_endpoint_publisher PROPERTY FOLDER "mesh/internal")
 
 # Validated signer and connected-peer DHT push boundary for RPC virtual service
@@ -1142,7 +1142,7 @@ add_library(mesh_mgmt_service_publisher STATIC
 target_include_directories(mesh_mgmt_service_publisher PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mesh_mgmt_service_publisher PUBLIC
-  mesh_mgmt_service_record mesh_mgmt_peer_signer TurboP2P::P2P Salts::Platform)
+  mesh_mgmt_service_record mesh_mgmt_peer_signer TurboP2P::P2P Salts::Core)
 set_property(TARGET mesh_mgmt_service_publisher PROPERTY FOLDER "mesh/internal")
 
 # DataBind 4.3 ACE service configuration is a startup-only adapter and borrows
@@ -1170,7 +1170,7 @@ target_include_directories(mesh_mgmt_agent_runtime PUBLIC
 target_link_libraries(mesh_mgmt_agent_runtime PUBLIC
   mesh_mgmt_agent_router mesh_mgmt_endpoint_publisher mesh_mgmt_p2p_security
   mesh_mgmt_service_publisher
-  Salts::Platform)
+  Salts::Core)
 set_property(TARGET mesh_mgmt_agent_runtime PROPERTY FOLDER "mesh/internal")
 
 # Length-first framing for future reliable byte-stream transports. This codec
@@ -1191,7 +1191,7 @@ add_library(mesh_stream_bind STATIC
 target_include_directories(mesh_stream_bind PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mesh_stream_bind PUBLIC
-  mesh_mgmt_crypto Salts::Platform)
+  mesh_mgmt_crypto Salts::Core)
 set_property(TARGET mesh_stream_bind PROPERTY FOLDER "mesh/internal")
 
 # MMP Stream V1 ticket schemas and the responder-owned issuance command. The
@@ -1254,7 +1254,7 @@ add_library(mesh_stream_data STATIC
   src/mesh_stream_data.h)
 target_include_directories(mesh_stream_data PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(mesh_stream_data PRIVATE Salts::Crypto Salts::Platform)
+target_link_libraries(mesh_stream_data PRIVATE Salts::Crypto Salts::Core)
 set_property(TARGET mesh_stream_data PROPERTY FOLDER "mesh/internal")
 
 # Per-source health scoring and bad-source elimination for multi-source pulls.

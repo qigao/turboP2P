@@ -54,7 +54,7 @@ add_library(foundation STATIC
   "${mesh_src}/mesh_stream_media_pull_multisource.c")
 target_include_directories(foundation PUBLIC "${mesh_src}")
 target_link_libraries(foundation PUBLIC
-  Salts::CSTL Salts::Platform Salts::Crypto Salts::CNet OpenSSL::Crypto monocypher)
+  CMeta::CSTL Salts::Core Salts::Crypto Salts::CNet OpenSSL::Crypto monocypher)
 
 foreach(test_name IN ITEMS
   test_mesh_mgmt_session
@@ -118,7 +118,7 @@ add_library(p2p_security STATIC
 target_include_directories(p2p_security PUBLIC
   "${TURBOP2P_SOURCE_DIR}/p2p/src"
   "${TURBOP2P_SOURCE_DIR}/p2p/include")
-target_link_libraries(p2p_security PUBLIC Salts::Core Salts::Platform Salts::Concurrency
+target_link_libraries(p2p_security PUBLIC Salts::Core
   OpenSSL::Crypto monocypher TurboP2P::NoiseProtocol)
 if(WIN32)
   target_link_libraries(p2p_security PUBLIC ws2_32)
@@ -132,7 +132,7 @@ add_test(NAME test_p2p_security COMMAND test_p2p_security)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(test_p2p_security PRIVATE P2P_TEST_WRAP_RANDOM)
   target_link_options(test_p2p_security PRIVATE
-    "-Wl,--wrap=cmeta_platform_secure_random")
+    "-Wl,--wrap=secure_random")
 endif()
 
 add_library(p2p_cnet_transport STATIC
@@ -142,7 +142,7 @@ add_library(p2p_cnet_transport STATIC
   "${TURBOP2P_SOURCE_DIR}/p2p/src/security/p2p_cnet_admission.c")
 target_include_directories(p2p_cnet_transport PUBLIC
   "${TURBOP2P_SOURCE_DIR}/p2p/src" "${TURBOP2P_SOURCE_DIR}/p2p/include")
-target_link_libraries(p2p_cnet_transport PUBLIC Salts::CNet Salts::CMeta Salts::Core p2p_security)
+target_link_libraries(p2p_cnet_transport PUBLIC Salts::CNet CMeta::CMeta Salts::Core p2p_security)
 # Installed-SDK C11/C++17 conformance for typed CMeta ACE SG admission hints.
 add_executable(test_p2p_cnet_ace_placement
   "${TURBOP2P_SOURCE_DIR}/p2p/tests/test_p2p_cnet_ace_placement.c")
@@ -163,7 +163,7 @@ add_executable(test_p2p_cnet_transport
   "${TURBOP2P_SOURCE_DIR}/p2p/tests/test_p2p_cnet_transport.c")
 set_property(TARGET test_p2p_cnet_transport PROPERTY LINKER_LANGUAGE CXX)
 target_link_libraries(test_p2p_cnet_transport PRIVATE
-  p2p_cnet_transport p2p_security Salts::TinyTest Salts::Platform)
+  p2p_cnet_transport p2p_security Salts::TinyTest Salts::Core)
 add_test(NAME test_p2p_cnet_transport COMMAND test_p2p_cnet_transport)
 set_tests_properties(test_p2p_cnet_transport PROPERTIES TIMEOUT 60)
 
@@ -178,7 +178,7 @@ add_executable(test_p2p_cnet_admission
   "${TURBOP2P_SOURCE_DIR}/p2p/tests/test_p2p_cnet_admission.c")
 set_property(TARGET test_p2p_cnet_admission PROPERTY LINKER_LANGUAGE CXX)
 target_link_libraries(test_p2p_cnet_admission PRIVATE
-  p2p_cnet_transport Salts::TinyTest Salts::Platform)
+  p2p_cnet_transport Salts::TinyTest Salts::Core)
 add_test(NAME test_p2p_cnet_admission COMMAND test_p2p_cnet_admission)
 set_tests_properties(test_p2p_cnet_admission PROPERTIES TIMEOUT 60)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -196,7 +196,7 @@ set_tests_properties(test_p2p_key_worker PROPERTIES TIMEOUT 60)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(test_p2p_key_worker PRIVATE P2P_KEY_WORKER_TEST_WRAP)
   target_link_options(test_p2p_key_worker PRIVATE
-    "-Wl,--wrap=cmeta_threadpool_try_submit_task")
+    "-Wl,--wrap=threadpool_try_submit_task")
 endif()
 
 # Compile the actual peer, codec and node-bound executor with CNet. Test doubles
@@ -207,7 +207,7 @@ add_library(p2p_peer_core STATIC
   "${TURBOP2P_SOURCE_DIR}/p2p/src/protocol/message.c"
   "${TURBOP2P_SOURCE_DIR}/p2p/src/security/p2p_private_key_executor.c")
 target_include_directories(p2p_peer_core PUBLIC "${TURBOP2P_SOURCE_DIR}/vendor/uthash/src")
-target_link_libraries(p2p_peer_core PUBLIC p2p_cnet_transport Salts::Concurrency)
+target_link_libraries(p2p_peer_core PUBLIC p2p_cnet_transport Salts::Core)
 add_executable(test_p2p_cnet_peer "${TURBOP2P_SOURCE_DIR}/p2p/tests/test_p2p_cnet_peer.c")
 set_property(TARGET test_p2p_cnet_peer PROPERTY LINKER_LANGUAGE CXX)
 target_link_libraries(test_p2p_cnet_peer PRIVATE p2p_peer_core Salts::TinyTest)
@@ -469,20 +469,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     "-Wl,--wrap=cnet_client_stop" "-Wl,--wrap=p2p_destroy_v2")
 endif()
 
-# Qualify the installed Salts 2.3 CNet policy ABI and SaltsUtils 4.3
-# DataBind/CMeta ABI without requiring the legacy TurboNet root build.
-foreach(language IN ITEMS c cpp)
-  set(target test_salts_23_contracts)
-  if(language STREQUAL "cpp")
-    set(target test_salts_23_contracts_cpp)
-  endif()
-  add_executable(${target} "test_salts_23_contracts.${language}")
-  set_property(TARGET ${target} PROPERTY LINKER_LANGUAGE CXX)
-  target_link_libraries(${target} PRIVATE Salts::CNet Salts::DataBind Salts::CMeta)
-  add_test(NAME ${target} COMMAND ${target})
-endforeach()
-
-
 # Opt-in REAL released TurboWasm SDK gate. Unlike the ordinary native
 # Salts/CNet foundation closure, this builds an import-free wasm32 guest,
 # executes its actual instructions, and asserts the precise call budget.
@@ -528,7 +514,7 @@ if(P2P_TURBOWASM_SDK_GATE)
   target_include_directories(test_mesh_mgmt_execution_runner_sdk PRIVATE
     "${mesh_src}")
   target_link_libraries(test_mesh_mgmt_execution_runner_sdk PRIVATE
-    foundation Salts::TinyTest OpenSSL::Crypto Salts::Platform
+    foundation Salts::TinyTest OpenSSL::Crypto Salts::Core
     TurboWasm::Runtime)
   add_test(NAME test_mesh_mgmt_execution_runner_sdk
     COMMAND test_mesh_mgmt_execution_runner_sdk)
@@ -550,8 +536,8 @@ if(P2P_TURBOWASM_SDK_GATE)
     "${mesh_src}/mesh_mgmt_execution_node.c")
   target_include_directories(mesh_execution_node_sdk PUBLIC "${mesh_src}")
   target_link_libraries(mesh_execution_node_sdk PUBLIC
-    mgmt_agent_runtime foundation Salts::Core Salts::Concurrency
-    Salts::Platform OpenSSL::Crypto TurboWasm::Runtime)
+    mgmt_agent_runtime foundation Salts::Core
+    Salts::Core OpenSSL::Crypto TurboWasm::Runtime)
   add_executable(test_mesh_mgmt_execution_node_sdk
     "${mesh_tests}/test_mesh_mgmt_execution_node.c")
   set_property(TARGET test_mesh_mgmt_execution_node_sdk
@@ -582,7 +568,7 @@ if(P2P_TURBOWASM_SDK_GATE)
             "${TURBOP2P_SOURCE_DIR}/p2p/include"
             "${TURBOP2P_SOURCE_DIR}/p2p/src")
   target_link_libraries(test_mesh_mgmt_execution_sender_terminal_sdk PRIVATE
-    foundation Salts::TinyTest Salts::Concurrency Salts::Core OpenSSL::Crypto)
+    foundation Salts::TinyTest Salts::Core OpenSSL::Crypto)
   add_test(NAME test_mesh_mgmt_execution_sender_terminal_sdk
     COMMAND test_mesh_mgmt_execution_sender_terminal_sdk)
   set_tests_properties(test_mesh_mgmt_execution_sender_terminal_sdk

@@ -1,63 +1,27 @@
-name: Set up TurboP2P compiler cache
-description: Configure ccache for C/C++ builds on Windows, Linux and macOS.
-
+name: Configure TurboP2P ccache
+description: Restore compiler objects using the shared native ccache installed by setup-salts-sdk.
 inputs:
   profile:
-    description: Native matrix profile; isolates compiler, architecture and configuration.
+    description: Exact native build profile
     required: true
-
 runs:
   using: composite
   steps:
-    - name: Install ccache on Linux
-      if: runner.os == 'Linux'
+    - name: Configure compiler cache
       shell: bash
       run: |
         set -euo pipefail
-        sudo apt-get update
-        sudo apt-get install --yes --no-install-recommends ccache
-
-    - name: Install ccache on macOS
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        set -euo pipefail
-        brew install ccache
-
-    - name: Install ccache on Windows
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = "Stop"
-        choco install ccache --yes --no-progress
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    - name: Configure ccache launcher and storage
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = "Stop"
-        $ccache = (Get-Command ccache -ErrorAction Stop).Source
-        & $ccache --version
-        if ($LASTEXITCODE -ne 0) { throw "ccache is unavailable" }
-        $cacheDir = Join-Path $env:RUNNER_TEMP 'turbop2p-compiler-cache'
-        New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
-        "CCACHE_DIR=$cacheDir" >> $env:GITHUB_ENV
-        "CCACHE_MAXSIZE=512M" >> $env:GITHUB_ENV
-        "CCACHE_COMPILERCHECK=content" >> $env:GITHUB_ENV
-        "CCACHE_BASEDIR=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
-        "CCACHE_NODIRECT=true" >> $env:GITHUB_ENV
-        if ($env:RUNNER_OS -eq "Windows") {
-          "CCACHE_COMPILERTYPE=msvc" >> $env:GITHUB_ENV
-        }
-        "CMAKE_C_COMPILER_LAUNCHER=$ccache" >> $env:GITHUB_ENV
-        "CMAKE_CXX_COMPILER_LAUNCHER=$ccache" >> $env:GITHUB_ENV
-
-    - name: Restore ccache compiler objects
-      uses: actions/cache@v4
+        {
+          echo "CCACHE_DIR=$RUNNER_TEMP/turbop2p-ccache"
+          echo "CCACHE_COMPILERCHECK=content"
+          echo "CCACHE_MAXSIZE=512M"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"
+    - uses: actions/cache@v4
       with:
-        path: ${{ runner.temp }}/turbop2p-compiler-cache
-        key: turbop2p-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ env.VCPKG_CACHE_CONTRACT_VERSION }}-${{ env.VCPKG_CACHE_REVISION }}-${{ hashFiles('CMakeLists.txt', 'CMakeOptions.cmake', 'cmake/SaltsDependencies.cmake', 'tests/salts_foundation/CMakeLists.txt', 'vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/turbop2p-ccache
+        key: turbop2p-split-ccache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ hashFiles('cmake/dependencies/linux-clang-x64.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
-          turbop2p-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ env.VCPKG_CACHE_CONTRACT_VERSION }}-${{ env.VCPKG_CACHE_REVISION }}-${{ hashFiles('CMakeLists.txt', 'CMakeOptions.cmake', 'cmake/SaltsDependencies.cmake', 'tests/salts_foundation/CMakeLists.txt', 'vcpkg.json') }}-
-          turbop2p-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ env.VCPKG_CACHE_CONTRACT_VERSION }}-${{ env.VCPKG_CACHE_REVISION }}-
-
+          turbop2p-split-ccache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ hashFiles('cmake/dependencies/linux-clang-x64.json') }}-
