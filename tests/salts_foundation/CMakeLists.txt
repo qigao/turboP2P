@@ -477,6 +477,9 @@ endif()
 option(P2P_TURBOWASM_SDK_GATE
   "Compile and execute the real TurboWasm prestaged guest against installed SDK" OFF)
 if(P2P_TURBOWASM_SDK_GATE)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "P2P_TURBOWASM_SDK_GATE requires the Linux restricted execution backend")
+  endif()
   if(NOT DEFINED ENV{TURBOWASM_ROOT} OR
      NOT IS_DIRECTORY "$ENV{TURBOWASM_ROOT}")
     message(FATAL_ERROR
@@ -526,7 +529,19 @@ if(P2P_TURBOWASM_SDK_GATE)
   # Caller submits signed COMMAND_REQUEST on its normal owner; CMeta's
   # single worker performs synchronous durable Store + TurboWasm guest work,
   # and SPSC Egress alone communicates back to the original owner.
+  add_executable(mesh-execution-worker-sdk
+    "${TURBOP2P_SOURCE_DIR}/mesh/examples/mesh_execution_worker_main.c"
+    "${mesh_src}/mesh_mgmt_execution_process.c"
+    "${mesh_src}/mesh_mgmt_execution_linux_sandbox.c"
+    "${mesh_src}/mesh_mgmt_execution_runner.c")
+  target_include_directories(mesh-execution-worker-sdk PRIVATE "${mesh_src}")
+  target_link_libraries(mesh-execution-worker-sdk PRIVATE
+    foundation Salts::Core OpenSSL::Crypto TurboWasm::Runtime)
+  set_property(TARGET mesh-execution-worker-sdk PROPERTY LINKER_LANGUAGE CXX)
+  add_executable(mesh-execution-wrong-worker-sdk "${mesh_tests}/data/execution_wrong_worker.c")
   add_library(mesh_execution_node_sdk STATIC
+    "${mesh_src}/mesh_mgmt_execution_process.c"
+    "${mesh_src}/mesh_mgmt_execution_linux_sandbox.c"
     "${mesh_src}/mesh_mgmt_execution_runner.c"
     "${mesh_src}/mesh_mgmt_execution_store.c"
     "${mesh_src}/mesh_mgmt_execution_inbox.c"
@@ -538,6 +553,7 @@ if(P2P_TURBOWASM_SDK_GATE)
     "${mesh_src}/mesh_mgmt_execution_egress.c"
     "${mesh_src}/mesh_mgmt_execution_sender.c"
     "${mesh_src}/mesh_mgmt_execution_node.c")
+  target_compile_definitions(mesh_execution_node_sdk PRIVATE MESH_EXECUTION_LINUX_PROCESS=1)
   target_include_directories(mesh_execution_node_sdk PUBLIC "${mesh_src}")
   target_link_libraries(mesh_execution_node_sdk PUBLIC
     mgmt_agent_runtime foundation Salts::Core
@@ -547,10 +563,13 @@ if(P2P_TURBOWASM_SDK_GATE)
   set_property(TARGET test_mesh_mgmt_execution_node_sdk
     PROPERTY LINKER_LANGUAGE CXX)
   add_dependencies(test_mesh_mgmt_execution_node_sdk
-    mesh_wasm_failure_guest mesh_wasm_success_guest)
+    mesh_wasm_failure_guest mesh_wasm_success_guest
+    mesh-execution-worker-sdk mesh-execution-wrong-worker-sdk)
   target_compile_definitions(test_mesh_mgmt_execution_node_sdk PRIVATE
     MESH_TEST_EXECUTION_WASM="${_guest_failure}"
-    MESH_TEST_EXECUTION_SUCCESS_WASM="${_guest_success}")
+    MESH_TEST_EXECUTION_SUCCESS_WASM="${_guest_success}"
+    MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker-sdk>"
+    MESH_TEST_EXECUTION_WRONG_WORKER="$<TARGET_FILE:mesh-execution-wrong-worker-sdk>")
   target_link_libraries(test_mesh_mgmt_execution_node_sdk PRIVATE
     mesh_execution_node_sdk Salts::TinyTest)
   add_test(NAME test_mesh_mgmt_execution_node_sdk
@@ -586,10 +605,11 @@ if(P2P_TURBOWASM_SDK_GATE)
   set_property(TARGET test_mesh_mgmt_sg_multi_execution_runtime_sdk
     PROPERTY LINKER_LANGUAGE CXX)
   add_dependencies(test_mesh_mgmt_sg_multi_execution_runtime_sdk
-    mesh_wasm_success_guest)
+    mesh_wasm_success_guest mesh-execution-worker-sdk)
   target_compile_definitions(test_mesh_mgmt_sg_multi_execution_runtime_sdk PRIVATE
     MESH_SG_REAL_EXECUTION=1
-    MESH_TEST_EXECUTION_SUCCESS_WASM="${_guest_success}")
+    MESH_TEST_EXECUTION_SUCCESS_WASM="${_guest_success}"
+    MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker-sdk>")
   target_link_libraries(test_mesh_mgmt_sg_multi_execution_runtime_sdk PRIVATE
     mesh_execution_node_sdk mgmt_agent_runtime p2p_node_core
     Salts::CNet Salts::TinyTest)

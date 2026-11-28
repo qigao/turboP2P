@@ -398,3 +398,27 @@ available in other existing tests/configurations; general production
 composition must explicitly select the process runner. No claim of a
 Windows/macOS/Android sandbox, exact guest stack enforcement, WASI or
 Mesh Host APIs. Exact-head CI pending.
+
+## Mandatory restricted execution Node composition
+
+CI #170 qualified the initial Linux process boundary (35 native tests).
+Every production Execution Node now owns and copies its configured restricted
+process profile. Remove the arbitrary runner/context fields from the Node
+configuration. Before opening Store or starting Worker, verify the pinned
+worker/launcher digest, launch the same trusted worker with a bounded
+startup probe, actually install rlimit/seccomp, and require its exact probe
+response. Probe is not a guest launch or attestation. The real process runner
+is the only Node execution callback. Unsupported OS builds explicitly reject
+execution Node initialization; forwarding and protocol handling remain
+available. No silent in-process fallback. Low-level raw runner/orchestrator
+component tests remain distinct from remote production Node composition.
+Node owns process lifecycle across shutdown, and copies path/argument values.
+The active native Node, real 2/4 SG and ACK reconnect tests require the
+actual helper executable and count its guest launches; after durable
+replay/retirement the restarted Node must launch zero guests. Also reject
+missing profile, wrong digest and a digest-matched unrelated successful
+executable before Store creation. Inactive example composition now passes
+the profile instead of injecting a callback; full meshd port remains open.
+Actual Linux x64 qualification pending. Non-Linux backend support is not
+claimed. Trusted local worker/launcher and immutable loader assets remain
+a requirement, and isolated execution still exposes no host imports.

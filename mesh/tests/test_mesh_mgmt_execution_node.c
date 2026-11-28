@@ -79,6 +79,13 @@ static void fill_config(
   fill_limits(&config->hard_limits);
   config->worker_generation = 1u;
   config->clock_now_ms = node_test_now;
+  config->process.worker_program=MESH_TEST_EXECUTION_WORKER;
+  config->process.maximum_worker_bytes=64u*1024u*1024u;
+  config->process.maximum_output_bytes=4096u;
+  config->process.maximum_address_space_bytes=UINT64_C(536870912);
+  check_equal(mesh_mgmt_execution_runner_module_digest_v1(config->process.worker_program,
+      config->process.maximum_worker_bytes,config->process.worker_sha256,NULL),
+      MESH_MGMT_EXECUTION_RUNNER_OK);
 }
 
 static void cleanup_store(const char *path) {
@@ -103,8 +110,35 @@ static void test_binds_every_prestaged_module_digest(void) {
   (void)remove(store_path);
   fill_config(&config, &deployment, store_path);
   memset(&node, 0, sizeof(node));
+  const char *worker=config.process.worker_program;
+  config.process.worker_program=NULL;
+  check_equal(mesh_mgmt_execution_node_init_v1(&node,&config),
+              MESH_MGMT_EXECUTION_NODE_INVALID_CONFIG);
+  check_true(!node.initialized && !node.accepting && !node.store.open);
+  config.process.worker_program=worker;
+  config.process.worker_sha256[0]^=1u;
+  check_equal(mesh_mgmt_execution_node_init_v1(&node,&config),
+              MESH_MGMT_EXECUTION_NODE_SANDBOX_FAILED);
+  check_true(!node.initialized && !node.accepting && !node.store.open);
+  check_true(fs_access(store_path,SALTS_FS_ACCESS_EXISTS)!=0);
+  config.process.worker_sha256[0]^=1u;
+  mesh_mgmt_execution_process_config_v1_t correct=config.process;
+  config.process.worker_program=MESH_TEST_EXECUTION_WRONG_WORKER;
+  check_equal(mesh_mgmt_execution_runner_module_digest_v1(config.process.worker_program,
+      config.process.maximum_worker_bytes,config.process.worker_sha256,NULL),
+      MESH_MGMT_EXECUTION_RUNNER_OK);
+  /* Digest-matched executable which exits zero without establishing policy
+   * is not a restricted worker. The startup probe must reject it. */
+  check_equal(mesh_mgmt_execution_node_init_v1(&node,&config),
+              MESH_MGMT_EXECUTION_NODE_SANDBOX_FAILED);
+  check_true(!node.initialized && !node.accepting && !node.store.open);
+  check_true(fs_access(store_path,SALTS_FS_ACCESS_EXISTS)!=0);
+  config.process=correct;
   check_equal(mesh_mgmt_execution_node_init_v1(&node, &config),
                MESH_MGMT_EXECUTION_NODE_OK);
+  check_true(node.process.initialized);
+  check_equal(node.process.started,0u); /* probe is not guest execution */
+  check_true(node.process.config.worker_program==node.process.worker_program);
   mesh_mgmt_execution_node_destroy_v1(&node);
 
   deployment.module_digest[0] ^= 0xffu;
@@ -222,12 +256,11 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
       deployment.module_path, config.hard_limits.module_bytes,
       deployment.module_digest, NULL), MESH_MGMT_EXECUTION_RUNNER_OK);
   config.egress_capacity = 1u; /* Worker queue can hold four, Egress only one. */
-  /* NULL runner adapter means the production TurboWasm Wasm engine
-   * executes the actual prestaged guest, not a test callback. */
-  check_true(config.execute_runner == NULL);
+  /* The production Node owns its restricted process; no caller-injected runner. */
   check_equal(mesh_mgmt_execution_node_init_v1(&node, &config),
                MESH_MGMT_EXECUTION_NODE_OK);
-  check_true(node.orchestrator.execute_runner == NULL);
+  check_true(node.orchestrator.execute_runner==mesh_mgmt_execution_process_run_v1);
+  check_true(node.orchestrator.execute_runner_context==&node.process);
   fill_execution_command(&config, &deployment, &command);
 
   /* Requester resolves the expected signer BEFORE sending, persists the
@@ -462,6 +495,8 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(node.store.journal.generation,generation);
   check_equal(mesh_mgmt_execution_store_forget_terminal_v1(&node.store,command.request.command_id),
               MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
+  check_equal(node.process.started,1u);
+  check_equal(node.process.succeeded,1u);
   check_equal(mesh_mgmt_execution_node_destroy_v2(&node), MESH_MGMT_EXECUTION_NODE_OK);
   /* A fresh Node owns a new Worker; exact authorized duplicate recovers
    * the original signed result without executing guest instructions again. */
@@ -489,6 +524,7 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(mesh_mgmt_execution_node_compact_acked_v1(&node,command.request.command_id),
               MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
   check_equal(mesh_mgmt_execution_node_shutdown_v1(&node), MESH_MGMT_EXECUTION_NODE_OK);
+  check_equal(node.process.started,0u); /* recovered result, no child launch */
   fs_stat_t before={0},after={0};
   check_equal(fs_stat(path,&before),0);
   check_equal(mesh_mgmt_execution_node_compact_acked_v1(&node,command.request.command_id),
@@ -523,6 +559,7 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(node.store.journal.generation,generation);
   check_equal(mesh_mgmt_execution_egress_consume_v1(&node.egress),MESH_MGMT_EXECUTION_EGRESS_OK);
   check_equal(mesh_mgmt_execution_node_shutdown_v1(&node), MESH_MGMT_EXECUTION_NODE_OK);
+  check_equal(node.process.started,0u); /* retired requests never launch */
   check_equal(mesh_mgmt_execution_node_destroy_v2(&node), MESH_MGMT_EXECUTION_NODE_OK);
   cleanup_store(path);
   free(path);

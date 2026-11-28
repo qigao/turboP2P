@@ -438,8 +438,14 @@ static void init_real_execution_node(signed_final *f) {
   config.hard_limits = config.host_limits;
   config.worker_generation = (uint64_t)(f->final_index + 1u);
   config.clock_now_ms = sg_execution_clock;
-  /* Import-free, NO test runner: actual TurboWasm is called by Worker. */
-  check_true(config.execute_runner == NULL);
+  config.process.worker_program=MESH_TEST_EXECUTION_WORKER;
+  config.process.maximum_worker_bytes=64u*1024u*1024u;
+  config.process.maximum_output_bytes=4096u;
+  config.process.maximum_address_space_bytes=UINT64_C(536870912);
+  check_equal(mesh_mgmt_execution_runner_module_digest_v1(config.process.worker_program,
+      config.process.maximum_worker_bytes,config.process.worker_sha256,NULL),
+      MESH_MGMT_EXECUTION_RUNNER_OK);
+  /* Every real SG executor now owns a qualified restricted child. */
   check_equal(MESH_MGMT_EXECUTION_NODE_OK,
       mesh_mgmt_execution_node_init_v1(&f->execution_node, &config));
 }
@@ -2022,6 +2028,8 @@ static void test_multi_final(size_t final_count, int command_mode) {
       check_equal(f->result_signer_public, durable.signer_public_key, 32u);
       check_equal(MESH_MGMT_EXECUTION_STATE_SUCCEEDED, durable.state);
       check_equal((uint64_t)1u, durable.usage.invocations);
+      check_equal((uint64_t)1u,f->execution_node.process.started);
+      check_equal((uint64_t)1u,f->execution_node.process.succeeded);
       check_equal(MESH_MGMT_EXECUTION_NODE_OK,
           mesh_mgmt_execution_node_destroy_v2(&f->execution_node));
       check_true(f->execution_store_path != NULL);
@@ -2492,6 +2500,8 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
     check_equal(MESH_MGMT_EXECUTION_STATE_SUCCEEDED, saved.state);
     check_equal(0, saved.guest_exit_code);
     check_equal((uint64_t)1u, saved.usage.invocations);
+    check_equal((uint64_t)1u,node->process.started);
+    check_equal((uint64_t)1u,node->process.succeeded);
     check_equal(old->expected_request_digest, saved.request_digest,
                 sizeof(old->expected_request_digest));
     if (waiting) {

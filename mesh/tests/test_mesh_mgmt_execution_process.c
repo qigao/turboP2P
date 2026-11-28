@@ -76,6 +76,8 @@ static void real_child(void) {
   check_equal(mesh_mgmt_execution_process_init_v1(&f.process,&f.config),MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG);
   f.config.maximum_address_space_bytes=UINT64_C(536870912);
   check_equal(mesh_mgmt_execution_process_init_v1(&f.process,&f.config),MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(mesh_mgmt_execution_process_probe_v1(&f.process),MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(f.process.started,0u);
   mesh_mgmt_execution_runner_result_t rc=run(&f,&out);
   if (rc!=MESH_MGMT_EXECUTION_RUNNER_OK)
     fprintf(stderr,"sandbox worker: rc=%d runtime=%d stage=%d error=%s\n",

@@ -137,7 +137,7 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/" DESTINATION include
   FILES_MATCHING PATTERN "*.h")
 
 if(BUILD_TESTS)
-  foreach(test_name IN ITEMS test_mesh_paths test_mesh_multi_network
+  set(mesh_native_tests test_mesh_paths test_mesh_multi_network
       test_mesh_control_agent_sync test_mesh_control_durable_outbox
       test_mesh_control_durable_outbox_worker test_mesh_control_controller_session
       test_mesh_control_primitives
@@ -155,8 +155,14 @@ if(BUILD_TESTS)
       test_mesh_control_checkpoint_store test_mesh_control_agent_service
       test_mesh_mgmt_execution_runner
       test_mesh_mgmt_execution_store test_mesh_mgmt_execution_orchestrator
-      test_mesh_mgmt_execution_node test_mesh_mgmt_execution_ack_reconnect
       test_mesh_mgmt_sg_multi_runtime)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND mesh_native_tests test_mesh_mgmt_execution_node
+      test_mesh_mgmt_execution_ack_reconnect)
+  else()
+    list(APPEND mesh_native_tests test_mesh_mgmt_execution_node_unsupported)
+  endif()
+  foreach(test_name IN LISTS mesh_native_tests)
     add_executable(${test_name} tests/${test_name}.c)
     target_include_directories(${test_name} PRIVATE src tests)
     target_link_libraries(${test_name} PRIVATE
@@ -183,6 +189,7 @@ if(BUILD_TESTS)
   target_link_libraries(test_mesh_mgmt_execution_orchestrator PRIVATE CMeta::CSTL CMeta::CMeta)
   target_compile_definitions(test_mesh_mgmt_execution_orchestrator PRIVATE
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_dependencies(test_mesh_mgmt_execution_node mesh_execution_guest mesh_execution_success_guest)
   target_compile_definitions(test_mesh_mgmt_execution_node PRIVATE
     MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
@@ -193,7 +200,6 @@ if(BUILD_TESTS)
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_link_libraries(test_mesh_mgmt_execution_ack_reconnect PRIVATE
     CMeta::CSTL CMeta::CMeta Salts::CNet TurboP2P::P2P)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_mesh_mgmt_execution_process tests/test_mesh_mgmt_execution_process.c)
     target_include_directories(test_mesh_mgmt_execution_process PRIVATE src tests)
     target_link_libraries(test_mesh_mgmt_execution_process PRIVATE TurboP2P::Mesh Salts::Core Salts::TinyTest)
@@ -218,14 +224,20 @@ if(BUILD_TESTS)
       MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
     add_test(NAME test_mesh_mgmt_execution_process COMMAND test_mesh_mgmt_execution_process)
     set_tests_properties(test_mesh_mgmt_execution_process PROPERTIES TIMEOUT 60)
+    add_executable(mesh-execution-wrong-worker tests/data/execution_wrong_worker.c)
+    add_dependencies(test_mesh_mgmt_execution_node mesh-execution-worker mesh-execution-wrong-worker)
+    target_compile_definitions(test_mesh_mgmt_execution_node PRIVATE
+      MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker>"
+      MESH_TEST_EXECUTION_WRONG_WORKER="$<TARGET_FILE:mesh-execution-wrong-worker>")
     add_dependencies(test_mesh_mgmt_execution_ack_reconnect mesh-execution-worker)
     target_compile_definitions(test_mesh_mgmt_execution_ack_reconnect PRIVATE
       MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker>")
+    add_dependencies(test_mesh_mgmt_sg_multi_runtime mesh_execution_success_guest mesh-execution-worker)
+    target_compile_definitions(test_mesh_mgmt_sg_multi_runtime PRIVATE
+      MESH_SG_REAL_EXECUTION=1
+      MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}"
+      MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker>")
   endif()
-  add_dependencies(test_mesh_mgmt_sg_multi_runtime mesh_execution_success_guest)
-  target_compile_definitions(test_mesh_mgmt_sg_multi_runtime PRIVATE
-    MESH_SG_REAL_EXECUTION=1
-    MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_include_directories(test_mesh_mgmt_sg_multi_runtime PRIVATE
     ${PROJECT_SOURCE_DIR}/p2p/src ${PROJECT_SOURCE_DIR}/vendor/uthash/src
     ${PROJECT_SOURCE_DIR}/vendor/croar)
