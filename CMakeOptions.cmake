@@ -32,7 +32,8 @@ endif()
 option(ENABLE_ZLIB "Use zlib" ON)
 
 option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
-option(BUILD_EXAMPLES "Build example programs" ON)
+option(BUILD_EXAMPLES "Build migrated Tunnel example programs" OFF)
+option(TURBOP2P_BUILD_MESH "Build Mesh after its split SDK migration" OFF)
 option(BUILD_TESTS "Build test suite" ON)
 option(TURBOP2P_BUILD_TURBORAFT_M3
        "Build the TurboRaft-backed M3 namespace adapter" OFF)

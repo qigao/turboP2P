@@ -180,7 +180,7 @@ static int node_cnet_create_impl(p2p_node_t *node, const p2p_cnet_config_t *conf
     int result;
     if (!node || !config || !output) return P2P_ERR_INVALID_ARG;
     *output = NULL;
-    if (node->ctx || node->server || node->gossip_timer || node->network_ops || node->network_context ||
+    if (node->network_ops || node->network_context ||
         node->peers_table || node->dht_lookups || node->active_cookie_gates ||
         node->reserved_send_capacity_bytes || !node->kad_dht || !node->mutex ||
         !node->transfers || node->transfers->closing ||

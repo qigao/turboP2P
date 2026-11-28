@@ -21,8 +21,6 @@
 extern "C" {
 #endif
 
-typedef struct coro_context_s coro_context_t;
-
 /* Opaque handles - forward declarations only */
 typedef struct p2p_node_s p2p_node_t;
 typedef struct p2p_peer_s p2p_peer_t;
@@ -137,7 +135,7 @@ typedef struct {
  * Opaque synchronous X25519 static-key provider.
  *
  * The node copies this structure, but context remains borrowed until
- * p2p_destroy() returns. get_public_key is called while configuring the node.
+ * p2p_destroy_v2() returns. get_public_key is called while configuring the node.
  * calculate_x25519 is called once during configuration with the standard
  * X25519 basepoint to verify that the provider owns the advertised public key,
  * then synchronously on the node owner thread during each Noise handshake.
@@ -177,7 +175,7 @@ typedef struct {
 /**
  * Blocking opaque X25519 provider executed outside the node owner loop.
  *
- * The node copies this structure. context remains borrowed until p2p_destroy()
+ * The node copies this structure. context remains borrowed until p2p_destroy_v2()
  * returns. get_public_key runs synchronously during configuration, before the
  * node starts. calculate_x25519 runs only on the node's bounded private-key
  * executor and receives an absolute monotonic deadline. It must return no
@@ -337,30 +335,6 @@ typedef struct {
  * ============================================================================= */
 
 /**
- * Create a new P2P node
- * @param ip IP to bind (e.g., "0.0.0.0")
- * @param port Port to bind
- * @return Handle or NULL
- */
-CXX_C_API p2p_node_t *p2p_create(const char *ip, int port);
-
-/**
- * Destroy node
- */
-CXX_C_API void p2p_destroy(p2p_node_t *node);
-
-/**
- * Start the node (blocking event loop)
- */
-CXX_C_API int p2p_start(p2p_node_t *node);
-
-/**
- * Start server and gossip (non-blocking)
- * Call p2p_poll() from the owner thread for custom event loop integration.
- */
-CXX_C_API int p2p_start_nonblocking(p2p_node_t *node);
-
-/**
  * Advance one non-blocking turn of the node's explicitly bound network owner.
  * Call on the owner thread, outside its callbacks, without concurrent destroy.
  * Callbacks run synchronously; their work and deferred shutdown may delay return.
@@ -371,12 +345,6 @@ CXX_C_API int p2p_start_nonblocking(p2p_node_t *node);
  * otherwise the owner's P2P error code. A failure does not destroy the node.
  */
 CXX_C_API int p2p_poll(p2p_node_t *node);
-
-/**
- * Get the legacy CoroNet context for integration; prefer p2p_poll() for progress.
- * This never returns another backend's context as a CoroNet pointer.
- */
-CXX_C_API coro_context_t *p2p_get_loop(p2p_node_t *node);
 
 /** Hard bounds for the CNet lifecycle. Initialize, then override as needed.
  * Command/event capacities must be powers of two; completion_batch_capacity
@@ -407,8 +375,7 @@ CXX_C_API int p2p_runtime_config_v2_init(p2p_runtime_config_v2_t *config);
 
 /** Create a CNet node without starting network work. *out_node is NULL on
  * failure. Configure identity/security and callbacks before starting. All
- * lifecycle operations and p2p_poll belong to one owner thread. Use the v2
- * lifecycle exclusively; the legacy context/start/destroy API is separate.
+ * lifecycle operations and p2p_poll belong to one owner thread.
  * Provider/callback contexts must remain alive until destruction succeeds.
  */
 CXX_C_API int p2p_create_v2(const char *ip, int port, p2p_node_t **out_node);
@@ -479,7 +446,7 @@ CXX_C_API int p2p_node_set_private_key(p2p_node_t *node,
  * no private key bytes are retained by the node or copied into Noise-C.
  *
  * The provider structure is copied. Its borrowed context and the resources
- * behind it must remain valid until p2p_destroy() returns. Failure leaves the
+ * behind it must remain valid until p2p_destroy_v2() returns. Failure leaves the
  * previous node identity unchanged.
  *
  * @return P2P_OK, P2P_ERR_INVALID_ARG, P2P_ERR_INVALID_STATE, or a normalized
@@ -497,7 +464,7 @@ CXX_C_API int p2p_node_set_private_key_provider_v3(
  *
  * Configuration performs a synchronous ownership self-test. Failure leaves
  * the previous identity and executor unchanged. The provider structure is
- * copied; its context must remain valid until p2p_destroy() returns.
+ * copied; its context must remain valid until p2p_destroy_v2() returns.
  *
  * @return P2P_OK, P2P_ERR_INVALID_ARG, P2P_ERR_INVALID_STATE,
  *         P2P_ERR_NO_MEM, or a normalized provider error.
@@ -508,7 +475,7 @@ CXX_C_API int p2p_node_set_blocking_private_key_provider_v4(
 
 /**
  * Install the mandatory secure-wire v2 identity policy.
- * The provider context must remain valid until p2p_destroy() returns. Provider
+ * The provider context must remain valid until p2p_destroy_v2() returns. Provider
  * callbacks are synchronous, must not retain borrowed pointers, and must not
  * call back into this node. This call copies the configuration and local
  * credential and may invoke build_local_credential before returning.
@@ -580,7 +547,7 @@ CXX_C_API int p2p_node_get_security_status_v2(
 
 /**
  * Copy one node-atomic, bounded security status snapshot.
- * This read may run outside the owner thread but must not race p2p_destroy().
+ * This read may run outside the owner thread but must not race p2p_destroy_v2().
  * @return P2P_OK, P2P_ERR_INVALID_ARG, or P2P_ERR_INVALID_STATE when security
  *         has not been configured.
  */
@@ -594,7 +561,7 @@ CXX_C_API int p2p_node_get_private_key_executor_status_v4(
 /**
  * Revalidate every established peer against the identity provider's current
  * trust snapshot. This must run on the node owner thread and must not
- * race p2p_destroy(). Provider callbacks run without the node mutex. A rejected
+ * race p2p_destroy_v2(). Provider callbacks run without the node mutex. A rejected
  * credential or an identity result different from the READY-bound identity
  * disconnects that session; identity changes require a fresh Noise handshake.
  * If the bounded session snapshot cannot be allocated, all established

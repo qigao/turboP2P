@@ -395,7 +395,7 @@ int p2p_node_cleanup_transfers(p2p_node_t *node) {
 int p2p_node_state_destroy(p2p_node_t *node) {
     int result;
     if (!node) return P2P_OK;
-    if (node->ctx || node->server || node->gossip_timer || node->network_context || node->runtime_v2)
+    if (node->network_context || node->runtime_v2)
         return P2P_ERR_INVALID_STATE;
     result = p2p_node_cleanup_transfers(node);
     if (result != P2P_OK) return result;

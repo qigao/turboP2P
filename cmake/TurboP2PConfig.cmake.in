@@ -1,18 +1,8 @@
 @PACKAGE_INIT@
-
 include(CMakeFindDependencyMacro)
-
-find_dependency(SaltsBase 0.1.11 EXACT CONFIG REQUIRED PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-find_dependency(CMeta 0.1.11 EXACT CONFIG REQUIRED PATHS "$ENV{CMETA_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-find_dependency(SaltsCNet 0.1.20 EXACT CONFIG REQUIRED PATHS "$ENV{SALTS_CNET_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-find_dependency(SaltsUtils 0.1.10 EXACT CONFIG REQUIRED PATHS "$ENV{SALTS_UTILS_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-find_dependency(TurboUtils REQUIRED)
-find_dependency(TurboParser CONFIG REQUIRED)
-find_dependency(TurboNet REQUIRED)
-find_dependency(OpenSSL REQUIRED)
-
-# Find dependencies (add more as needed)
-
+find_dependency(SaltsBase 0.1.11 EXACT CONFIG REQUIRED
+  PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+find_dependency(SaltsCNet 0.1.20 EXACT CONFIG REQUIRED
+  PATHS "$ENV{SALTS_CNET_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 include("${CMAKE_CURRENT_LIST_DIR}/TurboP2PTargets.cmake")
-
 check_required_components(TurboP2P)

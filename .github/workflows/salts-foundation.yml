@@ -22,6 +22,16 @@ jobs:
         with:
           profile: linux-foundation-release-sanitize
 
+      - name: Build and test native P2P and Tunnel libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/native-product -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
+            -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON
+          cmake --build build/native-product --parallel 2
+          ctest --test-dir build/native-product --output-on-failure
       - name: Configure against installed SDKs
         shell: bash
         run: |

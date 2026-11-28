@@ -8,12 +8,12 @@
 typedef struct p2p_node_cnet_s p2p_node_cnet_t;
 
 /* @internal Owned by the public v2 lifecycle or an explicit internal caller.
- * The legacy constructors/get_loop remain separate. This network owner runs the real
+ * This network owner runs the real
  * node policy, peer protocol, PING/PONG, DHT and file transfers. The shared
  * node_state constructor attaches the production file-message handler.
  *
  * The caller provides an initialized, security-configured node with mutex/DHT/transfers,
- * no legacy context/listener/timer, peers or lookups. The node, credentials,
+ * no attached network owner, peers or lookups. The node, credentials,
  * callbacks and optional polling key executor remain borrowed through destroy.
  * All operations/callbacks run on one owner thread. No runtime backend fallback.
  * Tracked peers, including retained failed endpoints, are capped by the CNet
@@ -80,7 +80,7 @@ int p2p_node_cnet_poll(p2p_node_cnet_t *owner);
  * Live transfer leases return INVALID_STATE; retain owner AND node, release the
  * leases and retry. Drain timeout also retains both for retry. Destroy inside a
  * callback is rejected. Stop does not destroy the borrowed executor or node.
- * Transfer shutdown suppresses completion callbacks, matching legacy teardown. */
+ * Transfer shutdown suppresses completion callbacks. */
 int p2p_node_cnet_stop(p2p_node_cnet_t *owner);
 int p2p_node_cnet_destroy(p2p_node_cnet_t *owner);
 int p2p_node_cnet_admission_stats(const p2p_node_cnet_t *owner,

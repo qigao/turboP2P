@@ -44,8 +44,6 @@ struct p2p_connection_s {
 };
 
 /* Connection lifecycle */
-p2p_connection_t *p2p_connection_create_outbound(void *client_handle);
-p2p_connection_t *p2p_connection_create_inbound(void *conn_handle);
 void p2p_connection_destroy(p2p_connection_t *conn);
 
 /* Connection operations */
@@ -53,15 +51,14 @@ int p2p_connection_send(p2p_connection_t *conn, const void *data, size_t len);
 void p2p_connection_close(p2p_connection_t *conn);
 int p2p_connection_pause(p2p_connection_t *conn, int paused);
 /* Copies bytes before return. Rejection produces no completion; admission
- * produces one continuation: CNet waits for the full-write terminal; the
- * explicit CoroNet adapter preserves its inline admission-based continuation.
+ * produces one continuation at the CNet full-write terminal.
  * Destroy detaches pending completions together with other protocol callbacks.
  * Context is borrowed until completion or destroy. All calls are owner-thread. */
 int p2p_connection_send_completed(p2p_connection_t *conn, const void *data,
     size_t len, p2p_send_complete_fn complete, void *context);
 /* CNet full logical wire-write or final failure, including after P2P logical
  * detach. Exactly one callback after accepted admission; none on rejection.
- * Only the live CNet Owner may drive progress. Legacy CoroNet fails closed. */
+ * Only the live CNet Owner may drive progress. */
 int p2p_connection_send_terminal(p2p_connection_t *conn, const void *data,
     size_t len, p2p_send_complete_fn complete, void *context);
 

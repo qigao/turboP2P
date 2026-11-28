@@ -3,10 +3,6 @@
 
 #include "types.h"
  
-/* Node functions */
-p2p_node_t *p2p_node_create(const char *ip, int port);
-void p2p_node_destroy(p2p_node_t *node);
-
 /* File management */
 void p2p_node_add_file(p2p_node_t *node, p2p_file_t *file);
 void p2p_node_remove_file(p2p_node_t *node, const char *key);

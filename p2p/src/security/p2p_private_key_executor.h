@@ -34,8 +34,6 @@ struct p2p_private_key_executor_s {
     atomic_int closing;
 };
 
-p2p_private_key_executor_t *p2p_private_key_executor_create(
-    p2p_node_t *node, const p2p_blocking_private_key_provider_v4_t *provider);
 /* NULL notify selects explicit owner polling. Non-NULL notify borrows node. */
 p2p_private_key_executor_t *p2p_private_key_executor_create_with_notify(
     p2p_node_t *node, const p2p_blocking_private_key_provider_v4_t *provider,

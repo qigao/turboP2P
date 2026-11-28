@@ -6,63 +6,11 @@
 #include "p2p.h"
 #include "../internal.h"
 #include "../core/node.h"
-#include <CoroNet/turbo_coro_context.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <time.h>
-
-/* =============================================================================
- * Node Lifecycle
- * ============================================================================= */
-
-p2p_node_t *p2p_create(const char *ip, int port) {
-    return p2p_node_create(ip, port);
-}
-
-void p2p_destroy(p2p_node_t *node) {
-    if (!node) return;
-
-    /* Use professional cleanup orchestration */
-    p2p_destroy_clean(node);
-}
-
-int p2p_start(p2p_node_t *node) {
-    int ret = 0;
-
-    if (!node) return P2P_ERR_INVALID_ARG;
-
-    ret = p2p_node_start_server(node);
-    if (ret != P2P_OK) {
-        return ret;
-    }
-
-    p2p_gossip_start(node);
-
-    /* Event loop blocking run */
-    coro_context_run(node->ctx, TURBO_RUN_DEFAULT);
-
-    return P2P_OK;
-}
-
-int p2p_start_nonblocking(p2p_node_t *node) {
-    int ret = 0;
-
-    if (!node) return P2P_ERR_INVALID_ARG;
-
-    ret = p2p_node_start_server(node);
-    if (ret != P2P_OK) {
-        return ret;
-    }
-
-    p2p_gossip_start(node);
-    return P2P_OK;
-}
-
-coro_context_t *p2p_get_loop(p2p_node_t *node) {
-    return node ? node->ctx : NULL;
-}
 
 /* =============================================================================
  * Pub/Sub implementation
