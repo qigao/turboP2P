@@ -340,9 +340,139 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_resolve_v1(
   return MESH_MGMT_EXECUTION_RUNNER_OK;
 }
 
-/* Runs exactly one prestaged import-free Wasm function with no implicit
- * host capabilities or network retry. The execution Worker owns this call;
- * a CNet/NativeIO SG owner must NEVER run the guest inline. */
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_validate_input_v1(
+    const mesh_mgmt_execution_request_v1_t *request,
+    const mesh_mgmt_execution_effective_policy_v1_t *policy) {
+  if (!request || !policy) return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
+  if (request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_NONE &&
+      request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_DIGEST)
+    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  if (policy->capabilities==MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1)
+    return request->input_kind==MESH_MGMT_EXECUTION_INPUT_NONE &&
+           request->input_length==0u && request->inline_input_size==0u &&
+           bytes_are_zero(request->input_digest,32u)
+        ? MESH_MGMT_EXECUTION_RUNNER_OK : MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  if (policy->capabilities!=MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1 ||
+      request->input_kind!=MESH_MGMT_EXECUTION_INPUT_INLINE)
+    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  if (!request->inline_input_size ||
+      request->inline_input_size>MESH_MGMT_EXECUTION_INLINE_INPUT_MAX ||
+      request->input_length!=request->inline_input_size ||
+      !policy->limits.host_calls || !policy->limits.copied_guest_bytes ||
+      request->inline_input_size>policy->limits.input_bytes)
+    return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+  uint8_t digest[32];
+  unsigned int length=0u;
+  if (EVP_Digest(request->inline_input,request->inline_input_size,digest,&length,
+                 EVP_sha256(),NULL)!=1 || length!=sizeof(digest))
+    return MESH_MGMT_EXECUTION_RUNNER_RUNTIME;
+  return CRYPTO_memcmp(digest,request->input_digest,sizeof(digest))==0
+      ? MESH_MGMT_EXECUTION_RUNNER_OK : MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
+}
+
+typedef struct {
+  const mesh_mgmt_execution_request_v1_t *request;
+  const mesh_mgmt_execution_effective_policy_v1_t *policy;
+  mesh_mgmt_execution_runner_output_v1_t *out;
+  uint8_t exhausted;
+} input_host_v1;
+
+static int name_equals(turbowasm_name name,const char *text) {
+  size_t length=strlen(text);
+  return name.bytes && name.size==length && memcmp(name.bytes,text,length)==0;
+}
+
+static turbowasm_name host_name(const char *name) {
+  return (turbowasm_name){(const uint8_t *)name,(uint32_t)strlen(name)};
+}
+
+static turbowasm_status input_host_charge(input_host_v1 *h,turbowasm_host_call *call) {
+  if (h->out->host_calls>=h->policy->limits.host_calls) {
+    h->exhausted=1u;
+    return TURBOWASM_FUEL_EXHAUSTED;
+  }
+  ++h->out->host_calls; /* charge attempted calls, including rejected ranges */
+  return turbowasm_host_call_check_interrupt(call);
+}
+
+static turbowasm_status input_size_host(void *context,turbowasm_host_call *call,
+    const turbowasm_value *args,size_t count,turbowasm_value *results,
+    size_t capacity,size_t *out_count,turbowasm_trap *trap) {
+  input_host_v1 *h=context;
+  (void)args;
+  *out_count=0u;
+  *trap=TURBOWASM_TRAP_NONE;
+  if (count!=0u || capacity<1u) return TURBOWASM_INVALID_ARGUMENT;
+  turbowasm_status status=input_host_charge(h,call);
+  if (status!=TURBOWASM_OK) return status;
+  results[0]=(turbowasm_value){.kind=TURBOWASM_VALUE_I32,
+      .as.i32=(int32_t)h->request->inline_input_size};
+  *out_count=1u;
+  return TURBOWASM_OK;
+}
+
+static turbowasm_status input_read_host(void *context,turbowasm_host_call *call,
+    const turbowasm_value *args,size_t count,turbowasm_value *results,
+    size_t capacity,size_t *out_count,turbowasm_trap *trap) {
+  input_host_v1 *h=context;
+  *out_count=0u;
+  *trap=TURBOWASM_TRAP_NONE;
+  if (count!=3u || capacity<1u || args[0].kind!=TURBOWASM_VALUE_I32 ||
+      args[1].kind!=TURBOWASM_VALUE_I32 || args[2].kind!=TURBOWASM_VALUE_I32)
+    return TURBOWASM_INVALID_ARGUMENT;
+  turbowasm_status status=input_host_charge(h,call);
+  if (status!=TURBOWASM_OK) return status;
+  uint32_t offset=(uint32_t)args[0].as.i32;
+  uint32_t dst=(uint32_t)args[1].as.i32;
+  uint32_t length=(uint32_t)args[2].as.i32;
+  if (!length || offset>h->request->inline_input_size ||
+      length>h->request->inline_input_size-offset) {
+    *trap=TURBOWASM_TRAP_MEMORY_OUT_OF_BOUNDS;
+    return TURBOWASM_TRAPPED;
+  }
+  if (length>h->policy->limits.copied_guest_bytes-h->out->copied_guest_bytes) {
+    h->exhausted=1u;
+    return TURBOWASM_FUEL_EXHAUSTED;
+  }
+  status=turbowasm_host_call_memory_write64(call,0u,dst,
+      h->request->inline_input+offset,length,trap);
+  if (status!=TURBOWASM_OK) return status;
+  h->out->copied_guest_bytes+=length;
+  results[0]=(turbowasm_value){.kind=TURBOWASM_VALUE_I32,.as.i32=(int32_t)length};
+  *out_count=1u;
+  return TURBOWASM_OK;
+}
+
+/* Exact namespace, names, types and cardinality. No instance/provider imports.
+ * INPUT_READ requires at least the read function; size is optional. */
+static int valid_input_imports(const turbowasm_module *module) {
+  size_t count=turbowasm_module_import_count(module);
+  unsigned mask=0u;
+  if (!count || count>2u || turbowasm_module_memory_count(module)!=1u) return 0;
+  for (size_t i=0u;i<count;++i) {
+    const turbowasm_import_desc *imp=turbowasm_module_import_at(module,i);
+    if (!imp || imp->kind!=TURBOWASM_EXTERN_FUNCTION ||
+        !name_equals(imp->module_name,"mesh.input.v1")) return 0;
+    unsigned bit,arity;
+    if (name_equals(imp->name,"read")) { bit=1u; arity=3u; }
+    else if (name_equals(imp->name,"size")) { bit=2u; arity=0u; }
+    else return 0;
+    if (mask&bit) return 0;
+    mask|=bit;
+    turbowasm_function_signature sig={0};
+    const cmeta_type_desc *i32=turbowasm_value_type_descriptor(TURBOWASM_VALUE_I32);
+    if (!turbowasm_module_function_signature_get(module,imp->item_index,&sig) ||
+        sig.param_count!=arity || sig.result_count!=1u ||
+        turbowasm_module_function_result_type(module,imp->item_index,0u)!=i32)
+      return 0;
+    for (size_t p=0;p<arity;++p)
+      if (turbowasm_module_function_param_type(module,imp->item_index,p)!=i32) return 0;
+  }
+  return (mask&1u)!=0u;
+}
+
+/* Only an explicit, bounded, immutable input capability is supported.
+ * No guest may run on a CNet/NativeIO owner. */
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
     const mesh_mgmt_execution_runner_v1_t *runner,
     const mesh_mgmt_execution_request_v1_t *request,
@@ -354,6 +484,8 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
   turbowasm_runtime_config config = {0};
   turbowasm_module module = {0};
   turbowasm_instance instance = {0};
+  turbowasm_linker linker={0};
+  input_host_v1 host={request,effective_policy,out,0u};
   turbowasm_module_summary summary = {0};
   turbowasm_function_signature signature = {0};
   turbowasm_execution_options options = {0};
@@ -376,16 +508,11 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
   if (mesh_mgmt_execution_request_validate_v1(request, now_ms) !=
       MESH_MGMT_EXECUTION_OK)
     return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
-  /* No WASI, filesystem, networking, stdout or input-import capability is
-   * accidentally granted. The V1 raw guest accepts no inline input; reject
-   * such requests instead of silently discarding their application payload. */
-  if (request->input_kind != MESH_MGMT_EXECUTION_INPUT_NONE ||
-      (request->output_mode != MESH_MGMT_EXECUTION_OUTPUT_NONE &&
-       request->output_mode != MESH_MGMT_EXECUTION_OUTPUT_DIGEST) ||
-      effective_policy->capabilities !=
-          MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1)
-    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
-  (void)io; /* Import-free raw ABI cannot emit stdout/stderr events. */
+  result=mesh_mgmt_execution_runner_validate_input_v1(request,effective_policy);
+  if (result!=MESH_MGMT_EXECUTION_RUNNER_OK) return result;
+  const int input_enabled=effective_policy->capabilities==
+      MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1;
+  (void)io; /* No stdout/stderr host imports. */
   if (!safe_allocation_budget(&effective_policy->limits,
                               &allocation_budget))
     return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
@@ -426,10 +553,11 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
     status = TURBOWASM_MALFORMED_MODULE;
     goto cleanup;
   }
-  /* Explicitly deny start-section execution and imports. Instance creation
-   * can therefore never execute unbudgeted start code or hidden host effects. */
-  if (summary.has_start || turbowasm_module_import_count(&module) != 0u ||
-      turbowasm_module_memory_count(&module) > 1u) {
+  /* No start code or ambient imports. The input profile admits only
+   * the exact namespace and typed read/size host functions. */
+  if (summary.has_start || turbowasm_module_memory_count(&module)>1u ||
+      (input_enabled ? !valid_input_imports(&module)
+                     : turbowasm_module_import_count(&module)!=0u)) {
     result = MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
     goto cleanup;
   }
@@ -465,8 +593,25 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
     result = MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
     goto cleanup;
   }
-  status = turbowasm_instance_create(&instance, &module);
-  if (status != TURBOWASM_OK) goto cleanup;
+  if (input_enabled) {
+    static const turbowasm_value_kind i32[]={TURBOWASM_VALUE_I32};
+    static const turbowasm_value_kind read_params[]={
+        TURBOWASM_VALUE_I32,TURBOWASM_VALUE_I32,TURBOWASM_VALUE_I32};
+    const turbowasm_host_function_type read_type={read_params,3u,i32,1u};
+    const turbowasm_host_function_type size_type={NULL,0u,i32,1u};
+    status=turbowasm_linker_init_with_config(&linker,&config);
+    if (status!=TURBOWASM_OK) goto cleanup;
+    status=turbowasm_linker_define_host_function(&linker,host_name("mesh.input.v1"),
+        host_name("read"),&read_type,input_read_host,&host);
+    if (status!=TURBOWASM_OK) goto cleanup;
+    status=turbowasm_linker_define_host_function(&linker,host_name("mesh.input.v1"),
+        host_name("size"),&size_type,input_size_host,&host);
+    if (status!=TURBOWASM_OK) goto cleanup;
+    status=turbowasm_instance_create_linked(&instance,&module,&linker);
+  } else {
+    status=turbowasm_instance_create(&instance,&module);
+  }
+  if (status!=TURBOWASM_OK) goto cleanup;
 
   uint64_t duration_ms = request->deadline_ms - now_ms;
   if (duration_ms > effective_policy->limits.timeout_ms)
@@ -484,6 +629,10 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
       &instance, entry_function, NULL, 0u, &guest_result, 1u,
       &result_count, &trap, &options);
   out->runtime_stage = 7; /* actual guest invocation */
+  if (host.exhausted) {
+    result=MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+    goto cleanup;
+  }
   if (status != TURBOWASM_OK || trap != TURBOWASM_TRAP_NONE)
     goto cleanup;
   if (result_count != 1u || guest_result.kind != TURBOWASM_VALUE_I32) {
@@ -493,8 +642,8 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
   out->runtime_code = (int)TURBOWASM_OK;
   out->guest_exit_code = guest_result.as.i32;
   out->invocations = 1u;
-  /* An import-free guest has no stdout/stderr or host effects. Record
-   * canonical SHA-256 of empty output; no synthetic host usage is reported. */
+  /* Neither profile exposes stdout/stderr. Report actual host calls
+   * and copied input bytes and canonical SHA-256 of empty output. */
   if (EVP_Digest(empty_output, 0u, out->stdout_digest, &hash_len,
                  EVP_sha256(), NULL) != 1 ||
       hash_len != MESH_MGMT_EXECUTION_DIGEST_SIZE ||
@@ -512,6 +661,7 @@ cleanup:
   /* This order is mandatory: instance → validated module → borrowed bytes.
    * No instance, module or pooled NativeIO object may escape this Worker. */
   turbowasm_instance_destroy(&instance);
+  turbowasm_linker_destroy(&linker);
   turbowasm_module_destroy(&module);
   free(borrowed_bytes);
   return result;

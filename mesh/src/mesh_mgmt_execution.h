@@ -43,7 +43,8 @@ typedef enum {
   MESH_MGMT_EXECUTION_CAP_FILE_WRITE = 1u << 4,
   MESH_MGMT_EXECUTION_CAP_APP = 1u << 5,
   MESH_MGMT_EXECUTION_CAP_MESH_SERVICE = 1u << 6,
-  MESH_MGMT_EXECUTION_CAP_ALL = 0x7fu,
+  MESH_MGMT_EXECUTION_CAP_INPUT_READ = 1u << 7,
+  MESH_MGMT_EXECUTION_CAP_ALL = 0xffu,
 } mesh_mgmt_execution_capability_t;
 
 /**
@@ -54,6 +55,11 @@ typedef enum {
 #define MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1                        \
   (MESH_MGMT_EXECUTION_CAP_CORE | MESH_MGMT_EXECUTION_CAP_UTILS |           \
    MESH_MGMT_EXECUTION_CAP_APP)
+
+/* Explicit opt-in profile: immutable request bytes, not a filesystem or
+ * service capability. All other imports remain forbidden. */
+#define MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1 \
+  (MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1 | MESH_MGMT_EXECUTION_CAP_INPUT_READ)
 
 typedef enum {
   MESH_MGMT_EXECUTION_INPUT_NONE = 0,

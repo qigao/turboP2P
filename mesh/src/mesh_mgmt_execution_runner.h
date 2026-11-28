@@ -102,6 +102,13 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_resolve_v1(
     uint64_t generation, mesh_mgmt_execution_deployment_v1_t *out_deployment,
     char *module_path, size_t module_path_capacity);
 
+/* Validates exact supported capability profile, input kind, effective input
+ * budget and SHA-256 of inline bytes. Shared by parent and trusted child;
+ * no external object resolution or ambient authority. */
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_validate_input_v1(
+    const mesh_mgmt_execution_request_v1_t *request,
+    const mesh_mgmt_execution_effective_policy_v1_t *policy);
+
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
     const mesh_mgmt_execution_runner_v1_t *runner,
     const mesh_mgmt_execution_request_v1_t *request,

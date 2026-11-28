@@ -462,7 +462,7 @@ int meshd_execution_config_validate(
       config->egress_capacity > MESH_MGMT_EXECUTION_EGRESS_MAX_CAPACITY ||
       config->capabilities == 0u ||
       (config->capabilities &
-       ~MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES) != 0u ||
+       ~MESH_MGMT_EXECUTION_NODE_SUPPORTED_CAPABILITIES) != 0u ||
       config->limits.module_bytes == 0u ||
       config->limits.stack_bytes == 0u ||
       config->limits.linear_memory_bytes == 0u ||
@@ -480,8 +480,8 @@ int meshd_execution_config_validate(
     for (index = 0u; index < config->deployment_count; ++index)
       if (config->deployments[index].runtime ==
               MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1 &&
-          config->capabilities !=
-              MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1)
+          config->capabilities != MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1 &&
+          config->capabilities != MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1)
         return -1;
   }
   return 0;
@@ -518,7 +518,7 @@ int meshd_execution_config_build_node(
          sizeof(out_config->grant_issuer_key));
   out_config->host_capabilities = config->capabilities;
   out_config->hard_capabilities =
-      MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES;
+      config->capabilities;
   out_config->host_limits = config->limits;
   out_config->hard_limits = config->limits;
   out_config->worker_generation = MESHD_EXECUTION_WORKER_GENERATION;

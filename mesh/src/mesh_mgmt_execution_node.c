@@ -50,9 +50,9 @@ static int config_is_valid(
       config->host_capabilities == 0u ||
       config->hard_capabilities == 0u ||
       (config->host_capabilities &
-       ~MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES) != 0u ||
+       ~MESH_MGMT_EXECUTION_NODE_SUPPORTED_CAPABILITIES) != 0u ||
       (config->hard_capabilities &
-       ~MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES) != 0u ||
+       ~MESH_MGMT_EXECUTION_NODE_SUPPORTED_CAPABILITIES) != 0u ||
       !limits_are_valid(&config->host_limits) ||
       !limits_are_valid(&config->hard_limits) ||
       config->worker_generation == 0u || !config->clock_now_ms)

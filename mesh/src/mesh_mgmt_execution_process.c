@@ -336,10 +336,10 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
       MESH_MGMT_EXECUTION_RUNNER_OK)
     return MESH_MGMT_EXECUTION_RUNNER_NOT_FOUND;
   if (deployment.runtime!=MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1 ||
-      request->input_kind!=MESH_MGMT_EXECUTION_INPUT_NONE ||
-      policy->capabilities!=MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1 ||
       !policy->limits.timeout_ms || policy->limits.timeout_ms>3600000u)
     return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  result=mesh_mgmt_execution_runner_validate_input_v1(request,policy);
+  if (result!=MESH_MGMT_EXECUTION_RUNNER_OK) return result;
   if (!digest_equal(deployment.module_digest,request->package_digest))
     return MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
   if (!verify_file(process->worker_program,
@@ -448,8 +448,12 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   runner_code=(int32_t)mesh_mgmt_wire_read_u32(response+8u);
   if (runner_code>MESH_MGMT_EXECUTION_RUNNER_OK ||
       runner_code<MESH_MGMT_EXECUTION_RUNNER_SANDBOX_FAILED ||
-      out->host_calls || out->open_handles || out->copied_guest_bytes ||
-      out->stdout_bytes || out->stderr_bytes ||
+      out->open_handles || out->stdout_bytes || out->stderr_bytes ||
+      out->host_calls>policy->limits.host_calls ||
+      out->copied_guest_bytes>policy->limits.copied_guest_bytes ||
+      (policy->capabilities==MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1 &&
+       (out->host_calls || out->copied_guest_bytes)) ||
+      (out->copied_guest_bytes && !out->host_calls) ||
       (runner_code==MESH_MGMT_EXECUTION_RUNNER_OK && out->invocations!=1u)) {
     memset(out,0,sizeof(*out));
     result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
