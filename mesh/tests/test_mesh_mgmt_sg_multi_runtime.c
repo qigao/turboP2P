@@ -5,6 +5,7 @@
 #include "mesh_mgmt_execution_rpc_registry.h"
 #ifdef MESH_SG_REAL_EXECUTION
 #include "mesh_mgmt_execution_node.h"
+#include "mesh_mgmt_execution_inbox.h"
 #include <stdlib.h>
 #endif
 #include "core/node_cnet.h"
@@ -74,6 +75,12 @@ struct signed_final {
   mesh_mgmt_execution_node_v1_t execution_node;
   mesh_mgmt_execution_deployment_v1_t execution_deployment;
   char *execution_store_path;
+  mesh_mgmt_execution_inbox_v1_t requester_inbox;
+  char *requester_inbox_path;
+  uint8_t result_ack[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+  uint64_t ack_ticket, ack_generation;
+  unsigned ack_round, ack_events, ack_native_terminals, ack_commits;
+  int ack_terminal_status;
 #endif
   unsigned rpc_request_events, rpc_status_events, rpc_result_events;
   unsigned rpc_reply_sent, rpc_errors;
@@ -186,6 +193,20 @@ static int on_event(void *ctx, p2p_peer_t *peer, const uint8_t key[32],
       ++f->rpc_errors;
       return -1;
     }
+#ifdef MESH_SG_REAL_EXECUTION
+  } else if (event->type == MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_ACK &&
+             ep->rpc_final) {
+    signed_final *f=ep->rpc_final;
+    if (ep!=&f->client || !f->scenario->exercise_real_execution ||
+        f->scenario->exercise_result_disconnect ||
+        f->ack_events+1u!=f->ack_round ||
+        mesh_mgmt_execution_node_try_submit_ack_v1(
+            &f->execution_node,event)!=MESH_MGMT_EXECUTION_NODE_OK) {
+      ++f->rpc_errors;
+      return -1;
+    }
+    ++f->ack_events;
+#endif
   } else if ((event->type ==
                   MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_STATUS_SHADOW ||
               event->type ==
@@ -318,7 +339,10 @@ static void prepare(signed_endpoint *ep, uint8_t seed) {
 static void enable_command_status(signed_final *final) {
   const uint64_t features =
       MESH_MGMT_FEATURE_MEMBERSHIP | MESH_MGMT_FEATURE_TARGETED_RPC |
-      MESH_MGMT_FEATURE_NODE_EXECUTION;
+      MESH_MGMT_FEATURE_NODE_EXECUTION |
+      (final->scenario && final->scenario->exercise_real_execution &&
+       !final->scenario->exercise_result_disconnect
+          ? MESH_MGMT_FEATURE_EXECUTION_ACK : 0u);
   signed_endpoint *pairs[2] = {&final->server, &final->client};
   mesh_mgmt_execution_status_v1_t status = {0};
   for (size_t i = 0u; i < 2u; ++i) {
@@ -819,6 +843,123 @@ static void multi_command_terminal(void *context, uint64_t ticket, int status) {
     fail_lane(lane, SALTS_EPERM, "MMP terminal callback reentered Stop");
 }
 
+
+#ifdef MESH_SG_REAL_EXECUTION
+static mesh_mgmt_execution_inbox_result_t await_requester_inbox(
+    mesh_mgmt_execution_inbox_v1_t *inbox,
+    mesh_mgmt_execution_inbox_completion_v1_t *completion) {
+  const uint64_t deadline=monotonic_ms()+SG_MULTI_TIMEOUT_MS;
+  for (;;) {
+    mesh_mgmt_execution_inbox_result_t rc=
+        mesh_mgmt_execution_inbox_try_take_v1(inbox,completion);
+    if (rc!=MESH_MGMT_EXECUTION_INBOX_EMPTY || monotonic_ms()>=deadline)
+      return rc;
+    sleep_ms(1u);
+  }
+}
+
+static void requester_inbox_config(signed_final *f,
+    mesh_mgmt_execution_inbox_config_v1_t *config) {
+  memset(config,0,sizeof(*config));
+  config->path=f->requester_inbox_path;
+  config->command_capacity=1u;
+  memcpy(config->requester.mesh_id,f->server.identity.signer.expected_mesh_id_hash,32u);
+  memcpy(config->requester.node_id,f->server.identity.signer.hello.managed_node_id,32u);
+  memcpy(config->requester.principal_key,f->server.identity.signer.hello.management_key,32u);
+  memcpy(config->requester_private_key,f->server.identity.signer.private_key,32u);
+  memset(config->authentication_key,(int)(0xb1u+f->final_index),32u);
+}
+
+/* Setup/management owner only; the real SG Final has already resolved
+ * the trusted binding, but no COMMAND_REQUEST has been admitted yet. */
+static void prepare_requester_inbox(signed_final *f) {
+  mesh_mgmt_execution_inbox_config_v1_t config={0};
+  mesh_mgmt_execution_inbox_completion_v1_t c={0};
+  f->requester_inbox_path=tt_make_temp_file("sg-requester-result",".journal");
+  check_not_null(f->requester_inbox_path);
+  if (!f->requester_inbox_path) return;
+  (void)remove(f->requester_inbox_path);
+  requester_inbox_config(f,&config);
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      mesh_mgmt_execution_inbox_open_v1(&f->requester_inbox,&config));
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      mesh_mgmt_execution_inbox_try_register_v1(&f->requester_inbox,1u,&f->rpc_binding,TEST_NOW_MS));
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      await_requester_inbox(&f->requester_inbox,&c));
+  check_equal(MESH_CONTROL_DURABLE_OUTBOX_OK,c.store_result);
+  check_equal((uint8_t)0u,c.ack_ready);
+  check_equal((uint64_t)1u,c.token);
+}
+
+/* The response was copied from the real authenticated event on the original
+ * SG Final, and the barrier has handed it to this management owner. */
+static void persist_requester_result(signed_final *f) {
+  mesh_mgmt_execution_inbox_completion_v1_t c={0};
+  mesh_mgmt_execution_inbox_config_v1_t config={0};
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      mesh_mgmt_execution_inbox_try_accept_v1(&f->requester_inbox,2u,&f->rpc_response));
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      await_requester_inbox(&f->requester_inbox,&c));
+  check_equal(MESH_CONTROL_DURABLE_OUTBOX_OK,c.store_result);
+  check_equal((uint8_t)1u,c.ack_ready);
+  check_equal((uint64_t)2u,c.token);
+  memcpy(f->result_ack,c.ack,sizeof(f->result_ack));
+  check_equal(f->rpc_response.result.signature,c.result.signature,sizeof(c.result.signature));
+  /* Recover the exact receipt from durable storage before network admission. */
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      mesh_mgmt_execution_inbox_close_v1(&f->requester_inbox));
+  requester_inbox_config(f,&config);
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      mesh_mgmt_execution_inbox_open_v1(&f->requester_inbox,&config));
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      mesh_mgmt_execution_inbox_try_recover_v1(&f->requester_inbox,3u,f->expected_command_id));
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      await_requester_inbox(&f->requester_inbox,&c));
+  check_equal(MESH_CONTROL_DURABLE_OUTBOX_OK,c.store_result);
+  check_equal((uint8_t)1u,c.ack_ready);
+  check_equal(f->result_ack,c.ack,sizeof(c.ack));
+  check_equal(MESH_MGMT_EXECUTION_INBOX_OK,
+      mesh_mgmt_execution_inbox_close_v1(&f->requester_inbox));
+}
+
+static void result_ack_terminal(void *context,uint64_t ticket,int status) {
+  signed_final *f=context;
+  sg_multi_lane *lane=&f->scenario->lanes[f->final_index+1u];
+  if (sync_thread_current_token()!=lane->worker_token ||
+      !f->ack_ticket || ticket!=f->ack_ticket ||
+      f->ack_native_terminals+1u!=f->ack_round) {
+    fail_lane(lane,SALTS_EPERM,"ACK terminal wrong Final/ticket");
+    return;
+  }
+  ++f->ack_native_terminals;
+  f->ack_terminal_status=status;
+}
+static void host_send_result_ack(native_io_sharded_context *ctx,void *arg) {
+  sg_multi_lane *lane=arg;
+  (void)ctx;
+  if (!lane->shard || lane->error) return;
+  signed_final *f=lane_final(lane);
+  if (f->ack_round==1u) {
+    /* A fresh outer frame signature does not authorize a modified receipt. */
+    uint8_t bad[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+    uint64_t rejected_ticket=0u;
+    memcpy(bad,f->result_ack,sizeof(bad));
+    bad[sizeof(bad)-1u]^=1u;
+    if (mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
+          &f->server.runtime,MESH_MGMT_KIND_COMMAND_RESULT_ACK,
+          f->rpc_binding.target_node_id,bad,sizeof(bad),
+          result_ack_terminal,f,&rejected_ticket)!=MESH_MGMT_AGENT_RUNTIME_SEND_FAILED ||
+        rejected_ticket!=0u || f->ack_native_terminals!=0u) {
+      fail_lane(lane,SALTS_EPROTO,"tampered receipt admitted");
+      return;
+    }
+  }
+  SG_CHECK(lane,mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
+      &f->server.runtime,MESH_MGMT_KIND_COMMAND_RESULT_ACK,
+      f->rpc_binding.target_node_id,f->result_ack,sizeof(f->result_ack),
+      result_ack_terminal,f,&f->ack_ticket));
+}
+#endif
 
 /* Registry API is single-owner by contract: only its original SG Final
  * worker registers, completes, snapshots and releases this command. */
@@ -1486,6 +1627,12 @@ static void test_multi_final(size_t final_count, int command_mode) {
     for (size_t i = 1u; i < sc->shards; ++i)
       submit(sc, i, host_register_rpc);
     barrier(sc);
+#ifdef MESH_SG_REAL_EXECUTION
+    if (sc->exercise_real_execution) {
+      for (size_t i=0u;i<sc->finals;++i)
+        prepare_requester_inbox(&sc->finals_data[i]);
+    }
+#endif
   }
 
   if (command_mode) {
@@ -1649,6 +1796,64 @@ static void test_multi_final(size_t final_count, int command_mode) {
                     reply->target_node_id, 32u);
       }
     }
+#ifdef MESH_SG_REAL_EXECUTION
+    if (sc->exercise_real_execution) {
+      for (size_t i=0u;i<sc->finals;++i)
+        persist_requester_result(&sc->finals_data[i]);
+      /* Two explicitly issued ACK envelopes, one immutable receipt. Each
+       * network write and each durable executor commit are distinct facts. */
+      for (unsigned round=1u;round<=2u;++round) {
+        for (size_t i=0u;i<sc->finals;++i) {
+          signed_final *f=&sc->finals_data[i];
+          f->ack_round=round;
+          f->ack_ticket=0u;
+          submit(sc,i+1u,host_send_result_ack);
+        }
+        barrier(sc);
+        for (size_t i=0u;i<sc->finals;++i) {
+          const signed_final *f=&sc->finals_data[i];
+          check_true(f->ack_ticket!=0u);
+          check_equal(round-1u,f->ack_native_terminals);
+          check_equal(round-1u,f->ack_events);
+          check_equal(round-1u,f->ack_commits);
+        }
+        const uint64_t deadline=monotonic_ms()+SG_MULTI_TIMEOUT_MS;
+        for (;;) {
+          bool complete=true;
+          pump(sc);
+          for (size_t i=0u;i<sc->finals;++i) {
+            signed_final *f=&sc->finals_data[i];
+            mesh_mgmt_execution_node_ack_completion_v1_t c={0};
+            mesh_mgmt_execution_node_result_t rc=
+                mesh_mgmt_execution_node_try_take_ack_v1(&f->execution_node,&c);
+            if (rc==MESH_MGMT_EXECUTION_NODE_OK) {
+              check_equal(MESH_MGMT_EXECUTION_STORE_OK,c.store_result);
+              check_equal(f->expected_command_id,c.command_id,16u);
+              check_equal(f->expected_request_digest,c.request_digest,32u);
+              ++f->ack_commits;
+              /* The Worker completion acquire synchronizes the only Store
+               * mutation; no other command is in flight in this fixture. */
+              if (round==1u) f->ack_generation=f->execution_node.store.journal.generation;
+              else check_equal(f->ack_generation,f->execution_node.store.journal.generation);
+            } else check_equal(MESH_MGMT_EXECUTION_NODE_EMPTY,rc);
+            if (f->ack_commits!=round || f->ack_events!=round ||
+                f->ack_native_terminals!=round)
+              complete=false;
+          }
+          if (complete || monotonic_ms()>=deadline) break;
+        }
+        for (size_t i=0u;i<sc->finals;++i) {
+          const signed_final *f=&sc->finals_data[i];
+          check_equal(round,f->ack_events);
+          check_equal(round,f->ack_native_terminals);
+          check_equal(round,f->ack_commits);
+          check_equal(P2P_OK,f->ack_terminal_status);
+          check_equal(0u,f->rpc_errors);
+        }
+      }
+      refresh(sc,0u);
+    }
+#endif
     if (sc->exercise_typed_rpc) {
       for (size_t i = 1u; i < sc->shards; ++i)
         submit(sc, i, host_snapshot_rpc);
@@ -1779,8 +1984,14 @@ static void test_multi_final(size_t final_count, int command_mode) {
       check_equal(MESH_MGMT_EXECUTION_WORKER_OK,
           mesh_mgmt_execution_worker_get_stats_v1(
               &f->execution_node.worker, &stats));
-      check_equal((uint64_t)1u, stats.submitted);
-      check_equal((uint64_t)1u, stats.completed);
+      check_equal((uint64_t)3u, stats.submitted); /* one guest, two ACKs */
+      check_equal((uint64_t)3u, stats.completed);
+      uint8_t persisted_ack[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+      check_equal(MESH_MGMT_EXECUTION_STORE_OK,
+          mesh_mgmt_execution_store_get_ack_v1(
+              &f->execution_node.store,f->expected_command_id,persisted_ack));
+      check_equal(f->result_ack,persisted_ack,sizeof(persisted_ack));
+      check_equal(f->ack_generation,f->execution_node.store.journal.generation);
       check_equal(MESH_MGMT_EXECUTION_STORE_OK,
           mesh_mgmt_execution_store_get_result_v1(
               &f->execution_node.store, f->expected_command_id, &durable));
@@ -1792,6 +2003,22 @@ static void test_multi_final(size_t final_count, int command_mode) {
       check_equal(MESH_MGMT_EXECUTION_NODE_OK,
           mesh_mgmt_execution_node_destroy_v2(&f->execution_node));
       check_true(f->execution_store_path != NULL);
+      mesh_mgmt_execution_store_v1_t reopened={0};
+      check_equal(MESH_MGMT_EXECUTION_STORE_OK,
+          mesh_mgmt_execution_store_open_v1(&reopened,f->execution_store_path,8u,NULL));
+      check_equal(MESH_MGMT_EXECUTION_STORE_OK,
+          mesh_mgmt_execution_store_get_ack_v1(&reopened,f->expected_command_id,persisted_ack));
+      check_equal(f->result_ack,persisted_ack,sizeof(persisted_ack));
+      check_equal(f->ack_generation,reopened.journal.generation);
+      mesh_mgmt_execution_store_close_v1(&reopened);
+      check_not_null(f->requester_inbox_path);
+      (void)snprintf(lock_path,sizeof(lock_path),"%s.lock",f->requester_inbox_path);
+      (void)snprintf(tmp_path,sizeof(tmp_path),"%s.tmp",f->requester_inbox_path);
+      (void)remove(f->requester_inbox_path);
+      (void)remove(lock_path);
+      (void)remove(tmp_path);
+      free(f->requester_inbox_path);
+      f->requester_inbox_path=NULL;
       (void)snprintf(lock_path, sizeof(lock_path), "%s.lock",
                      f->execution_store_path);
       (void)snprintf(tmp_path, sizeof(tmp_path), "%s.tmp",
@@ -2360,10 +2587,10 @@ spec("Concurrent signed MMP ClientPools on real CNet SG final Owners") {
   it("retains actual signed Worker RESULT through A disconnect and separates new B across 4 SG Finals") {
     test_signed_reconnect_across_finals(4u, 2);
   }
-  it("executes genuine signed remote Wasm on 2 SG Final Worker Owners") {
+  it("executes genuine signed remote Wasm and durable RESULT_ACK on 2 SG Final Worker Owners") {
     test_multi_final(2u, 4);
   }
-  it("executes genuine signed remote Wasm on 4 SG Final Worker Owners") {
+  it("executes genuine signed remote Wasm and durable RESULT_ACK on 4 SG Final Worker Owners") {
     test_multi_final(4u, 4);
   }
 #endif

@@ -241,3 +241,31 @@ authentication key rejection, and no discarded completion on close.
 The resulting ACK is used by the existing executor-side Store test.
 The response transport metadata is a local fixture; this is not yet an
 MMP ACK round trip. Exact-head CI pending.
+
+## Authenticated MMP RESULT_ACK network checkpoint
+
+Reserve MMP kind 0x34 and explicitly negotiate EXECUTION_ACK alongside
+TARGETED_RPC and NODE_EXECUTION. The ACK is targeted, non-forwardable,
+session-authenticated, operator-authorized and carries the independently
+signed canonical receipt. The outer envelope mesh/requester node/principal
+and executor target must match its inner receipt. Replay gating is unchanged.
+Outbound ACKs use the original terminal CNet/Noise send path (not the
+synchronous result/status helper). The receiving callback copies a valid
+typed event into one reserved ACK slot on the existing Execution Worker.
+Only the Worker verifies the exact persisted RESULT and commits receipt
+metadata; explicit completion consumption releases that slot. Checked
+shutdown/destroy retains an outstanding ACK completion. No second Store
+writer, no broker and no result retirement.
+
+The real 2/4 SG Final normal-execution test registers the requester's Inbox
+before sending, uses the actual authenticated RESULT event, persists and
+reopens the Inbox, rejects a tampered inner receipt at send preflight,
+then sends two distinct MMP envelopes carrying the same receipt. It checks
+the original SG Final's native send terminal separately from executor
+durable ACK completion, identical generation after duplicate ACK, exactly
+one guest invocation, and the persisted receipt after executor reopen.
+Existing disconnect tests still exercise retained failed RESULT delivery,
+not automatic ACK retransmission. Composition is explicit in the test
+application using the production APIs; general runtime clients must adopt
+the Inbox/Node lifecycle and explicit retry policy. No automatic result
+retirement or OS sandbox is introduced. Exact-head CI is pending.
