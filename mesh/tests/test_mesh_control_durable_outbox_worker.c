@@ -66,7 +66,7 @@ static mesh_control_durable_outbox_worker_result_t wait_take(
 
 spec("Controller durable outbox persistence worker") {
   it("keeps file I/O off the caller and preserves bounded fenced delivery") {
-    mesh_control_durable_outbox_worker_v1_t worker;
+    mesh_control_durable_outbox_worker_v1_t worker = {0};
     mesh_control_durable_outbox_worker_completion_v1_t completion;
     mesh_control_durable_outbox_worker_stats_v1_t stats;
     mesh_control_durable_outbox_config_v1_t config;

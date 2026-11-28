@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
 
 #define DURABLE_OUTBOX_FILE_MODE 0600
 #define DURABLE_OUTBOX_HEADER_SIZE 64u
@@ -598,9 +601,16 @@ mesh_control_durable_outbox_result_t mesh_control_durable_outbox_open_v1(
     result = MESH_CONTROL_DURABLE_OUTBOX_IO;
     goto failed;
   }
-  if (fs_lock(outbox->lock_file,
-                    SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK,
-                    0u, 1u) != 0) {
+  /* A writer lease must belong to the open file description, not merely
+   * the process. POSIX fcntl locks would allow a second writer in this
+   * process and closing its fd could release the first writer's lock.
+   * Windows already uses LockFileEx on the individual handle. */
+#ifdef _WIN32
+  if (fs_lock(outbox->lock_file, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK,
+              0u, 1u) != 0) {
+#else
+  if (flock(outbox->lock_file, LOCK_EX | LOCK_NB) != 0) {
+#endif
     result = MESH_CONTROL_DURABLE_OUTBOX_LOCKED;
     goto failed;
   }
@@ -652,8 +662,11 @@ void mesh_control_durable_outbox_close_v1(mesh_control_durable_outbox_v1_t *outb
   if (!outbox)
     return;
   if (outbox->lock_file != SALTS_INVALID_FILE) {
+#ifdef _WIN32
     if (outbox->open)
       (void)fs_unlock(outbox->lock_file, 0u, 1u);
+#endif
+    /* POSIX flock ownership ends when this open file description closes. */
     (void)fs_close(outbox->lock_file);
   }
   free_entries(outbox);
