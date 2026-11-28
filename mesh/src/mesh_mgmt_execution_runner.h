@@ -60,6 +60,10 @@ typedef struct {
   int (*write_stdout)(const uint8_t *data, size_t size, void *user_data);
   int (*write_stderr)(const uint8_t *data, size_t size, void *user_data);
   void *user_data;
+  /* Trusted synchronous borrowed immutable object, authorized/staged by the
+   * parent broker. Child independently validates size and digest. */
+  const uint8_t *object_input;
+  size_t object_input_size;
 } mesh_mgmt_execution_runner_io_v1_t;
 
 typedef struct {
@@ -108,6 +112,13 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_resolve_v1(
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_validate_input_v1(
     const mesh_mgmt_execution_request_v1_t *request,
     const mesh_mgmt_execution_effective_policy_v1_t *policy);
+
+/* Verify staged object bytes against the authenticated request. The
+ * capability/scope decision remains exclusively in the parent broker. */
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_validate_object_v1(
+    const mesh_mgmt_execution_request_v1_t *request,
+    const mesh_mgmt_execution_effective_policy_v1_t *policy,
+    const mesh_mgmt_execution_runner_io_v1_t *io);
 
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
     const mesh_mgmt_execution_runner_v1_t *runner,

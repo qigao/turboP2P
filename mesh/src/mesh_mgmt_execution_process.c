@@ -316,7 +316,6 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   int32_t runner_code;
   mesh_mgmt_execution_runner_result_t result = MESH_MGMT_EXECUTION_RUNNER_RUNTIME;
   const uint64_t entered=monotonic_ms();
-  (void)io;
   if (!process || !process->initialized || !runner || !request || !policy ||
       now_ms == 0u || !out)
     return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
@@ -338,7 +337,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   if (deployment.runtime!=MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1 ||
       !policy->limits.timeout_ms || policy->limits.timeout_ms>3600000u)
     return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
-  result=mesh_mgmt_execution_runner_validate_input_v1(request,policy);
+  result=mesh_mgmt_execution_runner_validate_object_v1(request,policy,io);
   if (result!=MESH_MGMT_EXECUTION_RUNNER_OK) return result;
   if (!digest_equal(deployment.module_digest,request->package_digest))
     return MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
@@ -411,6 +410,8 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   ++process->started;
   input_size = PROCESS_REQUEST_HEADER_SIZE + request_size;
   int input_ok=write_bytes(child,key,sizeof(key)) && write_bytes(child,frame,input_size);
+  if (input_ok && (policy->capabilities&MESH_MGMT_EXECUTION_CAP_OBJECT_READ))
+    input_ok=write_bytes(child,io->object_input,io->object_input_size);
   int closed=process_close_stdin(child);
   if (process_wait(child,&child_result)!=SALTS_OK) {
     result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
@@ -516,6 +517,9 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
   uint8_t response[PROCESS_RESPONSE_SIZE];
   uint8_t hmac[32];
   uint32_t request_size;
+  uint8_t *object_bytes=NULL;
+  size_t object_size=0u;
+  mesh_mgmt_execution_runner_io_v1_t object_io={0};
   uint64_t now_ms;
   unsigned long long generation,address_space;
   char extra;
@@ -559,7 +563,7 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
   if (request_size == 0u ||
       request_size > MESH_MGMT_EXECUTION_REQUEST_CANONICAL_MAX_SIZE_V1 ||
       fread(frame + PROCESS_REQUEST_HEADER_SIZE, 1u, request_size, stdin) !=
-          request_size || fgetc(stdin)!=EOF || ferror(stdin) ||
+          request_size ||
       !request_hmac(key, frame, frame + PROCESS_REQUEST_HEADER_SIZE,
                     request_size, hmac) ||
       !digest_equal(hmac, frame + PROCESS_REQUEST_HMAC_OFFSET) ||
@@ -574,6 +578,20 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
       request.deadline_ms<=now_ms ||
       mesh_mgmt_execution_linux_limit_v1((uint64_t)address_space,
           policy.limits.timeout_ms)!=0 ||
+      mesh_mgmt_execution_runner_validate_input_v1(&request,&policy)!=MESH_MGMT_EXECUTION_RUNNER_OK)
+    goto cleanup;
+  /* The authenticated request already commits exact object length and
+   * SHA-256. Apply OS limits before allocating/receiving its bounded bytes. */
+  if (policy.capabilities&MESH_MGMT_EXECUTION_CAP_OBJECT_READ) {
+    object_size=(size_t)request.input_length;
+    object_bytes=malloc(object_size);
+    if (!object_bytes || fread(object_bytes,1u,object_size,stdin)!=object_size)
+      goto cleanup;
+    object_io.object_input=object_bytes;
+    object_io.object_input_size=object_size;
+  }
+  if (fgetc(stdin)!=EOF || ferror(stdin) ||
+      mesh_mgmt_execution_runner_validate_object_v1(&request,&policy,&object_io)!=MESH_MGMT_EXECUTION_RUNNER_OK ||
       mesh_mgmt_execution_runner_init_v1(&runner,1u)!=MESH_MGMT_EXECUTION_RUNNER_OK)
     goto cleanup;
   if (mesh_mgmt_execution_runner_register_v1(&runner, &deployment) !=
@@ -583,7 +601,7 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
   }
   memset(&output, 0, sizeof(output));
   runner_code=mesh_mgmt_execution_runner_run_guarded_v1(
-      &runner,&request,&policy,now_ms,NULL,
+      &runner,&request,&policy,now_ms,&object_io,
       mesh_mgmt_execution_linux_sandbox_enter_v1,NULL,&output);
   mesh_mgmt_execution_runner_destroy_v1(&runner);
   memset(response, 0, sizeof(response));
@@ -598,6 +616,10 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
     goto cleanup;
   exit_code = 0;
 cleanup:
+  if (object_bytes) {
+    OPENSSL_cleanse(object_bytes,object_size);
+    free(object_bytes);
+  }
   OPENSSL_cleanse(key, sizeof(key));
   OPENSSL_cleanse(hmac, sizeof(hmac));
   return exit_code;
