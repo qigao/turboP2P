@@ -208,3 +208,26 @@ Worker. This checkpoint does NOT yet deliver ACK over CNet/MMP, persist
 requester-side acceptance, or expose online executor ACK admission; the
 next stage must use a bounded asynchronous Worker job rather than disk I/O
 on the network owner. No implicit acknowledgement or automatic retirement.
+
+## Requester durable RESULT inbox
+
+The requester has its own identity-bound HMAC-authenticated ledger,
+separate from executor Store. Reuse the existing durable outbox snapshot
+engine as a bounded immutable record substrate (no claims, sends or
+compaction exposed). Each command reserves at most two records: trusted
+request binding (registered before send) and the full verified signed RESULT.
+A dedicated one-thread worker owns all mutations. An operation is copied
+into one fixed slot; a completion is retained until explicitly consumed.
+The API never yields an ACK from an uncommitted response, unknown request,
+wrong recipient/origin/signer/digest, storage failure or ambiguous publish.
+After reopening, the same identity/key and exact durable binding/RESULT
+produce the same deterministic requester-signed ACK. No key or identity
+rebinding; no expiration-driven guest replay. The outbox open path also
+distinguishes ENOENT from other filesystem lookup errors.
+
+This is the requester persistence boundary, not automatic RPC integration.
+The caller must complete REGISTER before send and submit only an owned
+authenticated MMP RESULT to ACCEPT. No online ACK wire kind/dispatch or
+executor asynchronous ACK admission is activated in this checkpoint.
+Storage is bounded and intentionally not compacted until retention policy;
+HMAC integrity does not by itself prevent rollback to older valid snapshots.

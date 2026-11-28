@@ -22,6 +22,7 @@ add_library(mesh SHARED
   src/mesh_mgmt_execution_runner.c
   src/mesh_mgmt_execution_store.c
   src/mesh_mgmt_execution_ack.c
+  src/mesh_mgmt_execution_inbox.c
   src/mesh_mgmt_execution_orchestrator.c
   src/mesh_mgmt_execution_service.c
   src/mesh_mgmt_execution_worker.c

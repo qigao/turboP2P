@@ -4,6 +4,7 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -594,6 +595,16 @@ mesh_control_durable_outbox_result_t mesh_control_durable_outbox_open_v1(
     result = MESH_CONTROL_DURABLE_OUTBOX_RESOURCE_EXHAUSTED;
     goto failed;
   }
+  fs_stat_t file_stat;
+  int stat_result = fs_lstat(outbox->lock_path, &file_stat);
+  if (stat_result == 0 && (!file_stat.is_file || file_stat.is_symlink)) {
+    result = MESH_CONTROL_DURABLE_OUTBOX_CORRUPT;
+    goto failed;
+  }
+  if (stat_result != 0 && stat_result != -ENOENT) {
+    result = MESH_CONTROL_DURABLE_OUTBOX_IO;
+    goto failed;
+  }
   outbox->lock_file = fs_open(outbox->lock_path,
                                     SALTS_FS_O_RDWR | SALTS_FS_O_CREAT,
                                     DURABLE_OUTBOX_FILE_MODE);
@@ -615,7 +626,12 @@ mesh_control_durable_outbox_result_t mesh_control_durable_outbox_open_v1(
     goto failed;
   }
   outbox->open = 1u;
-  if (fs_access(outbox->path, SALTS_FS_ACCESS_EXISTS) == 0) {
+  stat_result = fs_lstat(outbox->path, &file_stat);
+  if (stat_result == 0) {
+    if (!file_stat.is_file || file_stat.is_symlink) {
+      result = MESH_CONTROL_DURABLE_OUTBOX_CORRUPT;
+      goto failed;
+    }
     result = load_snapshot(outbox);
     if (result != MESH_CONTROL_DURABLE_OUTBOX_OK)
       goto failed;
@@ -643,11 +659,14 @@ mesh_control_durable_outbox_result_t mesh_control_durable_outbox_open_v1(
       outbox->counters.reclaimed = recovered;
       outbox->counters.recovered_sessions = recovered_sessions;
     }
-  } else {
+  } else if (stat_result == -ENOENT) {
     outbox->generation = 1u;
     result = persist_snapshot(outbox);
     if (result != MESH_CONTROL_DURABLE_OUTBOX_OK)
       goto failed;
+  } else {
+    result = MESH_CONTROL_DURABLE_OUTBOX_IO;
+    goto failed;
   }
   if (out_recovered_claims)
     *out_recovered_claims = recovered;
