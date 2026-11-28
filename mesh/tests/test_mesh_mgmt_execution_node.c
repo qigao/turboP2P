@@ -405,6 +405,28 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   free(inbox_path);
   check_equal(mesh_mgmt_execution_ack_verify_v1(&requester,&decoded,
       node.orchestrator.result_public_key,ack,sizeof(ack)), MESH_MGMT_EXECUTION_RESULT_OK);
+  /* Distinguish immutable receipt storage from canonical network payload. */
+  uint8_t ack_payload[MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1+1u]={0};
+  const uint8_t *borrowed=NULL;
+  check_equal(mesh_mgmt_execution_ack_encode_payload_v1(ack,ack_payload),
+              MESH_MGMT_EXECUTION_RESULT_OK);
+  check_equal(mesh_mgmt_execution_ack_decode_payload_v1(ack_payload,
+      MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1,&borrowed),MESH_MGMT_EXECUTION_RESULT_OK);
+  check_equal(borrowed,ack,sizeof(ack));
+  check_equal(mesh_mgmt_execution_ack_decode_payload_v1(ack,sizeof(ack),&borrowed),
+              MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA);
+  check_true(borrowed==NULL);
+  check_equal(mesh_mgmt_execution_ack_decode_payload_v1(ack_payload,sizeof(ack_payload),&borrowed),
+              MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA);
+  ack_payload[1u]^=1u; /* incorrect TLV field ID */
+  check_equal(mesh_mgmt_execution_ack_decode_payload_v1(ack_payload,
+      MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1,&borrowed),
+      MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA);
+  ack_payload[1u]^=1u;
+  ack_payload[3u]^=1u; /* incorrect TLV value length */
+  check_equal(mesh_mgmt_execution_ack_decode_payload_v1(ack_payload,
+      MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1,&borrowed),
+      MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA);
   check_equal(mesh_mgmt_execution_store_commit_ack_v1(&node.store,command.request.command_id,
       node.orchestrator.result_public_key,ack,sizeof(ack)-1u),
       MESH_MGMT_EXECUTION_STORE_INVALID_ARG);

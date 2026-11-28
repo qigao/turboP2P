@@ -264,6 +264,7 @@ static void commit_ack_job(void *arg) {
 
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_ack_v1(
     mesh_mgmt_execution_node_v1_t *node,const mesh_mgmt_dispatch_event_v1_t *event) {
+  const uint8_t *receipt=NULL;
   if (!node || !node->initialized || !event)
     return MESH_MGMT_EXECUTION_NODE_INVALID_ARG;
   if (!node->accepting) return MESH_MGMT_EXECUTION_NODE_CLOSED;
@@ -278,7 +279,10 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_ack_v1(
     return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
   if (atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_IDLE)
     return MESH_MGMT_EXECUTION_NODE_BUSY;
-  memcpy(node->ack_receipt,event->envelope.frame.payload,sizeof(node->ack_receipt));
+  if (mesh_mgmt_execution_ack_decode_payload_v1(event->envelope.frame.payload,
+          event->envelope.frame.payload_len,&receipt)!=MESH_MGMT_EXECUTION_RESULT_OK)
+    return MESH_MGMT_EXECUTION_NODE_CONFLICT;
+  memcpy(node->ack_receipt,receipt,sizeof(node->ack_receipt));
   atomic_store_explicit(&node->ack_slot,ACK_SLOT_RUNNING,memory_order_release);
   int rc=threadpool_try_submit(node->worker.pool,commit_ack_job,node);
   if (rc==SALTS_OK) return MESH_MGMT_EXECUTION_NODE_OK;

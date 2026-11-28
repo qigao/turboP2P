@@ -1026,9 +1026,11 @@ mesh_mgmt_agent_router_send_execution_terminal_v4(
   /* Preserve the complete MMP typed feature, grant/signature, target and
    * outbound payload validation contract before encrypting or admitting
    * a CNet write. Same preflight as the ordinary MMP send path. */
-  if (mesh_mgmt_connection_preflight_send_v4(
-          &slot->runtime.protocol_peer.connection, frame, length) !=
-      MESH_MGMT_CONNECTION_OK) {
+  mesh_mgmt_connection_result_t preflight=mesh_mgmt_connection_preflight_send_v4(
+          &slot->runtime.protocol_peer.connection, frame, length);
+  slot->runtime.protocol_peer.last_connection_result=preflight;
+  router->last_dispatch_result=slot->runtime.protocol_peer.connection.last_dispatch_result;
+  if (preflight != MESH_MGMT_CONNECTION_OK) {
     router->last_error = MESH_MGMT_AGENT_ROUTER_PEER_FAILED;
     return router->last_error;
   }

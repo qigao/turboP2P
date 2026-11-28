@@ -1,6 +1,7 @@
 #include "mesh_mgmt_execution_ack.h"
 #include "mesh_mgmt_crypto.h"
 #include "mesh_mgmt_execution_wire.h"
+#include "mesh_mgmt_wire.h"
 #include <string.h>
 
 static const uint8_t ack_domain[16] = {
@@ -89,15 +90,41 @@ mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_verify_v1(
   return MESH_MGMT_EXECUTION_RESULT_OK;
 }
 
+mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_encode_payload_v1(
+    const uint8_t receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1],
+    uint8_t output[MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1]) {
+  if (!receipt || !output)
+    return MESH_MGMT_EXECUTION_RESULT_INVALID_ARG;
+  mesh_mgmt_wire_write_tlv(output,1u,receipt,MESH_MGMT_EXECUTION_ACK_SIZE_V1);
+  return MESH_MGMT_EXECUTION_RESULT_OK;
+}
+
+mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_decode_payload_v1(
+    const uint8_t *payload,size_t size,const uint8_t **out_receipt) {
+  mesh_mgmt_tlv_reader_t reader;
+  mesh_mgmt_tlv_view_t field, trailing;
+  if (!out_receipt)
+    return MESH_MGMT_EXECUTION_RESULT_INVALID_ARG;
+  *out_receipt=NULL;
+  if (!payload || size!=MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1)
+    return MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA;
+  mesh_mgmt_tlv_reader_init(&reader,payload,size);
+  if (!mesh_mgmt_wire_read_field(&reader,1u,MESH_MGMT_EXECUTION_ACK_SIZE_V1,&field) ||
+      mesh_mgmt_tlv_reader_next(&reader,&trailing)!=0)
+    return MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA;
+  *out_receipt=field.value;
+  return MESH_MGMT_EXECUTION_RESULT_OK;
+}
+
 mesh_mgmt_execution_result_codec_result_t
 mesh_mgmt_execution_ack_validate_envelope_v1(
     const mesh_mgmt_verified_envelope_v1_t *v) {
+  const uint8_t *p=NULL;
   if (!v || v->frame.kind!=MESH_MGMT_KIND_COMMAND_RESULT_ACK ||
-      !v->frame.payload ||
-      v->frame.payload_len!=MESH_MGMT_EXECUTION_ACK_SIZE_V1 ||
-      v->header.forward_budget!=0u)
+      v->header.forward_budget!=0u ||
+      mesh_mgmt_execution_ack_decode_payload_v1(v->frame.payload,
+          v->frame.payload_len,&p)!=MESH_MGMT_EXECUTION_RESULT_OK)
     return MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA;
-  const uint8_t *p=v->frame.payload;
   if (memcmp(p,ack_domain,sizeof(ack_domain))!=0 ||
       p[16]!=0u || p[17]!=1u || p[18]!=0u || p[19]!=0u ||
       !nonzero_bytes(p+148u,16u) || !nonzero_bytes(p+164u,16u) ||

@@ -269,3 +269,16 @@ not automatic ACK retransmission. Composition is explicit in the test
 application using the production APIs; general runtime clients must adopt
 the Inbox/Node lifecycle and explicit retry policy. No automatic result
 retirement or OS sandbox is introduced. Exact-head CI is pending.
+
+## ACK framing correction (#165)
+
+The initial ACK network composition passed the raw 308-byte receipt to
+MMP. This violates the existing canonical-TLV requirement for every MMP
+payload and the signer rejects it before transport admission. Preserve the
+308-byte durable signed receipt and v3 Store format; encode a single field
+(type 1, length 308) as the 312-byte network payload. Reject raw receipts,
+wrong field/length and trailing bytes. Unwrap before checking the inner
+signature and copying the immutable receipt to the original Worker. No
+codec exception or fallback. The real SG test now distinguishes structural
+rejection of raw receipt from typed AUTH_FAILED for a tampered canonical
+receipt, followed by valid repeated ACKs. Keep original acceptance gates.

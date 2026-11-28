@@ -939,25 +939,46 @@ static void host_send_result_ack(native_io_sharded_context *ctx,void *arg) {
   (void)ctx;
   if (!lane->shard || lane->error) return;
   signed_final *f=lane_final(lane);
+  uint8_t payload[MESH_MGMT_EXECUTION_ACK_PAYLOAD_SIZE_V1];
+  SG_CHECK(lane,mesh_mgmt_execution_ack_encode_payload_v1(f->result_ack,payload));
   if (f->ack_round==1u) {
-    /* A fresh outer frame signature does not authorize a modified receipt. */
-    uint8_t bad[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+    /* Raw receipt is not a canonical MMP payload and must be rejected. */
     uint64_t rejected_ticket=0u;
-    memcpy(bad,f->result_ack,sizeof(bad));
-    bad[sizeof(bad)-1u]^=1u;
     if (mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
           &f->server.runtime,MESH_MGMT_KIND_COMMAND_RESULT_ACK,
-          f->rpc_binding.target_node_id,bad,sizeof(bad),
+          f->rpc_binding.target_node_id,f->result_ack,sizeof(f->result_ack),
           result_ack_terminal,f,&rejected_ticket)!=MESH_MGMT_AGENT_RUNTIME_SEND_FAILED ||
         rejected_ticket!=0u || f->ack_native_terminals!=0u) {
-      fail_lane(lane,SALTS_EPROTO,"tampered receipt admitted");
+      fail_lane(lane,SALTS_EPROTO,"non-TLV receipt admitted");
       return;
     }
+    /* Valid TLV framing and a fresh outer frame signature do not authorize
+     * a modified inner receipt. Confirm the rejection reaches AUTH_FAILED,
+     * not merely a structural encoder failure. */
+    payload[sizeof(payload)-1u]^=1u;
+    if (mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
+          &f->server.runtime,MESH_MGMT_KIND_COMMAND_RESULT_ACK,
+          f->rpc_binding.target_node_id,payload,sizeof(payload),
+          result_ack_terminal,f,&rejected_ticket)!=MESH_MGMT_AGENT_RUNTIME_SEND_FAILED ||
+        rejected_ticket!=0u || f->ack_native_terminals!=0u ||
+        f->server.runtime.router.last_dispatch_result!=MESH_MGMT_DISPATCH_AUTH_FAILED) {
+      fail_lane(lane,SALTS_EPROTO,"tampered TLV receipt not rejected at auth");
+      return;
+    }
+    payload[sizeof(payload)-1u]^=1u;
   }
-  SG_CHECK(lane,mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
-      &f->server.runtime,MESH_MGMT_KIND_COMMAND_RESULT_ACK,
-      f->rpc_binding.target_node_id,f->result_ack,sizeof(f->result_ack),
-      result_ack_terminal,f,&f->ack_ticket));
+  const mesh_mgmt_agent_runtime_result_t sent=
+      mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
+          &f->server.runtime,MESH_MGMT_KIND_COMMAND_RESULT_ACK,
+          f->rpc_binding.target_node_id,payload,sizeof(payload),
+          result_ack_terminal,f,&f->ack_ticket);
+  if (sent!=MESH_MGMT_AGENT_RUNTIME_OK) {
+    fprintf(stderr,"ACK send: runtime=%d router=%d signer=%d dispatch=%d\\n",
+        (int)sent,(int)f->server.runtime.last_router_result,
+        (int)f->server.runtime.router.last_signer_result,
+        (int)f->server.runtime.router.last_dispatch_result);
+    fail_lane(lane,sent,"canonical ACK send");
+  }
 }
 #endif
 
