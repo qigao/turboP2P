@@ -1,6 +1,9 @@
 #include <tinytest.h>
 #include "mesh_mgmt_execution_ack_delivery.h"
 #include "mesh_mgmt_execution_node.h"
+#ifdef MESH_TEST_EXECUTION_WORKER
+#include "mesh_mgmt_execution_process.h"
+#endif
 #include "mesh_mgmt_test_identity.h"
 #include <core/clock.h>
 #include <threads/threads.h>
@@ -207,6 +210,10 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     mesh_mgmt_execution_node_v1_t node={0};
     mesh_mgmt_execution_inbox_v1_t inbox={0};
     mesh_mgmt_execution_node_config_v1_t nc={0};
+#ifdef MESH_TEST_EXECUTION_WORKER
+    mesh_mgmt_execution_process_config_v1_t process_config={0};
+    mesh_mgmt_execution_process_v1_t process={0};
+#endif
     mesh_mgmt_execution_deployment_v1_t deployment={0};
     mesh_mgmt_execution_inbox_config_v1_t ic={0};
     mesh_mgmt_execution_inbox_completion_v1_t accepted={0},recovered={0};
@@ -256,6 +263,19 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     nc.hard_limits=nc.host_limits;
     nc.worker_generation=1u;
     nc.clock_now_ms=runtime_now_ms;
+#ifdef MESH_TEST_EXECUTION_WORKER
+    process_config.worker_program=MESH_TEST_EXECUTION_WORKER;
+    process_config.maximum_worker_bytes=64u*1024u*1024u;
+    process_config.maximum_output_bytes=4096u;
+    process_config.maximum_address_space_bytes=UINT64_C(536870912);
+    check_equal(mesh_mgmt_execution_runner_module_digest_v1(process_config.worker_program,
+        process_config.maximum_worker_bytes,process_config.worker_sha256,NULL),
+        MESH_MGMT_EXECUTION_RUNNER_OK);
+    check_equal(mesh_mgmt_execution_process_init_v1(&process,&process_config),
+        MESH_MGMT_EXECUTION_RUNNER_OK);
+    nc.execute_runner=mesh_mgmt_execution_process_run_v1;
+    nc.execute_runner_context=&process;
+#endif
     check_equal(mesh_mgmt_execution_node_init_v1(&node,&nc),MESH_MGMT_EXECUTION_NODE_OK);
 
     ic.path=inbox_path;
@@ -469,6 +489,13 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_true(!mesh_mgmt_execution_status_is_retryable_v1(requester.retired_status.code));
     check_equal(mesh_mgmt_execution_node_shutdown_v1(&node),MESH_MGMT_EXECUTION_NODE_OK);
     check_equal(node.store.journal.generation,result_generation+2u);
+#ifdef MESH_TEST_EXECUTION_WORKER
+    /* The durable tombstone blocks another process launch as well as
+     * in-process execution. ACK retry never enters the guest worker. */
+    check_equal(process.started,1u);
+    check_equal(process.succeeded,1u);
+    check_equal(process.crashed,0u);
+#endif
     check_equal(mesh_mgmt_execution_store_get_result_v1(&node.store,binding.command_id,&accepted.result),
         MESH_MGMT_EXECUTION_STORE_RETIRED);
     check_equal(mesh_mgmt_agent_runtime_destroy_v2(&executor.runtime),MESH_MGMT_AGENT_RUNTIME_OK);
@@ -485,6 +512,9 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(mesh_mgmt_execution_store_get_result_v1(&reopened,binding.command_id,&accepted.result),
         MESH_MGMT_EXECUTION_STORE_RETIRED);
     mesh_mgmt_execution_store_close_v1(&reopened);
+#ifdef MESH_TEST_EXECUTION_WORKER
+    mesh_mgmt_execution_process_destroy_v1(&process);
+#endif
     cleanup_file(store_path);
     cleanup_file(inbox_path);
     free(store_path);

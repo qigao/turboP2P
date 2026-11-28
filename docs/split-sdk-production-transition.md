@@ -361,3 +361,40 @@ configured historical budget, not unlimited lifetime operation. A future
 issuer-enforced namespace/retention fence or durable indexed storage
 remains a separate design. Trusted local storage assumption unchanged.
 Exact-head CI pending.
+
+## Restricted Linux WASM process execution checkpoint
+
+Restore the existing dedicated worker to the active split SDK graph on
+Linux x86-64/AArch64, using SaltsBase Core Process (no legacy process
+runtime). Only trusted local prestaged worker/optional launcher files
+with exact digests may be invoked; clean environment, no shell, bounded
+pipe capture, request/response HMAC over a per-child key, and wall
+deadline bounded by min(request deadline, policy timeout) minus parent
+preflight. The HMAC is an IPC binding, not attestation of a compromised
+child. Parent owns the native child/group until termination/reap.
+Worker and runtime files must remain trusted/immutable (digest-to-exec
+race against a malicious local file owner is outside this checkpoint).
+
+The standalone trusted helper has no Mesh/P2P connection, Store or
+management private key. It closes inherited non-stdio fds at startup,
+disables dumps and applies separate hard address-space, CPU and file
+size limits. Only after the exact module bytes are copied and verified,
+before TurboWasm parsing/instantiation, it closes stdin, limits descriptors,
+sets no_new_privs and installs an architecture-checked default-deny
+seccomp filter. No filesystem open, socket, process/thread creation,
+exec, executable memory mapping or ambient host APIs. Kernel >=5.9
+close_range is mandatory; setup failure rejects execution. The raw
+import-free ABI and TurboWasm limits remain; native binary execution
+and the old direct-test bypass are removed from this active process path.
+The trusted worker/loader runs before the guard; this is not a complete
+hostile-local-environment or kernel-escape security proof.
+
+Linux native tests run the real guest, actual kernel capability probes,
+and separate trusted fault executables for hang, crash and output overflow.
+The existing real CNet ACK reconnect/retirement regression configures
+this process callback on Linux and checks exactly one launched guest even
+after duplicate ACK and request replay. In-process Node mode is still
+available in other existing tests/configurations; general production
+composition must explicitly select the process runner. No claim of a
+Windows/macOS/Android sandbox, exact guest stack enforcement, WASI or
+Mesh Host APIs. Exact-head CI pending.

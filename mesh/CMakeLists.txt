@@ -192,6 +192,35 @@ if(BUILD_TESTS)
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_link_libraries(test_mesh_mgmt_execution_ack_reconnect PRIVATE
     CMeta::CSTL CMeta::CMeta Salts::CNet TurboP2P::P2P)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test_mesh_mgmt_execution_process tests/test_mesh_mgmt_execution_process.c)
+    target_include_directories(test_mesh_mgmt_execution_process PRIVATE src tests)
+    target_link_libraries(test_mesh_mgmt_execution_process PRIVATE TurboP2P::Mesh Salts::Core Salts::TinyTest)
+    set_target_properties(test_mesh_mgmt_execution_process PROPERTIES LINKER_LANGUAGE CXX)
+    add_executable(mesh-execution-sandbox-probe tests/data/execution_sandbox_probe.c
+      src/mesh_mgmt_execution_linux_sandbox.c)
+    target_include_directories(mesh-execution-sandbox-probe PRIVATE src)
+    foreach(mode IN ITEMS 1 2 3)
+      add_executable(mesh-execution-fault-${mode} tests/data/execution_process_fault.c)
+      target_compile_definitions(mesh-execution-fault-${mode} PRIVATE MESH_PROCESS_FAULT_MODE=${mode})
+    endforeach()
+    add_dependencies(test_mesh_mgmt_execution_process mesh-execution-worker
+      mesh-execution-sandbox-probe mesh-execution-fault-1 mesh-execution-fault-2
+      mesh-execution-fault-3 mesh_execution_guest mesh_execution_success_guest)
+    target_compile_definitions(test_mesh_mgmt_execution_process PRIVATE
+      MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker>"
+      MESH_TEST_EXECUTION_SANDBOX_PROBE="$<TARGET_FILE:mesh-execution-sandbox-probe>"
+      MESH_TEST_EXECUTION_HANG_WORKER="$<TARGET_FILE:mesh-execution-fault-1>"
+      MESH_TEST_EXECUTION_CRASH_WORKER="$<TARGET_FILE:mesh-execution-fault-2>"
+      MESH_TEST_EXECUTION_OUTPUT_WORKER="$<TARGET_FILE:mesh-execution-fault-3>"
+      MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
+      MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
+    add_test(NAME test_mesh_mgmt_execution_process COMMAND test_mesh_mgmt_execution_process)
+    set_tests_properties(test_mesh_mgmt_execution_process PROPERTIES TIMEOUT 60)
+    add_dependencies(test_mesh_mgmt_execution_ack_reconnect mesh-execution-worker)
+    target_compile_definitions(test_mesh_mgmt_execution_ack_reconnect PRIVATE
+      MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker>")
+  endif()
   add_dependencies(test_mesh_mgmt_sg_multi_runtime mesh_execution_success_guest)
   target_compile_definitions(test_mesh_mgmt_sg_multi_runtime PRIVATE
     MESH_SG_REAL_EXECUTION=1

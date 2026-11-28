@@ -363,7 +363,6 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   input_size = PROCESS_REQUEST_HEADER_SIZE + request_size;
   int input_ok=write_bytes(child,key,sizeof(key)) && write_bytes(child,frame,input_size);
   int closed=process_close_stdin(child);
-  if (!input_ok || closed!=SALTS_OK) (void)process_terminate(child);
   if (process_wait(child,&child_result)!=SALTS_OK) {
     result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
     goto cleanup;
@@ -378,7 +377,8 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
     result=MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
     goto cleanup;
   }
-  if (!input_ok || child_result.state!=SALTS_PROCESS_EXITED || child_result.exit_code!=0) {
+  if (!input_ok || closed!=SALTS_OK ||
+      child_result.state!=SALTS_PROCESS_EXITED || child_result.exit_code!=0) {
     ++process->crashed;
     result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
     goto cleanup;
