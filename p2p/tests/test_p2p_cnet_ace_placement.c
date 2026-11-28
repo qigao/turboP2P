@@ -1,6 +1,6 @@
 #include <tinytest.h>
 #include "core/cnet_sg_ace.h"
-#include <salts/error_codes.h>
+#include <core/error_codes.h>
 #include <stdint.h>
 
 static cnet_handoff_snapshot snapshot(size_t limit, size_t reserved,

@@ -65,7 +65,7 @@ static void pump_four(endpoint_t *a, endpoint_t *b, endpoint_t *c, endpoint_t *d
     check_equal(P2P_OK, p2p_cnet_owner_poll(acceptor));
     check_equal(P2P_OK, p2p_poll(c->node));
     check_equal(P2P_OK, p2p_poll(d->node));
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
 }
 
 static void test_two_final_owners_real_cookie_noise_and_data(
@@ -94,9 +94,9 @@ static void test_two_final_owners_real_cookie_noise_and_data(
     check_equal(P2P_ERR_INVALID_STATE, p2p_cnet_sg_destroy_v1(sg));
 
     check_equal(P2P_OK, p2p_connect(client_a.node, "127.0.0.1", (int)addr.port));
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!client_a.authenticated || !server_a.authenticated) &&
-           cmeta_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
         pump_four(&client_a, &client_b, &server_a, &server_b, acceptor);
     check_equal(1, client_a.authenticated);
     check_equal(1, server_a.authenticated);
@@ -125,9 +125,9 @@ static void test_two_final_owners_real_cookie_noise_and_data(
     check_equal((size_t)0u, first.handoff.queued);
 
     check_equal(P2P_OK, p2p_connect(client_b.node, "127.0.0.1", (int)addr.port));
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!client_b.authenticated || !server_b.authenticated) &&
-           cmeta_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
         pump_four(&client_a, &client_b, &server_a, &server_b, acceptor);
     check_equal(1, client_b.authenticated);
     check_equal(1, server_b.authenticated);
@@ -145,9 +145,9 @@ static void test_two_final_owners_real_cookie_noise_and_data(
         client_a.node, client_a.peer, P2P_MSG_CUSTOM, "owner-a", 8u));
     check_equal(P2P_OK, p2p_send_message(
         client_b.node, client_b.peer, P2P_MSG_CUSTOM, "owner-b", 8u));
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!server_a.messages || !server_b.messages) &&
-           cmeta_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
         pump_four(&client_a, &client_b, &server_a, &server_b, acceptor);
     check_equal(1, server_a.messages);
     check_equal(1, server_b.messages);
@@ -236,13 +236,13 @@ static void test_credited_queue_full_does_not_reroute_pinned_owner(void) {
 
     check_equal(P2P_OK, p2p_connect(client_a.node, "127.0.0.1", (int)addr.port));
     check_equal(P2P_OK, p2p_connect(client_b.node, "127.0.0.1", (int)addr.port));
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
     while (snapshot(sg, 0u).routed + snapshot(sg, 0u).denied < 2u &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(client_a.node));
         check_equal(P2P_OK, p2p_poll(client_b.node));
         check_equal(P2P_OK, p2p_cnet_owner_poll(acceptor));
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     p2p_cnet_sg_snapshot_v1_t state = snapshot(sg, 0u);
     check_equal((uint64_t)1u, state.routed);
@@ -305,12 +305,12 @@ static void test_cohost_credit_strictly_blocks_real_p2p_admission(void) {
 
     check_equal(P2P_OK, p2p_connect(rejected_client.node,
         "127.0.0.1", (int)listener.port));
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
     while (snapshot(sg, 0u).denied == 0u &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(rejected_client.node));
         check_equal(P2P_OK, p2p_cnet_owner_poll(acceptor));
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     state = snapshot(sg, 0u);
     check_equal((uint64_t)1u, state.denied);
@@ -333,13 +333,13 @@ static void test_cohost_credit_strictly_blocks_real_p2p_admission(void) {
      * and authenticated through cookie/Noise exactly as before. */
     check_equal(P2P_OK, p2p_connect(admitted_client.node,
         "127.0.0.1", (int)listener.port));
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!admitted_client.authenticated || !server.authenticated) &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(admitted_client.node));
         check_equal(P2P_OK, p2p_poll(server.node));
         check_equal(P2P_OK, p2p_cnet_owner_poll(acceptor));
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     check_equal(1, admitted_client.authenticated);
     check_equal(1, server.authenticated);
@@ -427,12 +427,12 @@ static void test_same_owner_direct_p2p_uses_strict_cohost_credit(void) {
     check_equal((size_t)1u, snapshot(sg, 0u).handoff.reserved);
     check_equal(P2P_OK, p2p_connect(denied_client.node,
         server.node->ip, server.node->port));
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
     while (snapshot(sg, 0u).denied == 0u &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(denied_client.node));
         check_equal(P2P_OK, p2p_poll(server.node));
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     p2p_cnet_sg_snapshot_v1_t state = snapshot(sg, 0u);
     check_equal((uint64_t)1u, state.denied);
@@ -443,12 +443,12 @@ static void test_same_owner_direct_p2p_uses_strict_cohost_credit(void) {
         sg, 0u, extra_credit));
     check_equal(P2P_OK, p2p_connect(authenticated_client.node,
         server.node->ip, server.node->port));
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!server.authenticated || !authenticated_client.authenticated) &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(authenticated_client.node));
         check_equal(P2P_OK, p2p_poll(server.node));
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     check_equal(1, server.authenticated);
     check_equal(1, authenticated_client.authenticated);
@@ -461,12 +461,12 @@ static void test_same_owner_direct_p2p_uses_strict_cohost_credit(void) {
     /* A CLOSED CNet connection, not a mere close request, releases the
      * same-Owner RESERVED token after its callback storage is quiescent. */
     p2p_peer_disconnect(authenticated_client.peer);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while (snapshot(sg, 0u).handoff.reserved != 0u &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(authenticated_client.node));
         check_equal(P2P_OK, p2p_poll(server.node));
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     state = snapshot(sg, 0u);
     check_equal((size_t)0u, state.handoff.reserved);
@@ -518,9 +518,9 @@ static void test_contended_two_final_owners_real_noise(
 
     check_equal(P2P_OK, p2p_connect(clients[1].node,
         "127.0.0.1", (int)listener.port));
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!clients[1].authenticated || !servers[1].authenticated) &&
-           cmeta_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
         pump_four(&clients[0], &clients[1],
                   &servers[0], &servers[1], acceptor);
     check_equal(1, clients[1].authenticated);
@@ -538,9 +538,9 @@ static void test_contended_two_final_owners_real_noise(
      * handshake, a cross-shard stream migration or an alternative pool. */
     check_equal(P2P_OK, p2p_connect(denied_client.node,
         "127.0.0.1", (int)listener.port));
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while (snapshot(sg, 0u).denied == 0u &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(denied_client.node));
         pump_four(&clients[0], &clients[1],
                   &servers[0], &servers[1], acceptor);
@@ -557,9 +557,9 @@ static void test_contended_two_final_owners_real_noise(
     check_equal((size_t)0u, snapshot(sg, 0u).handoff.reserved);
     check_equal(P2P_OK, p2p_connect(clients[0].node,
         "127.0.0.1", (int)listener.port));
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!clients[0].authenticated || !servers[0].authenticated) &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(denied_client.node));
         pump_four(&clients[0], &clients[1],
                   &servers[0], &servers[1], acceptor);
@@ -580,9 +580,9 @@ static void test_contended_two_final_owners_real_noise(
             clients[i].node, clients[i].peer,
             P2P_MSG_CUSTOM, payload, sizeof(payload)));
     }
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!servers[0].messages || !servers[1].messages) &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(denied_client.node));
         pump_four(&clients[0], &clients[1],
                   &servers[0], &servers[1], acceptor);
@@ -639,9 +639,9 @@ static void test_lowest_pressure_avoids_nonfull_reserved_owner(void) {
     check_equal((size_t)0u, snapshot(sg, 1u).handoff.reserved);
     check_equal(P2P_OK, p2p_connect(clients[1].node,
         "127.0.0.1", (int)listener.port));
-    const uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    const uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!clients[1].authenticated || !servers[1].authenticated) &&
-           cmeta_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
         pump_four(&clients[0], &clients[1],
                   &servers[0], &servers[1], acceptor);
     check_equal(1, clients[1].authenticated);
@@ -694,15 +694,15 @@ static void test_explicit_pinned_final_owner_refuses_neighbor_fallback(void) {
         p2p_cnet_sg_cohost_credit_reserve_v1(sg, 0u, &reserved));
     check_equal(P2P_OK, p2p_connect(blocked.node,
         "127.0.0.1", (int)listener.port));
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
     while (snapshot(sg, 0u).denied == 0u &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(blocked.node));
         check_equal(P2P_OK, p2p_poll(admitted.node));
         check_equal(P2P_OK, p2p_poll(server_a.node));
         check_equal(P2P_OK, p2p_poll(server_b.node));
         check_equal(P2P_OK, p2p_cnet_owner_poll(acceptor));
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     check_equal((uint64_t)1u, snapshot(sg, 0u).denied);
     check_equal((uint64_t)0u, snapshot(sg, 0u).routed);
@@ -713,15 +713,15 @@ static void test_explicit_pinned_final_owner_refuses_neighbor_fallback(void) {
         p2p_cnet_sg_cohost_credit_release_v1(sg, 0u, reserved));
     check_equal(P2P_OK, p2p_connect(admitted.node,
         "127.0.0.1", (int)listener.port));
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!admitted.authenticated || !server_a.authenticated) &&
-           cmeta_monotonic_ms() < deadline) {
+           monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_poll(blocked.node));
         check_equal(P2P_OK, p2p_poll(admitted.node));
         check_equal(P2P_OK, p2p_poll(server_a.node));
         check_equal(P2P_OK, p2p_poll(server_b.node));
         check_equal(P2P_OK, p2p_cnet_owner_poll(acceptor));
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     check_equal(1, admitted.authenticated);
     check_equal(1, server_a.authenticated);
@@ -752,7 +752,7 @@ static void pump_four_final_owners(
     check_equal(P2P_OK, p2p_cnet_owner_poll(acceptor));
     for (size_t i = 0u; i < 4u; ++i)
         check_equal(P2P_OK, p2p_poll(servers[i].node));
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
 }
 
 /* An explicit 4-owner graph is required in addition to the 2-owner real
@@ -786,9 +786,9 @@ static void test_four_distinct_final_owners_cookie_noise_and_data(void) {
     for (size_t i = 0u; i < 4u; ++i) {
         check_equal(P2P_OK, p2p_connect(clients[i].node,
             "127.0.0.1", (int)listener.port));
-        uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+        uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
         while ((!clients[i].authenticated || !servers[i].authenticated) &&
-               cmeta_monotonic_ms() < deadline)
+               monotonic_ms() < deadline)
             pump_four_final_owners(clients, servers, acceptor);
         check_equal(1, clients[i].authenticated);
         check_equal(1, servers[i].authenticated);
@@ -803,8 +803,8 @@ static void test_four_distinct_final_owners_cookie_noise_and_data(void) {
         check_equal(P2P_OK, p2p_send_message(clients[i].node, clients[i].peer,
             P2P_MSG_CUSTOM, payload, sizeof(payload)));
     }
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (cmeta_monotonic_ms() < deadline) {
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (monotonic_ms() < deadline) {
         int all_done = 1;
         for (size_t i = 0u; i < 4u; ++i)
             if (!servers[i].messages) all_done = 0;

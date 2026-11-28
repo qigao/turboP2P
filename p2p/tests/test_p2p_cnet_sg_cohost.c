@@ -114,7 +114,7 @@ static void extra_on_state(void *context, cnet_connection handle,
                            cnet_connection_state state, const cnet_error *error) {
     sg_lane *lane = (sg_lane *)context;
     (void)error;
-    if (cmeta_thread_current_token() != lane->worker_token) {
+    if (sync_thread_current_token() != lane->worker_token) {
         mark_failed(lane, SALTS_EPERM); return;
     }
     if (state == CNET_CONNECTION_CONNECTED) {
@@ -130,7 +130,7 @@ static void extra_on_state(void *context, cnet_connection handle,
 static void extra_on_receive(void *context, cnet_connection handle,
                              const cnet_receive_view *view) {
     sg_lane *lane = (sg_lane *)context;
-    if (cmeta_thread_current_token() != lane->worker_token || !view ||
+    if (sync_thread_current_token() != lane->worker_token || !view ||
         view->kind != CNET_MESSAGE_BYTES || !view->data ||
         view->size == 0u || view->size > 5u - lane->extra_received_bytes ||
         memcmp(view->data, "reply" + lane->extra_received_bytes, view->size)) {
@@ -146,7 +146,7 @@ static void extra_on_receive(void *context, cnet_connection handle,
 static void extra_on_send(void *context, cnet_connection handle, size_t length) {
     sg_lane *lane = (sg_lane *)context;
     (void)handle;
-    if (cmeta_thread_current_token() != lane->worker_token || length != 5u)
+    if (sync_thread_current_token() != lane->worker_token || length != 5u)
         mark_failed(lane, SALTS_EPROTO);
     else ++lane->extra_sent;
 }
@@ -155,7 +155,7 @@ static void extra_on_recycle(void *context) {
     /* Manager retires only after the real CNet terminal callback. Advance
      * invokes this cleanup on the same fixed SG Owner, never from an
      * extra event worker, after all observer borrows have completed. */
-    if (cmeta_thread_current_token() != lane->worker_token ||
+    if (sync_thread_current_token() != lane->worker_token ||
         !lane->extra_terminal || !lane->extra_credit_held ||
         lane->extra_recycled != 0u) {
         mark_failed(lane, SALTS_EPROTO);
@@ -257,7 +257,7 @@ static void host_initialize(native_io_sharded_context *context, void *arg) {
     if (native_io_sharded_context_shard(context) != lane->shard) {
         mark_failed(lane, SALTS_EPERM); return;
     }
-    lane->worker_token = cmeta_thread_current_token();
+    lane->worker_token = sync_thread_current_token();
     SG_GO(lane, native_io_sharded_context_acquire_host(
         context, worker_quiescent, lane, &lane->lease, &lane->backend));
     if (lane->shard == 0u) {
@@ -347,7 +347,7 @@ static void host_connect_extra(native_io_sharded_context *context, void *arg) {
     sg_case *test = lane->test;
     if (lane->shard != 1u ||
         native_io_sharded_context_shard(context) != lane->shard ||
-        cmeta_thread_current_token() != lane->worker_token ||
+        sync_thread_current_token() != lane->worker_token ||
         lane->extra_credit_held || !test->handoff) {
         mark_failed(lane, SALTS_EPERM);
         return;
@@ -454,7 +454,7 @@ static void host_check_pool_unready(
     sg_lane *lane = (sg_lane *)arg;
     if (lane->shard != 1u ||
         native_io_sharded_context_shard(context) != lane->shard ||
-        cmeta_thread_current_token() != lane->worker_token ||
+        sync_thread_current_token() != lane->worker_token ||
         lane->extra_connected != 1u || lane->extra_terminal != 0u) {
         mark_failed(lane, SALTS_EPERM);
         return;
@@ -483,7 +483,7 @@ static void host_progress(native_io_sharded_context *context, void *arg) {
     int status;
     if (lane->error || lane->stopped) return;
     if (native_io_sharded_context_shard(context) != lane->shard ||
-        cmeta_thread_current_token() != lane->worker_token) {
+        sync_thread_current_token() != lane->worker_token) {
         mark_failed(lane, SALTS_EPERM);
         return;
     }
@@ -703,7 +703,7 @@ static void progress_once(sg_case *test) {
     for (size_t i = 0u; i < HOST_SHARDS; ++i)
         submit_lane(test, i, host_progress);
     barrier(test);
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
 }
 
 static void host_send(native_io_sharded_context *context, void *arg);
@@ -711,7 +711,7 @@ static void host_send(native_io_sharded_context *context, void *arg);
 static void host_close_extra(native_io_sharded_context *context, void *arg) {
     sg_lane *lane = (sg_lane *)arg;
     if (native_io_sharded_context_shard(context) != lane->shard ||
-        cmeta_thread_current_token() != lane->worker_token) {
+        sync_thread_current_token() != lane->worker_token) {
         mark_failed(lane, SALTS_EPERM);
         return;
     }
@@ -724,7 +724,7 @@ static void test_real_sg_host_handoff_authenticated_p2p(void) {
     sg_case *test = &fixture;
     native_io_sharded_config cfg = {HOST_SHARDS, 8u,
         {sg_backend(), 64u, 128u, HOST_BATCH}};
-    const uint64_t deadline = cmeta_monotonic_ms() + HOST_TIMEOUT;
+    const uint64_t deadline = monotonic_ms() + HOST_TIMEOUT;
     p2p_cnet_sg_config_v1_t topology = {0};
     p2p_cnet_sg_snapshot_v1_t before = {0}, after = {0};
 
@@ -787,14 +787,14 @@ static void test_real_sg_host_handoff_authenticated_p2p(void) {
         test->client.node, "127.0.0.1", test->lanes[0].listener.port));
 
     while ((!test->client.authenticated || !test->server.authenticated) &&
-           cmeta_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
         progress_once(test);
     check_equal(1, test->client.authenticated);
     check_equal(1, test->server.authenticated);
-    const uint64_t cohost_deadline = cmeta_monotonic_ms() + HOST_TIMEOUT;
+    const uint64_t cohost_deadline = monotonic_ms() + HOST_TIMEOUT;
     while ((!test->echo_received || !test->lanes[1].extra_received ||
             !test->echo_sent || !test->lanes[1].extra_sent) &&
-           cmeta_monotonic_ms() < cohost_deadline)
+           monotonic_ms() < cohost_deadline)
         progress_once(test);
     check_equal((unsigned)1u, test->echo_accepted);
     check_equal((unsigned)1u, test->echo_connected);
@@ -827,9 +827,9 @@ static void test_real_sg_host_handoff_authenticated_p2p(void) {
         test->client.peer, P2P_MSG_CUSTOM, "client", 7u));
     submit_lane(test, 1u, host_send);
     barrier(test);
-    const uint64_t exchange_deadline = cmeta_monotonic_ms() + HOST_TIMEOUT;
+    const uint64_t exchange_deadline = monotonic_ms() + HOST_TIMEOUT;
     while ((!test->client.messages || !test->server.messages) &&
-           cmeta_monotonic_ms() < exchange_deadline)
+           monotonic_ms() < exchange_deadline)
         progress_once(test);
     check_equal(1, test->client.messages);
     check_equal(1, test->server.messages);
@@ -840,9 +840,9 @@ static void test_real_sg_host_handoff_authenticated_p2p(void) {
 
     submit_lane(test, 1u, host_close_extra);
     barrier(test);
-    const uint64_t cohost_terminal_deadline = cmeta_monotonic_ms() + HOST_TIMEOUT;
+    const uint64_t cohost_terminal_deadline = monotonic_ms() + HOST_TIMEOUT;
     while ((!test->echo_terminal || !test->lanes[1].extra_terminal) &&
-           cmeta_monotonic_ms() < cohost_terminal_deadline)
+           monotonic_ms() < cohost_terminal_deadline)
         progress_once(test);
     check_equal((unsigned)1u, test->echo_terminal);
     check_equal((unsigned)1u, test->lanes[1].extra_terminal);
@@ -861,13 +861,13 @@ static void test_real_sg_host_handoff_authenticated_p2p(void) {
     check_equal((size_t)1u, after.handoff.taken);
 
     p2p_peer_disconnect(test->client.peer);
-    const uint64_t drain_deadline = cmeta_monotonic_ms() + HOST_TIMEOUT;
+    const uint64_t drain_deadline = monotonic_ms() + HOST_TIMEOUT;
     do {
         progress_once(test);
         check_equal(P2P_OK, p2p_cnet_sg_snapshot_v1(
             test->handoff, 0u, &after));
         if (after.handoff.taken == 0u && test->server.disconnected) break;
-    } while (cmeta_monotonic_ms() < drain_deadline);
+    } while (monotonic_ms() < drain_deadline);
     check_equal((size_t)0u, after.handoff.taken);
     check_equal((size_t)0u, after.handoff.queued);
     check_true(test->server.disconnected > 0);
@@ -878,9 +878,9 @@ static void test_real_sg_host_handoff_authenticated_p2p(void) {
     for (size_t i = 0u; i < HOST_SHARDS; ++i)
         submit_lane(test, i, host_stop);
     barrier(test);
-    const uint64_t stop_deadline = cmeta_monotonic_ms() + HOST_TIMEOUT;
+    const uint64_t stop_deadline = monotonic_ms() + HOST_TIMEOUT;
     while ((!test->lanes[0].stopped || !test->lanes[1].stopped) &&
-           cmeta_monotonic_ms() < stop_deadline) {
+           monotonic_ms() < stop_deadline) {
         for (size_t i = 0u; i < HOST_SHARDS; ++i)
             if (!test->lanes[i].stopped)
                 submit_lane(test, i, host_progress);
@@ -889,7 +889,7 @@ static void test_real_sg_host_handoff_authenticated_p2p(void) {
             if (!test->lanes[i].stopped)
                 submit_lane(test, i, host_stop);
         barrier(test);
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     check_true(test->lanes[0].stopped);
     check_true(test->lanes[1].stopped);
@@ -918,7 +918,7 @@ static void test_real_sg_host_handoff_authenticated_p2p(void) {
 static void host_send(native_io_sharded_context *context, void *arg) {
     sg_lane *lane = (sg_lane *)arg;
     if (native_io_sharded_context_shard(context) != 1u ||
-        cmeta_thread_current_token() != lane->worker_token ||
+        sync_thread_current_token() != lane->worker_token ||
         !lane->test->server.peer) {
         mark_failed(lane, SALTS_EPERM);
         return;

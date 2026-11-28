@@ -3,8 +3,8 @@
 #include "security/p2p_cnet_admission.h"
 #include "security/p2p_private_key_executor.h"
 #include <monocypher.h>
-#include <salts/clock.h>
-#include <salts/thread.h>
+#include <core/clock.h>
+#include <threads/threads.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,14 +115,14 @@ static int public_key(void *context, uint8_t output[32]) {
 static int calculate(void *context, const uint8_t remote[32], uint64_t deadline,
     const p2p_private_key_cancel_v4_t *cancel, uint8_t output[32]) {
     endpoint_t *endpoint = context;
-    uint64_t started = cmeta_monotonic_ms();
+    uint64_t started = monotonic_ms();
     uint8_t zero[32] = {0};
     atomic_fetch_add(&endpoint->calls, 1);
     while (!atomic_load(&endpoint->released) ||
-           cmeta_monotonic_ms() - started < (uint64_t)endpoint->delay_ms) {
+           monotonic_ms() - started < (uint64_t)endpoint->delay_ms) {
         if (cancel->is_cancelled(cancel->context)) return P2P_ERR_INVALID_STATE;
-        if (cmeta_monotonic_ms() >= deadline) return P2P_ERR_TIMEOUT;
-        cmeta_sleep_ms(1);
+        if (monotonic_ms() >= deadline) return P2P_ERR_TIMEOUT;
+        sleep_ms(1);
     }
     crypto_x25519(output, endpoint->secret, remote);
     return crypto_verify32(output, zero) ? P2P_OK : P2P_ERR_CRYPTO;
@@ -131,7 +131,7 @@ static void init_node(endpoint_t *endpoint, int number, int blocking) {
     p2p_node_t *node = endpoint->node = calloc(1, sizeof(*node));
     p2p_blocking_private_key_provider_v4_t provider = {0};
     check_not_null(node);
-    cmeta_mutex_init(&node->mutex);
+    sync_mutex_init(&node->mutex);
     node->user_data = endpoint;
     endpoint->blocking = blocking;
     atomic_init(&endpoint->calls, 0);
@@ -237,13 +237,13 @@ static void pump(pair_t *pair) {
     p2p_private_key_executor_pump(pair->server.node);
     check_equal(P2P_OK, p2p_cnet_owner_poll(pair->client.owner));
     check_equal(P2P_OK, p2p_cnet_owner_poll(pair->server.owner));
-    check_equal(P2P_OK, p2p_cnet_admission_expire(pair->server.admission, cmeta_monotonic_ms()));
-    cmeta_sleep_ms(1);
+    check_equal(P2P_OK, p2p_cnet_admission_expire(pair->server.admission, monotonic_ms()));
+    sleep_ms(1);
 }
 static void wait_ready(pair_t *pair) {
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!pair->client.authenticated || !pair->server.authenticated) &&
-           !pair->client.failures && !pair->server.failures && cmeta_monotonic_ms() < deadline) pump(pair);
+           !pair->client.failures && !pair->server.failures && monotonic_ms() < deadline) pump(pair);
     check_equal(1, pair->client.authenticated);
     check_equal(1, pair->server.authenticated);
     check_equal(0, pair->client.failures);
@@ -260,7 +260,7 @@ static void teardown(pair_t *pair) {
         check_equal(P2P_OK, p2p_cnet_owner_destroy(endpoint->owner));
         check_equal((size_t)0, endpoint->node->transport_send_reservations);
         check_equal((size_t)0, endpoint->node->reserved_send_capacity_bytes);
-        cmeta_mutex_destroy(&endpoint->node->mutex);
+        sync_mutex_destroy(&endpoint->node->mutex);
         p2p_crypto_wipe(&endpoint->node->crypto, sizeof(endpoint->node->crypto));
         free(endpoint->node);
     }
@@ -292,8 +292,8 @@ static void test_roundtrip(size_t receive_bytes, int blocking) {
     }
     send_message(&pair.client);
     send_message(&pair.server);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while ((!pair.client.messages || !pair.server.messages) && cmeta_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while ((!pair.client.messages || !pair.server.messages) && monotonic_ms() < deadline) pump(&pair);
     check_equal(1, pair.client.messages);
     check_equal(1, pair.server.messages);
     check_equal("authenticated payload", pair.client.received, 21);
@@ -338,10 +338,10 @@ static void test_authenticated_terminal_hwm_fail_closed(void) {
     wait_ready(&pair);
     check_not_null(pair.client.peer);
     check_not_null(pair.client.peer->conn);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while (pair.client.peer->conn &&
            p2p_cnet_connection_pending_bytes(pair.client.peer->conn) &&
-           cmeta_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
         pump(&pair);
     check_not_null(pair.client.peer->conn);
     check_equal((size_t)0u,
@@ -388,8 +388,8 @@ static void test_authenticated_terminal_survives_logical_disconnect(void) {
     p2p_peer_disconnect(pair.client.peer);
     check_true(pair.client.peer->conn == NULL);
 
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!probe.callbacks && cmeta_monotonic_ms() < deadline)
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!probe.callbacks && monotonic_ms() < deadline)
         pump(&pair);
     check_equal(1u, probe.callbacks);
     check_true(probe.status == P2P_ERR_NETWORK ||
@@ -405,8 +405,8 @@ static void test_reject(int ready_mismatch) {
     setup(&pair, TEST_SEND_BYTES, 0);
     if (ready_mismatch) pair.server.node->local_authenticated_identity.principal_id[0] ^= 1;
     else pair.client.reject_credential = 1;
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!pair.client.failures && cmeta_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!pair.client.failures && monotonic_ms() < deadline) pump(&pair);
     check_true(pair.client.failures > 0);
     check_equal(P2P_ERR_UNTRUSTED_IDENTITY, pair.client.last_error);
     check_equal(0, pair.client.authenticated);
@@ -418,8 +418,8 @@ static void test_destroy_with_worker(void) {
     uint64_t deadline;
     setup(&pair, 7, 1);
     atomic_store(&pair.server.released, 0);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!atomic_load(&pair.server.calls) && cmeta_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!atomic_load(&pair.server.calls) && monotonic_ms() < deadline) pump(&pair);
     check_true(pair.server.peer && pair.server.peer->private_key_operation);
     p2p_peer_destroy(pair.server.peer);
     pair.server.peer = NULL;
@@ -432,8 +432,8 @@ static void test_destroy_pending_preface(void) {
     pair_t pair = {0};
     uint64_t deadline;
     setup(&pair, 7, 0);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!pair.client.peer->security_send_action && cmeta_monotonic_ms() < deadline) {
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!pair.client.peer->security_send_action && monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_cnet_owner_poll(pair.client.owner));
     }
     check_true(pair.client.peer->security_send_action != 0);
@@ -448,8 +448,8 @@ static void test_destroy_on_auth(void) {
     uint64_t deadline;
     setup(&pair, TEST_SEND_BYTES, 0);
     pair.client.destroy_on_auth = 1;
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!pair.client.authenticated && cmeta_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!pair.client.authenticated && monotonic_ms() < deadline) pump(&pair);
     check_equal(1, pair.client.authenticated);
     check_true(pair.client.peer == NULL);
     teardown(&pair);
@@ -499,9 +499,9 @@ static void test_delayed_ready(int late, int inflight) {
     uint64_t deadline;
     setup(&pair, TEST_SEND_BYTES, 0);
     intercept(&pair.client, inflight);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
+    deadline = monotonic_ms() + TEST_WAIT_MS;
     while ((!terminal.native_done || !pair.server.authenticated) &&
-           cmeta_monotonic_ms() < deadline) pump(&pair);
+           monotonic_ms() < deadline) pump(&pair);
     check_equal(1, terminal.native_done);
     check_equal(P2P_OK, terminal.native_status);
     check_equal(1, pair.server.authenticated);
@@ -511,7 +511,7 @@ static void test_delayed_ready(int late, int inflight) {
     for (int i = 0; i < 4; ++i) pump(&pair);
     check_equal(0, pair.client.messages);
     if (inflight) check_true(pair.client.peer->recv_len > 0);
-    if (late) pair.client.peer->security_deadline_ms = cmeta_monotonic_ms();
+    if (late) pair.client.peer->security_deadline_ms = monotonic_ms();
     terminal.complete(terminal.context, P2P_OK);
     terminal.complete = NULL;
     if (late) {
@@ -525,8 +525,8 @@ static void test_delayed_ready(int late, int inflight) {
             check_equal(1, pair.client.authenticated);
             check_equal(1, pair.client.messages);
         }
-        deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-        while (!pair.client.messages && cmeta_monotonic_ms() < deadline) pump(&pair);
+        deadline = monotonic_ms() + TEST_WAIT_MS;
+        while (!pair.client.messages && monotonic_ms() < deadline) pump(&pair);
         check_equal(1, pair.client.authenticated);
         check_equal(1, pair.client.messages);
         check_equal("authenticated payload", pair.client.received, 21);
@@ -539,8 +539,8 @@ static void test_preface_rejection(void) {
     setup(&pair, 7, 0);
     intercept(&pair.client, 0);
     terminal.reject = 1;
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!pair.client.failures && cmeta_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!pair.client.failures && monotonic_ms() < deadline) pump(&pair);
     check_equal(P2P_ERR_RESOURCE_EXHAUSTED, pair.client.last_error);
     check_equal(0, terminal.native_done);
     check_equal(0, pair.client.peer->security_send_action);
@@ -552,12 +552,12 @@ static void test_close_pending_preface(void) {
     pair_t pair = {0};
     uint64_t deadline;
     setup(&pair, 7, 0);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!pair.client.peer->security_send_action && cmeta_monotonic_ms() < deadline)
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!pair.client.peer->security_send_action && monotonic_ms() < deadline)
         check_equal(P2P_OK, p2p_cnet_owner_poll(pair.client.owner));
     check_true(pair.client.peer->security_send_action != 0);
     p2p_connection_close(pair.client.peer->conn);
-    while (!pair.client.disconnected && cmeta_monotonic_ms() < deadline) pump(&pair);
+    while (!pair.client.disconnected && monotonic_ms() < deadline) pump(&pair);
     check_equal(1, pair.client.disconnected);
     check_equal(0, pair.client.authenticated);
     check_true(pair.client.peer->conn == NULL);

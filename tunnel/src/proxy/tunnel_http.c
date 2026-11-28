@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <fmt.h>
+#include <core/fmt.h>
 
 #ifdef _WIN32
 #define strncasecmp _strnicmp

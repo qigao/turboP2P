@@ -3,7 +3,7 @@
  */
 
 #include "../internal.h"
-#include <tlog.h>
+#include <core/tlog.h>
 #include <stdlib.h>
 #include <string.h>
 

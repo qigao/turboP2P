@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h> 
-#include <fmt.h>
+#include <core/fmt.h>
 
 /* Default Fake DNS configuration */
 #define TEST_BASE_IP    0xC6120000  /* 198.18.0.0 */

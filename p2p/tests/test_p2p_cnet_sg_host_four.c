@@ -83,7 +83,7 @@ static void sg4_error(sg4_lane *lane, int error, const char *site) {
 } while (0)
 
 static int sg4_affinity(sg4_server *server) {
-    return cmeta_thread_current_token() == server->lane->worker_token;
+    return sync_thread_current_token() == server->lane->worker_token;
 }
 
 static void sg4_connected(p2p_peer_t *peer, void *context) {
@@ -160,7 +160,7 @@ static void sg4_init(native_io_sharded_context *context, void *arg) {
         sg4_error(lane, SALTS_EPERM, "init owner shard");
         return;
     }
-    lane->worker_token = cmeta_thread_current_token();
+    lane->worker_token = sync_thread_current_token();
     SG4_CALL(lane, native_io_sharded_context_acquire_host(
         context, sg4_quiescent, lane, &lane->lease, &lane->backend));
     if (lane->shard == 0u) {
@@ -193,7 +193,7 @@ static void sg4_progress(native_io_sharded_context *context, void *arg) {
     int status;
     if (lane->error || lane->stopped) return;
     if (native_io_sharded_context_shard(context) != lane->shard ||
-        cmeta_thread_current_token() != lane->worker_token) {
+        sync_thread_current_token() != lane->worker_token) {
         sg4_error(lane, SALTS_EPERM, "wrong SG worker affinity");
         return;
     }
@@ -244,7 +244,7 @@ static void sg4_cross_owner_pool_contract(native_io_sharded_context *context,
     cnet_manager_entry wrong = {0}, local_entry = {0};
     cnet_pool_snapshot wrong_pool = {0}, local_pool = {0};
     if (native_io_sharded_context_shard(context) != lane->shard ||
-        cmeta_thread_current_token() != lane->worker_token ||
+        sync_thread_current_token() != lane->worker_token ||
         !local->physical.manager || !other->physical.manager ||
         local->physical.manager == other->physical.manager) {
         sg4_error(lane, SALTS_EPERM, "SG final Pool worker/Manager identity");
@@ -272,7 +272,7 @@ static void sg4_send(native_io_sharded_context *context, void *arg) {
     sg4_server *server = &lane->scenario->servers[lane->shard - 1u];
     char reply[8] = {'r','e','p','l','y','-',(char)('0' + lane->shard),'\0'};
     if (native_io_sharded_context_shard(context) != lane->shard ||
-        cmeta_thread_current_token() != lane->worker_token ||
+        sync_thread_current_token() != lane->worker_token ||
         !server->endpoint.peer) {
         sg4_error(lane, P2P_ERR_INVALID_STATE, "server outbound affinity");
         return;
@@ -310,7 +310,7 @@ static void sg4_stop(native_io_sharded_context *context, void *arg) {
 static void sg4_destroy(native_io_sharded_context *context, void *arg) {
     sg4_lane *lane = (sg4_lane *)arg;
     if (native_io_sharded_context_shard(context) != lane->shard ||
-        cmeta_thread_current_token() != lane->worker_token) {
+        sync_thread_current_token() != lane->worker_token) {
         sg4_error(lane, SALTS_EPERM, "destroy affinity");
         return;
     }
@@ -358,7 +358,7 @@ static void sg4_pump(sg4_case *scenario) {
     for (size_t i = 0u; i < SG4_SHARDS; ++i)
         sg4_submit(scenario, i, sg4_progress);
     sg4_barrier(scenario);
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
 }
 
 static p2p_cnet_sg_snapshot_v1_t sg4_snapshot(sg4_case *scenario, size_t i) {
@@ -426,9 +426,9 @@ static void test_four_sg_native_p2p_owners(void) {
         sg4_server *server = &scenario->servers[i];
         check_equal(P2P_OK, p2p_connect(client->node,
             "127.0.0.1", (int)scenario->lanes[0].listener.port));
-        const uint64_t deadline = cmeta_monotonic_ms() + SG4_TIMEOUT_MS;
+        const uint64_t deadline = monotonic_ms() + SG4_TIMEOUT_MS;
         while ((!client->authenticated || !server->endpoint.authenticated) &&
-               cmeta_monotonic_ms() < deadline)
+               monotonic_ms() < deadline)
             sg4_pump(scenario);
         check_equal(1, client->authenticated);
         check_equal(1, server->endpoint.authenticated);
@@ -468,13 +468,13 @@ static void test_four_sg_native_p2p_owners(void) {
         sg4_submit(scenario, i+1u, sg4_send);
     }
     sg4_barrier(scenario);
-    const uint64_t exchange_deadline = cmeta_monotonic_ms() + SG4_TIMEOUT_MS;
+    const uint64_t exchange_deadline = monotonic_ms() + SG4_TIMEOUT_MS;
     for (;;) {
         bool all_done = true;
         for (size_t i = 0u; i < SG4_FINALS; ++i)
             if (!scenario->servers[i].endpoint.messages ||
                 !scenario->clients[i].messages) all_done = false;
-        if (all_done || cmeta_monotonic_ms() >= exchange_deadline) break;
+        if (all_done || monotonic_ms() >= exchange_deadline) break;
         sg4_pump(scenario);
     }
     for (size_t i = 0u; i < SG4_FINALS; ++i) {
@@ -492,7 +492,7 @@ static void test_four_sg_native_p2p_owners(void) {
 
     for (size_t i = 0u; i < SG4_FINALS; ++i)
         p2p_peer_disconnect(scenario->clients[i].peer);
-    const uint64_t drain_deadline = cmeta_monotonic_ms() + SG4_TIMEOUT_MS;
+    const uint64_t drain_deadline = monotonic_ms() + SG4_TIMEOUT_MS;
     for (;;) {
         bool drained = true;
         sg4_pump(scenario);
@@ -502,7 +502,7 @@ static void test_four_sg_native_p2p_owners(void) {
                 !scenario->servers[i].endpoint.disconnected)
                 drained = false;
         }
-        if (drained || cmeta_monotonic_ms() >= drain_deadline) break;
+        if (drained || monotonic_ms() >= drain_deadline) break;
     }
     for (size_t i = 0u; i < SG4_FINALS; ++i) {
         p2p_cnet_sg_snapshot_v1_t snap = sg4_snapshot(scenario, i);
@@ -524,7 +524,7 @@ static void test_four_sg_native_p2p_owners(void) {
     for (size_t i = 0u; i < SG4_SHARDS; ++i)
         sg4_submit(scenario, i, sg4_stop);
     sg4_barrier(scenario);
-    const uint64_t stop_deadline = cmeta_monotonic_ms() + SG4_TIMEOUT_MS;
+    const uint64_t stop_deadline = monotonic_ms() + SG4_TIMEOUT_MS;
     for (;;) {
         bool all_stopped = true;
         for (size_t i = 0u; i < SG4_SHARDS; ++i) {
@@ -532,13 +532,13 @@ static void test_four_sg_native_p2p_owners(void) {
             all_stopped = false;
             sg4_submit(scenario, i, sg4_progress);
         }
-        if (all_stopped || cmeta_monotonic_ms() >= stop_deadline) break;
+        if (all_stopped || monotonic_ms() >= stop_deadline) break;
         sg4_barrier(scenario);
         for (size_t i = 0u; i < SG4_SHARDS; ++i)
             if (!scenario->lanes[i].stopped)
                 sg4_submit(scenario, i, sg4_stop);
         sg4_barrier(scenario);
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
     }
     for (size_t i = 0u; i < SG4_SHARDS; ++i)
         check_true(scenario->lanes[i].stopped);

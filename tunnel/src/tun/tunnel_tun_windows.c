@@ -16,8 +16,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <objbase.h>
-#include <fmt.h>
-#include <salts/thread.h>
+#include <core/fmt.h>
+#include <threads/threads.h>
 
 /* Wintun API typedefs */
 typedef void *WINTUN_ADAPTER_HANDLE;

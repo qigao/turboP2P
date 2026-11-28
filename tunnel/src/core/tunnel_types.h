@@ -351,7 +351,7 @@ struct tunnel_s {
     int stopping;
 
     /* Thread safety */
-    cmeta_mutex_t mutex;
+    sync_mutex_t mutex;
 };
 
 /* =============================================================================
