@@ -6,6 +6,15 @@
 #ifndef TUNNEL_TYPES_H
 #define TUNNEL_TYPES_H
 
+/* Address-family constants and network byte order, not socket ownership. */
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#endif
+
 #include "turbo_tunnel.h"
 #include <cnet/cnet.h>
 #include <threads/threads.h>
