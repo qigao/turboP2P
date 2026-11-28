@@ -113,6 +113,20 @@ if(WIN32)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(mesh PRIVATE "LINKER:--no-undefined")
+  target_sources(mesh PRIVATE src/mesh_mgmt_execution_process.c
+                              src/mesh_mgmt_execution_linux_sandbox.c)
+  # Standalone trusted helper does not load the P2P/Mesh shared library,
+  # nor retain its keys, journal, sockets or event-loop state.
+  add_executable(mesh-execution-worker examples/mesh_execution_worker_main.c
+    src/mesh_mgmt_execution_process.c src/mesh_mgmt_execution_linux_sandbox.c
+    src/mesh_mgmt_execution_runner.c src/mesh_mgmt_execution.c
+    src/mesh_mgmt_execution_result.c src/mesh_mgmt_execution_wire.c
+    src/mesh_mgmt_codec.c src/mesh_mgmt_crypto.c)
+  target_include_directories(mesh-execution-worker PRIVATE src)
+  target_link_libraries(mesh-execution-worker PRIVATE
+    Salts::Core OpenSSL::Crypto monocypher TurboWasm::Runtime)
+  set_target_properties(mesh-execution-worker PROPERTIES LINKER_LANGUAGE CXX)
+  install(TARGETS mesh-execution-worker RUNTIME DESTINATION bin)
 endif()
 set_target_properties(mesh PROPERTIES
   LINKER_LANGUAGE CXX FOLDER mesh VERSION 1.0.0 SOVERSION 1 EXPORT_NAME Mesh)

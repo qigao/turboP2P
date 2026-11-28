@@ -552,7 +552,8 @@ int meshd_execution_config_build_process(
   process_config.sandbox_args = config->sandbox_args;
   process_config.sandbox_arg_count = config->sandbox_arg_count;
   process_config.maximum_output_bytes = config->maximum_output_bytes;
-  process_config.native_capabilities = config->capabilities;
+  /* Dedicated Linux child has no native execution capability. */
+  process_config.maximum_address_space_bytes = UINT64_C(536870912);
   return mesh_mgmt_execution_process_init_v1(execution_process,
                                               &process_config) ==
                  MESH_MGMT_EXECUTION_RUNNER_OK

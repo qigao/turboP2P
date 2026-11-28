@@ -199,6 +199,7 @@ static mesh_mgmt_execution_runner_result_t read_verified_module(
     return MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
   bytes = malloc((size_t)source_size);
   if (!bytes) return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+  result=MESH_MGMT_EXECUTION_RUNNER_IO;
   file = fopen(path, "rb");
   if (!file) goto cleanup;
   read_bytes = fread(bytes, 1u, (size_t)source_size, file);
@@ -342,11 +343,12 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_resolve_v1(
 /* Runs exactly one prestaged import-free Wasm function with no implicit
  * host capabilities or network retry. The execution Worker owns this call;
  * a CNet/NativeIO SG owner must NEVER run the guest inline. */
-mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
     const mesh_mgmt_execution_runner_v1_t *runner,
     const mesh_mgmt_execution_request_v1_t *request,
     const mesh_mgmt_execution_effective_policy_v1_t *effective_policy,
     uint64_t now_ms, const mesh_mgmt_execution_runner_io_v1_t *io,
+    mesh_mgmt_execution_runner_guard_v1_fn guard, void *guard_context,
     mesh_mgmt_execution_runner_output_v1_t *out) {
   const mesh_mgmt_execution_deployment_entry_v1_t *deployment;
   turbowasm_runtime_config config = {0};
@@ -403,6 +405,10 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
       &borrowed_bytes, &borrowed_size);
   if (result != MESH_MGMT_EXECUTION_RUNNER_OK)
     return result;
+  if (guard && guard(guard_context)!=0) {
+    free(borrowed_bytes);
+    return MESH_MGMT_EXECUTION_RUNNER_SANDBOX_FAILED;
+  }
   result = MESH_MGMT_EXECUTION_RUNNER_RUNTIME;
 
   turbowasm_runtime_config_init(&config);
@@ -509,4 +515,14 @@ cleanup:
   turbowasm_module_destroy(&module);
   free(borrowed_bytes);
   return result;
+}
+
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
+    const mesh_mgmt_execution_runner_v1_t *runner,
+    const mesh_mgmt_execution_request_v1_t *request,
+    const mesh_mgmt_execution_effective_policy_v1_t *effective_policy,
+    uint64_t now_ms,const mesh_mgmt_execution_runner_io_v1_t *io,
+    mesh_mgmt_execution_runner_output_v1_t *out) {
+  return mesh_mgmt_execution_runner_run_guarded_v1(runner,request,
+      effective_policy,now_ms,io,NULL,NULL,out);
 }

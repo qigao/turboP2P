@@ -2,7 +2,7 @@
 #define MESH_MGMT_EXECUTION_PROCESS_H
 
 #include "mesh_mgmt_execution_orchestrator.h"
-#include "turbo_fs.h"
+#include <file/fs.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,30 +17,31 @@ typedef struct {
   uint8_t worker_sha256[MESH_MGMT_EXECUTION_DIGEST_SIZE];
   uint32_t maximum_worker_bytes;
   /**
-   * Production sandbox launcher. Its contract is to apply an OS policy, then
-   * exec the appended worker argv. NULL is accepted only for explicit test
-   * mode; direct mode provides crash isolation but not an OS security sandbox.
+   * Optional additional trusted launcher. The dedicated Linux worker always
+   * applies its own restricted seccomp/rlimit profile before parsing Wasm.
+   * The local executable and launcher paths must be immutable trusted assets.
    */
   const char *sandbox_program;
   uint8_t sandbox_sha256[MESH_MGMT_EXECUTION_DIGEST_SIZE];
   /** Borrowed immutable strings; they must outlive the initialized process. */
   const char *const *sandbox_args;
   size_t sandbox_arg_count;
-  uint8_t allow_direct_process_for_tests;
   size_t maximum_output_bytes;
-  /** Exact capability profile enforced by the trusted Native sandbox. */
-  uint32_t native_capabilities;
+  /* Separate hard OS address-space cap including trusted runtime overhead.
+   * This is not the guest linear-memory limit. */
+  uint64_t maximum_address_space_bytes;
 } mesh_mgmt_execution_process_config_v1_t;
 
 typedef struct {
   mesh_mgmt_execution_process_config_v1_t config;
-  char worker_program[TURBO_FS_MAX_PATH];
-  char sandbox_program[TURBO_FS_MAX_PATH];
+  char worker_program[SALTS_FS_MAX_PATH];
+  char sandbox_program[SALTS_FS_MAX_PATH];
   const char *sandbox_args[MESH_MGMT_EXECUTION_PROCESS_MAX_SANDBOX_ARGS_V1];
   char sandbox_arg_storage[MESH_MGMT_EXECUTION_PROCESS_MAX_SANDBOX_ARGS_V1]
                           [MESH_MGMT_EXECUTION_PROCESS_MAX_SANDBOX_ARG_SIZE_V1];
   uint64_t started;
-  uint64_t succeeded;
+  uint64_t succeeded; /* authenticated successful runtime response */
+  uint64_t output_exhausted;
   uint64_t crashed;
   uint64_t timed_out;
   uint64_t rejected_digest;
@@ -60,7 +61,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
     uint64_t now_ms, const mesh_mgmt_execution_runner_io_v1_t *io,
     mesh_mgmt_execution_runner_output_v1_t *out);
 
-/** Entry used only by the dedicated mesh-execution-worker executable. */
+/** Linux-only restricted worker entry. Other platforms do not build it. */
 int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv);
 
 void mesh_mgmt_execution_process_destroy_v1(

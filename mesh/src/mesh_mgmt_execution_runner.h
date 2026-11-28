@@ -24,6 +24,9 @@ typedef enum {
   MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED = -7,
   MESH_MGMT_EXECUTION_RUNNER_IO = -8,
   MESH_MGMT_EXECUTION_RUNNER_RUNTIME = -9,
+  MESH_MGMT_EXECUTION_RUNNER_TIMEOUT = -10,
+  MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED = -11,
+  MESH_MGMT_EXECUTION_RUNNER_SANDBOX_FAILED = -12,
 } mesh_mgmt_execution_runner_result_t;
 
 typedef enum {
@@ -104,6 +107,19 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
     const mesh_mgmt_execution_request_v1_t *request,
     const mesh_mgmt_execution_effective_policy_v1_t *effective_policy,
     uint64_t now_ms, const mesh_mgmt_execution_runner_io_v1_t *io,
+    mesh_mgmt_execution_runner_output_v1_t *out);
+
+/* Trusted child-only hook, invoked after verifying the owned bytes and
+ * BEFORE the runtime parses any guest module. Nonzero rejects execution.
+ * No untrusted guest or host capability may supply this callback. */
+typedef int (*mesh_mgmt_execution_runner_guard_v1_fn)(void *context);
+
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
+    const mesh_mgmt_execution_runner_v1_t *runner,
+    const mesh_mgmt_execution_request_v1_t *request,
+    const mesh_mgmt_execution_effective_policy_v1_t *policy,
+    uint64_t now_ms, const mesh_mgmt_execution_runner_io_v1_t *io,
+    mesh_mgmt_execution_runner_guard_v1_fn guard, void *guard_context,
     mesh_mgmt_execution_runner_output_v1_t *out);
 
 #ifdef __cplusplus
