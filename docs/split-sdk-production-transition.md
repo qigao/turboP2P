@@ -296,3 +296,16 @@ attempt must be explicitly prepared, preferably after recovering the same
 receipt from disk, and uses only the currently authenticated session.
 No replay of old encrypted bytes, hidden retry scheduler, remote
 ACK-of-ACK or automatic retirement is introduced.
+
+The new native ACK reconnect regression uses two real standalone
+authenticated CNet/MMP runtimes and a genuine prestaged WASM guest.
+The requester registers before send, accepts the actual RESULT on its
+callback, prepares the ACK attempt, rejects a wrong-runtime identity and
+premature reuse, and disconnects the executor's actual peer after ACK
+admission. It waits for the original native terminal and new authenticated
+connection, recovers the same receipt from reopened Inbox, then explicitly
+sends a new envelope. The first native write may win or lose the actual
+close race; the invariant is exactly one durable ACK generation mutation,
+one guest execution, and the recovered identical ACK after executor reopen.
+No claim of deterministic packet loss, automatic retry, or ACK-of-ACK.
+Exact-head CI pending.

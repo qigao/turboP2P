@@ -140,7 +140,8 @@ if(BUILD_TESTS)
       test_mesh_control_checkpoint_store test_mesh_control_agent_service
       test_mesh_mgmt_execution_runner
       test_mesh_mgmt_execution_store test_mesh_mgmt_execution_orchestrator
-      test_mesh_mgmt_execution_node test_mesh_mgmt_sg_multi_runtime)
+      test_mesh_mgmt_execution_node test_mesh_mgmt_execution_ack_reconnect
+      test_mesh_mgmt_sg_multi_runtime)
     add_executable(${test_name} tests/${test_name}.c)
     target_include_directories(${test_name} PRIVATE src tests)
     target_link_libraries(${test_name} PRIVATE
@@ -172,6 +173,11 @@ if(BUILD_TESTS)
     MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_link_libraries(test_mesh_mgmt_execution_node PRIVATE CMeta::CSTL CMeta::CMeta)
+  add_dependencies(test_mesh_mgmt_execution_ack_reconnect mesh_execution_success_guest)
+  target_compile_definitions(test_mesh_mgmt_execution_ack_reconnect PRIVATE
+    MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
+  target_link_libraries(test_mesh_mgmt_execution_ack_reconnect PRIVATE
+    CMeta::CSTL CMeta::CMeta Salts::CNet TurboP2P::P2P)
   add_dependencies(test_mesh_mgmt_sg_multi_runtime mesh_execution_success_guest)
   target_compile_definitions(test_mesh_mgmt_sg_multi_runtime PRIVATE
     MESH_SG_REAL_EXECUTION=1
