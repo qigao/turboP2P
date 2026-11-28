@@ -1,5 +1,7 @@
 # Authenticated production Mesh data plane and MMP runtime over CNet/P2P.
 # Unported control services are not part of the active target graph.
+find_package(Chttp 0.1.6 EXACT CONFIG REQUIRED
+  PATHS "$ENV{CHTTP_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 add_library(mesh SHARED
   src/mesh.c
   src/mesh_multi_network.c
@@ -31,6 +33,8 @@ add_library(mesh SHARED
   src/mesh_control_durable_outbox.c
   src/mesh_control_durable_outbox_worker.c
   src/mesh_control_controller_session.c
+  src/mesh_control_agent_http_client.c
+  src/mesh_control_controller_chttp.c
   src/mesh_control_status.c
   src/mesh_control_mmp.c
   src/mesh_control_outbox.c
@@ -72,7 +76,7 @@ target_include_directories(mesh
           ${PROJECT_SOURCE_DIR}/vendor/croar)
 target_link_libraries(mesh PUBLIC TurboP2P::P2P
   PRIVATE Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
-          OpenSSL::Crypto monocypher)
+          OpenSSL::Crypto monocypher CHttp::Client CHttp::App)
 if(WIN32)
   target_link_libraries(mesh PRIVATE ws2_32)
   set_target_properties(mesh PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
@@ -99,4 +103,7 @@ if(BUILD_TESTS)
     add_test(NAME ${test_name} COMMAND ${test_name})
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 300)
   endforeach()
+  target_link_libraries(test_mesh_control_controller_session PRIVATE CHttp::Client CHttp::App OpenSSL::Crypto)
+  target_compile_definitions(test_mesh_control_controller_session PRIVATE
+    MESH_TEST_CERTIFICATE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
 endif()

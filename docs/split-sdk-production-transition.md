@@ -41,3 +41,20 @@ and reject destruction during callback dispatch. Stop is terminal; callers must
 check the result and retain the handle on failure. HTTP/controller/daemon,
 FlowMQ/Raft/Wasm and cross-platform validation remain open. Tests and examples
 outside the active target graph remain unqualified migration inventory.
+
+## Control transport checkpoint
+
+The production Mesh target includes the signed Agent sync codec, durable
+outbox, persistence worker, Controller session, and CHttp adapters. Outbox
+publication uses Base fs_replace_durable; a POSIX open-description flock (Windows
+LockFileEx through Base) excludes both in-process and cross-process writers.
+The Controller uses the public CHttp::App ACE graph, not the private Server
+engine. One bounded App worker owns the domain; the actual disk worker owns
+persistence. Both routes require H2 and the verified TLS leaf. Northbound
+submit additionally checks a pinned certificate and the supplied signature
+identity/command authorizer. Timeout/cancellation abandons the response,
+not the accepted durable mutation. There is no automatic POST retry.
+The existing session regression now also exercises the actual H2 routes and
+reopens the stored ACK. The receipt is constructed by the test; the separate
+Agent WAL/provider execution and rotation, CLI/daemon, and optional services
+are not yet qualified. Historical Iris callers remain unported inventory.

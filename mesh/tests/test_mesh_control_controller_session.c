@@ -1,4 +1,8 @@
 #include "mesh_control_controller_session.h"
+#include "mesh_control_controller_chttp.h"
+#include "mesh_control_agent_http_client.h"
+#include <openssl/pem.h>
+#include <openssl/x509.h>
 #include "mesh_control_mmp.h"
 #include "mesh_control_status.h"
 #include <core/clock.h>
@@ -477,6 +481,173 @@ static void test_command_is_acked_only_after_durable_agent_receipt(void) {
   free(directory);
 }
 
+
+static uint64_t test_chttp_now(void *context) {
+  (void)context;
+  return 1000u;
+}
+static mesh_control_result_t test_chttp_authorize_submit(
+    void *context, const mesh_mgmt_verified_envelope_v1_t *verified,
+    const mesh_control_envelope_v1_t *envelope, uint64_t now_ms) {
+  test_identity_t *identity = context;
+  return mesh_mgmt_crypto_equal_32(identity->public_key, verified->header.origin_principal_key) &&
+         mesh_mgmt_crypto_equal_32(identity->node_id, envelope->target_node_id) &&
+         envelope->issued_at_ms <= now_ms && now_ms < envelope->expires_at_ms
+      ? MESH_CONTROL_OK : MESH_CONTROL_UNAUTHORIZED;
+}
+
+static void test_chttp_certificate_digest(const char *path, uint8_t digest[32]) {
+  FILE *file = fopen(path, "rb");
+  check_not_null(file);
+  X509 *cert = PEM_read_X509(file, NULL, NULL, NULL);
+  fclose(file);
+  check_not_null(cert);
+  unsigned size = 0;
+  check_equal(1, X509_digest(cert, EVP_sha256(), digest, &size));
+  check_equal(32u, size);
+  X509_free(cert);
+}
+
+static void test_real_chttp_h2_control_delivery(void) {
+  static const char ca[] = MESH_TEST_CERTIFICATE_DIR "/ca.pem";
+  static const char server_cert[] = MESH_TEST_CERTIFICATE_DIR "/server-current-cert.pem";
+  static const char server_key[] = MESH_TEST_CERTIFICATE_DIR "/server-current-key.pem";
+  static const char agent_cert[] = MESH_TEST_CERTIFICATE_DIR "/client-current-cert.pem";
+  static const char agent_key[] = MESH_TEST_CERTIFICATE_DIR "/client-current-key.pem";
+  static const char next_cert[] = MESH_TEST_CERTIFICATE_DIR "/client-next-cert.pem";
+  static const char next_key[] = MESH_TEST_CERTIFICATE_DIR "/client-next-key.pem";
+  char *directory = NULL, *path = make_path(&directory);
+  check_not_null(path);
+  test_identity_t identity;
+  make_identity(&identity);
+  test_chttp_certificate_digest(agent_cert, identity.tls_digest);
+  cnet_tls_server_config tls_server = {
+    .size = sizeof(tls_server), .cert_file = server_cert, .key_file = server_key,
+    .ca_file = ca, .client_auth = CNET_TLS_CLIENT_AUTH_REQUIRED
+  };
+  mesh_control_controller_chttp_config_v1_t controller_config = {
+    .host = "127.0.0.1", .port = 0, .tls = &tls_server,
+    .now_ms = test_chttp_now, .persistence_timeout_ms = 2000u,
+    .authorize_submit = test_chttp_authorize_submit, .submit_context = &identity
+  };
+  configure(&controller_config.session, path, &identity);
+  memcpy(controller_config.submit_certificate_sha256, identity.tls_digest, 32u);
+  mesh_control_controller_chttp_v1_t controller = {0};
+  check_equal(SALTS_OK, mesh_control_controller_chttp_start_v1(&controller, &controller_config));
+  uint16_t port=0;
+  check_equal(SALTS_OK, mesh_control_controller_chttp_port_v1(&controller, &port));
+  check_true(port>0u);
+  char url[128];
+  snprintf(url,sizeof(url),"https://127.0.0.1:%u" MESH_CONTROL_CONTROLLER_SYNC_PATH_V1, (unsigned)port);
+  cnet_tls_client_config tls_client = {
+    .size=sizeof(tls_client), .ca_file=ca, .cert_file=agent_cert,
+    .key_file=agent_key, .server_name="localhost"
+  };
+  mesh_control_agent_http_client_config_v1_t agent_config = {
+    .sync_url=url,.tls=&tls_client,.timeout_ms=5000u
+  };
+  mesh_control_agent_http_client_v1_t agent = {0}, wrong = {0};
+  uint8_t session[MESH_CONTROL_ID_SIZE], message_id[MESH_CONTROL_ID_SIZE],
+          request_id[MESH_CONTROL_ID_SIZE];
+  uint8_t command[MESH_CONTROL_MAX_FRAME_SIZE_V1], frame[MESH_CONTROL_MAX_FRAME_SIZE_V1],
+          response_bytes[MESH_CONTROL_MAX_FRAME_SIZE_V1];
+  size_t response_size=0;
+  fill_bytes(session,sizeof(session),0x35u);
+  fill_bytes(message_id,sizeof(message_id),0x45u);
+  fill_bytes(request_id,sizeof(request_id),0x55u);
+  size_t frame_size=make_hello_frame(&identity,session,51u,1000u,frame);
+
+  /* A valid but different CA-issued client certificate must not impersonate
+   * the leaf bound into the signed HELLO. */
+  tls_client.cert_file=next_cert; tls_client.key_file=next_key;
+  check_equal(MESH_CONTROL_OK,mesh_control_agent_http_client_init_v1(&wrong,&agent_config));
+  check_equal(MESH_CONTROL_PROVIDER_UNAVAILABLE,
+    mesh_control_agent_http_client_exchange_v1(&wrong,frame,frame_size,
+      response_bytes,sizeof(response_bytes),&response_size));
+  check_equal(0u,response_size);
+  check_equal(MESH_CONTROL_OK,mesh_control_agent_http_client_destroy_v1(&wrong));
+  tls_client.cert_file=agent_cert; tls_client.key_file=agent_key;
+  check_equal(MESH_CONTROL_OK,mesh_control_agent_http_client_init_v1(&agent,&agent_config));
+
+  check_equal(MESH_CONTROL_OK,mesh_control_agent_http_client_exchange_v1(
+      &agent,frame,frame_size,response_bytes,sizeof(response_bytes),&response_size));
+  mesh_control_agent_sync_message_v1_t response;
+  check_equal(MESH_CONTROL_AGENT_SYNC_OK,
+    mesh_control_agent_sync_decode_v1(response_bytes,response_size,&response));
+  check_equal(MESH_CONTROL_AGENT_SYNC_HELLO_ACK,response.kind);
+  check_equal(51u,response.request_token);
+  uint64_t generation=response.session_generation;
+  check_true(generation!=0u);
+
+  /* Submit a signed MMP command through the production northbound route. */
+  size_t command_size=make_signed_command(&identity,message_id,request_id,command);
+  const chttp_header submit_headers[]={{"Content-Type",MESH_CONTROL_CONTROLLER_SUBMIT_MEDIA_TYPE_V1}};
+  chttp_options submit={
+    .connection_uri=agent.connection_uri,.authority=agent.authority,
+    .target=MESH_CONTROL_CONTROLLER_SUBMIT_PATH_V1,.headers=submit_headers,.header_count=1u,
+    .body=command,.body_size=command_size,.timeout_ms=agent.timeout_ms,
+    .tls=&agent.tls,.protocol=CHTTP_HTTP_2
+  };
+  chttp_response submitted={0}; chttp_error error={0};
+  check_equal(SALTS_OK,chttp_post(&agent.http,&submit,&submitted,&error));
+  check_equal(2u,submitted.http_major);
+  check_equal(202u,submitted.status_code);
+  chttp_response_destroy(&submitted);
+
+  frame_size=make_sync_frame(MESH_CONTROL_AGENT_SYNC_CLAIM_REQUEST,&identity,
+      session,generation,61u,0u,NULL,NULL,0u,1000u,frame);
+  check_equal(MESH_CONTROL_OK,mesh_control_agent_http_client_exchange_v1(&agent,frame,frame_size,
+      response_bytes,sizeof(response_bytes),&response_size));
+  check_equal(MESH_CONTROL_AGENT_SYNC_OK,
+      mesh_control_agent_sync_decode_v1(response_bytes,response_size,&response));
+  check_equal(MESH_CONTROL_AGENT_SYNC_COMMAND,response.kind);
+  check_equal(message_id,response.message_id,sizeof(message_id));
+  check_equal(command_size,response.payload_size);
+  check_equal(command,response.payload,command_size);
+  uint64_t lease=response.lease_generation;
+  check_true(lease!=0u);
+
+  /* Exercise the real receipt wire path; the test constructs the receipt,
+   * it does not assert that a separate Agent WAL/provider has been ported. */
+  mesh_control_receipt_v1_t receipt={0};
+  receipt.flags=MESH_CONTROL_RECEIPT_FLAG_DURABLE_V1;
+  receipt.operation.state=MESH_CONTROL_OPERATION_ACCEPTED;
+  receipt.operation.resource_kind=MESH_CONTROL_RESOURCE_FUNCTION;
+  receipt.operation.action=MESH_CONTROL_DESIRED_APPLY;
+  memcpy(receipt.operation.operation_id,message_id,sizeof(receipt.operation.operation_id));
+  memcpy(receipt.operation.message_id,message_id,sizeof(receipt.operation.message_id));
+  memcpy(receipt.operation.request_id,request_id,sizeof(receipt.operation.request_id));
+  fill_bytes(receipt.operation.resource_id,sizeof(receipt.operation.resource_id),0xd0u);
+  receipt.operation.desired_epoch=3u;
+  receipt.durable_through_index=1u;
+  receipt.state_generation=1u;
+  uint8_t receipt_bytes[MESH_CONTROL_RECEIPT_SIZE_V1];
+  size_t receipt_size=0;
+  check_equal(MESH_CONTROL_OK,mesh_control_receipt_encode_v1(
+      &receipt,receipt_bytes,sizeof(receipt_bytes),&receipt_size));
+  frame_size=make_sync_frame(MESH_CONTROL_AGENT_SYNC_RECEIPT,&identity,session,generation,
+      62u,lease,message_id,receipt_bytes,receipt_size,1000u,frame);
+  check_equal(MESH_CONTROL_OK,mesh_control_agent_http_client_exchange_v1(&agent,frame,frame_size,
+      response_bytes,sizeof(response_bytes),&response_size));
+  check_equal(MESH_CONTROL_AGENT_SYNC_OK,
+      mesh_control_agent_sync_decode_v1(response_bytes,response_size,&response));
+  check_equal(MESH_CONTROL_AGENT_SYNC_HEARTBEAT,response.kind);
+  check_equal(MESH_CONTROL_OK,response.status);
+  check_equal(MESH_CONTROL_OK,mesh_control_agent_http_client_destroy_v1(&agent));
+  check_equal(SALTS_OK,mesh_control_controller_chttp_close_v1(&controller,5000u));
+  mesh_control_durable_outbox_v1_t outbox={0};
+  mesh_control_durable_outbox_view_v1_t view;
+  size_t recovered=0;
+  check_equal(MESH_CONTROL_DURABLE_OUTBOX_OK,mesh_control_durable_outbox_open_v1(
+      &outbox,&controller_config.session.outbox,&recovered));
+  check_equal(MESH_CONTROL_DURABLE_OUTBOX_OK,mesh_control_durable_outbox_get_v1(&outbox,message_id,&view));
+  check_equal(MESH_CONTROL_DURABLE_OUTBOX_ACKED,view.state);
+  mesh_control_durable_outbox_close_v1(&outbox);
+  free(path);
+  check_equal(0,tt_remove_tree(directory));
+  free(directory);
+}
+
 spec("Controller durable online sessions") {
   describe("authenticated activation and fencing") {
     it("durably activates a reconnect and fences the old live session") {
@@ -484,6 +655,9 @@ spec("Controller durable online sessions") {
     }
     it("acks a signed command only after the agent durable receipt") {
       test_command_is_acked_only_after_durable_agent_receipt();
+    }
+    it("delivers signed commands and persists receipts over real mTLS H2 CHttp App") {
+      test_real_chttp_h2_control_delivery();
     }
   }
 }
