@@ -18,25 +18,25 @@ typedef struct {
 } recovery_capture_v1_t;
 
 static void cleanup_wal_files(const char *path) {
-  char lock_path[TURBO_FS_MAX_PATH];
+  char lock_path[SALTS_FS_MAX_PATH];
   (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
-  if (turbo_fs_access(path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(path);
-  if (turbo_fs_access(lock_path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(lock_path);
+  if (fs_access(path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(path);
+  if (fs_access(lock_path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(lock_path);
 }
 
 static void cleanup_checkpoint_files(const char *path) {
-  char lock_path[TURBO_FS_MAX_PATH + 6u];
-  char temp_path[TURBO_FS_MAX_PATH + 5u];
+  char lock_path[SALTS_FS_MAX_PATH + 6u];
+  char temp_path[SALTS_FS_MAX_PATH + 5u];
   (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
   (void)snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
-  if (turbo_fs_access(path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(path);
-  if (turbo_fs_access(lock_path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(lock_path);
-  if (turbo_fs_access(temp_path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(temp_path);
+  if (fs_access(path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(path);
+  if (fs_access(lock_path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(lock_path);
+  if (fs_access(temp_path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(temp_path);
 }
 
 static void make_owner_config(mesh_control_owner_config_v1_t *owner_config,
@@ -76,7 +76,7 @@ static void make_config(mesh_control_wal_worker_config_v1_t *config, const char 
     config->wal.node_id[index] = (uint8_t)(0x40u + index);
     config->wal.controller_node_id[index] = (uint8_t)(0x40u + index);
   }
-  check_int_eq(
+  check_equal(
       mesh_mgmt_ed25519_public_from_private(TEST_PRIVATE_KEY, config->wal.controller_principal),
       MESH_MGMT_CRYPTO_OK);
 }
@@ -110,9 +110,9 @@ static size_t make_signed_frame(uint64_t sequence, uint8_t frame[MESH_MGMT_FRAME
     envelope.origin_principal[index] = (uint8_t)(0x60u + index);
     envelope.resource_id[index] = (uint8_t)(0x50u + index);
   }
-  check_int_eq(mesh_control_mmp_body_digest_v1(body, sizeof(body), envelope.payload_digest),
+  check_equal(mesh_control_mmp_body_digest_v1(body, sizeof(body), envelope.payload_digest),
                MESH_CONTROL_MMP_OK);
-  check_int_eq(mesh_control_mmp_payload_encode_v1(&envelope, body, sizeof(body), payload,
+  check_equal(mesh_control_mmp_payload_encode_v1(&envelope, body, sizeof(body), payload,
                                                   sizeof(payload), &payload_size),
                MESH_CONTROL_MMP_OK);
   memset(&input, 0, sizeof(input));
@@ -132,7 +132,7 @@ static size_t make_signed_frame(uint64_t sequence, uint8_t frame[MESH_MGMT_FRAME
   input.header.issued_at_ms = envelope.issued_at_ms;
   input.header.expires_at_ms = envelope.expires_at_ms;
   input.header.certificate_serial = 1u;
-  check_int_eq(mesh_mgmt_envelope_sign_v1(&input, frame, MESH_MGMT_FRAME_MAX, &frame_size),
+  check_equal(mesh_mgmt_envelope_sign_v1(&input, frame, MESH_MGMT_FRAME_MAX, &frame_size),
                MESH_MGMT_ENVELOPE_OK);
   return frame_size;
 }
@@ -168,37 +168,37 @@ static void test_worker_serializes_append_and_replays_before_accepting(void) {
   first_size = make_signed_frame(1u, first);
   second_size = make_signed_frame(2u, second);
 
-  check_int_eq(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
-  check_size_eq(recovery.count, 0u);
-  check_int_eq(mesh_control_wal_worker_try_submit_v1(&worker, 1u, 1100u, first, first_size),
+  check_equal(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(recovery.count, 0u);
+  check_equal(mesh_control_wal_worker_try_submit_v1(&worker, 1u, 1100u, first, first_size),
                MESH_CONTROL_WAL_WORKER_OK);
-  check_int_eq(mesh_control_wal_worker_try_submit_v1(&worker, 2u, 1200u, second, second_size),
+  check_equal(mesh_control_wal_worker_try_submit_v1(&worker, 2u, 1200u, second, second_size),
                MESH_CONTROL_WAL_WORKER_FULL);
-  check_int_eq(mesh_control_wal_worker_shutdown_v1(&worker), MESH_CONTROL_WAL_WORKER_OK);
-  check_int_eq(mesh_control_wal_worker_try_take_v1(&worker, &completion),
+  check_equal(mesh_control_wal_worker_shutdown_v1(&worker), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(mesh_control_wal_worker_try_take_v1(&worker, &completion),
                MESH_CONTROL_WAL_WORKER_OK);
-  check_int_eq(completion.wal_result, MESH_CONTROL_WAL_OK);
-  check_uint_eq(completion.expected_index, 1u);
-  check_uint_eq(completion.log_index, 1u);
-  check_uint_eq(completion.accepted_at_ms, 1100u);
-  check_int_eq(mesh_control_wal_worker_try_take_v1(&worker, &completion),
+  check_equal(completion.wal_result, MESH_CONTROL_WAL_OK);
+  check_equal(completion.expected_index, 1u);
+  check_equal(completion.log_index, 1u);
+  check_equal(completion.accepted_at_ms, 1100u);
+  check_equal(mesh_control_wal_worker_try_take_v1(&worker, &completion),
                MESH_CONTROL_WAL_WORKER_EMPTY);
-  check_int_eq(mesh_control_wal_worker_get_stats_v1(&worker, &stats), MESH_CONTROL_WAL_WORKER_OK);
-  check_uint_eq(stats.submitted, 1u);
-  check_uint_eq(stats.completed, 1u);
-  check_uint_eq(stats.rejected_full, 1u);
-  check_uint_eq(stats.persistence_failures, 0u);
+  check_equal(mesh_control_wal_worker_get_stats_v1(&worker, &stats), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(stats.submitted, 1u);
+  check_equal(stats.completed, 1u);
+  check_equal(stats.rejected_full, 1u);
+  check_equal(stats.persistence_failures, 0u);
   check_false(stats.accepting);
   check_false(stats.busy);
   check_false(stats.completion_ready);
-  check_uint_eq(stats.wal.tail_index, 1u);
+  check_equal(stats.wal.tail_index, 1u);
   mesh_control_wal_worker_destroy_v1(&worker);
 
   memset(&recovery, 0, sizeof(recovery));
   config.recovery_context = &recovery;
-  check_int_eq(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
-  check_size_eq(recovery.count, 1u);
-  check_uint_eq(recovery.last_index, 1u);
+  check_equal(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(recovery.count, 1u);
+  check_equal(recovery.last_index, 1u);
   mesh_control_wal_worker_destroy_v1(&worker);
   cleanup_wal_files(path);
   free(path);
@@ -231,8 +231,8 @@ static void test_worker_checkpoints_then_compacts_and_recovers(void) {
   cleanup_checkpoint_files(checkpoint_path);
   make_config(&config, wal_path);
   make_owner_config(&owner_config, &config.wal);
-  check_int_eq(mesh_control_channel_init_v1(&source_channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&source, &source_channel, &owner_config),
+  check_equal(mesh_control_channel_init_v1(&source_channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&source, &source_channel, &owner_config),
                MESH_CONTROL_OK);
   config.checkpoint_path = checkpoint_path;
   config.checkpoint_owner = &source;
@@ -241,49 +241,49 @@ static void test_worker_checkpoints_then_compacts_and_recovers(void) {
   config.recovery_context = &recovery;
   frame_size = make_signed_frame(1u, frame);
 
-  check_int_eq(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
-  check_int_eq(mesh_control_wal_worker_try_submit_v1(&worker, 1u, 1100u, frame, frame_size),
+  check_equal(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(mesh_control_wal_worker_try_submit_v1(&worker, 1u, 1100u, frame, frame_size),
                MESH_CONTROL_WAL_WORKER_OK);
   for (attempts = 0u; attempts < 1000u; ++attempts) {
     if (mesh_control_wal_worker_try_take_v1(&worker, &completion) == MESH_CONTROL_WAL_WORKER_OK)
       break;
-    turbo_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_true(attempts < 1000u);
-  check_int_eq(completion.wal_result, MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_owner_advance_log_index_v1(&source, 1u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_checkpoint_encode_v1(&source, &checkpoint, &checkpoint_size),
+  check_equal(completion.wal_result, MESH_CONTROL_WAL_OK);
+  check_equal(mesh_control_owner_advance_log_index_v1(&source, 1u), MESH_CONTROL_OK);
+  check_equal(mesh_control_checkpoint_encode_v1(&source, &checkpoint, &checkpoint_size),
                MESH_CONTROL_CHECKPOINT_OK);
-  check_int_eq(
+  check_equal(
       mesh_control_wal_worker_try_submit_checkpoint_v1(&worker, 2u, checkpoint, checkpoint_size),
       MESH_CONTROL_WAL_WORKER_INVALID_ARG);
-  check_int_eq(
+  check_equal(
       mesh_control_wal_worker_try_submit_checkpoint_v1(&worker, 1u, checkpoint, checkpoint_size),
       MESH_CONTROL_WAL_WORKER_OK);
   checkpoint = NULL;
-  check_int_eq(mesh_control_wal_worker_shutdown_v1(&worker), MESH_CONTROL_WAL_WORKER_OK);
-  check_int_eq(mesh_control_wal_worker_try_take_v1(&worker, &completion),
+  check_equal(mesh_control_wal_worker_shutdown_v1(&worker), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(mesh_control_wal_worker_try_take_v1(&worker, &completion),
                MESH_CONTROL_WAL_WORKER_OK);
-  check_int_eq(completion.record_type, MESH_CONTROL_WAL_WORKER_CHECKPOINT_RECORD_V1);
-  check_int_eq(completion.checkpoint_result, MESH_CONTROL_CHECKPOINT_STORE_OK);
-  check_int_eq(completion.wal_result, MESH_CONTROL_WAL_OK);
-  check_uint_eq(completion.log_index, 1u);
-  check_int_eq(mesh_control_wal_worker_get_stats_v1(&worker, &stats), MESH_CONTROL_WAL_WORKER_OK);
-  check_uint_eq(stats.wal.base_index, 1u);
-  check_uint_eq(stats.wal.tail_index, 1u);
-  check_size_eq(stats.wal.record_count, 0u);
-  check_uint_eq(stats.checkpoints_completed, 1u);
+  check_equal(completion.record_type, MESH_CONTROL_WAL_WORKER_CHECKPOINT_RECORD_V1);
+  check_equal(completion.checkpoint_result, MESH_CONTROL_CHECKPOINT_STORE_OK);
+  check_equal(completion.wal_result, MESH_CONTROL_WAL_OK);
+  check_equal(completion.log_index, 1u);
+  check_equal(mesh_control_wal_worker_get_stats_v1(&worker, &stats), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(stats.wal.base_index, 1u);
+  check_equal(stats.wal.tail_index, 1u);
+  check_equal(stats.wal.record_count, 0u);
+  check_equal(stats.checkpoints_completed, 1u);
   mesh_control_wal_worker_destroy_v1(&worker);
 
-  check_int_eq(mesh_control_channel_init_v1(&restored_channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&restored, &restored_channel, &owner_config),
+  check_equal(mesh_control_channel_init_v1(&restored_channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&restored, &restored_channel, &owner_config),
                MESH_CONTROL_OK);
   memset(&recovery, 0, sizeof(recovery));
   config.checkpoint_owner = &restored;
   config.recovery_context = &recovery;
-  check_int_eq(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
-  check_uint_eq(restored.committed_log_index, 1u);
-  check_size_eq(recovery.count, 0u);
+  check_equal(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(restored.committed_log_index, 1u);
+  check_equal(recovery.count, 0u);
   mesh_control_wal_worker_destroy_v1(&worker);
 
 cleanup:
@@ -310,7 +310,7 @@ static void test_worker_releases_checkpoint_lock_when_wal_recovery_fails(void) {
   mesh_control_owner_v1_t owner = {0};
   mesh_control_owner_config_v1_t owner_config;
   recovery_capture_v1_t recovery = {0};
-  turbo_fs_buf_t corrupt = {"corrupt", 7u};
+  fs_buf_t corrupt = {"corrupt", 7u};
   char *wal_path = tt_make_temp_file("mesh-control-wal-worker-corrupt", ".bin");
   char *checkpoint_path = tt_make_temp_file("mesh-control-worker-lock-release", ".bin");
 
@@ -320,19 +320,19 @@ static void test_worker_releases_checkpoint_lock_when_wal_recovery_fails(void) {
     goto cleanup;
   cleanup_wal_files(wal_path);
   cleanup_checkpoint_files(checkpoint_path);
-  check_int_eq(turbo_fs_write_file(wal_path, &corrupt), 0);
+  check_equal(fs_write_file(wal_path, &corrupt), 0);
   make_config(&config, wal_path);
   make_owner_config(&owner_config, &config.wal);
-  check_int_eq(mesh_control_channel_init_v1(&channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&owner, &channel, &owner_config), MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&owner, &channel, &owner_config), MESH_CONTROL_OK);
   config.checkpoint_path = checkpoint_path;
   config.checkpoint_owner = &owner;
   config.recovery_now_ms = 1100u;
   config.recovery = recover_record;
   config.recovery_context = &recovery;
-  check_int_eq(mesh_control_wal_worker_init_v1(&worker, &config),
+  check_equal(mesh_control_wal_worker_init_v1(&worker, &config),
                MESH_CONTROL_WAL_WORKER_RECOVERY_FAILED);
-  check_int_eq(mesh_control_checkpoint_store_open_authenticated_v1(
+  check_equal(mesh_control_checkpoint_store_open_authenticated_v1(
                    &checkpoint_store, checkpoint_path, config.wal.authentication_key),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
 
@@ -378,8 +378,8 @@ static void test_worker_preserves_wal_when_checkpoint_replace_fails(void) {
   cleanup_checkpoint_files(checkpoint_path);
   make_config(&config, wal_path);
   make_owner_config(&owner_config, &config.wal);
-  check_int_eq(mesh_control_channel_init_v1(&source_channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&source, &source_channel, &owner_config),
+  check_equal(mesh_control_channel_init_v1(&source_channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&source, &source_channel, &owner_config),
                MESH_CONTROL_OK);
   config.checkpoint_path = checkpoint_path;
   config.checkpoint_owner = &source;
@@ -388,52 +388,52 @@ static void test_worker_preserves_wal_when_checkpoint_replace_fails(void) {
   config.recovery_context = &recovery;
   frame_size = make_signed_frame(1u, frame);
 
-  check_int_eq(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
-  check_int_eq(mesh_control_wal_worker_try_submit_v1(&worker, 1u, 1100u, frame, frame_size),
+  check_equal(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(mesh_control_wal_worker_try_submit_v1(&worker, 1u, 1100u, frame, frame_size),
                MESH_CONTROL_WAL_WORKER_OK);
   for (attempts = 0u; attempts < 1000u; ++attempts) {
     if (mesh_control_wal_worker_try_take_v1(&worker, &completion) == MESH_CONTROL_WAL_WORKER_OK)
       break;
-    turbo_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_true(attempts < 1000u);
-  check_int_eq(completion.wal_result, MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_owner_advance_log_index_v1(&source, 1u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_checkpoint_encode_v1(&source, &checkpoint, &checkpoint_size),
+  check_equal(completion.wal_result, MESH_CONTROL_WAL_OK);
+  check_equal(mesh_control_owner_advance_log_index_v1(&source, 1u), MESH_CONTROL_OK);
+  check_equal(mesh_control_checkpoint_encode_v1(&source, &checkpoint, &checkpoint_size),
                MESH_CONTROL_CHECKPOINT_OK);
 
-  check_int_eq(turbo_fs_mkdir(checkpoint_path, 0700), 0);
-  check_int_eq(
+  check_equal(fs_mkdir(checkpoint_path, 0700), 0);
+  check_equal(
       mesh_control_wal_worker_try_submit_checkpoint_v1(&worker, 1u, checkpoint, checkpoint_size),
       MESH_CONTROL_WAL_WORKER_OK);
   checkpoint = NULL;
-  check_int_eq(mesh_control_wal_worker_shutdown_v1(&worker), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(mesh_control_wal_worker_shutdown_v1(&worker), MESH_CONTROL_WAL_WORKER_OK);
   for (attempts = 0u; attempts < 1000u; ++attempts) {
     if (mesh_control_wal_worker_try_take_v1(&worker, &completion) == MESH_CONTROL_WAL_WORKER_OK)
       break;
-    turbo_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_true(attempts < 1000u);
-  check_int_eq(completion.record_type, MESH_CONTROL_WAL_WORKER_CHECKPOINT_RECORD_V1);
-  check_int_eq(completion.checkpoint_result, MESH_CONTROL_CHECKPOINT_STORE_IO);
-  check_int_eq(completion.wal_result, MESH_CONTROL_WAL_INVALID_STATE);
-  check_int_eq(mesh_control_wal_worker_get_stats_v1(&worker, &stats), MESH_CONTROL_WAL_WORKER_OK);
-  check_uint_eq(stats.wal.base_index, 0u);
-  check_uint_eq(stats.wal.tail_index, 1u);
-  check_size_eq(stats.wal.record_count, 1u);
-  check_uint_eq(stats.checkpoint_failures, 1u);
+  check_equal(completion.record_type, MESH_CONTROL_WAL_WORKER_CHECKPOINT_RECORD_V1);
+  check_equal(completion.checkpoint_result, MESH_CONTROL_CHECKPOINT_STORE_IO);
+  check_equal(completion.wal_result, MESH_CONTROL_WAL_INVALID_STATE);
+  check_equal(mesh_control_wal_worker_get_stats_v1(&worker, &stats), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(stats.wal.base_index, 0u);
+  check_equal(stats.wal.tail_index, 1u);
+  check_equal(stats.wal.record_count, 1u);
+  check_equal(stats.checkpoint_failures, 1u);
   mesh_control_wal_worker_destroy_v1(&worker);
 
-  check_int_eq(turbo_fs_rmdir(checkpoint_path), 0);
-  check_int_eq(mesh_control_channel_init_v1(&restored_channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&restored, &restored_channel, &owner_config),
+  check_equal(fs_rmdir(checkpoint_path), 0);
+  check_equal(mesh_control_channel_init_v1(&restored_channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&restored, &restored_channel, &owner_config),
                MESH_CONTROL_OK);
   memset(&recovery, 0, sizeof(recovery));
   config.checkpoint_owner = &restored;
   config.recovery_context = &recovery;
-  check_int_eq(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
-  check_size_eq(recovery.count, 1u);
-  check_uint_eq(recovery.last_index, 1u);
+  check_equal(mesh_control_wal_worker_init_v1(&worker, &config), MESH_CONTROL_WAL_WORKER_OK);
+  check_equal(recovery.count, 1u);
+  check_equal(recovery.last_index, 1u);
 
 cleanup:
   mesh_control_checkpoint_free_v1(checkpoint);
@@ -442,8 +442,8 @@ cleanup:
   mesh_control_channel_destroy_v1(&restored_channel);
   mesh_control_owner_destroy_v1(&source);
   mesh_control_channel_destroy_v1(&source_channel);
-  if (checkpoint_path && turbo_fs_access(checkpoint_path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_rmdir(checkpoint_path);
+  if (checkpoint_path && fs_access(checkpoint_path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_rmdir(checkpoint_path);
   if (wal_path) {
     cleanup_wal_files(wal_path);
     free(wal_path);

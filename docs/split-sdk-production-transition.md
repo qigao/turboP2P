@@ -58,3 +58,17 @@ The existing session regression now also exercises the actual H2 routes and
 reopens the stored ACK. The receipt is constructed by the test; the separate
 Agent WAL/provider execution and rotation, CLI/daemon, and optional services
 are not yet qualified. Historical Iris callers remain unported inventory.
+
+## Agent domain and persistence checkpoint
+
+The production Mesh library now includes the existing typed desired documents,
+policy, resource and operation state, SPSC channel, domain owner, reconciler,
+checkpoint, authenticated WAL and dedicated persistence worker. Port their
+filesystem, queue and thread APIs directly to SaltsBase 0.1.11. The WAL and
+checkpoint writer locks exclude another writer even within the same process.
+Initial WAL creation, checkpoint publication and WAL compaction use Base's
+fs_replace_durable; an ambiguous WAL replacement faults the handle. A failed
+checkpoint publication never authorizes WAL compaction. Existing tests now
+link the actual Mesh library rather than an isolated replacement build.
+This is a source checkpoint awaiting native CI, not a qualified Agent runtime:
+old Iris/CoroNet Agent ingress, execution provider and runtime remain unported.

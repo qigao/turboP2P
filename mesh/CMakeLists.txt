@@ -37,6 +37,9 @@ add_library(mesh SHARED
   src/mesh_control_reconciler.c
   src/mesh_control_owner.c
   src/mesh_control_checkpoint.c
+  src/mesh_control_checkpoint_store.c
+  src/mesh_control_wal.c
+  src/mesh_control_wal_worker.c
   src/mesh_control_durable_outbox.c
   src/mesh_control_durable_outbox_worker.c
   src/mesh_control_controller_session.c
@@ -111,7 +114,10 @@ if(BUILD_TESTS)
       test_mesh_control_reconciler
       test_mesh_control_owner
       test_mesh_control_checkpoint
-      test_mesh_control_status)
+      test_mesh_control_status
+      test_mesh_control_wal
+      test_mesh_control_wal_worker
+      test_mesh_control_checkpoint_store)
     add_executable(${test_name} tests/${test_name}.c)
     target_include_directories(${test_name} PRIVATE src tests)
     target_link_libraries(${test_name} PRIVATE
