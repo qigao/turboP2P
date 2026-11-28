@@ -159,6 +159,7 @@ if(BUILD_TESTS)
     MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   add_dependencies(test_mesh_mgmt_execution_orchestrator mesh_execution_success_guest)
+  target_link_libraries(test_mesh_mgmt_execution_orchestrator PRIVATE CMeta::CSTL CMeta::CMeta)
   target_compile_definitions(test_mesh_mgmt_execution_orchestrator PRIVATE
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_link_libraries(test_mesh_control_agent_service PRIVATE CHttp::Client)
