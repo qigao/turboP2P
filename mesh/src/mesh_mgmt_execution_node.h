@@ -38,6 +38,12 @@ typedef enum {
 } mesh_mgmt_execution_node_result_t;
 
 typedef struct {
+  uint8_t command_id[16];
+  uint8_t request_digest[32];
+  mesh_mgmt_execution_store_result_t store_result;
+} mesh_mgmt_execution_node_ack_completion_v1_t;
+
+typedef struct {
   const char *store_path;
   size_t store_capacity;
   size_t deployment_capacity;
@@ -82,6 +88,10 @@ typedef struct {
   /* Owner-only count; Egress consumption releases a reserved slot, not an ACK. */
   uint64_t admitted;
   atomic_bool publication_fault;
+  /* One copied ACK job and retained completion on the same Store worker. */
+  atomic_uint ack_slot;
+  uint8_t ack_receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+  mesh_mgmt_execution_node_ack_completion_v1_t ack_completion;
   uint64_t parked_results;
   uint8_t initialized;
   uint8_t accepting;
@@ -95,6 +105,18 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_v1(
     mesh_mgmt_execution_node_v1_t *node,
     const mesh_mgmt_execution_shadow_command_v1_t *command);
+
+/* Owner-only; event must be the authenticated typed MMP dispatch callback.
+ * Copies the independently signed receipt; successful admission is NOT a
+ * durable ACK. The original single execution worker serializes the Store
+ * write with all guest jobs. Take completion explicitly before reuse. */
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_ack_v1(
+    mesh_mgmt_execution_node_v1_t *node,
+    const mesh_mgmt_dispatch_event_v1_t *event);
+
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_take_ack_v1(
+    mesh_mgmt_execution_node_v1_t *node,
+    mesh_mgmt_execution_node_ack_completion_v1_t *completion);
 
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_send_next_v1(
     mesh_mgmt_execution_node_v1_t *node,

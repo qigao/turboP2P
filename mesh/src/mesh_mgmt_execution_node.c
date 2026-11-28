@@ -5,6 +5,8 @@
 
 #include <string.h>
 
+enum { ACK_SLOT_IDLE, ACK_SLOT_RUNNING, ACK_SLOT_READY };
+
 static int bytes_are_zero(const uint8_t *bytes, size_t size) {
   uint8_t combined = 0u;
   size_t index;
@@ -127,6 +129,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
   memset(node, 0, sizeof(*node));
   node->store.lock_file = SALTS_INVALID_FILE;
   atomic_init(&node->publication_fault, false);
+  atomic_init(&node->ack_slot, ACK_SLOT_IDLE);
   if (!config_is_valid(config))
     return MESH_MGMT_EXECUTION_NODE_INVALID_CONFIG;
   if (mesh_mgmt_execution_runner_init_v1(
@@ -247,6 +250,57 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_v1(
   }
 }
 
+static void commit_ack_job(void *arg) {
+  mesh_mgmt_execution_node_v1_t *node=arg;
+  mesh_mgmt_execution_node_ack_completion_v1_t completion={0};
+  memcpy(completion.command_id,node->ack_receipt+MESH_MGMT_EXECUTION_ACK_COMMAND_OFFSET_V1,16u);
+  memcpy(completion.request_digest,node->ack_receipt+MESH_MGMT_EXECUTION_ACK_REQUEST_DIGEST_OFFSET_V1,32u);
+  completion.store_result=mesh_mgmt_execution_store_commit_ack_v1(
+      &node->store,completion.command_id,node->orchestrator.result_public_key,
+      node->ack_receipt,sizeof(node->ack_receipt));
+  node->ack_completion=completion;
+  atomic_store_explicit(&node->ack_slot,ACK_SLOT_READY,memory_order_release);
+}
+
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_ack_v1(
+    mesh_mgmt_execution_node_v1_t *node,const mesh_mgmt_dispatch_event_v1_t *event) {
+  if (!node || !node->initialized || !event)
+    return MESH_MGMT_EXECUTION_NODE_INVALID_ARG;
+  if (!node->accepting) return MESH_MGMT_EXECUTION_NODE_CLOSED;
+  if (event->type!=MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_ACK ||
+      event->kind!=MESH_MGMT_KIND_COMMAND_RESULT_ACK ||
+      !mesh_mgmt_crypto_equal_32(event->envelope.header.target_node_id,
+                                  node->orchestrator.local_node_id) ||
+      mesh_mgmt_execution_ack_validate_envelope_v1(&event->envelope)!=
+          MESH_MGMT_EXECUTION_RESULT_OK)
+    return MESH_MGMT_EXECUTION_NODE_CONFLICT;
+  if (atomic_load_explicit(&node->publication_fault,memory_order_acquire))
+    return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
+  if (atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_IDLE)
+    return MESH_MGMT_EXECUTION_NODE_BUSY;
+  memcpy(node->ack_receipt,event->envelope.frame.payload,sizeof(node->ack_receipt));
+  atomic_store_explicit(&node->ack_slot,ACK_SLOT_RUNNING,memory_order_release);
+  int rc=threadpool_try_submit(node->worker.pool,commit_ack_job,node);
+  if (rc==SALTS_OK) return MESH_MGMT_EXECUTION_NODE_OK;
+  atomic_store_explicit(&node->ack_slot,ACK_SLOT_IDLE,memory_order_release);
+  if (rc==SALTS_ENOBUFS) return MESH_MGMT_EXECUTION_NODE_BUSY;
+  if (rc==SALTS_ESHUTDOWN) return MESH_MGMT_EXECUTION_NODE_CLOSED;
+  return MESH_MGMT_EXECUTION_NODE_WORKER_FAILED;
+}
+
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_take_ack_v1(
+    mesh_mgmt_execution_node_v1_t *node,mesh_mgmt_execution_node_ack_completion_v1_t *out) {
+  if (!node || !node->initialized || !out)
+    return MESH_MGMT_EXECUTION_NODE_INVALID_ARG;
+  if (atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_READY)
+    return MESH_MGMT_EXECUTION_NODE_EMPTY;
+  *out=node->ack_completion;
+  memset(&node->ack_completion,0,sizeof(node->ack_completion));
+  memset(node->ack_receipt,0,sizeof(node->ack_receipt));
+  atomic_store_explicit(&node->ack_slot,ACK_SLOT_IDLE,memory_order_release);
+  return MESH_MGMT_EXECUTION_NODE_OK;
+}
+
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_send_next_v1(
     mesh_mgmt_execution_node_v1_t *node,
     mesh_mgmt_agent_runtime_v1_t *runtime) {
@@ -279,6 +333,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_shutdown_v1(
   /* A confirmed native write must first be committed on the sender owner
    * turn. A failure is indeterminate and cannot be silently discarded. */
   if (node->response_sender.state != MESH_MGMT_EXECUTION_SEND_IDLE ||
+      atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_IDLE ||
       (node->egress.initialized &&
        atomic_load_explicit(&node->egress.pending, memory_order_acquire) != 0u))
     return MESH_MGMT_EXECUTION_NODE_BUSY;
@@ -366,8 +421,9 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_destroy_v2(
     return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
   /* Stop drained all accepted Work. Never silently erase an unsent or
    * indeterminate durable Worker result from the still-owned Egress. */
-  if (node->egress.initialized &&
-      atomic_load_explicit(&node->egress.pending, memory_order_acquire) != 0u)
+  if (atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_IDLE ||
+      (node->egress.initialized &&
+       atomic_load_explicit(&node->egress.pending, memory_order_acquire) != 0u))
     return MESH_MGMT_EXECUTION_NODE_BUSY;
   mesh_mgmt_execution_worker_destroy_v1(&node->worker);
   if (node->egress.initialized)
