@@ -1,7 +1,8 @@
 #include "mesh_control_controller_session.h"
 #include "mesh_control_mmp.h"
 #include "mesh_control_status.h"
-#include "platform.h"
+#include <core/clock.h>
+#include <threads/threads.h>
 #include "tinytest.h"
 
 #include <stdio.h>
@@ -90,7 +91,7 @@ static void make_identity(test_identity_t *identity) {
   fill_bytes(identity->node_id, sizeof(identity->node_id), 0x20u);
   fill_bytes(identity->tls_digest, sizeof(identity->tls_digest), 0x60u);
   identity->policy_generation = 1u;
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
+  check_equal(mesh_mgmt_ed25519_public_from_private(
                    TEST_PRIVATE_KEY, identity->public_key),
                MESH_MGMT_CRYPTO_OK);
 }
@@ -121,13 +122,13 @@ static size_t make_hello_frame(
          sizeof(hello.tls_certificate_sha256));
   memcpy(hello.management_public_key, identity->public_key,
          sizeof(hello.management_public_key));
-  check_int_eq(mesh_control_agent_sync_hello_sign_v1(
+  check_equal(mesh_control_agent_sync_hello_sign_v1(
                    &message, TEST_PRIVATE_KEY, &hello),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_int_eq(mesh_control_agent_sync_hello_encode_v1(
+  check_equal(mesh_control_agent_sync_hello_encode_v1(
                    &hello, payload, sizeof(payload), &payload_size),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_int_eq(mesh_control_agent_sync_encode_v1(
+  check_equal(mesh_control_agent_sync_encode_v1(
                    &message, output, MESH_CONTROL_MAX_FRAME_SIZE_V1,
                    &output_size),
                MESH_CONTROL_AGENT_SYNC_OK);
@@ -154,7 +155,7 @@ static size_t make_sync_frame(
   if (message_id) memcpy(message.message_id, message_id, sizeof(message.message_id));
   message.payload = payload;
   message.payload_size = payload_size;
-  check_int_eq(mesh_control_agent_sync_encode_v1(
+  check_equal(mesh_control_agent_sync_encode_v1(
                    &message, output, MESH_CONTROL_MAX_FRAME_SIZE_V1,
                    &output_size),
                MESH_CONTROL_AGENT_SYNC_OK);
@@ -173,7 +174,7 @@ static mesh_control_result_t await_response(
     result = mesh_control_controller_session_try_take_response_v1(
         controller, output, MESH_CONTROL_MAX_FRAME_SIZE_V1, out_size);
     if (result != MESH_CONTROL_EMPTY) return result;
-    turbo_sleep_ms(1u);
+    sleep_ms(1u);
   }
   return MESH_CONTROL_TIMEOUT;
 }
@@ -190,7 +191,7 @@ static mesh_control_result_t await_submit(
     result = mesh_control_controller_session_try_take_submit_v1(
         controller, out_completion);
     if (result != MESH_CONTROL_EMPTY) return result;
-    turbo_sleep_ms(1u);
+    sleep_ms(1u);
   }
   return MESH_CONTROL_TIMEOUT;
 }
@@ -223,10 +224,10 @@ static size_t make_signed_command(
   fill_bytes(envelope.origin_principal, sizeof(envelope.origin_principal),
              0xc0u);
   fill_bytes(envelope.resource_id, sizeof(envelope.resource_id), 0xd0u);
-  check_int_eq(mesh_control_mmp_body_digest_v1(
+  check_equal(mesh_control_mmp_body_digest_v1(
                    body, sizeof(body), envelope.payload_digest),
                MESH_CONTROL_MMP_OK);
-  check_int_eq(mesh_control_mmp_payload_encode_v1(
+  check_equal(mesh_control_mmp_payload_encode_v1(
                    &envelope, body, sizeof(body), payload, sizeof(payload),
                    &payload_size),
                MESH_CONTROL_MMP_OK);
@@ -252,7 +253,7 @@ static size_t make_signed_command(
   sign_input.header.issued_at_ms = envelope.issued_at_ms;
   sign_input.header.expires_at_ms = envelope.expires_at_ms;
   sign_input.header.certificate_serial = 1u;
-  check_int_eq(mesh_mgmt_envelope_sign_v1(
+  check_equal(mesh_mgmt_envelope_sign_v1(
                    &sign_input, output, MESH_CONTROL_MAX_FRAME_SIZE_V1,
                    &output_size),
                MESH_MGMT_ENVELOPE_OK);
@@ -267,16 +268,16 @@ static void activate(mesh_control_controller_session_v1_t *controller,
   uint8_t frame[MESH_CONTROL_MAX_FRAME_SIZE_V1];
   size_t frame_size = make_hello_frame(identity, session_id, 51u, now_ms, frame);
   size_t response_size = 0u;
-  check_int_eq(mesh_control_controller_session_receive_v1(
+  check_equal(mesh_control_controller_session_receive_v1(
                    controller, identity->tls_digest, frame, frame_size, now_ms),
                MESH_CONTROL_OK);
-  check_int_eq(await_response(controller, frame, &response_size),
+  check_equal(await_response(controller, frame, &response_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_agent_sync_decode_v1(
+  check_equal(mesh_control_agent_sync_decode_v1(
                    frame, response_size, &response),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_int_eq(response.kind, MESH_CONTROL_AGENT_SYNC_HELLO_ACK);
-  check_uint_eq(response.request_token, 51u);
+  check_equal(response.kind, MESH_CONTROL_AGENT_SYNC_HELLO_ACK);
+  check_equal(response.request_token, 51u);
   check_uint_ne(response.session_generation, 0u);
   *out_generation = response.session_generation;
 }
@@ -300,7 +301,7 @@ static void test_activation_and_live_reconnect_fence_old_session(void) {
   configure(&config, path, &identity);
   fill_bytes(old_session, sizeof(old_session), 0x30u);
   fill_bytes(new_session, sizeof(new_session), 0x40u);
-  check_int_eq(mesh_control_controller_session_init_v1(
+  check_equal(mesh_control_controller_session_init_v1(
                    &controller, &config, &recovered),
                MESH_CONTROL_OK);
   activate(&controller, &identity, old_session, 1000u, &old_generation);
@@ -309,20 +310,20 @@ static void test_activation_and_live_reconnect_fence_old_session(void) {
         MESH_CONTROL_AGENT_SYNC_CLAIM_REQUEST, &identity, old_session,
         old_generation, 50u, 0u, NULL, NULL, 0u, 1005u, frame);
     identity.policy_generation++;
-    check_int_eq(mesh_control_controller_session_receive_v1(
+    check_equal(mesh_control_controller_session_receive_v1(
                      &controller, identity.tls_digest, frame, rejected_size,
                      1005u),
                  MESH_CONTROL_STALE_EPOCH);
   }
   activate(&controller, &identity, new_session, 1010u, &new_generation);
-  check_uint_eq(new_generation, old_generation + 1u);
+  check_equal(new_generation, old_generation + 1u);
   frame_size = make_sync_frame(
       MESH_CONTROL_AGENT_SYNC_CLAIM_REQUEST, &identity, old_session,
       old_generation, 52u, 0u, NULL, NULL, 0u, 1020u, frame);
-  check_int_eq(mesh_control_controller_session_receive_v1(
+  check_equal(mesh_control_controller_session_receive_v1(
                    &controller, identity.tls_digest, frame, frame_size, 1020u),
                MESH_CONTROL_STALE_EPOCH);
-  check_int_eq(mesh_control_controller_session_shutdown_v1(&controller),
+  check_equal(mesh_control_controller_session_shutdown_v1(&controller),
                MESH_CONTROL_OK);
   mesh_control_controller_session_destroy_v1(&controller);
   free(path);
@@ -363,7 +364,7 @@ static void test_command_is_acked_only_after_durable_agent_receipt(void) {
   fill_bytes(message_id, sizeof(message_id), 0x45u);
   fill_bytes(request_id, sizeof(request_id), 0x55u);
   command_size = make_signed_command(&identity, message_id, request_id, command);
-  check_int_eq(mesh_control_controller_session_init_v1(
+  check_equal(mesh_control_controller_session_init_v1(
                    &controller, &config, &recovered),
                MESH_CONTROL_OK);
   memset(&outbox_message, 0, sizeof(outbox_message));
@@ -377,11 +378,11 @@ static void test_command_is_acked_only_after_durable_agent_receipt(void) {
   outbox_message.payload = command;
   outbox_message.payload_size = command_size;
   outbox_message.created_at_ms = 900u;
-  check_int_eq(mesh_control_controller_session_try_submit_v1(
+  check_equal(mesh_control_controller_session_try_submit_v1(
                    &controller, &outbox_message, &submit_token),
                MESH_CONTROL_OK);
   check_uint_ne(submit_token, 0u);
-  check_int_eq(mesh_control_controller_session_abandon_submit_v1(
+  check_equal(mesh_control_controller_session_abandon_submit_v1(
                    &controller, submit_token),
                MESH_CONTROL_OK);
   {
@@ -389,43 +390,43 @@ static void test_command_is_acked_only_after_durable_agent_receipt(void) {
     for (iteration = 0u;
          iteration < 2000u && controller.pending_operation; ++iteration) {
       size_t progress = 0u;
-      check_int_eq(mesh_control_controller_session_poll_v1(
+      check_equal(mesh_control_controller_session_poll_v1(
                        &controller, &progress),
                    MESH_CONTROL_OK);
-      if (progress == 0u) turbo_sleep_ms(1u);
+      if (progress == 0u) sleep_ms(1u);
     }
     check_false(controller.pending_operation);
   }
-  check_int_eq(mesh_control_controller_session_try_take_submit_v1(
+  check_equal(mesh_control_controller_session_try_take_submit_v1(
                    &controller, &submit_completion),
                MESH_CONTROL_EMPTY);
   submit_token = 0u;
-  check_int_eq(mesh_control_controller_session_try_submit_v1(
+  check_equal(mesh_control_controller_session_try_submit_v1(
                    &controller, &outbox_message, &submit_token),
                MESH_CONTROL_OK);
-  check_int_eq(await_submit(&controller, &submit_completion),
+  check_equal(await_submit(&controller, &submit_completion),
                MESH_CONTROL_OK);
-  check_uint_eq(submit_completion.request_token, submit_token);
-  check_int_eq(submit_completion.store_result,
+  check_equal(submit_completion.request_token, submit_token);
+  check_equal(submit_completion.store_result,
                MESH_CONTROL_DURABLE_OUTBOX_OK);
-  check_mem_eq(submit_completion.view.message_id, message_id,
+  check_equal(submit_completion.view.message_id, message_id,
                sizeof(message_id));
   activate(&controller, &identity, session, 1000u, &generation);
 
   frame_size = make_sync_frame(
       MESH_CONTROL_AGENT_SYNC_CLAIM_REQUEST, &identity, session, generation,
       61u, 0u, NULL, NULL, 0u, 1010u, frame);
-  check_int_eq(mesh_control_controller_session_receive_v1(
+  check_equal(mesh_control_controller_session_receive_v1(
                    &controller, identity.tls_digest, frame, frame_size, 1010u),
                MESH_CONTROL_OK);
-  check_int_eq(await_response(&controller, frame, &response_size),
+  check_equal(await_response(&controller, frame, &response_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_agent_sync_decode_v1(
+  check_equal(mesh_control_agent_sync_decode_v1(
                    frame, response_size, &response),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_int_eq(response.kind, MESH_CONTROL_AGENT_SYNC_COMMAND);
-  check_mem_eq(response.message_id, message_id, sizeof(message_id));
-  check_mem_eq(response.payload, command, command_size);
+  check_equal(response.kind, MESH_CONTROL_AGENT_SYNC_COMMAND);
+  check_equal(response.message_id, message_id, sizeof(message_id));
+  check_equal(response.payload, command, command_size);
   lease_generation = response.lease_generation;
   check_uint_ne(lease_generation, 0u);
 
@@ -445,30 +446,30 @@ static void test_command_is_acked_only_after_durable_agent_receipt(void) {
   receipt.operation.desired_epoch = 3u;
   receipt.durable_through_index = 1u;
   receipt.state_generation = 1u;
-  check_int_eq(mesh_control_receipt_encode_v1(
+  check_equal(mesh_control_receipt_encode_v1(
                    &receipt, receipt_bytes, sizeof(receipt_bytes),
                    &receipt_size),
                MESH_CONTROL_OK);
   frame_size = make_sync_frame(
       MESH_CONTROL_AGENT_SYNC_RECEIPT, &identity, session, generation, 62u,
       lease_generation, message_id, receipt_bytes, receipt_size, 1020u, frame);
-  check_int_eq(mesh_control_controller_session_receive_v1(
+  check_equal(mesh_control_controller_session_receive_v1(
                    &controller, identity.tls_digest, frame, frame_size, 1020u),
                MESH_CONTROL_OK);
-  check_int_eq(await_response(&controller, frame, &response_size),
+  check_equal(await_response(&controller, frame, &response_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_agent_sync_decode_v1(
+  check_equal(mesh_control_agent_sync_decode_v1(
                    frame, response_size, &response),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_int_eq(response.kind, MESH_CONTROL_AGENT_SYNC_HEARTBEAT);
-  check_int_eq(response.status, MESH_CONTROL_OK);
-  check_int_eq(mesh_control_controller_session_get_stats_v1(
+  check_equal(response.kind, MESH_CONTROL_AGENT_SYNC_HEARTBEAT);
+  check_equal(response.status, MESH_CONTROL_OK);
+  check_equal(mesh_control_controller_session_get_stats_v1(
                    &controller, &stats),
                MESH_CONTROL_OK);
-  check_uint_eq(stats.commands, 1u);
-  check_uint_eq(stats.durable_receipts, 1u);
-  check_uint_eq(stats.outbox_submitted, 2u);
-  check_int_eq(mesh_control_controller_session_shutdown_v1(&controller),
+  check_equal(stats.commands, 1u);
+  check_equal(stats.durable_receipts, 1u);
+  check_equal(stats.outbox_submitted, 2u);
+  check_equal(mesh_control_controller_session_shutdown_v1(&controller),
                MESH_CONTROL_OK);
   mesh_control_controller_session_destroy_v1(&controller);
   free(path);
