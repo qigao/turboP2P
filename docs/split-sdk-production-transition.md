@@ -179,3 +179,32 @@ Remote business ACK still requires a signed requester-bound receipt,
 durable requester acceptance, durable executor-side ACK metadata and
 a separately defined retention/retirement policy. This checkpoint does
 not yet implement that wire protocol or a query after Grant expiry.
+
+## Remote business ACK: executor-side persistence checkpoint
+
+The raw WASM execution journal now records the authenticated requester
+mesh/node/principal atomically with command admission. A same-ID command
+from a different authenticated requester conflicts, even when the request
+digest is identical. The canonical COMMAND_RESULT_ACK receipt is 308 bytes,
+domain-separated and signed by the requester management key. It binds the
+mesh, requester node/principal, executor node, command, correlation,
+request digest, and BLAKE2b-256 of the full canonical signed RESULT payload.
+The executor validates the known result signer, original requester binding
+and exact receipt signature before durably committing ACK metadata. Repeated
+identical ACKs are idempotent; conflicting or tampered receipts fail closed.
+
+The snapshot format is explicitly v3 (980-byte records); old v1/v2 files are
+rejected rather than interpreted or silently migrated. The local unbound
+Store API remains a distinct local provider journal use case, not eligible
+for a network ACK. Neither network send nor ACK causes automatic compaction:
+network-bound terminal entries cannot be forgotten via the local-provider
+retirement API until a replay-safe retention policy is designed.
+
+The production Node regression exercises this contract using a real
+TurboWasm Worker RESULT and a distinct requester test key, verifies rejection
+of wrong requester/signature/digest/length, durable ACK idempotency, retained
+dedupe and restart recovery. It calls the Store only after joining the
+Worker. This checkpoint does NOT yet deliver ACK over CNet/MMP, persist
+requester-side acceptance, or expose online executor ACK admission; the
+next stage must use a bounded asynchronous Worker job rather than disk I/O
+on the network owner. No implicit acknowledgement or automatic retirement.

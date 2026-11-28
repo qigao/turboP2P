@@ -18,6 +18,14 @@ static const uint8_t TEST_NODE_EXECUTION_PRIVATE_KEY[32] = {
     18u, 20u, 22u, 24u, 26u, 28u, 30u, 32u
 };
 
+/* A distinct requester authority; no executor or Grant issuer key reuse. */
+static const uint8_t TEST_REQUESTER_PRIVATE_KEY[32] = {
+    0x92u,0x81u,0x73u,0x65u,0x54u,0x43u,0x32u,0x21u,
+    0x13u,0x25u,0x37u,0x49u,0x5bu,0x6du,0x7fu,0x81u,
+    0x93u,0xa5u,0xb7u,0xc9u,0xdbu,0xedu,0xffu,0x12u,
+    0x24u,0x36u,0x48u,0x5au,0x6cu,0x7eu,0x80u,0x94u
+};
+
 static uint64_t node_test_now(void *context) {
   (void)context;
   return 1000u;
@@ -118,7 +126,8 @@ static void fill_execution_command(
   memset(grant->grant_id, 0x11, sizeof(grant->grant_id));
   memset(grant->mesh_id, 0x22, sizeof(grant->mesh_id));
   grant->policy_epoch = 1u;
-  memset(grant->subject_principal, 0x33, sizeof(grant->subject_principal));
+  check_equal(mesh_mgmt_ed25519_public_from_private(TEST_REQUESTER_PRIVATE_KEY,
+      grant->subject_principal), MESH_MGMT_CRYPTO_OK);
   memcpy(grant->target_node_id, config->local_node_id,
          sizeof(grant->target_node_id));
   memcpy(grant->deployment_id, deployment->deployment_id,
@@ -262,11 +271,74 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
                MESH_MGMT_EXECUTION_NODE_OK);
   check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
                MESH_MGMT_EXECUTION_NODE_CLOSED);
+
+  /* Store mutations are only legal after joining the Worker in this test.
+   * Build an independent requester-signed receipt for the ACTUAL guest result.
+   * This tests the receipt/storage contract, not requester durable acceptance
+   * or its future transport dispatcher. */
+  mesh_mgmt_execution_requester_v1_t requester={0};
+  memcpy(requester.mesh_id,command.grant.mesh_id,32u);
+  memcpy(requester.node_id,command.reply_node_id,32u);
+  memcpy(requester.principal_key,command.grant.subject_principal,32u);
+  uint8_t ack[MESH_MGMT_EXECUTION_ACK_SIZE_V1], actual[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+  uint8_t invalid[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+  check_equal(mesh_mgmt_execution_store_get_ack_v1(&node.store,command.request.command_id,actual),
+              MESH_MGMT_EXECUTION_STORE_NOT_FOUND);
+  check_equal(mesh_mgmt_execution_ack_build_v1(&requester,&decoded,
+      node.orchestrator.result_public_key,TEST_NODE_EXECUTION_PRIVATE_KEY,ack),
+      MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED);
+  check_equal(mesh_mgmt_execution_ack_build_v1(&requester,&decoded,
+      node.orchestrator.result_public_key,TEST_REQUESTER_PRIVATE_KEY,ack),
+      MESH_MGMT_EXECUTION_RESULT_OK);
+  check_equal(mesh_mgmt_execution_ack_verify_v1(&requester,&decoded,
+      node.orchestrator.result_public_key,ack,sizeof(ack)), MESH_MGMT_EXECUTION_RESULT_OK);
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&node.store,command.request.command_id,
+      node.orchestrator.result_public_key,ack,sizeof(ack)-1u),
+      MESH_MGMT_EXECUTION_STORE_INVALID_ARG);
+  memcpy(invalid,ack,sizeof(ack));
+  invalid[212u]^=1u;
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&node.store,command.request.command_id,
+      node.orchestrator.result_public_key,invalid,sizeof(invalid)),
+      MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  memcpy(invalid,ack,sizeof(ack));
+  invalid[sizeof(invalid)-1u]^=1u;
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&node.store,command.request.command_id,
+      node.orchestrator.result_public_key,invalid,sizeof(invalid)),
+      MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  mesh_mgmt_execution_requester_v1_t wrong=requester;
+  wrong.node_id[0]^=1u;
+  check_equal(mesh_mgmt_execution_ack_build_v1(&wrong,&decoded,node.orchestrator.result_public_key,
+      TEST_REQUESTER_PRIVATE_KEY,invalid), MESH_MGMT_EXECUTION_RESULT_OK);
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&node.store,command.request.command_id,
+      node.orchestrator.result_public_key,invalid,sizeof(invalid)), MESH_MGMT_EXECUTION_STORE_CONFLICT);
+  check_equal(node.store.journal.generation,generation);
+  check_equal(mesh_mgmt_execution_store_forget_terminal_v1(&node.store,command.request.command_id),
+              MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&node.store,command.request.command_id,
+      node.orchestrator.result_public_key,ack,sizeof(ack)), MESH_MGMT_EXECUTION_STORE_OK);
+  ++generation;
+  check_equal(node.store.journal.generation,generation);
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&node.store,command.request.command_id,
+      node.orchestrator.result_public_key,ack,sizeof(ack)), MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(node.store.journal.generation,generation);
+  check_equal(mesh_mgmt_execution_store_forget_terminal_v1(&node.store,command.request.command_id),
+              MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
   check_equal(mesh_mgmt_execution_node_destroy_v2(&node), MESH_MGMT_EXECUTION_NODE_OK);
   /* A fresh Node owns a new Worker; exact authorized duplicate recovers
    * the original signed result without executing guest instructions again. */
   check_equal(mesh_mgmt_execution_node_init_v1(&node, &config), MESH_MGMT_EXECUTION_NODE_OK);
   check_equal(node.store.journal.generation, generation);
+  check_equal(mesh_mgmt_execution_store_get_ack_v1(&node.store,command.request.command_id,actual),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(ack,actual,sizeof(ack));
+  mesh_mgmt_execution_shadow_command_v1_t wrong_command=command;
+  wrong_command.reply_node_id[0]^=1u;
+  check_equal(mesh_mgmt_execution_node_try_submit_v1(&node,&wrong_command),
+              MESH_MGMT_EXECUTION_NODE_OK);
+  check_true(await_signed_worker_result(&node,&item));
+  check_equal(item.service_result,MESH_MGMT_EXECUTION_SERVICE_CONFLICT);
+  check_equal(node.store.journal.generation,generation);
+  check_equal(mesh_mgmt_execution_egress_consume_v1(&node.egress),MESH_MGMT_EXECUTION_EGRESS_OK);
   check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
               MESH_MGMT_EXECUTION_NODE_OK);
   check_true(await_signed_worker_result(&node, &item));
