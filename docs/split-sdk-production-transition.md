@@ -93,3 +93,22 @@ start before the Agent WAL commits, a provider ACK only after the terminal WAL
 record, and recovery of the terminal operation and Controller ACK from both
 stores. The provider is an explicitly injected test Builtin strategy, not
 qualification of the isolated Native/WASM execution provider. Pending CI.
+
+## TurboWasm v0.3.1 runtime checkpoint
+
+The published Linux Clang x64 TurboWasm 0.3.1 ZIP is now pinned by size and
+SHA-256 in the native product lock. All five split SDK archive digests and
+versions match the upstream v0.3.1 sdk-lock.json exactly. The production Mesh
+target resolves TurboWasm::Runtime from the restored package; the old raw
+runner is restored with the actual v0.3.1 public header layout. The root
+CTest builds two real import-free wasm32 guests from C and exercises the
+production runner's digest, policy, exit value, fuel and output accounting.
+No FlowMQ or TurboRaft dependency is introduced. No compatibility runtime
+or automatically skipped execution test is used.
+
+This is a pending CI source checkpoint for the raw runtime only, not the
+full isolated execution worker. Agent/Execution Node dispatch, durable
+provider claim/result handling, remote signed RESULT/ACK, OS isolation,
+capability-gated host functions and the remaining platform profiles still
+need actual product qualification. The import-free guest is deliberately
+not a remotely downloadable arbitrary executable.

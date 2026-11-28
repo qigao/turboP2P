@@ -1,5 +1,5 @@
 #include "mesh_mgmt_execution_runner.h"
-#include <turbowasm/status.h>
+#include <turbowasm.h>
 #include "tinytest.h"
 
 #include <string.h>

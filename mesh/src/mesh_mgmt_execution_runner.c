@@ -1,6 +1,6 @@
 #include "mesh_mgmt_execution_runner.h"
 
-#include <turbowasm/turbowasm.h>
+#include <turbowasm.h>
 #include <core/clock.h>
 
 #include <ctype.h>
@@ -214,6 +214,12 @@ static mesh_mgmt_execution_runner_result_t read_verified_module(
     result = MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
     goto cleanup;
   }
+  if (fclose(file) != 0) {
+    file = NULL;
+    result = MESH_MGMT_EXECUTION_RUNNER_IO;
+    goto cleanup;
+  }
+  file = NULL;
   *out_bytes = bytes;
   *out_size = (size_t)source_size;
   bytes = NULL;
@@ -456,12 +462,14 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
   status = turbowasm_instance_create(&instance, &module);
   if (status != TURBOWASM_OK) goto cleanup;
 
+  uint64_t duration_ms = request->deadline_ms - now_ms;
+  if (duration_ms > effective_policy->limits.timeout_ms)
+    duration_ms = effective_policy->limits.timeout_ms;
   deadline.deadline_ms = monotonic_ms();
-  if (UINT64_MAX - deadline.deadline_ms <
-      effective_policy->limits.timeout_ms)
+  if (UINT64_MAX - deadline.deadline_ms < duration_ms)
     deadline.deadline_ms = UINT64_MAX;
   else
-    deadline.deadline_ms += effective_policy->limits.timeout_ms;
+    deadline.deadline_ms += duration_ms;
   options.has_fuel_limit = true;
   options.fuel = effective_policy->limits.control_flow_steps;
   options.should_interrupt = runtime_interrupted;

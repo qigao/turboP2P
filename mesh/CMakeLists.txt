@@ -2,6 +2,11 @@
 # Unported control services are not part of the active target graph.
 find_package(Chttp 0.1.6 EXACT CONFIG REQUIRED
   PATHS "$ENV{CHTTP_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+# Release 0.3.1 has Config/Targets but no ConfigVersion file. The CI archive
+# lock pins the exact producer bytes; no legacy runtime or fallback target.
+set(ENV{SALTSCORE_ROOT} "$ENV{SALTS_CNET_ROOT}")
+find_package(TurboWasm CONFIG REQUIRED
+  PATHS "$ENV{TURBOWASM_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 add_library(mesh SHARED
   src/mesh.c
   src/mesh_multi_network.c
@@ -14,6 +19,7 @@ add_library(mesh SHARED
   src/mesh_mgmt_replay.c
   src/mesh_mgmt_execution_wire.c
   src/mesh_mgmt_execution.c
+  src/mesh_mgmt_execution_runner.c
   src/mesh_mgmt_execution_result.c
   src/mesh_mgmt_dispatch.c
   src/mesh_mgmt_execution_consumer.c
@@ -90,7 +96,7 @@ target_include_directories(mesh
           ${PROJECT_SOURCE_DIR}/vendor/croar)
 target_link_libraries(mesh PUBLIC TurboP2P::P2P
   PRIVATE Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
-          OpenSSL::Crypto monocypher CHttp::Client CHttp::App)
+          OpenSSL::Crypto monocypher CHttp::Client CHttp::App TurboWasm::Runtime)
 if(WIN32)
   target_link_libraries(mesh PRIVATE ws2_32)
   set_target_properties(mesh PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
@@ -121,7 +127,8 @@ if(BUILD_TESTS)
       test_mesh_control_status
       test_mesh_control_wal
       test_mesh_control_wal_worker
-      test_mesh_control_checkpoint_store test_mesh_control_agent_service)
+      test_mesh_control_checkpoint_store test_mesh_control_agent_service
+      test_mesh_mgmt_execution_runner)
     add_executable(${test_name} tests/${test_name}.c)
     target_include_directories(${test_name} PRIVATE src tests)
     target_link_libraries(${test_name} PRIVATE
@@ -130,6 +137,20 @@ if(BUILD_TESTS)
     add_test(NAME ${test_name} COMMAND ${test_name})
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 300)
   endforeach()
+  include(MeshPrestagedWasmGuest)
+  set(mesh_execution_guest "${CMAKE_CURRENT_BINARY_DIR}/execution_guest.wasm")
+  set(mesh_execution_success_guest "${CMAKE_CURRENT_BINARY_DIR}/execution_success_guest.wasm")
+  turbop2p_add_raw_wasm_guest(mesh_execution_guest
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/execution_guest.c"
+    OUTPUT "${mesh_execution_guest}")
+  turbop2p_add_raw_wasm_guest(mesh_execution_success_guest
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/execution_success_guest.c"
+    OUTPUT "${mesh_execution_success_guest}")
+  add_dependencies(test_mesh_mgmt_execution_runner mesh_execution_guest mesh_execution_success_guest)
+  target_link_libraries(test_mesh_mgmt_execution_runner PRIVATE TurboWasm::Runtime)
+  target_compile_definitions(test_mesh_mgmt_execution_runner PRIVATE
+    MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
+    MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_link_libraries(test_mesh_control_agent_service PRIVATE CHttp::Client)
   target_link_libraries(test_mesh_control_controller_session PRIVATE CHttp::Client CHttp::App OpenSSL::Crypto)
   target_compile_definitions(test_mesh_control_controller_session PRIVATE

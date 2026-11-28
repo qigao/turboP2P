@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import tarfile
+import zipfile
 
 root = Path(__file__).resolve().parents[1]
 lock = json.loads((root / "cmake/dependencies/linux-clang-x64.json").read_text())
@@ -34,14 +35,21 @@ for item in lock["inputs"]:
             raise ValueError(f"Wrong release archive digest: {item['asset']}")
     destination = stage / item["repository"].split("/")[-1]
     destination.mkdir()
-    with tarfile.open(archive, "r:*") as package:
-        package.extractall(destination, filter="data")
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(destination)
+    else:
+        with tarfile.open(archive, "r:*") as package:
+            package.extractall(destination, filter="data")
     payload = (destination / item["payload"]).resolve(strict=True)
     env[item["environment"]] = payload.as_posix()
     if item["environment"] != "VCPKG_INSTALLED_DIR":
         library_paths.append((payload / "lib").as_posix())
     print(f"{item['repository']} {item['version']} {item['sha256']}", flush=True)
 
+# TurboWasm's installed Config uses the producer's CNet root spelling.
+# Both names refer to the exact same restored SaltsCNet archive.
+env["SALTSCORE_ROOT"] = env["SALTS_CNET_ROOT"]
 env["LD_LIBRARY_PATH"] = ":".join(library_paths)
 with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
     for name, value in env.items():

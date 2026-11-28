@@ -57,6 +57,15 @@
       "size": 2764800,
       "environment": "CHTTP_ROOT",
       "payload": "."
+    },
+    {
+      "repository": "qigao/turbowasm",
+      "version": "0.3.1",
+      "asset": "TurboWasm-0.3.1-linux-clang-x64.zip",
+      "sha256": "59fb0372f186391d1e65da05746d14c6ae7187fc514019b5ea1e436d98493ea2",
+      "size": 808517,
+      "environment": "TURBOWASM_ROOT",
+      "payload": "."
     }
   ]
 }
