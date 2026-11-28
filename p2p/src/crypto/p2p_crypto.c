@@ -7,7 +7,7 @@
 #include <monocypher.h>
 #include <openssl/crypto.h>
 #include <openssl/hmac.h>
-#include <salts/random.h>
+#include <core/platform.h>
 #include <limits.h>
 #include <string.h>
 
@@ -23,7 +23,7 @@ int p2p_crypto_random(uint8_t *buf, size_t len) {
         return P2P_ERR_INVALID_ARG;
     }
 
-    if (cmeta_platform_secure_random(buf, len) != 0) {
+    if (secure_random(buf, len) != 0) {
         if (buf && len > 0) {
             crypto_wipe(buf, len);
         }

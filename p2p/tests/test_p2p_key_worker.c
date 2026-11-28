@@ -1,9 +1,9 @@
 #include <tinytest.h>
 #include "security/p2p_key_worker.h"
 #include "p2p_security_fixture.h"
-#include <salts/clock.h>
-#include <salts/thread.h>
-#include <salts/thread_pool.h>
+#include <core/clock.h>
+#include <threads/threads.h>
+#include <threads/thread_pool.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,19 +38,19 @@ static int public_key(void *context, uint8_t output[32]) {
 static int calculate(void *context, const uint8_t remote[32], uint64_t deadline,
     const p2p_private_key_cancel_v4_t *cancel, uint8_t output[32]) {
     provider_t *provider = context;
-    uint64_t started = cmeta_monotonic_ms();
+    uint64_t started = monotonic_ms();
     int result;
     atomic_fetch_add(&provider->calls, 1);
-    while (!atomic_load(&provider->release) || cmeta_monotonic_ms() - started < provider->delay_ms) {
+    while (!atomic_load(&provider->release) || monotonic_ms() - started < provider->delay_ms) {
         if (!provider->ignore_cancel && cancel->is_cancelled(cancel->context)) {
             atomic_fetch_add(&provider->finished, 1);
             return P2P_ERR_INVALID_STATE;
         }
-        if (!provider->ignore_cancel && cmeta_monotonic_ms() >= deadline) {
+        if (!provider->ignore_cancel && monotonic_ms() >= deadline) {
             atomic_fetch_add(&provider->finished, 1);
             return P2P_ERR_TIMEOUT;
         }
-        cmeta_sleep_ms(1);
+        sleep_ms(1);
     }
     result = provider->error ? provider->error : p2p_test_x25519(output, provider->secret, remote);
     atomic_fetch_add(&provider->finished, 1);
@@ -128,8 +128,8 @@ static void submit(peer_t *peer, const void *payload, size_t length) {
 }
 
 static void wait_ready(peer_t *peer) {
-    uint64_t deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!p2p_key_work_ready(peer->work) && cmeta_monotonic_ms() < deadline) cmeta_sleep_ms(1);
+    uint64_t deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!p2p_key_work_ready(peer->work) && monotonic_ms() < deadline) sleep_ms(1);
     check_true(p2p_key_work_ready(peer->work));
 }
 
@@ -235,7 +235,7 @@ static void test_failure(int reason) {
     wait_ready(&peer);
     if (reason == 2) {
         uint64_t deadline = p2p_key_work_deadline(peer.work);
-        while (cmeta_monotonic_ms() < deadline) cmeta_sleep_ms(1);
+        while (monotonic_ms() < deadline) sleep_ms(1);
     }
     check_equal(P2P_OK, p2p_key_worker_poll(worker));
     check_equal(expected, peer.status);
@@ -256,8 +256,8 @@ static void test_stop_queued(void) {
     prepare_peer(&first, &provider, worker);
     prepare_peer(&second, &provider, worker);
     submit(&first, NULL, 0);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!atomic_load(&context.calls) && cmeta_monotonic_ms() < deadline) cmeta_sleep_ms(1);
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!atomic_load(&context.calls) && monotonic_ms() < deadline) sleep_ms(1);
     check_equal(1, atomic_load(&context.calls));
     submit(&second, NULL, 0);
     check_equal(P2P_OK, p2p_key_worker_stop(worker));
@@ -282,7 +282,7 @@ static void test_stop_queued(void) {
 static int blocked_notify(void *context) {
     provider_t *provider = context;
     atomic_fetch_add(&provider->notifications, 1);
-    while (!atomic_load(&provider->notify_release)) cmeta_sleep_ms(1);
+    while (!atomic_load(&provider->notify_release)) sleep_ms(1);
     return P2P_ERR_RESOURCE_EXHAUSTED;
 }
 
@@ -297,8 +297,8 @@ static void test_owner_finishes_before_notifier(void) {
     prepare_peer(&peer, &provider, worker);
     submit(&peer, NULL, 0);
     atomic_store(&context.release, 1);
-    deadline = cmeta_monotonic_ms() + TEST_WAIT_MS;
-    while (!atomic_load(&context.notifications) && cmeta_monotonic_ms() < deadline) cmeta_sleep_ms(1);
+    deadline = monotonic_ms() + TEST_WAIT_MS;
+    while (!atomic_load(&context.notifications) && monotonic_ms() < deadline) sleep_ms(1);
     check_equal(1, atomic_load(&context.notifications));
     check_equal(P2P_OK, p2p_key_worker_poll(worker));
     check_equal(1, peer.completions);
@@ -366,10 +366,10 @@ static void test_invalid_and_duplicate(void) {
 
 #ifdef P2P_KEY_WORKER_TEST_WRAP
 static int reject_submit;
-int __real_cmeta_threadpool_try_submit_task(cmeta_threadpool_t *, const cmeta_threadpool_task_t *);
-int __wrap_cmeta_threadpool_try_submit_task(cmeta_threadpool_t *pool, const cmeta_threadpool_task_t *task) {
+int __real_threadpool_try_submit_task(threadpool_t *, const threadpool_task_t *);
+int __wrap_threadpool_try_submit_task(threadpool_t *pool, const threadpool_task_t *task) {
     if (reject_submit) { reject_submit = 0; return SALTS_ENOBUFS; }
-    return __real_cmeta_threadpool_try_submit_task(pool, task);
+    return __real_threadpool_try_submit_task(pool, task);
 }
 static void test_pool_rejection(void) {
     provider_t context = {0};

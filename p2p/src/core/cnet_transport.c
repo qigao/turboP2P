@@ -1,6 +1,6 @@
 #include "cnet_transport.h"
 #include "cnet_sg_ace.h"
-#include <salts/thread.h>
+#include <threads/threads.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -465,7 +465,7 @@ static int create_owner_impl(const p2p_cnet_config_t *config,
     owner = calloc(1, sizeof(*owner));
     if (!owner) return P2P_ERR_NO_MEM;
     owner->config = *config;
-    owner->thread_owner = cmeta_thread_current_token();
+    owner->thread_owner = sync_thread_current_token();
     atomic_init(&owner->published_occupancy, 0u);
     atomic_init(&owner->published_host_load, 0u);
     owner->external_backend = external_backend;
@@ -924,7 +924,7 @@ int p2p_cnet_sg_cohost_credit_reserve_v1(
     if (!sg || !out_credit || final_owner_index >= sg->owner_count)
         return P2P_ERR_INVALID_ARG;
     p2p_cnet_owner_t *owner = sg->finals[final_owner_index];
-    if (!owner || owner->thread_owner != cmeta_thread_current_token() ||
+    if (!owner || owner->thread_owner != sync_thread_current_token() ||
         owner->stopping || owner->stopped ||
         atomic_load_explicit(&sg->sealed, memory_order_acquire))
         return P2P_ERR_INVALID_STATE;
@@ -940,7 +940,7 @@ int p2p_cnet_sg_cohost_credit_release_v1(
         credit.generation == 0u)
         return P2P_ERR_INVALID_ARG;
     p2p_cnet_owner_t *owner = sg->finals[final_owner_index];
-    if (!owner || owner->thread_owner != cmeta_thread_current_token())
+    if (!owner || owner->thread_owner != sync_thread_current_token())
         return P2P_ERR_INVALID_STATE;
     /* Release remains valid after SG seal/Owner stop, but never after SG
      * destroy. Reserved credits are returned only after the *real* extra
@@ -1115,7 +1115,7 @@ int p2p_cnet_owner_preflight_sg_host(
     if (!owner || !context ||
         !owner->external_backend || !owner->host_batch ||
         owner->busy || owner->stopped ||
-        owner->thread_owner != cmeta_thread_current_token() ||
+        owner->thread_owner != sync_thread_current_token() ||
         lease.version != NATIVE_IO_SHARDED_HOST_VERSION ||
         owner->host_lease.owner_identity != lease.owner_identity ||
         owner->host_lease.owner_shard != lease.owner_shard ||
@@ -1341,7 +1341,7 @@ int p2p_cnet_connection_managed_binding_v1(
         connection->manager_recycled || connection->terminal ||
         !connection->ready || connection->detached ||
         connection->owner->stopped || !connection->owner->inbound_manager.impl ||
-        cmeta_thread_current_token() != connection->owner->thread_owner)
+        sync_thread_current_token() != connection->owner->thread_owner)
         return P2P_ERR_INVALID_STATE;
     const int status = cnet_manager_lookup(
         &connection->owner->inbound_manager, connection->managed, &entry);

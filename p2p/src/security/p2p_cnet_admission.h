@@ -3,7 +3,7 @@
 
 #include "../core/cnet_transport.h"
 #include "p2p_cookie.h"
-#include <salts/thread.h>
+#include <threads/threads.h>
 
 typedef struct p2p_cnet_admission_s p2p_cnet_admission_t;
 

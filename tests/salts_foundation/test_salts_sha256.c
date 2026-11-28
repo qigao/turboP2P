@@ -1,4 +1,4 @@
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 #include <noise/protocol.h>
 #include <tinytest.h>
 

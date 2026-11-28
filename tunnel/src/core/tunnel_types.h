@@ -8,9 +8,9 @@
 
 #include "turbo_tunnel.h"
 #include <cnet/cnet.h>
-#include <salts/thread.h>
-#include <salts/clock.h>
-#include <fmt.h>
+#include <threads/threads.h>
+#include <core/clock.h>
+#include <core/fmt.h>
 
 /* =============================================================================
  * Internal Markers

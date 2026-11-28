@@ -6,7 +6,7 @@
 #ifndef P2P_INTERNAL_H
 #define P2P_INTERNAL_H
 
-#include <platform.h>
+#include <core/platform.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -37,7 +37,7 @@
 #include "uthash.h"
 #include "crypto/p2p_crypto.h"
 #include "dht/kademlia.h"
-#include <salts/thread.h>
+#include <threads/threads.h>
 /* Opaque legacy timer; only the CoroNet node owner uses it. */
 typedef struct turbo_native_timer_s turbo_timer_t;
 typedef struct turbo_stream_listener_s turbo_stream_listener_t;

@@ -2,7 +2,6 @@
 #define P2P_H
 
 #include <stddef.h>
-#include "platform.h"
 #include "p2p_types.h"
 
 /* The public API owns its export marker; Salts no longer defines CXX_C_API. */

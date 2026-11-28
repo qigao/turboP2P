@@ -22,7 +22,6 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <platform.h>
 #if defined(_WIN32) && !defined(TUNNEL_STATIC)
 # ifdef TUNNEL_BUILDING_LIBRARY
 #  define TUNNEL_API __declspec(dllexport)

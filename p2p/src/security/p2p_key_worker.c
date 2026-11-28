@@ -1,7 +1,7 @@
 #include "p2p_key_worker.h"
-#include <salts/clock.h>
-#include <salts/thread.h>
-#include <salts/thread_pool.h>
+#include <core/clock.h>
+#include <threads/threads.h>
+#include <threads/thread_pool.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +21,7 @@ struct p2p_key_work_s {
 };
 
 struct p2p_key_worker_s {
-    cmeta_threadpool_t *pool;
+    threadpool_t *pool;
     cmeta_mutex_t mutex;
     p2p_blocking_private_key_provider_v4_t provider;
     p2p_key_notify_fn notify;
@@ -57,12 +57,12 @@ static void run_work(void *context) {
     p2p_key_work_t *work = context;
     p2p_private_key_cancel_v4_t cancel = {sizeof(cancel), cancelled, work};
     if (cancelled(work)) work->result = P2P_ERR_INVALID_STATE;
-    else if (cmeta_monotonic_ms() >= work->deadline_ms) work->result = P2P_ERR_TIMEOUT;
+    else if (monotonic_ms() >= work->deadline_ms) work->result = P2P_ERR_TIMEOUT;
     else work->result = p2p_noise_write_message_with_payload_blocking(
         work->handshake, work->payload, work->payload_len, work->deadline_ms, &cancel,
         work->output, &work->output_len, sizeof(work->output));
     if (cancelled(work)) work->result = P2P_ERR_INVALID_STATE;
-    else if (cmeta_monotonic_ms() >= work->deadline_ms) work->result = P2P_ERR_TIMEOUT;
+    else if (monotonic_ms() >= work->deadline_ms) work->result = P2P_ERR_TIMEOUT;
     if (work->result != P2P_OK) discard_output(work);
     p2p_crypto_wipe(work->payload, sizeof(work->payload));
     work->payload_len = 0;
@@ -93,7 +93,7 @@ static void finalize_work(void *context) {
 int p2p_key_worker_create(const p2p_blocking_private_key_provider_v4_t *provider,
     p2p_key_notify_fn notify, void *notify_context, p2p_key_worker_t **output) {
     p2p_key_worker_t *worker;
-    cmeta_threadpool_config_t config;
+    threadpool_config_t config;
     uint16_t workers, capacity;
     uint32_t timeout;
     if (!output) return P2P_ERR_INVALID_ARG;
@@ -112,7 +112,7 @@ int p2p_key_worker_create(const p2p_blocking_private_key_provider_v4_t *provider
     if (!worker->mutex) { free(worker); return P2P_ERR_NO_MEM; }
     config.num_threads = workers;
     config.queue_capacity = capacity;
-    worker->pool = cmeta_threadpool_create_with_config(&config);
+    worker->pool = threadpool_create_with_config(&config);
     if (!worker->pool) { cmeta_mutex_destroy(&worker->mutex); free(worker); return P2P_ERR_NO_MEM; }
     worker->provider = *provider;
     worker->notify = notify;
@@ -138,7 +138,7 @@ int p2p_key_worker_submit(p2p_key_worker_t *worker,
     const uint8_t *payload, size_t payload_len,
     p2p_key_complete_fn complete, void *context, p2p_key_work_t **output) {
     p2p_key_work_t *work;
-    cmeta_threadpool_task_t task;
+    threadpool_task_t task;
     uint64_t now_ms;
     int result;
     if (!output) return P2P_ERR_INVALID_ARG;
@@ -156,20 +156,20 @@ int p2p_key_worker_submit(p2p_key_worker_t *worker,
     work->context = context;
     work->payload_len = payload_len;
     if (payload_len) memcpy(work->payload, payload, payload_len);
-    now_ms = cmeta_monotonic_ms();
+    now_ms = monotonic_ms();
     work->deadline_ms = UINT64_MAX - now_ms < worker->status.operation_timeout_ms ?
         UINT64_MAX : now_ms + worker->status.operation_timeout_ms;
     atomic_init(&work->cancelled, 0);
     atomic_init(&work->completed, 0);
     atomic_init(&work->references, 2); /* admitted list + pool terminal */
-    task = (cmeta_threadpool_task_t){run_work, cancel_queued, finalize_work, work};
+    task = (threadpool_task_t){run_work, cancel_queued, finalize_work, work};
     cmeta_mutex_lock(&worker->mutex);
     result = worker->status.active_operations >= worker->status.operation_capacity ?
         P2P_ERR_RESOURCE_EXHAUSTED : P2P_OK;
     for (p2p_key_work_t *item = worker->operations; item && result == P2P_OK; item = item->next)
         if (item->handshake == handshake) result = P2P_ERR_INVALID_STATE;
     if (result == P2P_OK) {
-        int status = cmeta_threadpool_try_submit_task(worker->pool, &task);
+        int status = threadpool_try_submit_task(worker->pool, &task);
         if (status != SALTS_OK) result = status == SALTS_ENOBUFS ?
             P2P_ERR_RESOURCE_EXHAUSTED : P2P_ERR_INVALID_STATE;
     }
@@ -215,7 +215,7 @@ int p2p_key_worker_poll(p2p_key_worker_t *worker) {
         }
         if (!work) { cmeta_mutex_unlock(&worker->mutex); break; }
         if (cancelled(work)) work->result = P2P_ERR_INVALID_STATE;
-        else if (work->result == P2P_OK && cmeta_monotonic_ms() >= work->deadline_ms)
+        else if (work->result == P2P_OK && monotonic_ms() >= work->deadline_ms)
             work->result = P2P_ERR_TIMEOUT;
         if (work->result != P2P_OK) discard_output(work);
         worker->status.active_operations--;
@@ -233,7 +233,7 @@ int p2p_key_worker_poll(p2p_key_worker_t *worker) {
 }
 
 int p2p_key_worker_stop(p2p_key_worker_t *worker) {
-    cmeta_threadpool_t *pool;
+    threadpool_t *pool;
     int result;
     if (!worker) return P2P_ERR_INVALID_ARG;
     if (worker->polling) return P2P_ERR_INVALID_STATE;
@@ -246,14 +246,14 @@ int p2p_key_worker_stop(p2p_key_worker_t *worker) {
     cmeta_mutex_unlock(&worker->mutex);
     if (!pool) return P2P_OK;
     if (result && worker->provider.request_cancel) worker->provider.request_cancel(worker->provider.context);
-    if (cmeta_threadpool_shutdown_with_policy(pool, SALTS_THREADPOOL_SHUTDOWN_CANCEL_PENDING) != SALTS_OK ||
-        cmeta_threadpool_wait_status(pool) != SALTS_OK) return P2P_ERR_INVALID_STATE;
+    if (threadpool_shutdown_with_policy(pool, SALTS_THREADPOOL_SHUTDOWN_CANCEL_PENDING) != SALTS_OK ||
+        threadpool_wait_status(pool) != SALTS_OK) return P2P_ERR_INVALID_STATE;
     result = p2p_key_worker_poll(worker);
     if (result != P2P_OK) return result;
     cmeta_mutex_lock(&worker->mutex);
     worker->pool = NULL;
     cmeta_mutex_unlock(&worker->mutex);
-    cmeta_threadpool_destroy(pool);
+    threadpool_destroy(pool);
     return P2P_OK;
 }
 
@@ -270,11 +270,11 @@ int p2p_key_worker_destroy(p2p_key_worker_t *worker) {
 
 int p2p_key_worker_status(p2p_key_worker_t *worker,
     p2p_private_key_executor_status_v4_t *output) {
-    cmeta_threadpool_stats_t pool = {0};
+    threadpool_stats_t pool = {0};
     if (!worker || !output) return P2P_ERR_INVALID_ARG;
     cmeta_mutex_lock(&worker->mutex);
     *output = worker->status;
-    if (worker->pool) cmeta_threadpool_get_stats(worker->pool, &pool);
+    if (worker->pool) threadpool_get_stats(worker->pool, &pool);
     output->queued_operations = pool.queued_tasks > 0 ? (size_t)pool.queued_tasks : 0;
     output->accepting = !atomic_load_explicit(&worker->closing, memory_order_acquire) && pool.accepting;
     cmeta_mutex_unlock(&worker->mutex);
