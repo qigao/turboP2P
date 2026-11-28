@@ -32,6 +32,7 @@ add_library(mesh SHARED
   src/mesh_control_agent_sync.c
   src/mesh_control_agent.c
   src/mesh_control_agent_service.c
+  src/mesh_control_agent_runtime.c
   src/mesh_network_reconciler.c
   src/mesh_control_channel.c
   src/mesh_control_document.c

@@ -72,3 +72,24 @@ checkpoint publication never authorizes WAL compaction. Existing tests now
 link the actual Mesh library rather than an isolated replacement build.
 This is a source checkpoint awaiting native CI, not a qualified Agent runtime:
 old Iris/CoroNet Agent ingress, execution provider and runtime remain unported.
+
+## Outbound Agent composition checkpoint
+
+The active Agent owns the authenticated WAL and its desired/observed state,
+not an inbound socket. The outbound CHttp H2 client and service run on one
+caller-owned domain loop with bounded synchronous exchanges; CHttp owns its
+I/O threads. Signed MMP ingress checks principal, node, session, time and
+policy before queue publication. The old Iris listener is not a compatibility
+route; remote Agent status/events/receipt HTTP endpoints and certificate
+rotation require separate CHttp ports. Local query APIs remain available to
+the owner. The runtime requires the caller's TLS material and explicit signed
+HELLO identity, copies the management seed, verifies its public key and
+retains partially closed handles on error. Automatic TLS identity derivation
+and rotation remain open.
+
+Native regression now includes the outbound service and a real H2 Controller
+to Agent run with separate signing principals. It expects no receipt/provider
+start before the Agent WAL commits, a provider ACK only after the terminal WAL
+record, and recovery of the terminal operation and Controller ACK from both
+stores. The provider is an explicitly injected test Builtin strategy, not
+qualification of the isolated Native/WASM execution provider. Pending CI.
