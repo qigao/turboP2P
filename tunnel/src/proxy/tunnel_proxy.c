@@ -52,6 +52,7 @@ static void proxy_conn_try_close(tunnel_proxy_conn_t *conn) {
 void tunnel_proxy_conn_close(tunnel_proxy_conn_t *conn) {
   if (!conn) return;
   conn->close_requested = 1;
+  conn->receive_deadline_ms = 0u;
   if (conn->state != TUNNEL_PROXY_STATE_ERROR) conn->state = TUNNEL_PROXY_STATE_CLOSED;
   proxy_conn_try_close(conn);
 }
@@ -202,6 +203,7 @@ static void proxy_conn_on_receive(void *user, cnet_connection handle,
   size_t offset = 0;
   if (!same_connection(handle, conn->connection)) return;
   conn->receive_pending = 0;
+  conn->receive_deadline_ms = 0u;
   if (!proxy_conn_active(conn)) return;
   if (!view || view->kind != CNET_MESSAGE_BYTES || !view->data || !view->size) {
     proxy_conn_fail(conn, TUNNEL_ERR_NETWORK);
@@ -235,6 +237,7 @@ static void proxy_conn_receive(tunnel_proxy_conn_t *conn) {
     proxy_conn_fail(conn, TUNNEL_ERR_NETWORK); return;
   }
   conn->receive_pending = 1;
+  conn->receive_deadline_ms = monotonic_ms() + conn->proxy->receive_timeout_ms;
 }
 
 static void proxy_conn_on_send(void *user, cnet_connection handle, size_t size) {
@@ -255,6 +258,7 @@ static void proxy_conn_on_state(void *user, cnet_connection handle,
   if (state == CNET_CONNECTION_CLOSED || state == CNET_CONNECTION_FAILED) {
     conn->terminal = 1;
     conn->receive_pending = 0;
+    conn->receive_deadline_ms = 0u;
     conn->handshake_write_bytes = 0;
     if (conn->destroy_requested) return;
     if (!conn->connect_notified) {
@@ -298,6 +302,19 @@ int tunnel_proxy_poll(tunnel_proxy_t *proxy) {
     proxy_conn_try_close(conn);
   proxy->polling = 1;
   status = cnet_client_poll(&proxy->client, 0u, &events);
+  /* Deliver native completions first. The deadline applies to outstanding
+   * application reads, not TLS control records or shutdown-only reads.
+   * Keep the polling guard across callbacks and defer observer reclamation. */
+  if (status == SALTS_OK) {
+    const uint64_t now = monotonic_ms();
+    for (tunnel_proxy_conn_t *conn = proxy->connections; conn; conn = conn->next) {
+      if (proxy_conn_active(conn) && conn->receive_pending &&
+          conn->receive_deadline_ms != 0u && now >= conn->receive_deadline_ms) {
+        proxy_conn_fail(conn, TUNNEL_ERR_TIMEOUT);
+        ++events;
+      }
+    }
+  }
   proxy->polling = 0;
   proxy_collect(proxy);
   if (proxy->stop_requested && tunnel_proxy_stop(proxy) != TUNNEL_OK) return TUNNEL_ERR_NETWORK;
@@ -381,10 +398,16 @@ int tunnel_proxy_start(tunnel_proxy_t *proxy) {
   policy.write_timeout_ms = PROXY_IO_TIMEOUT_MS;
   policy.tls_io_buffer_bytes = CNET_TLS_MIN_IO_BUFFER_BYTES;
   policy.tls_handshake_timeout_ms = PROXY_IO_TIMEOUT_MS;
-  policy.read_timeout_ms = TUNNEL_SESSION_TIMEOUT_MS;
-  if (proxy->tunnel->config.session_timeout > 0 &&
-      (unsigned)proxy->tunnel->config.session_timeout <= UINT32_MAX / 1000u)
-    policy.read_timeout_ms = (uint32_t)proxy->tunnel->config.session_timeout * 1000u;
+  /* CNet v0.1.20 uses the configured native read deadline for reciprocal
+   * TLS close_notify. A long application/session timeout must not keep
+   * stop waiting for minutes. With native read deadlines disabled CNet
+   * applies its bounded (500 ms) shutdown-only deadline. The proxy owns
+   * application read deadlines above; connect, handshake and write remain
+   * bounded by CNet. */
+  policy.read_timeout_ms = 0u;
+  proxy->receive_timeout_ms = TUNNEL_SESSION_TIMEOUT_MS;
+  if (proxy->tunnel->config.session_timeout > 0)
+    proxy->receive_timeout_ms = (uint32_t)proxy->tunnel->config.session_timeout * 1000u;
   return cnet_client_init(&proxy->client, &policy) == SALTS_OK ? TUNNEL_OK : TUNNEL_ERR_NETWORK;
 }
 

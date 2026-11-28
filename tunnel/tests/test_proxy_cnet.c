@@ -16,7 +16,7 @@ typedef struct {
   cnet_listener listener;
   cnet_tls_server tls;
   cnet_connection peer;
-  int accepted, peer_connected, peer_terminal;
+  int accepted, peer_connected, peer_terminal, peer_failed;
   int connect_events, connect_status, close_events, data_events;
   int destroy_on_connect, destroy_on_data, destroy_tunnel_on_connect, stop_on_connect;
   uint8_t received[TEST_BUFFER_SIZE], requests[TEST_BUFFER_SIZE];
@@ -62,7 +62,10 @@ static void server_state(void *user, cnet_connection handle, cnet_connection_sta
     p->peer_connected = 1;
     check_equal(cnet_receive(&p->server, handle, 1u), SALTS_OK);
   }
-  if (state == CNET_CONNECTION_FAILED || state == CNET_CONNECTION_CLOSED) p->peer_terminal = 1;
+  if (state == CNET_CONNECTION_FAILED || state == CNET_CONNECTION_CLOSED) {
+    p->peer_terminal = 1;
+    p->peer_failed = (state == CNET_CONNECTION_FAILED);
+  }
 }
 static void server_receive(void *user, cnet_connection handle, const cnet_receive_view *view) {
   fixture_t *p = user;
@@ -124,7 +127,7 @@ static void send_server(const void *data, size_t size) {
   check_equal(cnet_send_buffer(&f.server, f.peer, buffer), SALTS_OK);
   mem_buffer_release(buffer);
 }
-static void init_fixture_owner(tunnel_proxy_type_t type, int use_tls, const char *name, int connect) {
+static void init_fixture_owner(tunnel_proxy_type_t type, int use_tls, const char *name, int connect, int session_timeout) {
   cnet_client_config policy = {0};
   cnet_tls_server_config tls = {0};
   tunnel_config_t config;
@@ -159,6 +162,7 @@ static void init_fixture_owner(tunnel_proxy_type_t type, int use_tls, const char
     check_equal(cnet_tls_server_init(&f.tls, &tls), SALTS_OK);
   }
   tunnel_config_init(&config);
+  config.session_timeout = session_timeout;
   config.proxy.type = type;
   config.proxy.host = "127.0.0.1";
   config.proxy.port = f.port;
@@ -178,7 +182,7 @@ static void init_fixture_owner(tunnel_proxy_type_t type, int use_tls, const char
   check_not_null(f.conn);
 }
 static void init_fixture(tunnel_proxy_type_t type, int use_tls, const char *name) {
-  init_fixture_owner(type, use_tls, name, 1);
+  init_fixture_owner(type, use_tls, name, 1, 300);
 }
 static void destroy_fixture(void) {
   if (f.tunnel) { tunnel_destroy(f.tunnel); f.tunnel = NULL; }
@@ -253,6 +257,38 @@ spec("CNet tunnel product transport") {
     size_t prior = f.requests_size;
     wait_requests(prior + 6u);
     check_equal(f.requests + prior, "secure", 6u);
+
+    /* Both owners are driven by this thread. Authenticate the reciprocal
+     * close_notify before destroying either owner. */
+    tunnel_proxy_conn_close(f.conn);
+    wait_retired();
+    const uint64_t close_deadline = monotonic_ms() + TEST_TIMEOUT_MS;
+    while (!f.peer_terminal && monotonic_ms() < close_deadline) drive();
+    check_equal(f.peer_terminal, 1);
+    check_equal(f.peer_failed, 0);
+    check_equal(f.close_events, 1);
+  }
+  it("TLS stop settles without waiting for the remote application idle timeout") {
+    init_fixture(TUNNEL_PROXY_HTTP, 1, "localhost");
+    http_handshake();
+    wait_received(7u);
+    /* Do not drive the other CNet owner during stop. The remote peer cannot
+     * return close_notify. This must not inherit the 300-second read timeout. */
+    const uint64_t started = monotonic_ms();
+    check_equal(tunnel_proxy_stop(f.tunnel->proxy), TUNNEL_OK);
+    check_true(monotonic_ms() - started < TEST_TIMEOUT_MS);
+    check_null(f.tunnel->proxy->client.impl);
+    check_equal(f.tunnel->proxy->connection_count, 0u);
+    check_equal(f.close_events, 0);
+    f.conn = NULL;
+  }
+  it("application read timeout is enforced independently of TLS shutdown") {
+    init_fixture_owner(TUNNEL_PROXY_HTTP, 0, NULL, 1, 1);
+    wait_request_started();
+    /* The real peer receives CONNECT but intentionally withholds the reply. */
+    wait_connect();
+    check_equal(f.connect_status, TUNNEL_ERR_TIMEOUT);
+    check_equal(f.received_size, 0u);
   }
   it("TLS identity mismatch never establishes the proxy") {
     init_fixture(TUNNEL_PROXY_HTTP, 1, "wrong.invalid");
@@ -439,7 +475,7 @@ spec("CNet tunnel product transport") {
     check_equal(tunnel_nat_session_count(f.tunnel->nat), 0u);
   }
   it("real NAT session buffers before connect and commits only admitted TCP bytes") {
-    init_fixture_owner(TUNNEL_PROXY_NONE, 0, NULL, 0);
+    init_fixture_owner(TUNNEL_PROXY_NONE, 0, NULL, 0, 300);
     tunnel_endpoint_t source = {.family = AF_INET, .port = 1234};
     tunnel_endpoint_t destination = {.family = AF_INET, .port = f.port};
     source.addr.v4 = htonl(0x7f000002u);

@@ -228,6 +228,7 @@ struct tunnel_proxy_s {
     cnet_client client;
     tunnel_proxy_conn_t *connections;
     size_t connection_count;
+    uint32_t receive_timeout_ms; /* Application read deadline, independent of TLS shutdown. */
     int polling;
     int stop_requested;
 
