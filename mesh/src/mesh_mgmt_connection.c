@@ -291,7 +291,8 @@ preflight_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
     if (!connection->dispatcher.enable_node_execution_shadow ||
         (kind != MESH_MGMT_KIND_COMMAND_REQUEST &&
          kind != MESH_MGMT_KIND_COMMAND_RESULT &&
-         kind != MESH_MGMT_KIND_COMMAND_STATUS)) {
+         kind != MESH_MGMT_KIND_COMMAND_STATUS &&
+         kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK)) {
       connection->last_dispatch_result = MESH_MGMT_DISPATCH_SIDE_EFFECT_DISABLED;
       connection->last_dispatch_stage = MESH_MGMT_DISPATCH_STAGE_SESSION;
       return MESH_MGMT_CONNECTION_INVALID_FRAME;
@@ -305,9 +306,13 @@ preflight_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
       dispatch_result =
           mesh_mgmt_dispatcher_validate_node_execution_result_outbound_shadow_v1(
               &connection->dispatcher, frame, frame_len);
-    else
+    else if (kind == MESH_MGMT_KIND_COMMAND_STATUS)
       dispatch_result =
           mesh_mgmt_dispatcher_validate_node_execution_status_outbound_shadow_v1(
+              &connection->dispatcher, frame, frame_len);
+    else
+      dispatch_result =
+          mesh_mgmt_dispatcher_validate_node_execution_ack_outbound_v1(
               &connection->dispatcher, frame, frame_len);
     connection->last_dispatch_result = dispatch_result;
     if (dispatch_result != MESH_MGMT_DISPATCH_OK) {

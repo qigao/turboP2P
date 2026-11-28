@@ -2,6 +2,7 @@
 
 #include "mesh_mgmt_crypto.h"
 #include "mesh_mgmt_execution_wire.h"
+#include "mesh_mgmt_execution_ack.h"
 
 #include <string.h>
 
@@ -134,7 +135,8 @@ int mesh_mgmt_dispatch_kind_is_observer_safe_v1(uint8_t kind) {
            kind != MESH_MGMT_KIND_COMMAND_REQUEST &&
            kind != MESH_MGMT_KIND_COMMAND_ACCEPTED &&
            kind != MESH_MGMT_KIND_COMMAND_RESULT &&
-           kind != MESH_MGMT_KIND_COMMAND_STATUS;
+           kind != MESH_MGMT_KIND_COMMAND_STATUS &&
+           kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK;
 }
 
 static mesh_mgmt_dispatch_event_type_t event_type_for_kind(uint8_t kind) {
@@ -403,6 +405,45 @@ mesh_mgmt_dispatcher_validate_node_execution_status_outbound_shadow_v1(
     return MESH_MGMT_DISPATCH_OK;
 }
 
+static mesh_mgmt_dispatch_result_t validate_execution_ack(
+    const mesh_mgmt_verified_envelope_v1_t *verified) {
+    return mesh_mgmt_execution_ack_validate_envelope_v1(verified) ==
+               MESH_MGMT_EXECUTION_RESULT_OK
+               ? MESH_MGMT_DISPATCH_OK : MESH_MGMT_DISPATCH_AUTH_FAILED;
+}
+
+mesh_mgmt_dispatch_result_t
+mesh_mgmt_dispatcher_validate_node_execution_ack_outbound_v1(
+    const mesh_mgmt_dispatcher_v1_t *dispatcher,
+    const uint8_t *frame, size_t frame_len) {
+    mesh_mgmt_verified_envelope_v1_t verified;
+    if (!dispatcher || !frame)
+        return MESH_MGMT_DISPATCH_INVALID_ARG;
+    if (!dispatcher->enable_node_execution_shadow)
+        return MESH_MGMT_DISPATCH_SIDE_EFFECT_DISABLED;
+    if (dispatcher->session.state != MESH_MGMT_SESSION_ESTABLISHED)
+        return MESH_MGMT_DISPATCH_NOT_ESTABLISHED;
+    if (frame_len > dispatcher->session.negotiated.max_frame)
+        return MESH_MGMT_DISPATCH_RESOURCE_EXHAUSTED;
+    mesh_mgmt_session_result_t status = mesh_mgmt_session_authorize_kind_v1(
+        &dispatcher->session, MESH_MGMT_KIND_COMMAND_RESULT_ACK);
+    if (status != MESH_MGMT_SESSION_OK)
+        return map_session_result(status);
+    mesh_mgmt_envelope_result_t er = mesh_mgmt_envelope_verify_v1(
+        frame, frame_len, &verified);
+    if (er != MESH_MGMT_ENVELOPE_OK)
+        return map_envelope_result(er);
+    if (verified.frame.kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK ||
+        verified.header.forward_budget != 0u)
+        return MESH_MGMT_DISPATCH_INVALID_FRAME;
+    if (!mesh_mgmt_crypto_equal_32(verified.header.mesh_id_hash,
+            dispatcher->session.config.expected_mesh_id_hash) ||
+        !mesh_mgmt_crypto_equal_32(verified.header.target_node_id,
+            dispatcher->session.remote_certificate.managed_node_id))
+        return MESH_MGMT_DISPATCH_AUTH_FAILED;
+    return validate_execution_ack(&verified);
+}
+
 static mesh_mgmt_dispatch_result_t validate_node_execution_response_payload(
     const mesh_mgmt_verified_envelope_v1_t *verified) {
     mesh_mgmt_execution_result_v1_t execution_result;
@@ -593,7 +634,8 @@ mesh_mgmt_dispatch_result_t mesh_mgmt_dispatcher_receive_v1(
     if (!mesh_mgmt_dispatch_kind_is_observer_safe_v1(verified.frame.kind)) {
         if ((verified.frame.kind != MESH_MGMT_KIND_COMMAND_REQUEST &&
              verified.frame.kind != MESH_MGMT_KIND_COMMAND_RESULT &&
-             verified.frame.kind != MESH_MGMT_KIND_COMMAND_STATUS) ||
+             verified.frame.kind != MESH_MGMT_KIND_COMMAND_STATUS &&
+             verified.frame.kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK) ||
             !dispatcher->enable_node_execution_shadow)
             return MESH_MGMT_DISPATCH_SIDE_EFFECT_DISABLED;
         session_result = mesh_mgmt_session_authorize_feature_v1(
@@ -607,12 +649,18 @@ mesh_mgmt_dispatch_result_t mesh_mgmt_dispatcher_receive_v1(
             ? mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
                   dispatcher, verified.frame.payload,
                   verified.frame.payload_len, now_ms)
-            : validate_node_execution_response_payload(&verified);
+            : verified.frame.kind == MESH_MGMT_KIND_COMMAND_RESULT_ACK
+                ? ((dispatcher->session.remote_certificate.roles &
+                    MESH_MGMT_ROLE_OPERATOR) != 0u
+                       ? validate_execution_ack(&verified)
+                       : MESH_MGMT_DISPATCH_AUTH_FAILED)
+                : validate_node_execution_response_payload(&verified);
         if (result != MESH_MGMT_DISPATCH_OK)
             return result;
         node_execution_shadow =
             verified.frame.kind == MESH_MGMT_KIND_COMMAND_REQUEST ? 1 :
-            verified.frame.kind == MESH_MGMT_KIND_COMMAND_RESULT ? 2 : 3;
+            verified.frame.kind == MESH_MGMT_KIND_COMMAND_RESULT ? 2 :
+            verified.frame.kind == MESH_MGMT_KIND_COMMAND_STATUS ? 3 : 4;
     }
     if (verified.header.forward_budget != 0u)
         return MESH_MGMT_DISPATCH_INVALID_FRAME;
@@ -635,6 +683,8 @@ mesh_mgmt_dispatch_result_t mesh_mgmt_dispatcher_receive_v1(
             ? MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_RESULT_SHADOW
         : node_execution_shadow == 3
             ? MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_STATUS_SHADOW
+        : node_execution_shadow == 4
+            ? MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_ACK
             : event_type_for_kind(verified.frame.kind);
     out_event->kind = verified.frame.kind;
     out_event->envelope = verified;

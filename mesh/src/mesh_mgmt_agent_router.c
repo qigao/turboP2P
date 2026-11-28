@@ -1004,7 +1004,8 @@ mesh_mgmt_agent_router_send_execution_terminal_v4(
   if (!router || !target_node_id || !payload || !payload_len || !complete ||
       (kind != MESH_MGMT_KIND_COMMAND_REQUEST &&
        kind != MESH_MGMT_KIND_COMMAND_RESULT &&
-       kind != MESH_MGMT_KIND_COMMAND_STATUS))
+       kind != MESH_MGMT_KIND_COMMAND_STATUS &&
+       kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK))
     return MESH_MGMT_AGENT_ROUTER_INVALID_ARG;
   if (router->state != MESH_MGMT_AGENT_ROUTER_INSTALLED ||
       router->callback_depth != 0u)

@@ -1191,7 +1191,8 @@ mesh_mgmt_agent_runtime_send_execution_leased_v4(
   if (!runtime || !target_node_id || !payload || !payload_len ||
       (kind != MESH_MGMT_KIND_COMMAND_REQUEST &&
        kind != MESH_MGMT_KIND_COMMAND_RESULT &&
-       kind != MESH_MGMT_KIND_COMMAND_STATUS))
+       kind != MESH_MGMT_KIND_COMMAND_STATUS &&
+       kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK))
     return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
   if (runtime->state != MESH_MGMT_AGENT_RUNTIME_RUNNING ||
       !runtime->signed_pool_enabled || !runtime->signed_pool.impl ||
@@ -1374,7 +1375,8 @@ mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
   if (!runtime || !target_node_id || !payload || !payload_len ||
       !complete || !out_ticket ||
       (kind != MESH_MGMT_KIND_COMMAND_RESULT &&
-       kind != MESH_MGMT_KIND_COMMAND_STATUS))
+       kind != MESH_MGMT_KIND_COMMAND_STATUS &&
+       kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK))
     return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
   if (runtime->state != MESH_MGMT_AGENT_RUNTIME_RUNNING ||
       runtime_is_busy(runtime) || !runtime->node)

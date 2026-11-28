@@ -21,6 +21,7 @@ add_library(foundation STATIC
   "${mesh_src}/mesh_mgmt_session.c"
   "${mesh_src}/mesh_mgmt_replay.c"
   "${mesh_src}/mesh_mgmt_execution_wire.c"
+  "${mesh_src}/mesh_mgmt_execution_ack.c"
   "${mesh_src}/mesh_mgmt_execution.c"
   "${mesh_src}/mesh_mgmt_execution_result.c"
   "${mesh_src}/mesh_mgmt_dispatch.c"
@@ -528,7 +529,6 @@ if(P2P_TURBOWASM_SDK_GATE)
   add_library(mesh_execution_node_sdk STATIC
     "${mesh_src}/mesh_mgmt_execution_runner.c"
     "${mesh_src}/mesh_mgmt_execution_store.c"
-    "${mesh_src}/mesh_mgmt_execution_ack.c"
     "${mesh_src}/mesh_mgmt_execution_inbox.c"
     "${mesh_src}/mesh_control_durable_outbox.c"
     "${mesh_src}/mesh_mgmt_execution_orchestrator.c"

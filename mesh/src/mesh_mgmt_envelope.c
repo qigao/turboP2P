@@ -62,6 +62,7 @@ static int mesh_mgmt_kind_requires_target(uint8_t kind) {
            kind == MESH_MGMT_KIND_COMMAND_ACCEPTED ||
            kind == MESH_MGMT_KIND_COMMAND_RESULT ||
            kind == MESH_MGMT_KIND_COMMAND_STATUS ||
+           kind == MESH_MGMT_KIND_COMMAND_RESULT_ACK ||
            kind == MESH_MGMT_KIND_CONTROL_FRAME;
 }
 

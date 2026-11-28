@@ -415,7 +415,9 @@ mesh_mgmt_agent_runtime_send_execution_response_v1(
     const uint8_t *payload,
     size_t payload_len);
 
-/* Response send requiring the EXACT original CNet/Noise full-wire terminal.
+/* RESULT/STATUS/RESULT_ACK send requiring the EXACT original CNet/Noise full-wire terminal.
+ * RESULT_ACK additionally requires its negotiated feature and exact inner
+ * requester receipt signature. Caller must obtain ACK from durable Inbox.
  * For signed-Pool runtimes uses the already qualified leased v4 send. For
  * ordinary authenticated outbound MMP clients uses ONE retained response
  * ticket without a fake Pool or Lease. A successful return means admission

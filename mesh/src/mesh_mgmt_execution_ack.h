@@ -1,6 +1,7 @@
 #ifndef MESH_MGMT_EXECUTION_ACK_H
 #define MESH_MGMT_EXECUTION_ACK_H
 #include "mesh_mgmt_execution_result.h"
+#include "mesh_mgmt_envelope.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -10,6 +11,8 @@ extern "C" {
 
 #define MESH_MGMT_EXECUTION_ACK_SIZE_V1 308u
 #define MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1 244u
+#define MESH_MGMT_EXECUTION_ACK_COMMAND_OFFSET_V1 148u
+#define MESH_MGMT_EXECUTION_ACK_REQUEST_DIGEST_OFFSET_V1 180u
 
 /* Authenticated MMP requester identity captured when admitting a command.
  * The Grant binds the principal; the original authenticated session binds
@@ -47,6 +50,13 @@ mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_verify_v1(
     const mesh_mgmt_execution_result_v1_t *result,
     const uint8_t expected_executor_key[32],
     const uint8_t *receipt, size_t receipt_size);
+
+/* Validates receipt schema and inner signature against the independently
+ * authenticated outer envelope identities. Caller first verifies the envelope
+ * and session. This is not verification against the durable RESULT. */
+mesh_mgmt_execution_result_codec_result_t
+mesh_mgmt_execution_ack_validate_envelope_v1(
+    const mesh_mgmt_verified_envelope_v1_t *verified);
 
 #ifdef __cplusplus
 }

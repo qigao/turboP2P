@@ -23,6 +23,7 @@ static int mesh_mgmt_kind_is_known(uint8_t kind) {
         case MESH_MGMT_KIND_COMMAND_ACCEPTED:
         case MESH_MGMT_KIND_COMMAND_RESULT:
         case MESH_MGMT_KIND_COMMAND_STATUS:
+        case MESH_MGMT_KIND_COMMAND_RESULT_ACK:
         case MESH_MGMT_KIND_AUDIT_ANCHOR:
         case MESH_MGMT_KIND_STREAM_TICKET_REQUEST:
         case MESH_MGMT_KIND_STREAM_TICKET_ISSUED:

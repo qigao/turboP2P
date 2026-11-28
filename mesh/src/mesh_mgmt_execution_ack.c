@@ -7,10 +7,13 @@ static const uint8_t ack_domain[16] = {
     'M','M','P','-','R','E','S','U','L','T','-','A','C','K','1',0
 };
 
-static int nonzero(const uint8_t bytes[32]) {
+static int nonzero_bytes(const uint8_t *bytes, size_t size) {
   uint8_t combined=0u;
-  for (size_t i=0;i<32u;++i) combined|=bytes[i];
+  for (size_t i=0;i<size;++i) combined|=bytes[i];
   return combined!=0u;
+}
+static int nonzero(const uint8_t bytes[32]) {
+  return nonzero_bytes(bytes,32u);
 }
 
 int mesh_mgmt_execution_requester_valid_v1(
@@ -82,6 +85,31 @@ mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_verify_v1(
   if (memcmp(prefix,receipt,sizeof(prefix))!=0 ||
       mesh_mgmt_ed25519_verify(r->principal_key,receipt,244u,receipt+244u)!=
           MESH_MGMT_CRYPTO_OK)
+    return MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED;
+  return MESH_MGMT_EXECUTION_RESULT_OK;
+}
+
+mesh_mgmt_execution_result_codec_result_t
+mesh_mgmt_execution_ack_validate_envelope_v1(
+    const mesh_mgmt_verified_envelope_v1_t *v) {
+  if (!v || v->frame.kind!=MESH_MGMT_KIND_COMMAND_RESULT_ACK ||
+      !v->frame.payload ||
+      v->frame.payload_len!=MESH_MGMT_EXECUTION_ACK_SIZE_V1 ||
+      v->header.forward_budget!=0u)
+    return MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA;
+  const uint8_t *p=v->frame.payload;
+  if (memcmp(p,ack_domain,sizeof(ack_domain))!=0 ||
+      p[16]!=0u || p[17]!=1u || p[18]!=0u || p[19]!=0u ||
+      !nonzero_bytes(p+148u,16u) || !nonzero_bytes(p+164u,16u) ||
+      !nonzero(p+180u) || !nonzero(p+212u))
+    return MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA;
+  if (!mesh_mgmt_crypto_equal_32(p+20u,v->header.mesh_id_hash) ||
+      !mesh_mgmt_crypto_equal_32(p+52u,v->header.origin_node_id) ||
+      !mesh_mgmt_crypto_equal_32(p+84u,v->header.origin_principal_key) ||
+      !mesh_mgmt_crypto_equal_32(p+116u,v->header.target_node_id) ||
+      mesh_mgmt_ed25519_verify(v->header.origin_principal_key,p,
+          MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1,
+          p+MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1)!=MESH_MGMT_CRYPTO_OK)
     return MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED;
   return MESH_MGMT_EXECUTION_RESULT_OK;
 }

@@ -298,6 +298,7 @@ mesh_mgmt_peer_signer_result_t mesh_mgmt_peer_signer_build_targeted_v1(
     case MESH_MGMT_KIND_COMMAND_ACCEPTED:
     case MESH_MGMT_KIND_COMMAND_RESULT:
     case MESH_MGMT_KIND_COMMAND_STATUS:
+    case MESH_MGMT_KIND_COMMAND_RESULT_ACK:
       break;
     default:
       if (!mesh_mgmt_dispatch_kind_is_observer_safe_v1(kind))
