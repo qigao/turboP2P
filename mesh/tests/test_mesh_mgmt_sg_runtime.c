@@ -5,9 +5,9 @@
 #include "core/node_cnet.h"
 #include "core/node_state.h"
 #include <cnet/sg_host.h>
-#include <salts/native_io_sharded.h>
-#include <salts/clock.h>
-#include <salts/thread.h>
+#include <native_io_sharded.h>
+#include <core/clock.h>
+#include <threads/threads.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -223,7 +223,7 @@ static void host_init(native_io_sharded_context *context, void *arg) {
     lane_error(lane, SALTS_EPERM, "initial SG shard");
     return;
   }
-  lane->worker_token = cmeta_thread_current_token();
+  lane->worker_token = sync_thread_current_token();
   SG_CALL(lane, native_io_sharded_context_acquire_host(
       context, host_quiescent, lane, &lane->lease, &lane->backend));
   if (lane->shard == 0u) {
@@ -319,7 +319,7 @@ static void host_progress(native_io_sharded_context *context, void *arg) {
   size_t observed = 0u, settled = 0u;
   if (lane->error || lane->stopped) return;
   if (native_io_sharded_context_shard(context) != lane->shard ||
-      cmeta_thread_current_token() != lane->worker_token) {
+      sync_thread_current_token() != lane->worker_token) {
     lane_error(lane, SALTS_EPERM, "SG progress wrong owner");
     return;
   }
@@ -347,7 +347,7 @@ static void host_progress(native_io_sharded_context *context, void *arg) {
 static void command_terminal(void *context, uint64_t ticket, int status) {
   signed_sg_case *scenario = context;
   signed_sg_lane *lane = &scenario->lanes[1];
-  if (cmeta_thread_current_token() != lane->worker_token ||
+  if (sync_thread_current_token() != lane->worker_token ||
       ticket != scenario->command_ticket || scenario->command_terminals != 0u) {
     lane_error(lane, SALTS_EPERM, "SG signed command callback wrong generation/owner");
     return;
@@ -480,7 +480,7 @@ static void host_destroy(native_io_sharded_context *context, void *arg) {
   signed_sg_lane *lane = (signed_sg_lane *)arg;
   signed_sg_case *scenario = lane->scenario;
   if (native_io_sharded_context_shard(context) != lane->shard ||
-      cmeta_thread_current_token() != lane->worker_token || lane->error) return;
+      sync_thread_current_token() != lane->worker_token || lane->error) return;
   if (lane->shard == 0u) {
     SG_CALL(lane, p2p_cnet_owner_destroy(lane->acceptor));
     lane->acceptor = NULL;
@@ -520,7 +520,7 @@ static void pump(signed_sg_case *scenario) {
   for (size_t i = 0u; i < SG_MMP_SHARDS; ++i)
     submit(scenario, i, host_progress);
   barrier(scenario);
-  cmeta_sleep_ms(1u);
+  sleep_ms(1u);
 }
 
 static void test_real_signed_sg_final_runtime(void) {
@@ -575,9 +575,9 @@ static void test_real_signed_sg_final_runtime(void) {
   check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
       mesh_mgmt_agent_runtime_start_v1(&scenario->client.runtime));
 
-  const uint64_t connect_deadline = cmeta_monotonic_ms() + SG_MMP_TIMEOUT;
+  const uint64_t connect_deadline = monotonic_ms() + SG_MMP_TIMEOUT;
   while ((!scenario->server.established || !scenario->client.established) &&
-         cmeta_monotonic_ms() < connect_deadline)
+         monotonic_ms() < connect_deadline)
     pump(scenario);
   check_equal(1u, scenario->server.established);
   check_equal(1u, scenario->client.established);
@@ -599,9 +599,9 @@ static void test_real_signed_sg_final_runtime(void) {
   submit(scenario, 1u, host_snapshot);
   barrier(scenario);
   check_equal((size_t)1u, scenario->pool.active_leases);
-  const uint64_t command_deadline = cmeta_monotonic_ms() + SG_MMP_TIMEOUT;
+  const uint64_t command_deadline = monotonic_ms() + SG_MMP_TIMEOUT;
   while (!scenario->command_terminals &&
-         cmeta_monotonic_ms() < command_deadline)
+         monotonic_ms() < command_deadline)
     pump(scenario);
   check_equal(1u, scenario->command_terminals);
   check_equal(P2P_OK, scenario->command_terminal_status);
@@ -622,13 +622,13 @@ static void test_real_signed_sg_final_runtime(void) {
 
   submit(scenario, 1u, host_stop_runtime_with_lease);
   barrier(scenario);
-  const uint64_t retired_deadline = cmeta_monotonic_ms() + SG_MMP_TIMEOUT;
+  const uint64_t retired_deadline = monotonic_ms() + SG_MMP_TIMEOUT;
   for (;;) {
     pump(scenario);
     submit(scenario, 1u, host_snapshot);
     barrier(scenario);
     if (scenario->pool.terminal_waiting_for_leases == 1u ||
-        cmeta_monotonic_ms() >= retired_deadline) break;
+        monotonic_ms() >= retired_deadline) break;
   }
   check_true(scenario->pool.sealed);
   check_equal((size_t)0u, scenario->pool.ready);
@@ -644,16 +644,16 @@ static void test_real_signed_sg_final_runtime(void) {
   for (size_t i = 0u; i < SG_MMP_SHARDS; ++i)
     submit(scenario, i, host_stop);
   barrier(scenario);
-  const uint64_t stop_deadline = cmeta_monotonic_ms() + SG_MMP_TIMEOUT;
+  const uint64_t stop_deadline = monotonic_ms() + SG_MMP_TIMEOUT;
   while ((!scenario->lanes[0].stopped || !scenario->lanes[1].stopped) &&
-         cmeta_monotonic_ms() < stop_deadline) {
+         monotonic_ms() < stop_deadline) {
     for (size_t i = 0u; i < SG_MMP_SHARDS; ++i)
       if (!scenario->lanes[i].stopped) submit(scenario, i, host_progress);
     barrier(scenario);
     for (size_t i = 0u; i < SG_MMP_SHARDS; ++i)
       if (!scenario->lanes[i].stopped) submit(scenario, i, host_stop);
     barrier(scenario);
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_true(scenario->lanes[0].stopped && scenario->lanes[1].stopped);
   check_equal(P2P_OK, p2p_cnet_sg_destroy_v1(scenario->handoff));

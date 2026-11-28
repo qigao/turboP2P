@@ -3,7 +3,7 @@
 #include "mesh_stream_multisource.h"
 #include "mesh_stream_source_selector.h"
 
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 #include <stdlib.h>
 #include <string.h>

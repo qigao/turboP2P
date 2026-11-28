@@ -1,7 +1,7 @@
 #include "mesh_mgmt_execution_runner.h"
 
 #include <turbowasm/turbowasm.h>
-#include <salts/clock.h>
+#include <core/clock.h>
 
 #include <ctype.h>
 #include <limits.h>
@@ -99,7 +99,7 @@ typedef struct {
 
 static bool runtime_interrupted(void *context) {
   const runner_deadline_v1_t *deadline = context;
-  return cmeta_monotonic_ms() >= deadline->deadline_ms;
+  return monotonic_ms() >= deadline->deadline_ms;
 }
 
 static int safe_allocation_budget(
@@ -456,7 +456,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
   status = turbowasm_instance_create(&instance, &module);
   if (status != TURBOWASM_OK) goto cleanup;
 
-  deadline.deadline_ms = cmeta_monotonic_ms();
+  deadline.deadline_ms = monotonic_ms();
   if (UINT64_MAX - deadline.deadline_ms <
       effective_policy->limits.timeout_ms)
     deadline.deadline_ms = UINT64_MAX;

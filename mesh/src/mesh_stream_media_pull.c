@@ -1,6 +1,6 @@
 #include "mesh_stream_media_pull.h"
 
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 #include <stdlib.h>
 #include <string.h>

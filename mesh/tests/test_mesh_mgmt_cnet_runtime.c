@@ -8,8 +8,8 @@
 #include "core/peer_cnet.h"
 #include "transfer/transfer.h"
 #include <cnet/cnet.h>
-#include <salts/clock.h>
-#include <salts/thread.h>
+#include <core/clock.h>
+#include <threads/threads.h>
 #include <stdio.h>
 
 enum { WAIT_MS = 5000, RETRY_MS = 10, MAX_RETRY_MS = 100, TEST_PEERS = 2 };
@@ -120,7 +120,7 @@ static void start(endpoint_t *endpoint) {
 static void poll_pair(endpoint_t *left, endpoint_t *right) {
   check_equal(MESH_MGMT_AGENT_RUNTIME_OK, mesh_mgmt_agent_runtime_poll_v1(&left->runtime));
   check_equal(MESH_MGMT_AGENT_RUNTIME_OK, mesh_mgmt_agent_runtime_poll_v1(&right->runtime));
-  cmeta_sleep_ms(1u);
+  sleep_ms(1u);
 }
 /* Three independent Owner progresses: no application retry or background
  * polling is introduced by the test or the signed ClientPool Runtime. */
@@ -131,7 +131,7 @@ static void poll_three(endpoint_t *server, endpoint_t *first, endpoint_t *second
       mesh_mgmt_agent_runtime_poll_v1(&first->runtime));
   check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
       mesh_mgmt_agent_runtime_poll_v1(&second->runtime));
-  cmeta_sleep_ms(1u);
+  sleep_ms(1u);
 }
 
 static void start_signed_client(endpoint_t *client, const endpoint_t *server,
@@ -151,9 +151,9 @@ static void start_signed_client(endpoint_t *client, const endpoint_t *server,
 }
 
 static void wait_established(endpoint_t *server, endpoint_t *client, unsigned count) {
-  uint64_t deadline = cmeta_monotonic_ms() + WAIT_MS;
+  uint64_t deadline = monotonic_ms() + WAIT_MS;
   while ((server->established < count || client->established < count) &&
-         cmeta_monotonic_ms() < deadline)
+         monotonic_ms() < deadline)
     poll_pair(server, client);
   check_equal(count, server->established);
   check_equal(count, client->established);
@@ -181,9 +181,9 @@ static void destroy(endpoint_t *endpoint) {
 }
 static void wait_record(endpoint_t *server, endpoint_t *client, const char *key,
                         uint8_t *frame, size_t *length) {
-  uint64_t deadline = cmeta_monotonic_ms() + WAIT_MS;
+  uint64_t deadline = monotonic_ms() + WAIT_MS;
   int result = P2P_ERR_NOT_FOUND;
-  while (cmeta_monotonic_ms() < deadline) {
+  while (monotonic_ms() < deadline) {
     poll_pair(server, client);
     size_t available = *length;
     result = p2p_dht_get_cached(server->runtime.node, key, frame, &available);
@@ -595,7 +595,7 @@ static void test_runtime_signed_pool_callback_stop_and_lease(void) {
    * than discarding outstanding callbacks or a borrowed lease. */
   for (unsigned pass = 0u;
        pass < 32u && pool.terminal_waiting_for_leases == 0u; ++pass) {
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
     check_equal(MESH_MGMT_AGENT_RUNTIME_INVALID_STATE,
         mesh_mgmt_agent_runtime_stop_v1(&server.runtime));
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
@@ -714,7 +714,7 @@ static void test_runtime_signed_pool_reconnect_preserves_old_lease(void) {
   /* The old physical terminal is sourced only from the native Owner.
    * Holding its Lease may prevent old Pool reclamation, but must not
    * consume the separate new connection's exclusive operation slot. */
-  deadline = cmeta_monotonic_ms() + WAIT_MS;
+  deadline = monotonic_ms() + WAIT_MS;
   do {
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
         mesh_mgmt_agent_runtime_signed_pool_snapshot_v3(
@@ -722,7 +722,7 @@ static void test_runtime_signed_pool_reconnect_preserves_old_lease(void) {
     if (pool.terminal_waiting_for_leases == 1u && pool.ready == 1u)
       break;
     poll_pair(&server, &client);
-  } while (cmeta_monotonic_ms() < deadline);
+  } while (monotonic_ms() < deadline);
   check_equal((size_t)1u, pool.terminal_waiting_for_leases);
   check_equal((size_t)1u, pool.ready);
   check_equal((size_t)1u, pool.active_leases);
@@ -855,15 +855,15 @@ static void test_runtime_signed_pool_full_keeps_existing_lease(void) {
   second.config.bootstrap_count = 0u;
   start(&second);
 
-  deadline = cmeta_monotonic_ms() + WAIT_MS;
-  while (server.closed == 0u && cmeta_monotonic_ms() < deadline) {
+  deadline = monotonic_ms() + WAIT_MS;
+  while (server.closed == 0u && monotonic_ms() < deadline) {
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
         mesh_mgmt_agent_runtime_poll_v1(&server.runtime));
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
         mesh_mgmt_agent_runtime_poll_v1(&first.runtime));
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
         mesh_mgmt_agent_runtime_poll_v1(&second.runtime));
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_true(server.admitted >= 2u);
   check_true(server.closed > 0u);
@@ -1142,11 +1142,11 @@ static void test_signed_execution_command_wire_terminal_v4(void) {
 
   /* Only the SERVER final Owner progresses. No remote-application callback
    * or command reply is needed to prove the CNet full-write terminal. */
-  deadline = cmeta_monotonic_ms() + WAIT_MS;
-  while (!probe.terminals && cmeta_monotonic_ms() < deadline) {
+  deadline = monotonic_ms() + WAIT_MS;
+  while (!probe.terminals && monotonic_ms() < deadline) {
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
         mesh_mgmt_agent_runtime_poll_v1(&server.runtime));
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_equal((unsigned)1u, probe.terminals);
   check_equal(ticket, probe.ticket);
@@ -1171,12 +1171,12 @@ static void test_signed_execution_command_wire_terminal_v4(void) {
       mesh_mgmt_agent_runtime_signed_pool_snapshot_v3(
           &server.runtime, &pool));
   check_equal((size_t)1u, pool.active_leases);
-  deadline = cmeta_monotonic_ms() + WAIT_MS;
+  deadline = monotonic_ms() + WAIT_MS;
   while (server.runtime.command_terminal_inflight &&
-         cmeta_monotonic_ms() < deadline) {
+         monotonic_ms() < deadline) {
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
         mesh_mgmt_agent_runtime_poll_v1(&server.runtime));
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_equal((size_t)0u, server.runtime.command_terminal_inflight);
   check_equal(P2P_OK, server.runtime.last_command_terminal_status);
@@ -1205,9 +1205,9 @@ static void test_signed_execution_command_wire_terminal_v4(void) {
   check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
       mesh_mgmt_agent_runtime_signed_pool_snapshot_v3(&server.runtime, &pool));
   check_equal((size_t)1u, pool.active_leases);
-  deadline = cmeta_monotonic_ms() + WAIT_MS;
+  deadline = monotonic_ms() + WAIT_MS;
   while ((server.runtime.command_terminal_inflight || !client.commands) &&
-         cmeta_monotonic_ms() < deadline)
+         monotonic_ms() < deadline)
     poll_pair(&server, &client);
   check_equal((size_t)0u, server.runtime.command_terminal_inflight);
   check_equal(P2P_OK, server.runtime.last_command_terminal_status);
@@ -1245,14 +1245,14 @@ static void test_signed_execution_command_wire_terminal_v4(void) {
     check_not_null(server.runtime.signed_pool_manager);
     check_true(server.runtime.signed_pool.impl != NULL);
   }
-  deadline = cmeta_monotonic_ms() + WAIT_MS;
+  deadline = monotonic_ms() + WAIT_MS;
   while (stop_result == MESH_MGMT_AGENT_RUNTIME_INVALID_STATE &&
-         cmeta_monotonic_ms() < deadline) {
+         monotonic_ms() < deadline) {
     /* The dedicated composition advances exactly its original CNet Owner
      * while the borrow remains pinned. This is shutdown progress only, not
      * a new retry source or replay of the encrypted command. */
     stop_result = mesh_mgmt_agent_runtime_stop_v1(&server.runtime);
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_equal(MESH_MGMT_AGENT_RUNTIME_OK, stop_result);
   check_equal((unsigned)2u, probe.terminals);
@@ -1300,9 +1300,9 @@ static void test_runtime_signed_pool_two_peer_terminal_isolation(void) {
   check_true(first_lease.slot != 0u);
 
   start_signed_client(&second, &server, 49u);
-  deadline = cmeta_monotonic_ms() + WAIT_MS;
+  deadline = monotonic_ms() + WAIT_MS;
   while ((server.established < 2u || second.established < 1u) &&
-         cmeta_monotonic_ms() < deadline)
+         monotonic_ms() < deadline)
     poll_three(&server, &first, &second);
   check_equal(2u, server.established);
   check_equal(1u, second.established);
@@ -1340,7 +1340,7 @@ static void test_runtime_signed_pool_two_peer_terminal_isolation(void) {
    * out. Runtime close revokes only that peer's future lease eligibility;
    * physical TERMINAL is still governed by CNet Manager's real recycle. */
   p2p_disconnect_peer(first.peer);
-  deadline = cmeta_monotonic_ms() + WAIT_MS;
+  deadline = monotonic_ms() + WAIT_MS;
   do {
     poll_three(&server, &first, &second);
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
@@ -1348,7 +1348,7 @@ static void test_runtime_signed_pool_two_peer_terminal_isolation(void) {
             &server.runtime, &pool));
     if (server.closed > 0u && pool.terminal_waiting_for_leases == 1u &&
         pool.ready == 1u) break;
-  } while (cmeta_monotonic_ms() < deadline);
+  } while (monotonic_ms() < deadline);
   check_true(server.closed > 0u && first.closed > 0u);
   check_equal(0u, second.closed);
   check_equal((size_t)1u, pool.terminal_waiting_for_leases);
@@ -1522,13 +1522,13 @@ static void test_explicit_client_strategy_real_noise_mmp(void) {
   client.config.bootstrap_count = 0u;
   start(&client);
 
-  uint64_t deadline = cmeta_monotonic_ms() + WAIT_MS;
+  uint64_t deadline = monotonic_ms() + WAIT_MS;
   while ((beta.established == 0u || client.established == 0u) &&
-         cmeta_monotonic_ms() < deadline) {
+         monotonic_ms() < deadline) {
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK, mesh_mgmt_agent_runtime_poll_v1(&alpha.runtime));
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK, mesh_mgmt_agent_runtime_poll_v1(&beta.runtime));
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK, mesh_mgmt_agent_runtime_poll_v1(&client.runtime));
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_equal(1u, beta.established);
   check_equal(1u, client.established);
@@ -1555,14 +1555,14 @@ static void test_external_progress_reentry(void) {
   endpoint_t server = {0}, client = {0};
   start_pair(&server, &client);
   check_equal(MESH_MGMT_AGENT_RUNTIME_OK, mesh_mgmt_agent_runtime_poll_v1(&client.runtime));
-  uint64_t deadline = cmeta_monotonic_ms() + WAIT_MS;
+  uint64_t deadline = monotonic_ms() + WAIT_MS;
   while ((server.established == 0u || client.established == 0u) &&
-         cmeta_monotonic_ms() < deadline) {
+         monotonic_ms() < deadline) {
     /* Exercise router callback guards with runtime.in_api clear, as when
      * a shared owner advances its borrowed P2P node. No mesh is emulated. */
     check_equal(P2P_OK, p2p_poll(server.runtime.node));
     check_equal(P2P_OK, p2p_poll(client.runtime.node));
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   check_equal(1u, server.established); check_equal(1u, client.established);
   destroy(&client); destroy(&server);
@@ -1571,8 +1571,8 @@ static void test_membership_rejection(void) {
   endpoint_t server = {0}, client = {0};
   server.reject = 1;
   start_pair(&server, &client);
-  uint64_t deadline = cmeta_monotonic_ms() + WAIT_MS;
-  while (server.failures == 0u && cmeta_monotonic_ms() < deadline)
+  uint64_t deadline = monotonic_ms() + WAIT_MS;
+  while (server.failures == 0u && monotonic_ms() < deadline)
     poll_pair(&server, &client);
   check_true(server.admitted > 0u && server.failures > 0u);
   check_equal(0u, server.established);

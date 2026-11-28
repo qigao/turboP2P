@@ -12,9 +12,9 @@
 #include "core/peer_cnet.h"
 #include <cnet/sg_host.h>
 #include <cnet/client_pool.h>
-#include <salts/native_io_sharded.h>
-#include <salts/clock.h>
-#include <salts/thread.h>
+#include <native_io_sharded.h>
+#include <core/clock.h>
+#include <threads/threads.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -610,7 +610,7 @@ static void host_init(native_io_sharded_context *ctx, void *arg) {
   if (native_io_sharded_context_shard(ctx) != lane->shard) {
     fail_lane(lane, SALTS_EPERM, "create on wrong shard"); return;
   }
-  lane->worker_token = cmeta_thread_current_token();
+  lane->worker_token = sync_thread_current_token();
   SG_CHECK(lane, native_io_sharded_context_acquire_host(
       ctx, quiescent, lane, &lane->lease, &lane->backend));
   if (!lane->shard) {
@@ -692,7 +692,7 @@ static void host_progress(native_io_sharded_context *ctx, void *arg) {
   sg_multi_lane *lane = (sg_multi_lane *)arg;
   if (lane->error || lane->stopped) return;
   if (native_io_sharded_context_shard(ctx) != lane->shard ||
-      cmeta_thread_current_token() != lane->worker_token) {
+      sync_thread_current_token() != lane->worker_token) {
     fail_lane(lane, SALTS_EPERM, "wrong-progress worker"); return;
   }
   size_t observed = 0u, settled = 0u;
@@ -804,7 +804,7 @@ static void host_foreign(native_io_sharded_context *ctx, void *arg) {
 static void multi_command_terminal(void *context, uint64_t ticket, int status) {
   signed_final *f = context;
   sg_multi_lane *lane = &f->scenario->lanes[f->final_index + 1u];
-  if (cmeta_thread_current_token() != lane->worker_token ||
+  if (sync_thread_current_token() != lane->worker_token ||
       !f->command_ticket || ticket != f->command_ticket ||
       f->command_terminals != 0u) {
     fail_lane(lane, SALTS_EPERM, "MMP terminal callback wrong final/generation");
@@ -1201,7 +1201,7 @@ static void host_stop_owner(native_io_sharded_context *ctx, void *arg) {
 static void host_destroy(native_io_sharded_context *ctx, void *arg) {
   sg_multi_lane *lane = (sg_multi_lane *)arg;
   if (lane->error || native_io_sharded_context_shard(ctx) != lane->shard ||
-      cmeta_thread_current_token() != lane->worker_token) {
+      sync_thread_current_token() != lane->worker_token) {
     fail_lane(lane, SALTS_EPERM, "destroy worker"); return;
   }
   if (!lane->shard) {
@@ -1325,7 +1325,7 @@ static void pump(sg_multi_case *sc) {
     submit(sc, i, host_progress);
   }
   barrier(sc);
-  cmeta_sleep_ms(1u);
+  sleep_ms(1u);
 }
 static void refresh(sg_multi_case *sc, size_t first) {
   for (size_t i = first; i < sc->finals; ++i)
@@ -1335,7 +1335,7 @@ static void refresh(sg_multi_case *sc, size_t first) {
   barrier(sc);
 }
 static void until_terminals(sg_multi_case *sc, size_t first) {
-  const uint64_t deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+  const uint64_t deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
   for (;;) {
     pump(sc);
     refresh(sc, first);
@@ -1343,7 +1343,7 @@ static void until_terminals(sg_multi_case *sc, size_t first) {
     for (size_t i = first; i < sc->finals; ++i)
       if (sc->finals_data[i].pool.terminal_waiting_for_leases != 1u)
         ready = false;
-    if (ready || cmeta_monotonic_ms() >= deadline) break;
+    if (ready || monotonic_ms() >= deadline) break;
   }
   for (size_t i = first; i < sc->finals; ++i) {
     const signed_final *f = &sc->finals_data[i];
@@ -1446,9 +1446,9 @@ static void test_multi_final(size_t final_count, int command_mode) {
     f->client.config.bootstrap_count = 0u;
     check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
         mesh_mgmt_agent_runtime_start_v1(&f->client.runtime));
-    const uint64_t deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+    const uint64_t deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
     while ((!f->server.established || !f->client.established) &&
-           cmeta_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
       pump(sc);
     check_equal(1u, f->server.established);
     check_equal(1u, f->client.established);
@@ -1503,16 +1503,16 @@ static void test_multi_final(size_t final_count, int command_mode) {
     if (sc->exercise_typed_rpc) {
       /* Progress ONLY original SG CNet workers: encrypted write terminals
        * must not pretend remote dispatch, execution or business ACK. */
-      const uint64_t local_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+      const uint64_t local_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
       for (;;) {
         bool completed = true;
         for (size_t i = 0u; i < sc->finals; ++i)
           if (!sc->finals_data[i].command_terminals) completed = false;
-        if (completed || cmeta_monotonic_ms() >= local_deadline) break;
+        if (completed || monotonic_ms() >= local_deadline) break;
         for (size_t i = 0u; i < sc->shards; ++i)
           submit(sc, i, host_progress);
         barrier(sc);
-        cmeta_sleep_ms(1u);
+        sleep_ms(1u);
       }
       for (size_t i = 0u; i < sc->finals; ++i) {
         const signed_final *f = &sc->finals_data[i];
@@ -1540,12 +1540,12 @@ static void test_multi_final(size_t final_count, int command_mode) {
                     sizeof(f->expected_correlation_id));
       }
     }
-    const uint64_t wire_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+    const uint64_t wire_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
     for (;;) {
       bool all_completed = true;
       for (size_t i = 0u; i < sc->finals; ++i)
         if (!sc->finals_data[i].command_terminals) all_completed = false;
-      if (all_completed || cmeta_monotonic_ms() >= wire_deadline) break;
+      if (all_completed || monotonic_ms() >= wire_deadline) break;
       pump(sc);
     }
     refresh(sc, 0u);
@@ -1562,7 +1562,7 @@ static void test_multi_final(size_t final_count, int command_mode) {
        * in-callback; the signed RESULT fixture first copies the command and
        * responds on the next client Runtime turn outside the callback. */
       const uint64_t remote_deadline =
-          cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+          monotonic_ms() + SG_MULTI_TIMEOUT_MS;
       for (;;) {
         bool replied = true;
         for (size_t i = 0u; i < sc->finals; ++i)
@@ -1575,7 +1575,7 @@ static void test_multi_final(size_t final_count, int command_mode) {
               (sc->exercise_real_execution &&
                sc->finals_data[i].rpc_reply_sent != 1u))
             replied = false;
-        if (replied || cmeta_monotonic_ms() >= remote_deadline) break;
+        if (replied || monotonic_ms() >= remote_deadline) break;
         pump(sc);
       }
       for (size_t i = 0u; i < sc->finals; ++i) {
@@ -1711,7 +1711,7 @@ static void test_multi_final(size_t final_count, int command_mode) {
   /* Only first final was sealed: wait for its physical terminal while
    * verifying all OTHER final Pools stay signed READY and leased. */
   {
-    const uint64_t deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+    const uint64_t deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
     for (;;) {
       pump(sc);
       refresh(sc, 0u);
@@ -1723,7 +1723,7 @@ static void test_multi_final(size_t final_count, int command_mode) {
       }
       check_true(others_intact);
       if (sc->finals_data[0].pool.terminal_waiting_for_leases == 1u ||
-          cmeta_monotonic_ms() >= deadline) break;
+          monotonic_ms() >= deadline) break;
     }
     check_equal((size_t)1u,
                 sc->finals_data[0].pool.terminal_waiting_for_leases);
@@ -1803,7 +1803,7 @@ static void test_multi_final(size_t final_count, int command_mode) {
   for (size_t i = 0u; i < sc->shards; ++i)
     submit(sc, i, host_stop_owner);
   barrier(sc);
-  const uint64_t stop_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+  const uint64_t stop_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
   for (;;) {
     bool finished = true;
     for (size_t i = 0u; i < sc->shards; ++i) {
@@ -1811,13 +1811,13 @@ static void test_multi_final(size_t final_count, int command_mode) {
       finished = false;
       submit(sc, i, host_progress);
     }
-    if (finished || cmeta_monotonic_ms() >= stop_deadline) break;
+    if (finished || monotonic_ms() >= stop_deadline) break;
     barrier(sc);
     for (size_t i = 0u; i < sc->shards; ++i)
       if (!sc->lanes[i].stopped)
         submit(sc, i, host_stop_owner);
     barrier(sc);
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   for (size_t i = 0u; i < sc->shards; ++i)
     check_true(sc->lanes[i].stopped);
@@ -1924,9 +1924,9 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
   old->client.config.bootstrap_count = 0u;
   check_equal(MESH_MGMT_AGENT_RUNTIME_OK,
       mesh_mgmt_agent_runtime_start_v1(&old->client.runtime));
-  const uint64_t initial_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+  const uint64_t initial_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
   while ((!old->server.established || !old->client.established) &&
-         cmeta_monotonic_ms() < initial_deadline)
+         monotonic_ms() < initial_deadline)
     pump(sc);
   check_equal(1u, old->server.established);
   check_equal(1u, old->client.established);
@@ -1945,11 +1945,11 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
     submit(sc, 1u, host_send_command);
     barrier(sc);
     const uint64_t worker_deadline =
-        cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+        monotonic_ms() + SG_MULTI_TIMEOUT_MS;
     while ((old->command_terminals != 1u ||
             old->rpc_request_events != 1u ||
             atomic_load(&old->execution_node.egress.pending) != 1u) &&
-           cmeta_monotonic_ms() < worker_deadline)
+           monotonic_ms() < worker_deadline)
       pump(sc);
     check_equal(1u, old->command_terminals);
     check_equal(P2P_OK, old->command_terminal_status);
@@ -1968,10 +1968,10 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
      * triggered by pump() BEFORE the client CNet Owner can progress it. */
     sc->defer_result_sends = 0u;
     const uint64_t admission_deadline =
-        cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+        monotonic_ms() + SG_MULTI_TIMEOUT_MS;
     while ((!sc->result_disconnect_triggered ||
             old->client.closed == 0u) &&
-           cmeta_monotonic_ms() < admission_deadline)
+           monotonic_ms() < admission_deadline)
       pump(sc);
     check_true(sc->result_disconnect_triggered);
     /* Logical P2P close is asynchronous: the original outbound Client
@@ -2012,10 +2012,10 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
     check_not_null(old->client.peer);
     p2p_disconnect_peer(old->client.peer);
   }
-  const uint64_t reconnect_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+  const uint64_t reconnect_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
   while ((!next->server.established || old->client.established < 2u ||
           (!command_mode && !old->server.closed)) &&
-         cmeta_monotonic_ms() < reconnect_deadline)
+         monotonic_ms() < reconnect_deadline)
     pump(sc);
   check_equal(1u, old->server.established);
   check_equal(1u, next->server.established);
@@ -2042,13 +2042,13 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
     barrier(sc);
     check_equal((size_t)1u, next->pool.active_leases);
     const uint64_t migration_result_deadline =
-        cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+        monotonic_ms() + SG_MULTI_TIMEOUT_MS;
     while ((next->command_terminals != 1u ||
             sc->migration_b_status_events != 1u ||
             old->client.runtime.response_terminal_active ||
             old->rpc_result_native_terminals +
                 old->rpc_result_native_failures != 1u) &&
-           cmeta_monotonic_ms() < migration_result_deadline)
+           monotonic_ms() < migration_result_deadline)
       pump(sc);
     check_equal(1u, next->command_terminals);
     check_equal(P2P_OK, next->command_terminal_status);
@@ -2092,9 +2092,9 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
      * independent native send ticket, even if A's RESULT reached the wire. */
     sc->hold_retiring_final_progress = 0u;
     const uint64_t retire_a_deadline =
-        cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+        monotonic_ms() + SG_MULTI_TIMEOUT_MS;
     while (!old->server.closed &&
-           cmeta_monotonic_ms() < retire_a_deadline)
+           monotonic_ms() < retire_a_deadline)
       pump(sc);
     check_true(old->server.closed != 0u);
     check_equal(1u, old->command_terminals);
@@ -2123,8 +2123,8 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
     check_equal((size_t)1u, next->pool.active_leases);
     check_equal((size_t)1u, old->server.runtime.command_terminal_inflight);
     check_equal(0u, old->command_terminals);
-    const uint64_t b_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
-    while (!next->command_terminals && cmeta_monotonic_ms() < b_deadline)
+    const uint64_t b_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+    while (!next->command_terminals && monotonic_ms() < b_deadline)
       pump(sc);
     check_equal(1u, next->command_terminals);
     check_equal(P2P_OK, next->command_terminal_status);
@@ -2135,9 +2135,9 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
     /* Resume ONLY the native A Owner; its old physical close/write terminal
      * must settle on A, without mutating B's separate signed Pool/generation. */
     sc->hold_retiring_final_progress = 0u;
-    const uint64_t a_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+    const uint64_t a_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
     while ((!old->command_terminals || !old->server.closed) &&
-           cmeta_monotonic_ms() < a_deadline)
+           monotonic_ms() < a_deadline)
       pump(sc);
     check_equal(1u, old->command_terminals);
     check_true(old->server.closed > 0u);
@@ -2165,7 +2165,7 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
 
   /* Wait for authoritative Manager retirement of A, while B continues
    * to expose a valid signed READY with an independently borrowed Lease. */
-  const uint64_t drain_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+  const uint64_t drain_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
   for (;;) {
     pump(sc);
     submit(sc, 1u, host_snapshot);
@@ -2176,7 +2176,7 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
     if ((command_mode
              ? (old->pool.physical_in_use == 0u && old->pool.active_leases == 0u)
              : (old->pool.terminal_waiting_for_leases == 1u)) ||
-        cmeta_monotonic_ms() >= drain_deadline) break;
+        monotonic_ms() >= drain_deadline) break;
   }
   if (command_mode) {
     check_equal((size_t)0u, old->pool.active_leases);
@@ -2281,13 +2281,13 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
       mesh_mgmt_agent_runtime_destroy_v2(&old->client.runtime));
   submit(sc, 2u, host_stop_retaining);
   barrier(sc);
-  const uint64_t final_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+  const uint64_t final_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
   for (;;) {
     pump(sc);
     submit(sc, 2u, host_snapshot);
     barrier(sc);
     if (next->pool.terminal_waiting_for_leases == 1u ||
-        cmeta_monotonic_ms() >= final_deadline) break;
+        monotonic_ms() >= final_deadline) break;
   }
   check_equal((size_t)1u, next->pool.terminal_waiting_for_leases);
   submit(sc, 2u, host_finish_runtime);
@@ -2299,7 +2299,7 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
   for (size_t i = 0u; i < sc->shards; ++i)
     submit(sc, i, host_stop_owner);
   barrier(sc);
-  const uint64_t teardown_deadline = cmeta_monotonic_ms() + SG_MULTI_TIMEOUT_MS;
+  const uint64_t teardown_deadline = monotonic_ms() + SG_MULTI_TIMEOUT_MS;
   for (;;) {
     bool stopped = true;
     for (size_t i = 0u; i < sc->shards; ++i) {
@@ -2307,12 +2307,12 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
       stopped = false;
       submit(sc, i, host_progress);
     }
-    if (stopped || cmeta_monotonic_ms() >= teardown_deadline) break;
+    if (stopped || monotonic_ms() >= teardown_deadline) break;
     barrier(sc);
     for (size_t i = 0u; i < sc->shards; ++i)
       if (!sc->lanes[i].stopped) submit(sc, i, host_stop_owner);
     barrier(sc);
-    cmeta_sleep_ms(1u);
+    sleep_ms(1u);
   }
   for (size_t i = 0u; i < sc->shards; ++i)
     check_true(sc->lanes[i].stopped);

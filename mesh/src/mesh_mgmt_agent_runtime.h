@@ -5,7 +5,7 @@
 #include "mesh_mgmt_endpoint_publisher.h"
 #include "mesh_mgmt_p2p_security.h"
 #include "mesh_mgmt_service_publisher.h"
-#include <salts/native_io_sharded.h>
+#include <native_io_sharded.h>
 
 struct p2p_node_cnet_s;
 

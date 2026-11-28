@@ -3,7 +3,7 @@
 #include "mesh_mgmt_crypto.h"
 #include "mesh_mgmt_agent_runtime_internal.h"
 #include "core/peer_cnet.h"
-#include <salts/thread.h>
+#include <threads/threads.h>
 
 struct mesh_mgmt_command_terminal_slot_v4_s {
   mesh_mgmt_agent_runtime_v1_t *runtime;
@@ -14,7 +14,7 @@ struct mesh_mgmt_command_terminal_slot_v4_s {
   uint8_t active;
 };
 
-#include <salts/clock.h>
+#include <core/clock.h>
 
 #include <string.h>
 #include <stdlib.h>
@@ -199,7 +199,7 @@ static int runtime_event(void *context, p2p_peer_t *peer,
     return -1;
   if (event->type == MESH_MGMT_DISPATCH_EVENT_SESSION_ESTABLISHED) {
     runtime->last_endpoint_result = mesh_mgmt_endpoint_pool_mark_authenticated_v1(
-        &runtime->endpoint_pool, remote_transport_peer_id, cmeta_monotonic_ms());
+        &runtime->endpoint_pool, remote_transport_peer_id, monotonic_ms());
     if (runtime->last_endpoint_result == MESH_MGMT_ENDPOINT_POOL_NOT_FOUND) {
       if (!runtime->admit_peer || runtime->admit_peer(runtime->callback_context, peer,
                                                       remote_transport_peer_id, event) != 0)
@@ -251,7 +251,7 @@ static void runtime_peer_closed(void *context, p2p_peer_t *peer,
                                                ? MESH_MGMT_ENDPOINT_FAILURE_PROTOCOL
                                                : MESH_MGMT_ENDPOINT_FAILURE_TRANSPORT;
     runtime->last_endpoint_result = mesh_mgmt_endpoint_pool_mark_failed_v1(
-        &runtime->endpoint_pool, remote_transport_peer_id, failure, cmeta_monotonic_ms());
+        &runtime->endpoint_pool, remote_transport_peer_id, failure, monotonic_ms());
   }
   if (runtime->on_peer_closed)
     runtime->on_peer_closed(runtime->callback_context, peer, remote_transport_peer_id, reason);
@@ -259,7 +259,7 @@ static void runtime_peer_closed(void *context, p2p_peer_t *peer,
 
 static int runtime_is_busy(const mesh_mgmt_agent_runtime_v1_t *runtime) {
   return (runtime->sg_final_mode &&
-          runtime->sg_owner_thread != cmeta_thread_current_token()) ||
+          runtime->sg_owner_thread != sync_thread_current_token()) ||
          runtime->in_api || runtime->router.callback_depth != 0u ||
          runtime->endpoint_pool.in_api || runtime->endpoint_publisher.in_api ||
          runtime->service_publisher.in_api;
@@ -457,7 +457,7 @@ mesh_mgmt_agent_runtime_result_t mesh_mgmt_agent_runtime_init_bound(
   } else if (sg_mode) {
     runtime->node = binding->node;
     runtime->sg_final_owner = binding->sg_final_owner;
-    runtime->sg_owner_thread = cmeta_thread_current_token();
+    runtime->sg_owner_thread = sync_thread_current_token();
     runtime->sg_final_mode = 1u;
   } else {
     runtime->p2p_config = *p2p_config;
@@ -792,8 +792,8 @@ mesh_mgmt_agent_runtime_poll_v1(mesh_mgmt_agent_runtime_v1_t *runtime) {
   runtime->in_api = 1u;
   if (runtime->owns_node) {
     runtime->last_endpoint_result = runtime->endpoint_pool.policy_enabled
-        ? mesh_mgmt_endpoint_pool_tick_v2(&runtime->endpoint_pool, cmeta_monotonic_ms())
-        : mesh_mgmt_endpoint_pool_tick_v1(&runtime->endpoint_pool, cmeta_monotonic_ms());
+        ? mesh_mgmt_endpoint_pool_tick_v2(&runtime->endpoint_pool, monotonic_ms())
+        : mesh_mgmt_endpoint_pool_tick_v1(&runtime->endpoint_pool, monotonic_ms());
     if (runtime->last_endpoint_result != MESH_MGMT_ENDPOINT_POOL_OK &&
         runtime->last_endpoint_result != MESH_MGMT_ENDPOINT_POOL_NO_SOURCE)
       return runtime_fail(runtime, MESH_MGMT_AGENT_RUNTIME_ENDPOINT_FAILED);
@@ -860,7 +860,7 @@ mesh_mgmt_agent_runtime_result_t mesh_mgmt_agent_runtime_apply_endpoint_frame_v1
   }
   runtime->last_endpoint_result =
       mesh_mgmt_endpoint_pool_apply_verified_v2(
-          &runtime->endpoint_pool, &record, input->now_ms, cmeta_monotonic_ms());
+          &runtime->endpoint_pool, &record, input->now_ms, monotonic_ms());
   mesh_mgmt_crypto_wipe(&record, sizeof(record));
   if (runtime->last_endpoint_result != MESH_MGMT_ENDPOINT_POOL_OK)
     return runtime_fail(runtime, MESH_MGMT_AGENT_RUNTIME_ENDPOINT_FAILED);

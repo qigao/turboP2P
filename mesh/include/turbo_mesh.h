@@ -38,7 +38,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <platform.h>
+#include <core/platform.h>
 #include <p2p.h>
 #ifdef __cplusplus
 extern "C" {
