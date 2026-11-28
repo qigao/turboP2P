@@ -278,7 +278,7 @@ static void activate(mesh_control_controller_session_v1_t *controller,
                MESH_CONTROL_AGENT_SYNC_OK);
   check_equal(response.kind, MESH_CONTROL_AGENT_SYNC_HELLO_ACK);
   check_equal(response.request_token, 51u);
-  check_uint_ne(response.session_generation, 0u);
+  check_not_equal(response.session_generation, 0u);
   *out_generation = response.session_generation;
 }
 
@@ -381,7 +381,7 @@ static void test_command_is_acked_only_after_durable_agent_receipt(void) {
   check_equal(mesh_control_controller_session_try_submit_v1(
                    &controller, &outbox_message, &submit_token),
                MESH_CONTROL_OK);
-  check_uint_ne(submit_token, 0u);
+  check_not_equal(submit_token, 0u);
   check_equal(mesh_control_controller_session_abandon_submit_v1(
                    &controller, submit_token),
                MESH_CONTROL_OK);
@@ -428,7 +428,7 @@ static void test_command_is_acked_only_after_durable_agent_receipt(void) {
   check_equal(response.message_id, message_id, sizeof(message_id));
   check_equal(response.payload, command, command_size);
   lease_generation = response.lease_generation;
-  check_uint_ne(lease_generation, 0u);
+  check_not_equal(lease_generation, 0u);
 
   memset(&receipt, 0, sizeof(receipt));
   receipt.flags = MESH_CONTROL_RECEIPT_FLAG_DURABLE_V1;
