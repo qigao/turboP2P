@@ -2,6 +2,7 @@
 
 #include "mesh_mgmt_crypto.h"
 #include "mesh_mgmt_execution_node.h"
+#include "mesh_mgmt_execution_inbox.h"
 #include "mesh_mgmt_execution_wire.h"
 #include <core/clock.h>
 #include <threads/threads.h>
@@ -184,6 +185,19 @@ static int await_signed_worker_result(
   }
 }
 
+static mesh_mgmt_execution_inbox_result_t await_inbox(
+    mesh_mgmt_execution_inbox_v1_t *inbox,
+    mesh_mgmt_execution_inbox_completion_v1_t *completion) {
+  const uint64_t deadline=monotonic_ms()+10000u;
+  for (;;) {
+    mesh_mgmt_execution_inbox_result_t rc=
+        mesh_mgmt_execution_inbox_try_take_v1(inbox,completion);
+    if (rc!=MESH_MGMT_EXECUTION_INBOX_EMPTY || monotonic_ms()>=deadline)
+      return rc;
+    sleep_ms(1u);
+  }
+}
+
 /* This really runs an installed/prestaged WebAssembly guest via the
  * production Node → Worker → Service → Orchestrator → TurboWasm runner,
  * not the old stub/fixture that only signed an invented result. */
@@ -214,6 +228,63 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
                MESH_MGMT_EXECUTION_NODE_OK);
   check_true(node.orchestrator.execute_runner == NULL);
   fill_execution_command(&config, &deployment, &command);
+
+  /* Requester resolves the expected signer BEFORE sending, persists the
+   * immutable request, and can reopen it without a volatile RPC registry. */
+  char *inbox_path=tt_make_temp_file("mesh-execution-inbox",".journal");
+  check_not_null(inbox_path);
+  (void)remove(inbox_path);
+  mesh_mgmt_execution_inbox_v1_t inbox={0};
+  mesh_mgmt_execution_inbox_config_v1_t inbox_config={0};
+  mesh_mgmt_execution_inbox_completion_v1_t received={0};
+  mesh_mgmt_execution_rpc_binding_v1_t binding={0};
+  inbox_config.path=inbox_path;
+  inbox_config.command_capacity=1u;
+  memcpy(inbox_config.requester.mesh_id,command.grant.mesh_id,32u);
+  memcpy(inbox_config.requester.node_id,command.reply_node_id,32u);
+  memcpy(inbox_config.requester.principal_key,command.grant.subject_principal,32u);
+  memcpy(inbox_config.requester_private_key,TEST_REQUESTER_PRIVATE_KEY,32u);
+  memset(inbox_config.authentication_key,0x42,32u);
+  memcpy(binding.command_id,command.request.command_id,16u);
+  memcpy(binding.correlation_id,command.request.correlation_id,16u);
+  memcpy(binding.request_digest,command.request_digest,32u);
+  memcpy(binding.target_node_id,command.request.target_node_id,32u);
+  memcpy(binding.result_signer_public_key,node.orchestrator.result_public_key,32u);
+  binding.deadline_ms=command.request.deadline_ms;
+  check_equal(mesh_mgmt_execution_inbox_open_v1(&inbox,&inbox_config),
+              MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(mesh_mgmt_execution_inbox_try_register_v1(&inbox,1u,&binding,1000u),
+              MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(mesh_mgmt_execution_inbox_try_register_v1(&inbox,2u,&binding,1000u),
+              MESH_MGMT_EXECUTION_INBOX_BUSY);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.token,1u);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_OK);
+  check_equal(received.ack_ready,0u);
+
+  mesh_mgmt_execution_rpc_binding_v1_t other=binding;
+  other.command_id[0]^=1u;
+  other.correlation_id[0]^=1u;
+  check_equal(mesh_mgmt_execution_inbox_try_register_v1(&inbox,3u,&other,1000u),
+              MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_RESOURCE_EXHAUSTED);
+  check_equal(received.ack_ready,0u);
+  other=binding;
+  other.result_signer_public_key[0]^=1u;
+  check_equal(mesh_mgmt_execution_inbox_try_register_v1(&inbox,4u,&other,1000u),
+              MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_CONFLICT);
+  check_equal(mesh_mgmt_execution_inbox_close_v1(&inbox),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(mesh_mgmt_execution_inbox_open_v1(&inbox,&inbox_config),
+              MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(mesh_mgmt_execution_inbox_try_recover_v1(&inbox,5u,binding.command_id),
+              MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_NOT_FOUND);
+  check_equal(received.ack_ready,0u);
+
   check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
                MESH_MGMT_EXECUTION_NODE_OK);
   /* Credit reserved even if the Worker has not started. The second command
@@ -272,10 +343,10 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
                MESH_MGMT_EXECUTION_NODE_CLOSED);
 
-  /* Store mutations are only legal after joining the Worker in this test.
-   * Build an independent requester-signed receipt for the ACTUAL guest result.
-   * This tests the receipt/storage contract, not requester durable acceptance
-   * or its future transport dispatcher. */
+  /* Store mutations are legal after joining the executor Worker in this
+   * test. The requester's actual independent persistence worker must now
+   * durably accept the real signed guest RESULT before it can emit ACK.
+   * Response envelope fields are a local fixture, not an MMP session. */
   mesh_mgmt_execution_requester_v1_t requester={0};
   memcpy(requester.mesh_id,command.grant.mesh_id,32u);
   memcpy(requester.node_id,command.reply_node_id,32u);
@@ -287,9 +358,51 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(mesh_mgmt_execution_ack_build_v1(&requester,&decoded,
       node.orchestrator.result_public_key,TEST_NODE_EXECUTION_PRIVATE_KEY,ack),
       MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED);
-  check_equal(mesh_mgmt_execution_ack_build_v1(&requester,&decoded,
-      node.orchestrator.result_public_key,TEST_REQUESTER_PRIVATE_KEY,ack),
-      MESH_MGMT_EXECUTION_RESULT_OK);
+  mesh_mgmt_execution_response_v1_t response={0};
+  response.kind=MESH_MGMT_KIND_COMMAND_RESULT;
+  memcpy(response.origin_node_id,binding.target_node_id,32u);
+  memcpy(response.target_node_id,requester.node_id,32u);
+  response.result=decoded;
+  response.origin_node_id[0]^=1u;
+  check_equal(mesh_mgmt_execution_inbox_try_accept_v1(&inbox,6u,&response),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_AUTH_FAILED);
+  check_equal(received.ack_ready,0u);
+  response.origin_node_id[0]^=1u;
+  response.result.signature[0]^=1u;
+  check_equal(mesh_mgmt_execution_inbox_try_accept_v1(&inbox,7u,&response),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_AUTH_FAILED);
+  check_equal(received.ack_ready,0u);
+  response.result.signature[0]^=1u;
+  check_equal(mesh_mgmt_execution_inbox_try_accept_v1(&inbox,8u,&response),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_OK);
+  check_equal(received.ack_ready,1u);
+  memcpy(ack,received.ack,sizeof(ack));
+  check_equal(received.result.signature,decoded.signature,sizeof(decoded.signature));
+
+  check_equal(mesh_mgmt_execution_inbox_try_accept_v1(&inbox,9u,&response),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_OK);
+  check_equal(received.ack_ready,1u);
+  check_equal(received.ack,ack,sizeof(ack));
+  check_equal(mesh_mgmt_execution_inbox_close_v1(&inbox),MESH_MGMT_EXECUTION_INBOX_OK);
+  inbox_config.authentication_key[0]^=1u;
+  check_equal(mesh_mgmt_execution_inbox_open_v1(&inbox,&inbox_config),
+              MESH_MGMT_EXECUTION_INBOX_STORE_FAILED);
+  inbox_config.authentication_key[0]^=1u;
+  check_equal(mesh_mgmt_execution_inbox_open_v1(&inbox,&inbox_config),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(mesh_mgmt_execution_inbox_try_recover_v1(&inbox,10u,binding.command_id),MESH_MGMT_EXECUTION_INBOX_OK);
+  /* Close drains but never discards a retained completion. */
+  check_equal(mesh_mgmt_execution_inbox_close_v1(&inbox),MESH_MGMT_EXECUTION_INBOX_BUSY);
+  check_equal(await_inbox(&inbox,&received),MESH_MGMT_EXECUTION_INBOX_OK);
+  check_equal(received.store_result,MESH_CONTROL_DURABLE_OUTBOX_OK);
+  check_equal(received.ack_ready,1u);
+  check_equal(received.ack,ack,sizeof(ack));
+  check_equal(mesh_mgmt_execution_inbox_close_v1(&inbox),MESH_MGMT_EXECUTION_INBOX_OK);
+  cleanup_store(inbox_path);
+  free(inbox_path);
   check_equal(mesh_mgmt_execution_ack_verify_v1(&requester,&decoded,
       node.orchestrator.result_public_key,ack,sizeof(ack)), MESH_MGMT_EXECUTION_RESULT_OK);
   check_equal(mesh_mgmt_execution_store_commit_ack_v1(&node.store,command.request.command_id,

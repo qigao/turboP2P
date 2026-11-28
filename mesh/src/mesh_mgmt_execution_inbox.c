@@ -23,7 +23,7 @@ struct mesh_mgmt_execution_inbox_impl_v1 {
   uint8_t private_key[32];
   atomic_uint slot;
   uint8_t accepting;
-  uint64_t token, now_ms;
+  uint64_t token;
   mesh_mgmt_execution_inbox_operation_t operation;
   mesh_mgmt_execution_rpc_binding_v1_t binding;
   mesh_mgmt_execution_response_v1_t response;
@@ -193,16 +193,47 @@ static mesh_control_durable_outbox_result_t accept(inbox_impl *w,
   return recover(w,b.command_id,c);
 }
 
+/* The ledger contains only two fixed record sizes. Count registrations
+ * exactly and reserve the second record for every admitted command.
+ * Registering many pending commands must never exhaust RESULT capacity. */
+static int registered_count(const inbox_impl *w,size_t *out_count) {
+  const size_t count=w->ledger.count;
+  const size_t bytes=w->ledger.retained_payload_bytes;
+  if (count>w->ledger.config.entry_capacity || bytes<count*BINDING_SIZE)
+    return 0;
+  const size_t extra=bytes-count*BINDING_SIZE;
+  const size_t delta=RESULT_SIZE-BINDING_SIZE;
+  if (extra%delta!=0u || extra/delta>count/2u)
+    return 0;
+  *out_count=count-extra/delta;
+  return *out_count<=w->ledger.config.entry_capacity/2u;
+}
+static mesh_control_durable_outbox_result_t register_binding(inbox_impl *w) {
+  uint8_t bytes[BINDING_SIZE];
+  size_t count=0u;
+  mesh_control_durable_outbox_view_v1_t view;
+  mesh_mgmt_execution_rpc_binding_v1_t existing;
+  encode_binding(w,&w->binding,bytes);
+  mesh_control_durable_outbox_result_t rc=read_record(w,BINDING_RECORD,
+      w->binding.command_id,BINDING_SIZE,&view,&existing);
+  if (rc==MESH_CONTROL_DURABLE_OUTBOX_OK)
+    return memcmp(view.payload,bytes,sizeof(bytes))==0
+        ? MESH_CONTROL_DURABLE_OUTBOX_OK : MESH_CONTROL_DURABLE_OUTBOX_CONFLICT;
+  if (rc!=MESH_CONTROL_DURABLE_OUTBOX_NOT_FOUND) return rc;
+  if (!registered_count(w,&count)) return MESH_CONTROL_DURABLE_OUTBOX_CORRUPT;
+  if (count>=w->ledger.config.entry_capacity/2u)
+    return MESH_CONTROL_DURABLE_OUTBOX_RESOURCE_EXHAUSTED;
+  return submit_record(w,BINDING_RECORD,&w->binding,bytes,sizeof(bytes),
+                       w->binding.deadline_ms);
+}
+
 static void run_job(void *arg) {
   inbox_impl *w=arg;
   mesh_mgmt_execution_inbox_completion_v1_t c={0};
   c.token=w->token;
   c.operation=w->operation;
   if (w->operation==MESH_MGMT_EXECUTION_INBOX_REGISTER) {
-    uint8_t bytes[BINDING_SIZE];
-    encode_binding(w,&w->binding,bytes);
-    c.store_result=submit_record(w,BINDING_RECORD,&w->binding,bytes,sizeof(bytes),
-                                 w->binding.deadline_ms);
+    c.store_result=register_binding(w);
   } else if (w->operation==MESH_MGMT_EXECUTION_INBOX_ACCEPT) {
     c.store_result=accept(w,&w->response,&c);
   } else {
@@ -254,6 +285,12 @@ mesh_mgmt_execution_inbox_result_t mesh_mgmt_execution_inbox_open_v1(
   mesh_control_durable_outbox_result_t rc=mesh_control_durable_outbox_open_v1(&w->ledger,&lc,NULL);
   mesh_mgmt_crypto_wipe(lc.authentication_key,32u);
   if (rc!=MESH_CONTROL_DURABLE_OUTBOX_OK) {
+    free(w);
+    return MESH_MGMT_EXECUTION_INBOX_STORE_FAILED;
+  }
+  size_t registrations;
+  if (!registered_count(w,&registrations)) {
+    mesh_control_durable_outbox_close_v1(&w->ledger);
     free(w);
     return MESH_MGMT_EXECUTION_INBOX_STORE_FAILED;
   }

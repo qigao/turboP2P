@@ -231,3 +231,13 @@ authenticated MMP RESULT to ACCEPT. No online ACK wire kind/dispatch or
 executor asynchronous ACK admission is activated in this checkpoint.
 Storage is bounded and intentionally not compacted until retention policy;
 HMAC integrity does not by itself prevent rollback to older valid snapshots.
+
+The actual Node regression now creates an independent requester inbox
+before submitting the real guest. It verifies one-command capacity reserves
+space for its RESULT, retained completion backpressure, immutable signer
+binding, reopen of pending binding, rejection of wrong origin/signature,
+durable RESULT before ACK, exact duplicate and restart recovery, wrong
+authentication key rejection, and no discarded completion on close.
+The resulting ACK is used by the existing executor-side Store test.
+The response transport metadata is a local fixture; this is not yet an
+MMP ACK round trip. Exact-head CI pending.
