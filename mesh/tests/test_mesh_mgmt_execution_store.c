@@ -38,20 +38,20 @@ static void make_signed_result(
   result->finished_at_ms = 110u;
   result->worker_generation = 1u;
   fill_bytes(result->correlation_id, sizeof(result->correlation_id), 11u);
-  check_int_eq(mesh_mgmt_execution_result_sign_v1(result, private_key),
+  check_equal(mesh_mgmt_execution_result_sign_v1(result, private_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
 }
 
 static void cleanup_store_files(const char *path) {
-  char lock_path[TURBO_FS_MAX_PATH + 6u];
-  char temp_path[TURBO_FS_MAX_PATH + 5u];
+  char lock_path[SALTS_FS_MAX_PATH + 6u];
+  char temp_path[SALTS_FS_MAX_PATH + 5u];
 
   (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
   (void)snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
   /* Only remove files that exist; unlink/stat of a missing file logs ERROR. */
-  if (turbo_fs_access(path, TURBO_FS_ACCESS_EXISTS) == 0) (void)turbo_fs_unlink(path);
-  if (turbo_fs_access(lock_path, TURBO_FS_ACCESS_EXISTS) == 0) (void)turbo_fs_unlink(lock_path);
-  if (turbo_fs_access(temp_path, TURBO_FS_ACCESS_EXISTS) == 0) (void)turbo_fs_unlink(temp_path);
+  if (fs_access(path, SALTS_FS_ACCESS_EXISTS) == 0) (void)fs_unlink(path);
+  if (fs_access(lock_path, SALTS_FS_ACCESS_EXISTS) == 0) (void)fs_unlink(lock_path);
+  if (fs_access(temp_path, SALTS_FS_ACCESS_EXISTS) == 0) (void)fs_unlink(temp_path);
 }
 
 static void test_persists_dedupe_and_recovers_running(void) {
@@ -70,36 +70,36 @@ static void test_persists_dedupe_and_recovers_running(void) {
   fill_bytes(command_id, sizeof(command_id), 1u);
   fill_bytes(request_digest, sizeof(request_digest), 2u);
 
-  check_int_eq(mesh_mgmt_execution_store_open_v1(&first, path, 4u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&first, path, 4u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_submit_v1(
+  check_equal(mesh_mgmt_execution_store_submit_v1(
                    &first, command_id, request_digest, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_submit_v1(
+  check_equal(mesh_mgmt_execution_store_submit_v1(
                    &first, command_id, request_digest, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_transition_v1(
+  check_equal(mesh_mgmt_execution_store_transition_v1(
                    &first, command_id, MESH_MGMT_EXECUTION_STATE_STAGING,
                    0, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_transition_v1(
+  check_equal(mesh_mgmt_execution_store_transition_v1(
                    &first, command_id, MESH_MGMT_EXECUTION_STATE_RUNNING,
                    0, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_open_v1(&second, path, 4u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&second, path, 4u, NULL),
                MESH_MGMT_EXECUTION_STORE_LOCKED);
   mesh_mgmt_execution_store_close_v1(&first);
 
-  check_int_eq(mesh_mgmt_execution_store_open_v1(
+  check_equal(mesh_mgmt_execution_store_open_v1(
                    &second, path, 4u, &recovered),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_size_eq(recovered, 1u);
-  check_int_eq(mesh_mgmt_execution_store_get_v1(
+  check_equal(recovered, 1u);
+  check_equal(mesh_mgmt_execution_store_get_v1(
                    &second, command_id, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(entry.state,
+  check_equal(entry.state,
                MESH_MGMT_EXECUTION_STATE_FAILED_INDETERMINATE);
-  check_int_eq(entry.result_code, MESH_MGMT_EXECUTION_INVALID_STATE);
+  check_equal(entry.result_code, MESH_MGMT_EXECUTION_INVALID_STATE);
   mesh_mgmt_execution_store_close_v1(&second);
   cleanup_store_files(path);
   free(path);
@@ -107,7 +107,7 @@ static void test_persists_dedupe_and_recovers_running(void) {
 
 static void test_rejects_corrupt_snapshot(void) {
   mesh_mgmt_execution_store_v1_t store;
-  turbo_fs_buf_t data;
+  fs_buf_t data;
   char *path = tt_make_temp_file("mesh-execution-corrupt", ".bin");
 
   check_not_null(path);
@@ -115,8 +115,8 @@ static void test_rejects_corrupt_snapshot(void) {
     return;
   data.base = "corrupt";
   data.len = 7u;
-  check_int_eq(turbo_fs_write_file(path, &data), 0);
-  check_int_eq(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(fs_write_file(path, &data), 0);
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
                MESH_MGMT_EXECUTION_STORE_CORRUPT);
   cleanup_store_files(path);
   free(path);
@@ -139,56 +139,56 @@ static void test_atomically_persists_terminal_result(void) {
   fill_bytes(request_digest, sizeof(request_digest), 13u);
   make_signed_result(&result, command_id, request_digest);
 
-  check_int_eq(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_submit_v1(
+  check_equal(mesh_mgmt_execution_store_submit_v1(
                    &store, command_id, request_digest, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_transition_v1(
+  check_equal(mesh_mgmt_execution_store_transition_v1(
                    &store, command_id, MESH_MGMT_EXECUTION_STATE_STAGING,
                    0, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_transition_v1(
+  check_equal(mesh_mgmt_execution_store_transition_v1(
                    &store, command_id, MESH_MGMT_EXECUTION_STATE_RUNNING,
                    0, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_transition_v1(
+  check_equal(mesh_mgmt_execution_store_transition_v1(
                    &store, command_id, MESH_MGMT_EXECUTION_STATE_SUCCEEDED,
                    0, &entry),
                MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
-  check_int_eq(mesh_mgmt_execution_store_commit_result_v1(
+  check_equal(mesh_mgmt_execution_store_commit_result_v1(
                    &store, &result, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_commit_result_v1(
+  check_equal(mesh_mgmt_execution_store_commit_result_v1(
                    &store, &result, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
   mesh_mgmt_execution_store_close_v1(&store);
 
-  check_int_eq(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_get_result_v1(
+  check_equal(mesh_mgmt_execution_store_get_result_v1(
                    &store, command_id, &restored),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_mem_eq(restored.signature, result.signature,
+  check_equal(restored.signature, result.signature,
                sizeof(result.signature));
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(
+  check_equal(mesh_mgmt_execution_result_verify_v1(
                    &restored, restored.signer_public_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
   result.finished_at_ms++;
-  check_int_eq(mesh_mgmt_execution_store_commit_result_v1(
+  check_equal(mesh_mgmt_execution_store_commit_result_v1(
                    &store, &result, &entry),
                MESH_MGMT_EXECUTION_STORE_INVALID_ARG);
-  check_int_eq(mesh_mgmt_execution_store_forget_terminal_v1(
+  check_equal(mesh_mgmt_execution_store_forget_terminal_v1(
                    &store, command_id),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_get_v1(
+  check_equal(mesh_mgmt_execution_store_get_v1(
                    &store, command_id, &entry),
                MESH_MGMT_EXECUTION_STORE_NOT_FOUND);
   mesh_mgmt_execution_store_close_v1(&store);
-  check_int_eq(mesh_mgmt_execution_store_open_v1(
+  check_equal(mesh_mgmt_execution_store_open_v1(
                    &store, path, 2u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_int_eq(mesh_mgmt_execution_store_get_v1(
+  check_equal(mesh_mgmt_execution_store_get_v1(
                    &store, command_id, &entry),
                MESH_MGMT_EXECUTION_STORE_NOT_FOUND);
   mesh_mgmt_execution_store_close_v1(&store);

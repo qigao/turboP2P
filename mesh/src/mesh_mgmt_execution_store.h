@@ -3,7 +3,7 @@
 
 #include "mesh_mgmt_execution.h"
 #include "mesh_mgmt_execution_result.h"
-#include <cmeta_fs.h>
+#include <file/fs.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -25,6 +25,7 @@ typedef enum {
   MESH_MGMT_EXECUTION_STORE_CONFLICT = -6,
   MESH_MGMT_EXECUTION_STORE_NOT_FOUND = -7,
   MESH_MGMT_EXECUTION_STORE_INVALID_STATE = -8,
+  MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN = -9,
 } mesh_mgmt_execution_store_result_t;
 
 typedef struct {
@@ -35,6 +36,7 @@ typedef struct {
 /**
  * Single-writer durable command journal. Calls are synchronous and must not be
  * made from the Mesh/MMP event loop. One owner must serialize all access.
+ * An ambiguous publication fences all reads and writes until close/reopen.
  */
 typedef struct {
   mesh_mgmt_execution_journal_v1_t journal;
@@ -44,8 +46,9 @@ typedef struct {
   char path[MESH_MGMT_EXECUTION_STORE_PATH_MAX];
   char temp_path[MESH_MGMT_EXECUTION_STORE_PATH_MAX + 5u];
   char lock_path[MESH_MGMT_EXECUTION_STORE_PATH_MAX + 6u];
-  cmeta_file_t lock_file;
+  file_t lock_file;
   uint8_t open;
+  uint8_t faulted;
 } mesh_mgmt_execution_store_v1_t;
 
 mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_open_v1(

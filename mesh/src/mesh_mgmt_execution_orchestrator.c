@@ -1,7 +1,6 @@
 #include "mesh_mgmt_execution_orchestrator.h"
 
 #include "mesh_mgmt_crypto.h"
-#include <cmeta_fs.h>
 
 #include <openssl/evp.h>
 #include <string.h>
@@ -18,6 +17,8 @@ static int bytes_are_zero(const uint8_t *bytes, size_t size) {
 
 static mesh_mgmt_execution_orchestrator_result_t map_store_result(
     mesh_mgmt_execution_store_result_t result) {
+  if (result == MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN)
+    return MESH_MGMT_EXECUTION_ORCHESTRATOR_INDETERMINATE;
   if (result == MESH_MGMT_EXECUTION_STORE_CONFLICT)
     return MESH_MGMT_EXECUTION_ORCHESTRATOR_CONFLICT;
   if (result == MESH_MGMT_EXECUTION_STORE_INVALID_STATE)

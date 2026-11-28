@@ -1,6 +1,9 @@
 #include "mesh_mgmt_execution_store.h"
 
-#include <ctype.h>
+#include <errno.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
 #include <openssl/evp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,18 +21,6 @@
 
 static const uint8_t execution_store_magic[8] = {
     'T', 'M', 'E', 'X', 'J', 'N', 'L', '1'};
-
-static int path_is_absolute(const char *path) {
-  if (!path || path[0] == '\0')
-    return 0;
-  if (path[0] == '/')
-    return 1;
-  if ((path[0] == '\\' && path[1] == '\\') ||
-      (isalpha((unsigned char)path[0]) && path[1] == ':' &&
-       (path[2] == '/' || path[2] == '\\')))
-    return 1;
-  return 0;
-}
 
 static void write_u32(uint8_t *output, uint32_t value) {
   output[0] = (uint8_t)(value >> 24u);
@@ -104,12 +95,12 @@ static int calculate_snapshot_digest(
 }
 
 static mesh_mgmt_execution_store_result_t write_all(
-    cmeta_file_t file, const uint8_t *bytes, size_t size) {
+    file_t file, const uint8_t *bytes, size_t size) {
   size_t written = 0u;
 
   while (written < size) {
     int result =
-        cmeta_fs_write(file, (const char *)bytes + written, size - written);
+        fs_write(file, (const char *)bytes + written, size - written);
     if (result <= 0)
       return MESH_MGMT_EXECUTION_STORE_IO;
     written += (size_t)result;
@@ -123,32 +114,33 @@ static mesh_mgmt_execution_store_result_t read_exact_file(
       EXECUTION_STORE_HEADER_SIZE +
       (uint64_t)MESH_MGMT_EXECUTION_JOURNAL_MAX *
           EXECUTION_STORE_RECORD_SIZE_V2;
-  cmeta_fs_stat_t stat;
-  cmeta_file_t file = SALTS_INVALID_FILE;
+  fs_stat_t stat;
+  file_t file = SALTS_INVALID_FILE;
   uint8_t *bytes = NULL;
   size_t offset = 0u;
   int read_size;
   uint8_t trailing;
 
-  if (cmeta_fs_stat(path, &stat) != 0 || !stat.is_file ||
+  if (fs_lstat(path, &stat) != 0 || !stat.is_file || stat.is_symlink ||
       stat.size < EXECUTION_STORE_HEADER_SIZE || stat.size > max_size ||
       stat.size > SIZE_MAX)
     return MESH_MGMT_EXECUTION_STORE_CORRUPT;
   bytes = (uint8_t *)malloc((size_t)stat.size);
   if (!bytes)
     return MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
-  file = cmeta_fs_open(path, SALTS_FS_O_RDONLY, 0);
+  file = fs_open(path, SALTS_FS_O_RDONLY, 0);
   if (file == SALTS_INVALID_FILE)
     goto failed;
   while (offset < (size_t)stat.size) {
-    read_size = cmeta_fs_read(file, (char *)bytes + offset,
+    read_size = fs_read(file, (char *)bytes + offset,
                               (size_t)stat.size - offset);
     if (read_size <= 0)
       goto failed;
     offset += (size_t)read_size;
   }
-  read_size = cmeta_fs_read(file, (char *)&trailing, 1u);
-  if (read_size != 0 || cmeta_fs_close(file) != 0)
+  read_size = fs_read(file, (char *)&trailing, 1u);
+  int close_result = fs_close(file);
+  if (read_size != 0 || close_result != 0)
     goto failed_closed;
   *out_bytes = bytes;
   *out_size = offset;
@@ -156,17 +148,17 @@ static mesh_mgmt_execution_store_result_t read_exact_file(
 
 failed:
   if (file != SALTS_INVALID_FILE)
-    (void)cmeta_fs_close(file);
+    (void)fs_close(file);
 failed_closed:
   free(bytes);
   return MESH_MGMT_EXECUTION_STORE_IO;
 }
 
 static mesh_mgmt_execution_store_result_t persist_snapshot(
-    const mesh_mgmt_execution_store_v1_t *store) {
+    mesh_mgmt_execution_store_v1_t *store) {
   uint8_t *bytes = NULL;
   uint8_t digest[MESH_MGMT_EXECUTION_DIGEST_SIZE];
-  cmeta_file_t file = SALTS_INVALID_FILE;
+  file_t file = SALTS_INVALID_FILE;
   size_t count = 0u;
   size_t size;
   size_t index;
@@ -230,7 +222,7 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
   }
   memcpy(bytes + EXECUTION_STORE_DIGEST_OFFSET, digest, sizeof(digest));
 
-  file = cmeta_fs_open(store->temp_path,
+  file = fs_open(store->temp_path,
                        SALTS_FS_O_WRONLY | SALTS_FS_O_CREAT |
                            SALTS_FS_O_TRUNC,
                        EXECUTION_STORE_MODE);
@@ -239,23 +231,30 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
   result = write_all(file, bytes, size);
   if (result != MESH_MGMT_EXECUTION_STORE_OK)
     goto cleanup;
-  if (cmeta_fs_fsync(file) != 0 || cmeta_fs_close(file) != 0) {
+  if (fs_close(file) != 0) {
     file = SALTS_INVALID_FILE;
     result = MESH_MGMT_EXECUTION_STORE_IO;
     goto cleanup;
   }
   file = SALTS_INVALID_FILE;
-  if (cmeta_fs_rename(store->temp_path, store->path) != 0) {
-    result = MESH_MGMT_EXECUTION_STORE_IO;
+  fs_replace_state_t publication;
+  if (fs_replace_durable(store->temp_path, store->path, &publication) != 0 ||
+      publication != SALTS_FS_REPLACE_PUBLISHED_DURABLE) {
+    if (publication == SALTS_FS_REPLACE_DURABILITY_UNKNOWN) {
+      store->faulted = 1u;
+      result = MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+    } else {
+      result = MESH_MGMT_EXECUTION_STORE_IO;
+    }
     goto cleanup;
   }
   result = MESH_MGMT_EXECUTION_STORE_OK;
 
 cleanup:
   if (file != SALTS_INVALID_FILE)
-    (void)cmeta_fs_close(file);
+    (void)fs_close(file);
   if (result != MESH_MGMT_EXECUTION_STORE_OK)
-    (void)cmeta_fs_unlink(store->temp_path);
+    (void)fs_unlink(store->temp_path);
   free(bytes);
   return result;
 }
@@ -427,12 +426,12 @@ static void restore_rollback(mesh_mgmt_execution_store_v1_t *store,
 mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_open_v1(
     mesh_mgmt_execution_store_v1_t *store, const char *path,
     size_t capacity, size_t *out_recovered) {
-  cmeta_fs_stat_t stat;
+  fs_stat_t stat;
   size_t recovered = 0u;
   int path_length;
   mesh_mgmt_execution_store_result_t result;
 
-  if (!store || !path || !path_is_absolute(path) ||
+  if (!store || !path || !fs_path_is_absolute(path) ||
       strlen(path) >= MESH_MGMT_EXECUTION_STORE_PATH_MAX)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
   memset(store, 0, sizeof(*store));
@@ -469,24 +468,34 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_open_v1(
     result = MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
     goto failed;
   }
-  store->lock_file = cmeta_fs_open(
+  if (fs_lstat(store->lock_path, &stat) == 0 && stat.is_symlink) {
+    result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
+    goto failed;
+  }
+  store->lock_file = fs_open(
       store->lock_path, SALTS_FS_O_RDWR | SALTS_FS_O_CREAT,
       EXECUTION_STORE_MODE);
   if (store->lock_file == SALTS_INVALID_FILE) {
     result = MESH_MGMT_EXECUTION_STORE_IO;
     goto failed;
   }
-  if (cmeta_fs_lock(store->lock_file,
-                    SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK,
-                    0, 1u) != 0) {
+#ifdef _WIN32
+  if (fs_lock(store->lock_file, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK,
+              0u, 1u) != 0) {
+#else
+  if (flock(store->lock_file, LOCK_EX | LOCK_NB) != 0) {
+#endif
     result = MESH_MGMT_EXECUTION_STORE_LOCKED;
     goto failed;
   }
 
   store->open = 1u;
-  /* First open has no journal yet; access() avoids ERROR logs for a missing file. */
-  if (cmeta_fs_access(store->path, SALTS_FS_ACCESS_EXISTS) == 0 &&
-      cmeta_fs_stat(store->path, &stat) == 0) {
+  int stat_result = fs_lstat(store->path, &stat);
+  if (stat_result == 0) {
+    if (!stat.is_file || stat.is_symlink) {
+      result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
+      goto failed;
+    }
     result = load_snapshot(store);
     if (result != MESH_MGMT_EXECUTION_STORE_OK)
       goto failed;
@@ -501,10 +510,13 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_open_v1(
       if (result != MESH_MGMT_EXECUTION_STORE_OK)
         goto failed;
     }
-  } else {
+  } else if (stat_result == -ENOENT) {
     result = persist_snapshot(store);
     if (result != MESH_MGMT_EXECUTION_STORE_OK)
       goto failed;
+  } else {
+    result = MESH_MGMT_EXECUTION_STORE_IO;
+    goto failed;
   }
   if (out_recovered)
     *out_recovered = recovered;
@@ -520,7 +532,7 @@ void mesh_mgmt_execution_store_close_v1(
   if (!store)
     return;
   if (store->lock_file != SALTS_INVALID_FILE)
-    (void)cmeta_fs_close(store->lock_file);
+    (void)fs_close(store->lock_file);
   free(store->rollback_entries);
   free(store->results);
   free(store->rollback_results);
@@ -541,6 +553,8 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_submit_v1(
 
   if (!store || !store->open)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted)
+    return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
   save_rollback(store, &saved_count, &saved_generation);
   journal_result = mesh_mgmt_execution_journal_submit_v1(
       &store->journal, command_id, request_digest, out_entry);
@@ -606,6 +620,8 @@ mesh_mgmt_execution_store_commit_result_v1(
           result, result->signer_public_key) !=
           MESH_MGMT_EXECUTION_RESULT_OK)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted)
+    return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
   index = find_entry_index(store, result->command_id);
   if (index == store->journal.capacity)
     return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
@@ -649,6 +665,8 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_result_v1(
 
   if (!store || !store->open || !command_id || !out_result)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted)
+    return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
   index = find_entry_index(store, command_id);
   if (index == store->journal.capacity || !store->results[index].occupied)
     return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
@@ -662,6 +680,8 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_v1(
     mesh_mgmt_execution_journal_entry_v1_t *out_entry) {
   if (!store || !store->open)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted)
+    return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
   return map_journal_result(mesh_mgmt_execution_journal_get_v1(
       &store->journal, command_id, out_entry));
 }
@@ -678,6 +698,8 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_transition_v1(
 
   if (!store || !store->open)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted)
+    return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
   if (mesh_mgmt_execution_state_is_terminal_v1(next_state))
     return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
   save_rollback(store, &saved_count, &saved_generation);
@@ -703,6 +725,8 @@ mesh_mgmt_execution_store_forget_terminal_v1(
 
   if (!store || !store->open || !command_id)
     return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted)
+    return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
   index = find_entry_index(store, command_id);
   if (index == store->journal.capacity)
     return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
