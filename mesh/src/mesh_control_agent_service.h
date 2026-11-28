@@ -3,7 +3,6 @@
 
 #include "mesh_control_agent.h"
 #include "mesh_control_agent_http_client.h"
-#include "mesh_certificate_lifecycle.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -108,16 +107,6 @@ mesh_control_result_t mesh_control_agent_service_poll_v1(
 
 mesh_control_result_t mesh_control_agent_service_close_v1(
     mesh_control_agent_service_v1_t *service);
-
-/**
- * Recreates the H2 pool with a validated lifecycle snapshot, then commits the
- * new HELLO identity and reconnects. Lifecycle generations may not roll back.
- */
-mesh_control_result_t mesh_control_agent_service_rotate_certificate_v1(
-    mesh_control_agent_service_v1_t *service,
-    mesh_control_agent_http_client_v1_t *http_client,
-    const mesh_certificate_lifecycle_v1_t *lifecycle,
-    const turbo_tls_client_config_t *tls_template);
 
 mesh_control_result_t mesh_control_agent_service_get_stats_v1(
     const mesh_control_agent_service_v1_t *service,

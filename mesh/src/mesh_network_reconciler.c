@@ -1,7 +1,7 @@
 #include "mesh_network_reconciler.h"
 
-#include <salts/crypto.h>
-#include <turbo_crypto.h>
+#include <crypto/sha256.h>
+#include "mesh_mgmt_crypto.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -60,8 +60,7 @@ static int resource_id_matches(
   int matches = 0;
   if (mesh_network_resource_id_v1(document->mesh_id, document->network_uid,
                                   expected) == MESH_CONTROL_OK)
-    matches = turbo_crypto_verify(expected, resource_id, sizeof(expected)) ==
-              TURBO_CRYPTO_OK;
+    matches = mesh_mgmt_crypto_equal_32(expected, resource_id);
   memset(expected, 0, sizeof(expected));
   return matches;
 }
@@ -70,8 +69,8 @@ static size_t find_record(const mesh_network_reconciler_v1_t *reconciler,
                           const uint8_t resource_id[32]) {
   size_t index;
   for (index = 0u; index < reconciler->count; ++index) {
-    if (turbo_crypto_verify(reconciler->records[index].resource_id,
-                            resource_id, 32u) == TURBO_CRYPTO_OK)
+    if (mesh_mgmt_crypto_equal_32(reconciler->records[index].resource_id,
+                                  resource_id))
       return index;
   }
   return SIZE_MAX;

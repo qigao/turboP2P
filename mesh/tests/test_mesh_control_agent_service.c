@@ -188,7 +188,7 @@ static void test_command_waits_for_durable_receipt(void) {
   fill(fixture.node_id, sizeof(fixture.node_id), 0x20u);
   fill(fixture.message_id, sizeof(fixture.message_id), 0x50u);
   memcpy(config.node_id, fixture.node_id, sizeof(config.node_id));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
+  check_equal(mesh_mgmt_ed25519_public_from_private(
                    TEST_PRIVATE_KEY, config.management_public_key),
                MESH_MGMT_CRYPTO_OK);
   config.management_private_key = TEST_PRIVATE_KEY;
@@ -208,26 +208,26 @@ static void test_command_waits_for_durable_receipt(void) {
   config.ingest = test_ingest;
   config.receipt = test_receipt;
   config.local_context = &fixture;
-  check_int_eq(mesh_control_agent_service_init_v1(&service, &config),
+  check_equal(mesh_control_agent_service_init_v1(&service, &config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_agent_service_poll_v1(&service, &progress),
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
                MESH_CONTROL_OK);
   fixture.now_ms++;
-  check_int_eq(mesh_control_agent_service_poll_v1(&service, &progress),
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
                MESH_CONTROL_OK);
-  check_uint_eq(fixture.ingested, 1u);
-  check_uint_eq(fixture.exchanges, 2u);
+  check_equal(fixture.ingested, 1u);
+  check_equal(fixture.exchanges, 2u);
   fixture.now_ms++;
-  check_int_eq(mesh_control_agent_service_poll_v1(&service, &progress),
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
                MESH_CONTROL_OK);
-  check_uint_eq(fixture.exchanges, 3u);
-  check_int_eq(mesh_control_agent_service_get_stats_v1(&service, &stats),
+  check_equal(fixture.exchanges, 3u);
+  check_equal(mesh_control_agent_service_get_stats_v1(&service, &stats),
                MESH_CONTROL_OK);
-  check_uint_eq(stats.hellos, 1u);
-  check_uint_eq(stats.commands, 1u);
-  check_uint_eq(stats.receipts, 1u);
-  check_int_eq(stats.state, MESH_CONTROL_AGENT_SERVICE_READY);
-  check_int_eq(mesh_control_agent_service_close_v1(&service),
+  check_equal(stats.hellos, 1u);
+  check_equal(stats.commands, 1u);
+  check_equal(stats.receipts, 1u);
+  check_equal(stats.state, MESH_CONTROL_AGENT_SERVICE_READY);
+  check_equal(mesh_control_agent_service_close_v1(&service),
                MESH_CONTROL_OK);
   mesh_control_agent_service_destroy_v1(&service);
 }

@@ -30,6 +30,9 @@ add_library(mesh SHARED
   src/mesh_stream_cnet_adapter.c
   src/mesh_control_primitives.c
   src/mesh_control_agent_sync.c
+  src/mesh_control_agent.c
+  src/mesh_control_agent_service.c
+  src/mesh_network_reconciler.c
   src/mesh_control_channel.c
   src/mesh_control_document.c
   src/mesh_control_state.c
@@ -117,7 +120,7 @@ if(BUILD_TESTS)
       test_mesh_control_status
       test_mesh_control_wal
       test_mesh_control_wal_worker
-      test_mesh_control_checkpoint_store)
+      test_mesh_control_checkpoint_store test_mesh_control_agent_service)
     add_executable(${test_name} tests/${test_name}.c)
     target_include_directories(${test_name} PRIVATE src tests)
     target_link_libraries(${test_name} PRIVATE
@@ -126,6 +129,7 @@ if(BUILD_TESTS)
     add_test(NAME ${test_name} COMMAND ${test_name})
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 300)
   endforeach()
+  target_link_libraries(test_mesh_control_agent_service PRIVATE CHttp::Client)
   target_link_libraries(test_mesh_control_controller_session PRIVATE CHttp::Client CHttp::App OpenSSL::Crypto)
   target_compile_definitions(test_mesh_control_controller_session PRIVATE
     MESH_TEST_CERTIFICATE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
