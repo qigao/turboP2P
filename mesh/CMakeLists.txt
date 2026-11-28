@@ -26,6 +26,7 @@ add_library(mesh SHARED
   src/mesh_mgmt_execution_worker.c
   src/mesh_mgmt_execution_egress.c
   src/mesh_mgmt_execution_sender.c
+  src/mesh_mgmt_execution_node.c
   src/mesh_mgmt_execution_result.c
   src/mesh_mgmt_dispatch.c
   src/mesh_mgmt_execution_consumer.c
@@ -135,7 +136,8 @@ if(BUILD_TESTS)
       test_mesh_control_wal_worker
       test_mesh_control_checkpoint_store test_mesh_control_agent_service
       test_mesh_mgmt_execution_runner
-      test_mesh_mgmt_execution_store test_mesh_mgmt_execution_orchestrator)
+      test_mesh_mgmt_execution_store test_mesh_mgmt_execution_orchestrator
+      test_mesh_mgmt_execution_node test_mesh_mgmt_sg_multi_runtime)
     add_executable(${test_name} tests/${test_name}.c)
     target_include_directories(${test_name} PRIVATE src tests)
     target_link_libraries(${test_name} PRIVATE
@@ -162,6 +164,20 @@ if(BUILD_TESTS)
   target_link_libraries(test_mesh_mgmt_execution_orchestrator PRIVATE CMeta::CSTL CMeta::CMeta)
   target_compile_definitions(test_mesh_mgmt_execution_orchestrator PRIVATE
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
+  add_dependencies(test_mesh_mgmt_execution_node mesh_execution_guest mesh_execution_success_guest)
+  target_compile_definitions(test_mesh_mgmt_execution_node PRIVATE
+    MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
+    MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
+  target_link_libraries(test_mesh_mgmt_execution_node PRIVATE CMeta::CSTL CMeta::CMeta)
+  add_dependencies(test_mesh_mgmt_sg_multi_runtime mesh_execution_success_guest)
+  target_compile_definitions(test_mesh_mgmt_sg_multi_runtime PRIVATE
+    MESH_SG_REAL_EXECUTION=1
+    MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
+  target_include_directories(test_mesh_mgmt_sg_multi_runtime PRIVATE
+    ${PROJECT_SOURCE_DIR}/p2p/src ${PROJECT_SOURCE_DIR}/vendor/uthash/src
+    ${PROJECT_SOURCE_DIR}/vendor/croar)
+  target_link_libraries(test_mesh_mgmt_sg_multi_runtime PRIVATE
+    CMeta::CSTL CMeta::CMeta Salts::CNet TurboP2P::P2P)
   target_link_libraries(test_mesh_control_agent_service PRIVATE CHttp::Client)
   target_link_libraries(test_mesh_control_controller_session PRIVATE CHttp::Client CHttp::App OpenSSL::Crypto)
   target_compile_definitions(test_mesh_control_controller_session PRIVATE

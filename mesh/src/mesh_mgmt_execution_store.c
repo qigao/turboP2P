@@ -531,7 +531,7 @@ void mesh_mgmt_execution_store_close_v1(
     mesh_mgmt_execution_store_v1_t *store) {
   if (!store)
     return;
-  if (store->lock_file != SALTS_INVALID_FILE)
+  if (store->path[0] != '\0' && store->lock_file != SALTS_INVALID_FILE)
     (void)fs_close(store->lock_file);
   free(store->rollback_entries);
   free(store->results);

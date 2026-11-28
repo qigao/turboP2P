@@ -3,8 +3,8 @@
 #include "mesh_mgmt_crypto.h"
 #include "mesh_mgmt_execution_node.h"
 #include "mesh_mgmt_execution_wire.h"
-#include <salts/clock.h>
-#include <salts/thread.h>
+#include <core/clock.h>
+#include <threads/threads.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +71,16 @@ static void fill_config(
   config->clock_now_ms = node_test_now;
 }
 
+static void cleanup_store(const char *path) {
+  char lock_path[MESH_MGMT_EXECUTION_STORE_PATH_MAX + 6u];
+  char tmp_path[MESH_MGMT_EXECUTION_STORE_PATH_MAX + 5u];
+  snprintf(lock_path,sizeof(lock_path),"%s.lock",path);
+  snprintf(tmp_path,sizeof(tmp_path),"%s.tmp",path);
+  (void)remove(path);
+  (void)remove(lock_path);
+  (void)remove(tmp_path);
+}
+
 static void test_binds_every_prestaged_module_digest(void) {
   mesh_mgmt_execution_node_config_v1_t config;
   mesh_mgmt_execution_deployment_v1_t deployment;
@@ -91,7 +101,7 @@ static void test_binds_every_prestaged_module_digest(void) {
   check_equal(mesh_mgmt_execution_node_init_v1(&node, &config),
                MESH_MGMT_EXECUTION_NODE_DEPLOYMENT_FAILED);
   mesh_mgmt_execution_node_destroy_v1(&node);
-  (void)remove(store_path);
+  cleanup_store(store_path);
   free(store_path);
 }
 
@@ -154,19 +164,19 @@ static void fill_execution_command(
 static int await_signed_worker_result(
     mesh_mgmt_execution_node_v1_t *node,
     mesh_mgmt_execution_egress_item_v1_t *out_item) {
-  const uint64_t deadline = cmeta_monotonic_ms() + 10000u;
+  const uint64_t deadline = monotonic_ms() + 10000u;
   for (;;) {
     mesh_mgmt_execution_egress_result_t result =
         mesh_mgmt_execution_egress_peek_v1(&node->egress, out_item);
     if (result == MESH_MGMT_EXECUTION_EGRESS_OK) return 1;
     if (result != MESH_MGMT_EXECUTION_EGRESS_EMPTY ||
-        cmeta_monotonic_ms() >= deadline) return 0;
-    cmeta_sleep_ms(1u);
+        monotonic_ms() >= deadline) return 0;
+    sleep_ms(1u);
   }
 }
 
 /* This really runs an installed/prestaged WebAssembly guest via the
- * production Node → Worker → Service → Orchestrator → TurboRuntime runner,
+ * production Node → Worker → Service → Orchestrator → TurboWasm runner,
  * not the old stub/fixture that only signed an invented result. */
 static void test_worker_executes_real_prestaged_wasm_once(void) {
   mesh_mgmt_execution_node_config_v1_t config = {0};
@@ -187,6 +197,7 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(mesh_mgmt_execution_runner_module_digest_v1(
       deployment.module_path, config.hard_limits.module_bytes,
       deployment.module_digest, NULL), MESH_MGMT_EXECUTION_RUNNER_OK);
+  config.egress_capacity = 1u; /* Worker queue can hold four, Egress only one. */
   /* NULL runner adapter means the production TurboWasm Wasm engine
    * executes the actual prestaged guest, not a test callback. */
   check_true(config.execute_runner == NULL);
@@ -196,7 +207,13 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   fill_execution_command(&config, &deployment, &command);
   check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
                MESH_MGMT_EXECUTION_NODE_OK);
+  /* Credit reserved even if the Worker has not started. The second command
+   * must not be admitted just because the Egress ring is temporarily empty. */
+  check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
+              MESH_MGMT_EXECUTION_NODE_BUSY);
   check_true(await_signed_worker_result(&node, &item));
+  check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
+              MESH_MGMT_EXECUTION_NODE_BUSY);
   check_equal(item.service_result, MESH_MGMT_EXECUTION_SERVICE_OK);
   check_equal(item.result_payload_size,
                 MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1);
@@ -233,6 +250,11 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(original_signature, item.result.signature,
                sizeof(original_signature));
   check_equal(node.store.journal.generation, generation);
+  mesh_mgmt_execution_egress_stats_v1_t stats = {0};
+  check_equal(mesh_mgmt_execution_egress_get_stats_v1(&node.egress, &stats),
+              MESH_MGMT_EXECUTION_EGRESS_OK);
+  check_equal(stats.rejected_full, 0u);
+  check_equal(stats.published, 2u);
   check_equal(mesh_mgmt_execution_egress_consume_v1(&node.egress),
                MESH_MGMT_EXECUTION_EGRESS_OK);
 
@@ -241,7 +263,7 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(mesh_mgmt_execution_node_try_submit_v1(&node, &command),
                MESH_MGMT_EXECUTION_NODE_CLOSED);
   mesh_mgmt_execution_node_destroy_v1(&node);
-  (void)remove(path);
+  cleanup_store(path);
   free(path);
 }
 

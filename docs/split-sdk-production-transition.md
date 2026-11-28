@@ -134,3 +134,24 @@ not a real CNet session. Native CI on this checkpoint is pending. This
 does not yet activate the execution Node's network dispatch or an OS
 sandbox. Egress full currently rejects publication (durable RESULT stays
 in Store); explicit retry/credit and business ACK gates remain open.
+
+## Execution Node and bounded Egress admission
+
+Restore the production Execution Node source to the native Mesh graph.
+One owner-only admission count minus the original Egress consumption
+count bounds all accepted-but-undelivered jobs, including queued/running
+work. Every accepted job reserves one result slot before the Worker runs.
+The full Egress rejects new work as BUSY rather than losing a completion
+or blocking the I/O owner. Unexpected publication failure fences further
+admission and checked teardown. No second scheduler, broker or retry loop.
+Native executable deployments are excluded from the raw WASM Node.
+
+The actual Node regression uses an Egress capacity of one and a larger
+Worker queue, verifies BUSY before and after publication, then consumes
+and explicitly submits the duplicate to recover the identical signed
+result. Enable the existing real signed multi-SG execution and disconnect
+regression against the native Mesh and P2P product libraries with
+MESH_SG_REAL_EXECUTION. Native write terminal and authenticated remote
+result are separate facts. The existing disconnect fixture may explicitly
+abandon an ephemeral retained result for cleanup, not a production ACK.
+A durable remote business ACK and OS sandbox are still open. CI pending.

@@ -61,7 +61,9 @@ typedef struct {
 /**
  * Single-owner composition root for one node's prestaged TurboWasm
  * execution boundary. Submit is called from the MMP event loop; execution and
- * durable store access are serialized by the one-thread worker.
+ * durable store access are serialized by the one-thread worker. Every admitted
+ * job reserves one Egress slot until its terminal is consumed. The worker
+ * never waits for the MMP owner or drops results on ordinary backpressure.
  */
 typedef struct {
   mesh_mgmt_execution_runner_v1_t runner;
@@ -76,6 +78,9 @@ typedef struct {
   mesh_mgmt_execution_sender_pending_v5_t response_sender;
   mesh_mgmt_execution_authorization_input_v1_t authorization_template;
   uint8_t grant_issuer_key[MESH_MGMT_EXECUTION_DIGEST_SIZE];
+  /* Owner-only admitted count; Egress consumed advances only after delivery. */
+  uint64_t admitted;
+  atomic_bool publication_fault;
   uint8_t initialized;
   uint8_t accepting;
 } mesh_mgmt_execution_node_v1_t;

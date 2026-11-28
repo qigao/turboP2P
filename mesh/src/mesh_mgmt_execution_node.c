@@ -80,6 +80,7 @@ static mesh_mgmt_execution_node_result_t register_deployments(
 
     memset(actual_digest, 0, sizeof(actual_digest));
     if (!deployment->module_path || deployment->module_path[0] == '\0' ||
+        deployment->runtime != MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1 ||
         mesh_mgmt_execution_runner_module_digest_v1(
             deployment->module_path, config->hard_limits.module_bytes,
             actual_digest, NULL) != MESH_MGMT_EXECUTION_RUNNER_OK ||
@@ -93,6 +94,20 @@ static mesh_mgmt_execution_node_result_t register_deployments(
   }
   mesh_mgmt_crypto_wipe(actual_digest, sizeof(actual_digest));
   return MESH_MGMT_EXECUTION_NODE_OK;
+}
+
+/* One bounded completion reservation per accepted job. No second queue and
+ * no wait on the network owner. Publication failure violates the ownership
+ * contract: fence new work and retain the node for explicit recovery. */
+static void node_completion(void *context,
+    const mesh_mgmt_execution_shadow_command_v1_t *command,
+    mesh_mgmt_execution_service_result_t result,
+    const uint8_t *payload, size_t size,
+    const mesh_mgmt_execution_result_v1_t *execution_result) {
+  mesh_mgmt_execution_node_v1_t *node = context;
+  if (mesh_mgmt_execution_egress_try_push_v1(&node->egress, command, result,
+          payload, size, execution_result) != MESH_MGMT_EXECUTION_EGRESS_OK)
+    atomic_store_explicit(&node->publication_fault, true, memory_order_release);
 }
 
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
@@ -110,6 +125,8 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
       node->response_sender.state != MESH_MGMT_EXECUTION_SEND_IDLE)
     return MESH_MGMT_EXECUTION_NODE_INVALID_ARG;
   memset(node, 0, sizeof(*node));
+  node->store.lock_file = SALTS_INVALID_FILE;
+  atomic_init(&node->publication_fault, false);
   if (!config_is_valid(config))
     return MESH_MGMT_EXECUTION_NODE_INVALID_CONFIG;
   if (mesh_mgmt_execution_runner_init_v1(
@@ -168,8 +185,8 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
   memset(&worker_config, 0, sizeof(worker_config));
   worker_config.service = &node->service;
   worker_config.queue_capacity = config->worker_queue_capacity;
-  worker_config.completion = mesh_mgmt_execution_egress_completion_v1;
-  worker_config.completion_context = &node->egress;
+  worker_config.completion = node_completion;
+  worker_config.completion_context = node;
   if (mesh_mgmt_execution_worker_init_v1(
           &node->worker, &worker_config) !=
       MESH_MGMT_EXECUTION_WORKER_OK) {
@@ -202,6 +219,13 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_v1(
     return MESH_MGMT_EXECUTION_NODE_INVALID_ARG;
   if (!node->accepting)
     return MESH_MGMT_EXECUTION_NODE_CLOSED;
+  if (atomic_load_explicit(&node->publication_fault, memory_order_acquire))
+    return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
+  /* consumed is the sole credit-release fact. The owner reserves capacity
+   * for queued, running, and published-but-unconsumed jobs together. */
+  if (node->admitted - (uint64_t)atomic_load_explicit(
+          &node->egress.consumed, memory_order_acquire) >= node->egress.capacity)
+    return MESH_MGMT_EXECUTION_NODE_BUSY;
   authorization = node->authorization_template;
   authorization.requested_capabilities = command->grant.capabilities;
   authorization.requested_limits = command->grant.max_limits;
@@ -209,6 +233,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_v1(
       &node->worker, command, &authorization);
   switch (worker_result) {
     case MESH_MGMT_EXECUTION_WORKER_OK:
+      ++node->admitted;
       return MESH_MGMT_EXECUTION_NODE_OK;
     case MESH_MGMT_EXECUTION_WORKER_FULL:
     case MESH_MGMT_EXECUTION_WORKER_RESOURCE_EXHAUSTED:
@@ -248,6 +273,8 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_shutdown_v1(
   if (mesh_mgmt_execution_worker_shutdown_v1(&node->worker) !=
       MESH_MGMT_EXECUTION_WORKER_OK)
     return MESH_MGMT_EXECUTION_NODE_WORKER_FAILED;
+  if (atomic_load_explicit(&node->publication_fault, memory_order_acquire))
+    return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
   /* A confirmed native write must first be committed on the sender owner
    * turn. A failure is indeterminate and cannot be silently discarded. */
   if (node->response_sender.state != MESH_MGMT_EXECUTION_SEND_IDLE ||
@@ -266,10 +293,13 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_destroy_v2(
    * progress, commit the full-wire result and explicitly retry. */
   if (node->response_sender.state != MESH_MGMT_EXECUTION_SEND_IDLE)
     return MESH_MGMT_EXECUTION_NODE_BUSY;
+  node->accepting = 0u;
   if (node->worker.initialized &&
       mesh_mgmt_execution_worker_shutdown_v1(&node->worker) !=
           MESH_MGMT_EXECUTION_WORKER_OK)
     return MESH_MGMT_EXECUTION_NODE_WORKER_FAILED;
+  if (atomic_load_explicit(&node->publication_fault, memory_order_acquire))
+    return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
   /* Stop drained all accepted Work. Never silently erase an unsent or
    * indeterminate durable Worker result from the still-owned Egress. */
   if (node->egress.initialized &&
