@@ -22,7 +22,7 @@ jobs:
         with:
           profile: linux-foundation-release-sanitize
 
-      - name: Build and test native P2P and Tunnel libraries
+      - name: Build and test native P2P Mesh and Tunnel libraries
         shell: bash
         run: |
           set -euo pipefail

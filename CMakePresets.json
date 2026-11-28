@@ -9,7 +9,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BUILD_TESTS": "ON",
         "BUILD_EXAMPLES": "OFF",
-        "TURBOP2P_BUILD_MESH": "OFF"
+        "TURBOP2P_BUILD_MESH": "ON"
       }
     },
     {

@@ -2,7 +2,7 @@
 #include "mesh_multi_network_internal.h"
 #include "mesh_mgmt_crypto.h"
 
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 #include <limits.h>
 #include <stdio.h>
@@ -1112,13 +1112,13 @@ static void mesh_network_send_close(mesh_network_binding_v2_t *binding) {
                                   &frame);
 }
 
-void mesh_fabric_stop_v2(mesh_fabric_t *fabric) {
+int mesh_fabric_stop_v2(mesh_fabric_t *fabric) {
     mesh_network_binding_v2_t *binding;
     mesh_network_state_v2_t *network;
-    if (!fabric || fabric->lifecycle == MESH_FABRIC_CLOSED ||
-        fabric->dispatch_depth != 0u) {
-        return;
-    }
+    int result;
+    if (!fabric) return MESH_ERR_INVALID_ARG;
+    if (fabric->dispatch_depth != 0u) return MESH_ERR_BUSY;
+    if (fabric->lifecycle == MESH_FABRIC_CLOSED) return MESH_OK;
     fabric->lifecycle = MESH_FABRIC_DRAINING;
     for (network = fabric->networks; network; network = network->next) {
         if (network->lifecycle == MESH_NETWORK_ACTIVE) {
@@ -1129,20 +1129,27 @@ void mesh_fabric_stop_v2(mesh_fabric_t *fabric) {
         mesh_network_send_close(binding);
     }
     mesh_network_remove_bindings(fabric, NULL, NULL);
-    mesh_stop(fabric->underlay);
+    result = mesh_stop(fabric->underlay);
+    if (result != MESH_OK) return result;
     for (network = fabric->networks; network; network = network->next) {
         network->lifecycle = MESH_NETWORK_TOMBSTONED;
     }
     fabric->lifecycle = MESH_FABRIC_CLOSED;
+    return MESH_OK;
 }
 
-void mesh_fabric_destroy_v2(mesh_fabric_t *fabric) {
+int mesh_fabric_destroy_v2(mesh_fabric_t *fabric) {
     mesh_network_state_v2_t *network;
-    if (!fabric || fabric->dispatch_depth != 0u) {
-        return;
-    }
-    if (fabric->underlay && fabric->lifecycle != MESH_FABRIC_CLOSED) {
-        mesh_fabric_stop_v2(fabric);
+    int result;
+    if (!fabric) return MESH_OK;
+    if (fabric->dispatch_depth != 0u) return MESH_ERR_BUSY;
+    if (fabric->underlay) {
+        result = mesh_fabric_stop_v2(fabric);
+        if (result != MESH_OK) return result;
+        mesh_internal_unbind_fabric_v2(fabric->underlay, fabric);
+        result = mesh_destroy(fabric->underlay);
+        if (result != MESH_OK) return result;
+        fabric->underlay = NULL;
     }
     mesh_network_remove_bindings(fabric, NULL, NULL);
     network = fabric->networks;
@@ -1167,11 +1174,6 @@ void mesh_fabric_destroy_v2(mesh_fabric_t *fabric) {
     }
     fabric->networks = NULL;
     fabric->network_count = 0u;
-    if (fabric->underlay) {
-        mesh_internal_unbind_fabric_v2(fabric->underlay, fabric);
-        mesh_destroy(fabric->underlay);
-        fabric->underlay = NULL;
-    }
     if (fabric->issuers) {
         mesh_mgmt_crypto_wipe(fabric->issuers,
                               fabric->issuer_count * sizeof(*fabric->issuers));
@@ -1179,6 +1181,7 @@ void mesh_fabric_destroy_v2(mesh_fabric_t *fabric) {
     }
     mesh_mgmt_crypto_wipe(fabric, sizeof(*fabric));
     free(fabric);
+    return MESH_OK;
 }
 
 int mesh_fabric_attach_network_v2(mesh_fabric_t *fabric,

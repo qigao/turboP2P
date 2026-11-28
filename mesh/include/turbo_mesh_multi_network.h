@@ -200,31 +200,31 @@ typedef struct {
 } mesh_fabric_status_v2_t;
 
 /** Initialize bounded production defaults. */
-CXX_C_API void mesh_fabric_config_init_v2(mesh_fabric_config_v2_t *config);
+MESH_API void mesh_fabric_config_init_v2(mesh_fabric_config_v2_t *config);
 
 /** Deterministically derive the compatibility Network UID from network_id. */
-CXX_C_API int mesh_network_default_uid_v2(
+MESH_API int mesh_network_default_uid_v2(
     const char *network_id, mesh_network_uid_t *out_uid);
 
 /** Derive SHA-256(public_key), used by the ticket's identity binding. */
-CXX_C_API int mesh_network_public_key_digest_v1(
+MESH_API int mesh_network_public_key_digest_v1(
     const uint8_t public_key[MESH_NETWORK_IDENTITY_SIZE],
     uint8_t out_digest[MESH_NETWORK_IDENTITY_SIZE]);
 
 /** Encode the fixed canonical ticket, including its current signature. */
-CXX_C_API int mesh_network_membership_ticket_encode_v1(
+MESH_API int mesh_network_membership_ticket_encode_v1(
     const mesh_network_membership_ticket_v1_t *ticket,
     uint8_t *out, size_t out_capacity, size_t *out_len);
 /** Decode an exact canonical ticket into caller-owned fields. */
-CXX_C_API int mesh_network_membership_ticket_decode_v1(
+MESH_API int mesh_network_membership_ticket_decode_v1(
     const uint8_t *input, size_t input_len,
     mesh_network_membership_ticket_v1_t *out_ticket);
 
 /** Sign or verify the canonical ticket body using Ed25519. */
-CXX_C_API int mesh_network_membership_ticket_sign_v1(
+MESH_API int mesh_network_membership_ticket_sign_v1(
     mesh_network_membership_ticket_v1_t *ticket,
     const uint8_t private_key[MESH_NETWORK_IDENTITY_SIZE]);
-CXX_C_API int mesh_network_membership_ticket_verify_v1(
+MESH_API int mesh_network_membership_ticket_verify_v1(
     const mesh_network_membership_ticket_v1_t *ticket,
     const mesh_network_issuer_v1_t *issuer,
     uint64_t now_unix_s);
@@ -234,18 +234,18 @@ CXX_C_API int mesh_network_membership_ticket_verify_v1(
  * borrowed only for the call; issuer keys are copied. The returned fabric is
  * caller-owned and starts in CREATED state.
  */
-CXX_C_API int mesh_fabric_create_v2(
+MESH_API int mesh_fabric_create_v2(
     const mesh_fabric_config_v2_t *config, mesh_fabric_t **out_fabric);
-CXX_C_API int mesh_fabric_start_v2(mesh_fabric_t *fabric);
-CXX_C_API int mesh_fabric_poll_v2(mesh_fabric_t *fabric, int timeout_ms);
-CXX_C_API void mesh_fabric_stop_v2(mesh_fabric_t *fabric);
-CXX_C_API void mesh_fabric_destroy_v2(mesh_fabric_t *fabric);
+MESH_API int mesh_fabric_start_v2(mesh_fabric_t *fabric);
+MESH_API int mesh_fabric_poll_v2(mesh_fabric_t *fabric, int timeout_ms);
+MESH_API int mesh_fabric_stop_v2(mesh_fabric_t *fabric);
+MESH_API int mesh_fabric_destroy_v2(mesh_fabric_t *fabric);
 
 /**
  * Attach an isolated logical Network and copy its immutable specification.
  * The current V2 slice accepts USERSPACE only; OS modes fail UNSUPPORTED.
  */
-CXX_C_API int mesh_fabric_attach_network_v2(
+MESH_API int mesh_fabric_attach_network_v2(
     mesh_fabric_t *fabric, const mesh_network_spec_v2_t *spec,
     mesh_network_t **out_network);
 
@@ -254,7 +254,7 @@ CXX_C_API int mesh_fabric_attach_network_v2(
  * concurrent/stale writers; the new generation must be strictly greater.
  * Existing peer bindings are closed and must reopen under the new epochs.
  */
-CXX_C_API int mesh_network_apply_snapshot_v2(
+MESH_API int mesh_network_apply_snapshot_v2(
     mesh_network_t *network, uint64_t expected_generation,
     const mesh_network_spec_v2_t *spec, uint64_t *out_generation);
 
@@ -264,7 +264,7 @@ CXX_C_API int mesh_network_apply_snapshot_v2(
  * admission requirement and detach completes synchronously after best-effort
  * CLOSE notification.
  */
-CXX_C_API int mesh_fabric_detach_network_v2(
+MESH_API int mesh_fabric_detach_network_v2(
     mesh_fabric_t *fabric, const mesh_network_uid_t *network_uid,
     uint64_t drain_timeout_ms);
 
@@ -275,20 +275,20 @@ CXX_C_API int mesh_fabric_detach_network_v2(
  * be nonzero. V2 performs bounded synchronous admission and does not retain
  * the caller's packet after this function returns.
  */
-CXX_C_API int mesh_network_send_packet_v2(
+MESH_API int mesh_network_send_packet_v2(
     mesh_network_t *network, const uint8_t *packet, size_t packet_len,
     uint64_t deadline_after_ms);
 
-CXX_C_API int mesh_network_get_status_v2(
+MESH_API int mesh_network_get_status_v2(
     mesh_network_t *network, mesh_network_status_v2_t *out_status);
 /** Return one canonical route snapshot entry by stable sorted index. */
-CXX_C_API int mesh_network_get_route_v2(
+MESH_API int mesh_network_get_route_v2(
     mesh_network_t *network, size_t index, mesh_network_route_v2_t *out_route);
 /** Resolve the deterministic configured route without requiring a live peer. */
-CXX_C_API int mesh_network_lookup_route_v2(
+MESH_API int mesh_network_lookup_route_v2(
     mesh_network_t *network, uint32_t destination_ipv4,
     mesh_network_route_v2_t *out_route);
-CXX_C_API int mesh_fabric_get_status_v2(
+MESH_API int mesh_fabric_get_status_v2(
     mesh_fabric_t *fabric, mesh_fabric_status_v2_t *out_status);
 
 #ifdef __cplusplus

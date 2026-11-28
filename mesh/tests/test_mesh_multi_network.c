@@ -2,7 +2,7 @@
 
 #include <turbo_mesh_multi_network.h>
 #include <p2p.h>
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 #include <string.h>
 #include <time.h>
@@ -91,7 +91,7 @@ static void mesh_multi_test_fill_ticket(
     memset(ticket->membership_id, membership_marker,
            sizeof(ticket->membership_id));
     memcpy(ticket->managed_node_id, node_id, 32u);
-    check_int_eq(MESH_OK, mesh_network_public_key_digest_v1(
+    check_equal(MESH_OK, mesh_network_public_key_digest_v1(
                                 node_id, ticket->node_public_key_digest));
     ticket->network_generation = 1u;
     ticket->membership_generation = 1u;
@@ -104,7 +104,7 @@ static void mesh_multi_test_fill_ticket(
     ticket->not_before_unix_s = now - 1u;
     ticket->not_after_unix_s = now + 3600u;
     memcpy(ticket->issuer_key_id, issuer->key_id, 32u);
-    check_int_eq(MESH_OK, mesh_network_membership_ticket_sign_v1(
+    check_equal(MESH_OK, mesh_network_membership_ticket_sign_v1(
                                 ticket, CONTROLLER_PRIVATE_KEY));
 }
 
@@ -128,27 +128,27 @@ static void mesh_multi_test_ticket_round_trip_and_tamper(void) {
 
     mesh_multi_test_fill_ticket(&ticket, mesh_id, &uid, node_id,
                                 0x0a640001u, 0x71u, &issuer);
-    check_int_eq(MESH_OK, mesh_network_membership_ticket_verify_v1(
+    check_equal(MESH_OK, mesh_network_membership_ticket_verify_v1(
                                 &ticket, &issuer, now));
-    check_int_eq(MESH_OK, mesh_network_membership_ticket_encode_v1(
+    check_equal(MESH_OK, mesh_network_membership_ticket_encode_v1(
                                 &ticket, wire, sizeof(wire), &wire_len));
-    check_uint_eq(300u, wire_len);
+    check_equal(300u, wire_len);
 
     ticket.signature[0] ^= 1u;
-    check_int_eq(MESH_ERR_UNAUTHORIZED,
+    check_equal(MESH_ERR_UNAUTHORIZED,
                  mesh_network_membership_ticket_verify_v1(
                      &ticket, &issuer, now));
     ticket.signature[0] ^= 1u;
     ticket.roles |= 0x80000000u;
-    check_int_eq(MESH_OK, mesh_network_membership_ticket_sign_v1(
+    check_equal(MESH_OK, mesh_network_membership_ticket_sign_v1(
                                 &ticket, CONTROLLER_PRIVATE_KEY));
-    check_int_eq(MESH_ERR_UNAUTHORIZED,
+    check_equal(MESH_ERR_UNAUTHORIZED,
                  mesh_network_membership_ticket_verify_v1(
                      &ticket, &issuer, now));
     ticket.roles = MESH_NETWORK_ROLE_MEMBER;
-    check_int_eq(MESH_OK, mesh_network_membership_ticket_sign_v1(
+    check_equal(MESH_OK, mesh_network_membership_ticket_sign_v1(
                                 &ticket, CONTROLLER_PRIVATE_KEY));
-    check_int_eq(MESH_ERR_UNAUTHORIZED,
+    check_equal(MESH_ERR_UNAUTHORIZED,
                  mesh_network_membership_ticket_verify_v1(
                      &ticket, &issuer, ticket.not_after_unix_s + 1u));
 }
@@ -160,8 +160,8 @@ static void mesh_multi_test_default_uid_is_stable(void) {
     };
     mesh_network_uid_t uid;
     memset(&uid, 0, sizeof(uid));
-    check_int_eq(MESH_OK, mesh_network_default_uid_v2("multi-test", &uid));
-    check_mem_eq(expected, uid.bytes, sizeof(expected));
+    check_equal(MESH_OK, mesh_network_default_uid_v2("multi-test", &uid));
+    check_equal(expected, uid.bytes, sizeof(expected));
 }
 
 static int mesh_multi_test_wait_bindings(mesh_fabric_t *left,
@@ -230,9 +230,9 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
 
     memset(left_private, 0x11, sizeof(left_private));
     memset(right_private, 0x22, sizeof(right_private));
-    check_int_eq(P2P_OK, p2p_public_key_from_private_key(left_private,
+    check_equal(P2P_OK, p2p_public_key_from_private_key(left_private,
                                                          left_public));
-    check_int_eq(P2P_OK, p2p_public_key_from_private_key(right_private,
+    check_equal(P2P_OK, p2p_public_key_from_private_key(right_private,
                                                          right_public));
     mesh_multi_test_hex(left_public, left_public_hex);
     mesh_multi_test_hex(right_public, right_public_hex);
@@ -243,7 +243,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     memset(issuer.key_id, 0x61, sizeof(issuer.key_id));
     memcpy(issuer.public_key, CONTROLLER_PUBLIC_KEY,
            sizeof(issuer.public_key));
-    check_int_eq(SALTS_CRYPTO_OK,
+    check_equal(SALTS_CRYPTO_OK,
                  salts_crypto_sha256("multi-test", strlen("multi-test"),
                                      mesh_id));
     memset(&network_a_uid, 0xa1, sizeof(network_a_uid));
@@ -287,8 +287,8 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     right_config.trusted_issuers = &issuer;
     right_config.trusted_issuer_count = 1u;
 
-    check_int_eq(MESH_OK, mesh_fabric_create_v2(&right_config, &right));
-    check_int_eq(MESH_OK, mesh_fabric_create_v2(&left_config, &left));
+    check_equal(MESH_OK, mesh_fabric_create_v2(&right_config, &right));
+    check_equal(MESH_OK, mesh_fabric_create_v2(&left_config, &left));
 
     memset(&spec, 0, sizeof(spec));
     spec.struct_size = sizeof(spec);
@@ -309,12 +309,12 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
                                 0x12u, &issuer);
     spec.local_membership.roles |=
         MESH_NETWORK_ROLE_SUBNET_ROUTER | MESH_NETWORK_ROLE_EXIT;
-    check_int_eq(MESH_OK, mesh_network_membership_ticket_sign_v1(
+    check_equal(MESH_OK, mesh_network_membership_ticket_sign_v1(
                                 &spec.local_membership,
                                 CONTROLLER_PRIVATE_KEY));
     spec.on_packet_received = mesh_multi_test_packet_received;
     spec.user_data = &right_a_rx;
-    check_int_eq(MESH_OK, mesh_fabric_attach_network_v2(
+    check_equal(MESH_OK, mesh_fabric_attach_network_v2(
                                 right, &spec, &right_a));
 
     mesh_multi_test_fill_ticket(&spec.local_membership, mesh_id,
@@ -322,7 +322,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
                                 0x11u, &issuer);
     spec.authorized_peer_node_ids = right_public;
     spec.user_data = &left_a_rx;
-    check_int_eq(MESH_OK, mesh_fabric_attach_network_v2(left, &spec, &left_a));
+    check_equal(MESH_OK, mesh_fabric_attach_network_v2(left, &spec, &left_a));
 
     spec.network_uid = network_b_uid;
     spec.name = "backup";
@@ -333,7 +333,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
                                 0x22u, &issuer);
     spec.authorized_peer_node_ids = left_public;
     spec.user_data = &right_b_rx;
-    check_int_eq(MESH_OK, mesh_fabric_attach_network_v2(
+    check_equal(MESH_OK, mesh_fabric_attach_network_v2(
                                 right, &spec, &right_b));
 
     mesh_multi_test_fill_ticket(&spec.local_membership, mesh_id,
@@ -343,7 +343,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     spec.routes = &gateway_routes[1];
     spec.route_count = 1u;
     spec.user_data = &left_b_rx;
-    check_int_eq(MESH_OK, mesh_fabric_attach_network_v2(left, &spec, &left_b));
+    check_equal(MESH_OK, mesh_fabric_attach_network_v2(left, &spec, &left_b));
 
     spec.network_uid = network_os_uid;
     spec.name = "os-shared";
@@ -353,24 +353,24 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     mesh_multi_test_fill_ticket(&spec.local_membership, mesh_id,
                                 &network_os_uid, left_public, 0x0a650001u,
                                 0x31u, &issuer);
-    check_int_eq(MESH_ERR_INVALID_ARG,
+    check_equal(MESH_ERR_INVALID_ARG,
                  mesh_fabric_attach_network_v2(left, &spec,
                                                &unsupported_network));
     spec.mtu = 1280u;
     spec.routes = &gateway_routes[1];
     spec.route_count = MESH_NETWORK_ROUTE_HARD_LIMIT + 1u;
-    check_int_eq(MESH_ERR_INVALID_ARG,
+    check_equal(MESH_ERR_INVALID_ARG,
                  mesh_fabric_attach_network_v2(left, &spec,
                                                &unsupported_network));
     spec.route_count = 1u;
     gateway_routes[1].destination_network = 0xcb007101u;
-    check_int_eq(MESH_ERR_INVALID_ARG,
+    check_equal(MESH_ERR_INVALID_ARG,
                  mesh_fabric_attach_network_v2(left, &spec,
                                                &unsupported_network));
     gateway_routes[1].destination_network = 0xcb007100u;
     memcpy(gateway_routes[1].next_hop_node_id, left_public,
            sizeof(gateway_routes[1].next_hop_node_id));
-    check_int_eq(MESH_ERR_UNAUTHORIZED,
+    check_equal(MESH_ERR_UNAUTHORIZED,
                  mesh_fabric_attach_network_v2(left, &spec,
                                                &unsupported_network));
     memcpy(gateway_routes[1].next_hop_node_id, right_public,
@@ -378,7 +378,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     spec.routes = NULL;
     spec.route_count = 0u;
     spec.attach_mode = MESH_NETWORK_ATTACH_OS_SHARED;
-    check_int_eq(MESH_ERR_UNSUPPORTED,
+    check_equal(MESH_ERR_UNSUPPORTED,
                  mesh_fabric_attach_network_v2(left, &spec,
                                                &unsupported_network));
     check_null(unsupported_network);
@@ -387,13 +387,13 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
         mesh_fabric_status_v2_t attached_status;
         memset(&attached_status, 0, sizeof(attached_status));
         attached_status.struct_size = sizeof(attached_status);
-        check_int_eq(MESH_OK,
+        check_equal(MESH_OK,
                      mesh_fabric_get_status_v2(left, &attached_status));
-        check_uint_eq(2u, attached_status.attached_networks);
+        check_equal(2u, attached_status.attached_networks);
     }
 
-    check_int_eq(MESH_OK, mesh_fabric_start_v2(right));
-    check_int_eq(MESH_OK, mesh_fabric_start_v2(left));
+    check_equal(MESH_OK, mesh_fabric_start_v2(right));
+    check_equal(MESH_OK, mesh_fabric_start_v2(left));
     all_networks[0] = left_a;
     all_networks[1] = right_a;
     all_networks[2] = left_b;
@@ -401,10 +401,10 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check(mesh_multi_test_wait_bindings(left, right, all_networks, 4u));
 
     mesh_multi_test_make_packet(packet, 0x0a640001u, 0x0a640002u);
-    check_int_eq(MESH_ERR_TIMEOUT,
+    check_equal(MESH_ERR_TIMEOUT,
                  mesh_network_send_packet_v2(left_a, packet, sizeof(packet),
                                              0u));
-    check_int_eq(MESH_OK,
+    check_equal(MESH_OK,
                  mesh_network_send_packet_v2(left_a, packet, sizeof(packet),
                                              1000u));
     for (size_t round = 0; right_a_rx.received == 0u && round < 200u; ++round) {
@@ -412,11 +412,11 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
         (void)mesh_fabric_poll_v2(right, 0);
         mesh_test_sleep_ms(1);
     }
-    check_uint_eq(1u, right_a_rx.received);
-    check_uint_eq(0u, right_b_rx.received);
+    check_equal(1u, right_a_rx.received);
+    check_equal(0u, right_b_rx.received);
 
     mesh_multi_test_make_packet(packet, 0x0a640001u, 0xcb007107u);
-    check_int_eq(MESH_OK,
+    check_equal(MESH_OK,
                  mesh_network_send_packet_v2(left_a, packet, sizeof(packet),
                                              1000u));
     for (size_t round = 0; right_a_rx.received < 2u && round < 200u; ++round) {
@@ -424,34 +424,34 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
         (void)mesh_fabric_poll_v2(right, 0);
         mesh_test_sleep_ms(1);
     }
-    check_uint_eq(2u, right_a_rx.received);
-    check_uint_eq(0u, right_b_rx.received);
+    check_equal(2u, right_a_rx.received);
+    check_equal(0u, right_b_rx.received);
     memset(&route_info, 0, sizeof(route_info));
-    check_int_eq(MESH_OK, mesh_network_get_route_v2(left_a, 0u,
+    check_equal(MESH_OK, mesh_network_get_route_v2(left_a, 0u,
                                                     &route_info));
-    check_uint_eq(0u, route_info.destination_network);
-    check_uint_eq(MESH_NETWORK_ROUTE_EXIT, route_info.kind);
-    check_int_eq(MESH_OK, mesh_network_get_route_v2(left_a, 1u,
+    check_equal(0u, route_info.destination_network);
+    check_equal(MESH_NETWORK_ROUTE_EXIT, route_info.kind);
+    check_equal(MESH_OK, mesh_network_get_route_v2(left_a, 1u,
                                                     &route_info));
-    check_uint_eq(0xcb007100u, route_info.destination_network);
-    check_uint_eq(24u, route_info.prefix_length);
-    check_mem_eq(right_public, route_info.next_hop_node_id,
+    check_equal(0xcb007100u, route_info.destination_network);
+    check_equal(24u, route_info.prefix_length);
+    check_equal(right_public, route_info.next_hop_node_id,
                  sizeof(route_info.next_hop_node_id));
-    check_int_eq(MESH_ERR_NOT_FOUND,
+    check_equal(MESH_ERR_NOT_FOUND,
                  mesh_network_get_route_v2(left_a, 2u, &route_info));
-    check_int_eq(MESH_OK, mesh_network_lookup_route_v2(
+    check_equal(MESH_OK, mesh_network_lookup_route_v2(
                                 left_a, 0xcb007107u, &route_info));
-    check_uint_eq(MESH_NETWORK_ROUTE_SUBNET, route_info.kind);
-    check_uint_eq(24u, route_info.prefix_length);
+    check_equal(MESH_NETWORK_ROUTE_SUBNET, route_info.kind);
+    check_equal(24u, route_info.prefix_length);
     memset(&network_status, 0, sizeof(network_status));
     network_status.struct_size = sizeof(network_status);
-    check_int_eq(MESH_OK,
+    check_equal(MESH_OK,
                  mesh_network_get_status_v2(left_a, &network_status));
-    check_uint_eq(2u, network_status.route_count);
-    check_uint_eq(1u, network_status.routed_packets_tx);
+    check_equal(2u, network_status.route_count);
+    check_equal(1u, network_status.routed_packets_tx);
 
     mesh_multi_test_make_packet(packet, 0x0a640001u, 0xc6336407u);
-    check_int_eq(MESH_OK,
+    check_equal(MESH_OK,
                  mesh_network_send_packet_v2(left_a, packet, sizeof(packet),
                                              1000u));
     for (size_t round = 0; right_a_rx.received < 3u && round < 200u; ++round) {
@@ -459,29 +459,29 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
         (void)mesh_fabric_poll_v2(right, 0);
         mesh_test_sleep_ms(1);
     }
-    check_uint_eq(3u, right_a_rx.received);
-    check_int_eq(MESH_OK, mesh_network_lookup_route_v2(
+    check_equal(3u, right_a_rx.received);
+    check_equal(MESH_OK, mesh_network_lookup_route_v2(
                                 left_a, 0xc6336407u, &route_info));
-    check_uint_eq(MESH_NETWORK_ROUTE_EXIT, route_info.kind);
+    check_equal(MESH_NETWORK_ROUTE_EXIT, route_info.kind);
 
     /* Network B has the same addresses and route prefix, but the target's
      * signed membership lacks SUBNET_ROUTER. The sender must fail closed. */
     mesh_multi_test_make_packet(packet, 0x0a640001u, 0xcb007107u);
-    check_int_eq(MESH_ERR_UNAUTHORIZED,
+    check_equal(MESH_ERR_UNAUTHORIZED,
                  mesh_network_send_packet_v2(left_b, packet, sizeof(packet),
                                              1000u));
-    check_uint_eq(0u, right_b_rx.received);
+    check_equal(0u, right_b_rx.received);
 
     mesh_multi_test_make_packet(packet, 0x0a640001u, 0x0a640002u);
-    check_int_eq(MESH_OK, mesh_network_send_packet_v2(
+    check_equal(MESH_OK, mesh_network_send_packet_v2(
                                 left_b, packet, sizeof(packet), 1000u));
     for (size_t round = 0; right_b_rx.received == 0u && round < 200u; ++round) {
         (void)mesh_fabric_poll_v2(left, 0);
         (void)mesh_fabric_poll_v2(right, 0);
         mesh_test_sleep_ms(1);
     }
-    check_uint_eq(3u, right_a_rx.received);
-    check_uint_eq(1u, right_b_rx.received);
+    check_equal(3u, right_a_rx.received);
+    check_equal(1u, right_b_rx.received);
 
     /* A committed snapshot generation fences all bindings from the old
      * generation. Both nodes must apply before the Network reopens. */
@@ -499,19 +499,19 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     spec.local_membership.network_generation = 2u;
     spec.local_membership.membership_generation = 2u;
     spec.local_membership.policy_epoch = 2u;
-    check_int_eq(MESH_OK, mesh_network_membership_ticket_sign_v1(
+    check_equal(MESH_OK, mesh_network_membership_ticket_sign_v1(
                                 &spec.local_membership,
                                 CONTROLLER_PRIVATE_KEY));
     spec.user_data = &right_b_rx;
     {
         uint64_t applied_generation = 0u;
-        check_int_eq(MESH_ERR_STALE_EPOCH,
+        check_equal(MESH_ERR_STALE_EPOCH,
                      mesh_network_apply_snapshot_v2(
                          right_b, 0u, &spec, &applied_generation));
-        check_uint_eq(1u, applied_generation);
-        check_int_eq(MESH_OK, mesh_network_apply_snapshot_v2(
+        check_equal(1u, applied_generation);
+        check_equal(MESH_OK, mesh_network_apply_snapshot_v2(
                                 right_b, 1u, &spec, &applied_generation));
-        check_uint_eq(2u, applied_generation);
+        check_equal(2u, applied_generation);
     }
 
     spec.authorized_peer_node_ids = right_public;
@@ -521,34 +521,34 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     spec.local_membership.network_generation = 2u;
     spec.local_membership.membership_generation = 2u;
     spec.local_membership.policy_epoch = 2u;
-    check_int_eq(MESH_OK, mesh_network_membership_ticket_sign_v1(
+    check_equal(MESH_OK, mesh_network_membership_ticket_sign_v1(
                                 &spec.local_membership,
                                 CONTROLLER_PRIVATE_KEY));
     spec.user_data = &left_b_rx;
     {
         uint64_t applied_generation = 0u;
         mesh_network_t *updated_networks[2] = {left_b, right_b};
-        check_int_eq(MESH_OK, mesh_network_apply_snapshot_v2(
+        check_equal(MESH_OK, mesh_network_apply_snapshot_v2(
                                 left_b, 1u, &spec, &applied_generation));
-        check_uint_eq(2u, applied_generation);
+        check_equal(2u, applied_generation);
         check(mesh_multi_test_wait_bindings(left, right, updated_networks,
                                             2u));
     }
     mesh_multi_test_make_packet(packet, 0x0a640001u, 0xcb007107u);
-    check_int_eq(MESH_ERR_NOT_FOUND,
+    check_equal(MESH_ERR_NOT_FOUND,
                  mesh_network_send_packet_v2(left_b, packet, sizeof(packet),
                                              1000u));
     memset(&network_status, 0, sizeof(network_status));
     network_status.struct_size = sizeof(network_status);
-    check_int_eq(MESH_OK,
+    check_equal(MESH_OK,
                  mesh_network_get_status_v2(left_b, &network_status));
-    check_uint_eq(2u, network_status.route_epoch);
-    check_uint_eq(0u, network_status.route_count);
+    check_equal(2u, network_status.route_epoch);
+    check_equal(0u, network_status.route_count);
     mesh_multi_test_make_packet(packet, 0x0a640001u, 0x0a640002u);
 
-    check_int_eq(MESH_ERR_INVALID_ARG, mesh_fabric_detach_network_v2(
+    check_equal(MESH_ERR_INVALID_ARG, mesh_fabric_detach_network_v2(
                                 left, &network_a_uid, 0u));
-    check_int_eq(MESH_OK, mesh_fabric_detach_network_v2(
+    check_equal(MESH_OK, mesh_fabric_detach_network_v2(
                                 left, &network_a_uid, 100u));
     left_a = NULL;
     for (size_t round = 0; round < 20u; ++round) {
@@ -556,22 +556,22 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
         (void)mesh_fabric_poll_v2(right, 0);
         mesh_test_sleep_ms(1);
     }
-    check_int_eq(MESH_OK, mesh_network_send_packet_v2(
+    check_equal(MESH_OK, mesh_network_send_packet_v2(
                                 left_b, packet, sizeof(packet), 1000u));
     for (size_t round = 0; right_b_rx.received < 2u && round < 200u; ++round) {
         (void)mesh_fabric_poll_v2(left, 0);
         (void)mesh_fabric_poll_v2(right, 0);
         mesh_test_sleep_ms(1);
     }
-    check_uint_eq(2u, right_b_rx.received);
+    check_equal(2u, right_b_rx.received);
     memset(&fabric_status, 0, sizeof(fabric_status));
     fabric_status.struct_size = sizeof(fabric_status);
-    check_int_eq(MESH_OK, mesh_fabric_get_status_v2(left, &fabric_status));
-    check_uint_eq(1u, fabric_status.attached_networks);
-    check_uint_eq(1u, fabric_status.active_bindings);
+    check_equal(MESH_OK, mesh_fabric_get_status_v2(left, &fabric_status));
+    check_equal(1u, fabric_status.attached_networks);
+    check_equal(1u, fabric_status.active_bindings);
 
-    mesh_fabric_destroy_v2(left);
-    mesh_fabric_destroy_v2(right);
+    check_equal(MESH_OK, mesh_fabric_destroy_v2(left));
+    check_equal(MESH_OK, mesh_fabric_destroy_v2(right));
 }
 
 spec("mesh multi-network") {

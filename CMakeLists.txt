@@ -15,10 +15,9 @@ include(Sanitizers)
 include(SaltsDependencies)
 find_package(OpenSSL REQUIRED)
 
-# Explicit product boundary during the split-SDK migration. The legacy Mesh
-# target cannot be linked to the new P2P lifecycle. Never resolve old SDKs.
-if(TURBOP2P_BUILD_MESH OR TURBOP2P_BUILD_TURBORAFT_M3 OR TURBOP2P_ENABLE_FLOWMQ_IPC)
-  message(FATAL_ERROR "Mesh/CHttp and optional Mesh providers require their split-SDK migration; this checkpoint builds P2P and Tunnel")
+# Optional Mesh providers require a separate split-SDK port.
+if(TURBOP2P_BUILD_TURBORAFT_M3 OR TURBOP2P_ENABLE_FLOWMQ_IPC)
+  message(FATAL_ERROR "Optional Mesh providers require their split-SDK migration")
 endif()
 
 if(BUILD_TESTS)
@@ -29,6 +28,9 @@ add_subdirectory(vendor/croar)
 add_subdirectory(vendor/uthash)
 add_subdirectory(p2p)
 add_subdirectory(tunnel)
+if(TURBOP2P_BUILD_MESH)
+  add_subdirectory(mesh)
+endif()
 
 include(CMakePackageConfigHelpers)
 configure_package_config_file(

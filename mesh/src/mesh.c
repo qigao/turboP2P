@@ -9,30 +9,18 @@
 #include "mesh_mgmt_mesh_bridge.h"
 #include "mesh_multi_network_internal.h"
 #include "mesh_path_optimizer.h"
-#include <fmt.h>
+#include <core/fmt.h>
 #include <p2p.h>
-#include <salts/crypto.h>
-#include <turbo_crypto.h>
-#include <turbo_coro.h>
-#include <CoroNet/turbo_coro_context.h>
+#include <crypto/sha256.h>
+#include <core/clock.h>
+#include <threads/threads.h>
+#include "mesh_mgmt_crypto.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <stdarg.h>
 #include <ctype.h>
-#include "tlog.h"
+#include <core/tlog.h>
 
-#include <ice/turbo_ice.h>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <pthread.h>
-#endif
-
-#define MESH_ICE_CONNECTIVITY_TIMEOUT_MS 8000
-#define MESH_ICE_SHUTDOWN_DRAIN_MS 3500
-#define MESH_ICE_CLOSE_DRAIN_MS 1000
 #define MESH_LEARNED_ROUTE_TTL_MS 60000
 #define MESH_STREAM_METRICS_REFRESH_MS 1000U
 
@@ -60,26 +48,6 @@ typedef struct mesh_peer_s {
     uint32_t stream_srtt_ms;
     uint32_t stream_rttvar_ms;
     int stream_metrics_fresh;
-    turbo_ice_agent_t *ice_agent;
-    char ice_local_ufrag[32];
-    char ice_local_pwd[64];
-    char ice_remote_ufrag[32];
-    char ice_remote_pwd[64];
-    int ice_remote_credentials_set;
-    int ice_gathering_complete;
-    int ice_checks_started;
-    int ice_checks_running;
-    int ice_selected_io_running;
-    int ice_local_candidate_count;
-    int ice_remote_candidate_count;
-    int ice_auth_sent;
-    int ice_end_of_candidates_sent;
-    int ice_remote_end_of_candidates;
-    int ice_check_start_local_candidate_count;
-    int ice_check_start_remote_candidate_count;
-    char ice_state[32];
-    char ice_selected_local_endpoint[64];
-    char ice_selected_remote_endpoint[64];
     struct mesh_peer_s *next;
 } mesh_peer_t;
 
@@ -202,20 +170,17 @@ typedef struct mesh_network_s {
     /* Bootstrap peers */
     char **bootstrap_peers;
     int bootstrap_count;
-    int ice_enabled;
     int stream_enabled;
-    int ice_allow_loopback;
-    char **ice_stun_servers;
-    int ice_stun_count;
     int virtual_ip_registered;
 
     /* P2P layer */
     p2p_node_t *p2p_node;
     mesh_mgmt_agent_router_v1_t *mgmt_router;
-    coro_context_t *ice_ctx;
-
-
     int p2p_running;
+    int polling;
+    int stopping;
+    int terminal;
+    int stopped;
 
     /* Peers (direct neighbors) */
     mesh_peer_t *peers;
@@ -261,15 +226,6 @@ typedef struct mesh_network_s {
     uint32_t peer_connect_events;
     uint32_t peer_disconnect_events;
     uint32_t control_plane_refreshes;
-    uint32_t ice_auth_messages_tx;
-    uint32_t ice_auth_messages_rx;
-    uint32_t ice_candidate_messages_tx;
-    uint32_t ice_candidate_messages_rx;
-    uint32_t ice_end_of_candidates_tx;
-    uint32_t ice_end_of_candidates_rx;
-    uint32_t ice_checks_started;
-    uint32_t ice_last_check_local_candidate_count;
-    uint32_t ice_last_check_remote_candidate_count;
     uint64_t stream_metrics_last_refresh_ms;
     mesh_path_observer_store_t path_observer;
     mesh_path_trace_store_t path_trace;
@@ -285,9 +241,6 @@ typedef struct mesh_network_s {
     char last_direct_attempt_endpoint[64];
     char last_active_relay_next_hop_virtual_ip[16];
     char last_active_relay_next_hop_real_ip[64];
-    char last_ice_state[32];
-    char last_ice_selected_local_endpoint[64];
-    char last_ice_selected_remote_endpoint[64];
 
     /* Callbacks */
     void (*on_peer_connected)(mesh_peer_t *peer, void *user_data);
@@ -307,7 +260,6 @@ static int mesh_configure_p2p_security(mesh_network_t *mesh,
 static int mesh_register_virtual_ip(mesh_network_t *mesh);
 static int mesh_ensure_virtual_ip_registered(mesh_network_t *mesh);
 static void mesh_peer_destroy(mesh_peer_t *peer);
-static mesh_peer_t *mesh_peer_create_virtual(mesh_network_t *mesh, const char *virtual_ip);
 static void mesh_route_destroy(mesh_route_t *route);
 static mesh_route_t *mesh_route_find(mesh_network_t *mesh, const char *dest_ip);
 static void mesh_route_expire_stale(mesh_network_t *mesh);
@@ -316,9 +268,6 @@ static mesh_peer_t *mesh_find_peer_by_real(mesh_network_t *mesh, const char *rea
 static mesh_peer_t *mesh_find_peer_by_endpoint(mesh_network_t *mesh, const char *endpoint);
 static mesh_peer_t *mesh_find_peer_internal(mesh_network_t *mesh, const char *virtual_ip);
 static mesh_peer_t *mesh_find_peer_any_virtual(mesh_network_t *mesh, const char *virtual_ip);
-static mesh_peer_t *mesh_find_or_create_signal_peer(mesh_network_t *mesh,
-                                                    p2p_peer_t *p2p_peer,
-                                                    const char *virtual_ip);
 static mesh_peer_t *mesh_find_peer_by_virtual_except(mesh_network_t *mesh,
                                                      const char *virtual_ip,
                                                      mesh_peer_t *skip);
@@ -336,10 +285,6 @@ static int mesh_ip_is_unspecified(const char *ip);
 static int mesh_endpoint_is_routable(const char *endpoint);
 static int mesh_try_direct_connect(mesh_network_t *mesh, const char *virtual_ip,
                                    const char *endpoint, int force);
-static int mesh_send_control_message(mesh_network_t *mesh, const char *dest_virtual_ip,
-                                     const char *msg);
-static int mesh_handle_control_payload(mesh_network_t *mesh, p2p_peer_t *p2p_peer,
-                                       const char *msg);
 static mesh_path_mode_t mesh_get_path_mode_internal(mesh_network_t *mesh);
 static void mesh_note_active_relay_next_hop(mesh_network_t *mesh, mesh_peer_t *next_hop);
 static int mesh_parse_route_cidr(const char *cidr, uint32_t *network_ip,
@@ -366,71 +311,9 @@ static mesh_peer_t *mesh_route_rule_next_hop_find(mesh_network_t *mesh,
                                                   const mesh_route_rule_entry_t *rule);
 static const mesh_local_egress_entry_t *mesh_local_egress_find(mesh_network_t *mesh,
                                                                uint32_t dst_ip);
-static int mesh_try_routed_ice_connect(mesh_network_t *mesh, const char *virtual_ip, int force);
-static void mesh_ice_tracef(const char *fmt, ...) {
-    const char *path = getenv("TURBO_ICE_TRACE");
-    FILE *fp = NULL;
-    va_list args;
-
-    if (!path || path[0] == '\0') {
-        return;
-    }
-
-    fp = fopen(path, "a");
-    if (!fp) {
-        return;
-    }
-
-    va_start(args, fmt);
-    vfprintf(fp, fmt, args);
-    va_end(args);
-    fputc('\n', fp);
-    fclose(fp);
-}
-
-static int mesh_ice_agent_has_pending_work(turbo_ice_agent_t *agent) {
-    ice_state_t state;
-
-    if (!agent) {
-        return 0;
-    }
-
-    /* Shutdown clears callbacks first, so the mirrored peer->ice_state string can
-     * be stale while the agent is still finishing its own state machine. */
-    state = ice_agent_get_state(agent);
-    return state == ICE_STATE_GATHERING ||
-           state == ICE_STATE_CONNECTING ||
-           state == ICE_STATE_CONNECTED ||
-           state == ICE_STATE_COMPLETED;
-}
-
-static void mesh_ice_init_peer(mesh_network_t *mesh, mesh_peer_t *peer);
-static void mesh_ice_quiesce_peer(mesh_peer_t *peer);
-static void mesh_ice_destroy_peer(mesh_peer_t *peer);
-static void mesh_ice_send_auth(mesh_peer_t *peer);
-static void mesh_ice_send_end_of_candidates(mesh_peer_t *peer);
-static void mesh_ice_maybe_start_checks(mesh_peer_t *peer);
-static int mesh_ice_can_gather_inline(const mesh_network_t *mesh);
-static void mesh_ice_drain_context(coro_context_t *ctx, uint64_t drain_ms);
-static void mesh_ice_gather_task(coro_t *co, void *arg);
-static void mesh_ice_checks_task(coro_t *co, void *arg);
-static void mesh_ice_selected_io_task(coro_t *co, void *arg);
-static void mesh_ice_on_state_changed(turbo_ice_agent_t *agent, ice_state_t old_state,
-                                      ice_state_t new_state, void *user_data);
-static void mesh_ice_on_gathering_changed(turbo_ice_agent_t *agent,
-                                          ice_gathering_state_t state,
-                                          void *user_data);
-static void mesh_ice_on_candidate_discovered(turbo_ice_agent_t *agent,
-                                             const ice_candidate_t *candidate,
-                                             void *user_data);
-static void mesh_ice_handle_auth(mesh_peer_t *peer, const char *payload);
-static void mesh_ice_handle_candidate(mesh_peer_t *peer, const char *candidate_sdp);
-static void mesh_ice_handle_end_of_candidates(mesh_peer_t *peer);
-static int mesh_peer_has_active_ice_path(const mesh_peer_t *peer);
 static int mesh_send_to_peer(mesh_peer_t *peer, const void *data, size_t len);
 static void mesh_handle_ip_packet(mesh_network_t *mesh, mesh_peer_t *incoming_peer,
                                   const uint8_t *ip_packet, size_t len);
-static void mesh_disconnect_all_p2p_peers(mesh_network_t *mesh);
 static void mesh_send_hello(mesh_network_t *mesh, p2p_peer_t *p2p_peer);
 
 /* =============================================================================
@@ -1008,7 +891,7 @@ static uint32_t extract_src_ip(const uint8_t *ip_packet, size_t len) {
 }
 
 static uint64_t mesh_now_ms(void) {
-    return turbo_hrtime() / 1000000;
+    return monotonic_ms();
 }
 
 static int mesh_refresh_stream_metrics(mesh_network_t *mesh) {
@@ -1251,9 +1134,9 @@ static void mesh_connect_bootstrap_peers(mesh_network_t *mesh, int is_retry) {
 
     if (is_retry) {
         mesh->bootstrap_retry_rounds++;
-        TLOG_INFO("Retrying {} bootstrap peer(s)...", mesh->bootstrap_count);
+        TLOG_INFOF("Retrying {} bootstrap peer(s)...", mesh->bootstrap_count);
     } else {
-        TLOG_INFO("Connecting to {} bootstrap peer(s)...", mesh->bootstrap_count);
+        TLOG_INFOF("Connecting to {} bootstrap peer(s)...", mesh->bootstrap_count);
     }
 
     for (int i = 0; i < mesh->bootstrap_count; i++) {
@@ -1265,7 +1148,7 @@ static void mesh_connect_bootstrap_peers(mesh_network_t *mesh, int is_retry) {
         if (colon) {
             size_t ip_len = (size_t)(colon - peer_addr);
             if (ip_len >= sizeof(ip)) {
-                TLOG_WARN("Invalid bootstrap peer address: {}", peer_addr);
+                TLOG_WARNF("Invalid bootstrap peer address: {}", peer_addr);
                 continue;
             }
             memcpy(ip, peer_addr, ip_len);
@@ -1275,11 +1158,11 @@ static void mesh_connect_bootstrap_peers(mesh_network_t *mesh, int is_retry) {
             strncpy(ip, peer_addr, sizeof(ip) - 1);
         }
 
-        TLOG_INFO("Connecting to bootstrap peer: {}:{}", ip, port);
+        TLOG_INFOF("Connecting to bootstrap peer: {}:{}", ip, port);
         mesh->bootstrap_connect_attempts++;
         ret = p2p_connect(mesh->p2p_node, ip, port);
         if (ret != P2P_OK) {
-            TLOG_WARN("Failed to connect to {}:{} (error {})", ip, port, ret);
+            TLOG_WARNF("Failed to connect to {}:{} (error {})", ip, port, ret);
         }
     }
 }
@@ -1289,8 +1172,7 @@ static int mesh_create_p2p_node(mesh_network_t *mesh) {
         return MESH_ERR_INVALID_ARG;
     }
 
-    mesh->p2p_node = p2p_create("0.0.0.0", mesh->listen_port);
-    if (!mesh->p2p_node) {
+    if (p2p_create_v2("0.0.0.0", mesh->listen_port, &mesh->p2p_node) != P2P_OK) {
         return MESH_ERR_NETWORK;
     }
 
@@ -1378,10 +1260,10 @@ static int mesh_register_virtual_ip(mesh_network_t *mesh) {
     }
 
     if (mesh_ip_is_unspecified(endpoint_ip)) {
-        TLOG_INFO("Registered virtual IP {} in DHT without direct endpoint",
+        TLOG_INFOF("Registered virtual IP {} in DHT without direct endpoint",
                   mesh->virtual_ip);
     } else {
-        TLOG_INFO("Registered virtual IP {} -> {}:{} in DHT",
+        TLOG_INFOF("Registered virtual IP {} -> {}:{} in DHT",
                   mesh->virtual_ip, endpoint_ip, mesh->listen_port);
     }
     mesh->virtual_ip_registered = 1;
@@ -1419,7 +1301,7 @@ static mesh_peer_t *mesh_peer_create(mesh_network_t *mesh, p2p_peer_t *p2p_peer)
     int peer_port;
     int ret = p2p_peer_get_address(p2p_peer, peer_ip, &peer_port);
     if (ret != P2P_OK) {
-        TLOG_ERROR("Failed to get peer address (error={})", ret);
+        TLOG_ERRORF("Failed to get peer address (error={})", ret);
         return NULL;
     }
 
@@ -1434,7 +1316,7 @@ static mesh_peer_t *mesh_peer_create(mesh_network_t *mesh, p2p_peer_t *p2p_peer)
 
     peer = mesh_find_peer_by_real(mesh, real_ip);
     if (peer) {
-        TLOG_INFO("Reusing mesh peer for real endpoint: {}", real_ip);
+        TLOG_INFOF("Reusing mesh peer for real endpoint: {}", real_ip);
         peer->p2p_peer = p2p_peer;
         peer->is_connected = 1;
         peer->transport_authenticated = 1;
@@ -1446,14 +1328,14 @@ static mesh_peer_t *mesh_peer_create(mesh_network_t *mesh, p2p_peer_t *p2p_peer)
     peer = (mesh_peer_t *)calloc(1, sizeof(mesh_peer_t));
     if (!peer) return NULL;
 
-    TLOG_INFO("Creating mesh peer: {}:{}", peer_ip, peer_port);
+    TLOG_INFOF("Creating mesh peer: {}:{}", peer_ip, peer_port);
     peer->mesh = mesh;
 
     /* Use P2P IP as placeholder - will be updated when HELLO message arrives */
     fmt(peer->virtual_ip, sizeof(peer->virtual_ip), "{}", peer_ip);
     strncpy(peer->real_ip, real_ip, sizeof(peer->real_ip) - 1);
     peer->real_ip[sizeof(peer->real_ip) - 1] = '\0';
-    TLOG_DEBUG("Temporary virtual IP: {} (will be updated by HELLO)", peer->virtual_ip);
+    TLOG_DEBUGF("Temporary virtual IP: {} (will be updated by HELLO)", peer->virtual_ip);
 
     peer->is_connected = 1;
     peer->transport_authenticated = 1;
@@ -1467,39 +1349,8 @@ static mesh_peer_t *mesh_peer_create(mesh_network_t *mesh, p2p_peer_t *p2p_peer)
     return peer;
 }
 
-static mesh_peer_t *mesh_peer_create_virtual(mesh_network_t *mesh, const char *virtual_ip) {
-    mesh_peer_t *peer = NULL;
-    mesh_route_t *route = NULL;
-
-    if (!mesh || !virtual_ip || virtual_ip[0] == '\0') {
-        return NULL;
-    }
-
-    peer = (mesh_peer_t *)calloc(1, sizeof(mesh_peer_t));
-    if (!peer) {
-        return NULL;
-    }
-
-    peer->mesh = mesh;
-    strncpy(peer->virtual_ip, virtual_ip, sizeof(peer->virtual_ip) - 1);
-    route = mesh_route_find(mesh, virtual_ip);
-    if (route && route->dest_real_ip[0] != '\0') {
-        strncpy(peer->advertised_real_ip, route->dest_real_ip,
-                sizeof(peer->advertised_real_ip) - 1);
-        strncpy(peer->real_ip, route->dest_real_ip, sizeof(peer->real_ip) - 1);
-    } else {
-        fmt(peer->real_ip, sizeof(peer->real_ip), "relay:{}", virtual_ip);
-    }
-
-    peer->next = mesh->peers;
-    mesh->peers = peer;
-    mesh->peer_count++;
-    return peer;
-}
-
 static void mesh_peer_destroy(mesh_peer_t *peer) {
     if (!peer) return;
-    mesh_ice_destroy_peer(peer);
     free(peer);
 }
 
@@ -1511,16 +1362,6 @@ static void mesh_peer_remove(mesh_network_t *mesh, mesh_peer_t *peer) {
     }
 
     mesh_route_delete_via_peer(mesh, peer);
-    mesh_ice_quiesce_peer(peer);
-    peer->ice_selected_io_running = 0;
-    if (mesh->ice_ctx) {
-        /*
-         * ice_agent_close() tears down candidate sockets immediately. Give the
-         * dedicated ICE context one short drain window here so UDP close
-         * completions run before the retired peer becomes eligible for free.
-         */
-        mesh_ice_drain_context(mesh->ice_ctx, 10);
-    }
 
     prev = &mesh->peers;
     while (*prev) {
@@ -1646,16 +1487,6 @@ static mesh_peer_t *mesh_find_peer_by_virtual_except(mesh_network_t *mesh,
     return NULL;
 }
 
-static int mesh_peer_has_inflight_ice(const mesh_peer_t *peer) {
-    if (!peer) {
-        return 0;
-    }
-
-    return peer->ice_agent != NULL ||
-           peer->ice_checks_started ||
-           peer->ice_checks_running ||
-           peer->ice_selected_io_running;
-}
 
 /* =============================================================================
  * Routing Table Management
@@ -1815,555 +1646,12 @@ static int mesh_endpoint_is_routable(const char *endpoint) {
     return !mesh_ip_is_unspecified(ip);
 }
 
-static void mesh_ice_update_last_state(mesh_peer_t *peer, const char *state_name) {
-    mesh_network_t *mesh = NULL;
-
-    if (!peer || !peer->mesh || !state_name) {
-        return;
-    }
-
-    mesh = peer->mesh;
-    strncpy(peer->ice_state, state_name, sizeof(peer->ice_state) - 1);
-    strncpy(mesh->last_ice_state, state_name, sizeof(mesh->last_ice_state) - 1);
-}
-
-static void mesh_ice_send_auth(mesh_peer_t *peer) {
-    char msg[224];
-    mesh_network_t *mesh = NULL;
-
-    if (!peer || !peer->mesh || !peer->ice_agent || peer->ice_auth_sent) {
-        return;
-    }
-
-    mesh = peer->mesh;
-    fmt(msg, sizeof(msg), "MESH_ICE_AUTH:{}:{}:{}:caps={:08x}",
-                   mesh->virtual_ip, peer->ice_local_ufrag, peer->ice_local_pwd,
-                   mesh_local_capabilities(mesh));
-    if (mesh_send_control_message(mesh, peer->virtual_ip, msg) == MESH_OK) {
-        peer->ice_auth_sent = 1;
-        mesh->ice_auth_messages_tx++;
-    }
-}
-
-static void mesh_ice_send_end_of_candidates(mesh_peer_t *peer) {
-    char msg[64];
-    mesh_network_t *mesh = NULL;
-
-    if (!peer || !peer->mesh || !peer->ice_agent ||
-        peer->ice_end_of_candidates_sent) {
-        return;
-    }
-
-    mesh = peer->mesh;
-    fmt(msg, sizeof(msg), "MESH_ICE_EOC:{}", mesh->virtual_ip);
-    if (mesh_send_control_message(mesh, peer->virtual_ip, msg) == MESH_OK) {
-        peer->ice_end_of_candidates_sent = 1;
-        mesh->ice_end_of_candidates_tx++;
-    }
-}
-
-static int mesh_ice_can_gather_inline(const mesh_network_t *mesh) {
-    if (!mesh) {
-        return 0;
-    }
-
-    /*
-     * Host-candidate gather is fully synchronous. Running it on the main mesh
-     * thread avoids pushing getifaddrs()/socket setup through a small fiber
-     * stack in ASAN/debug runs. STUN/TURN gather still needs the coroutine
-     * path because it performs coro_socket I/O.
-     */
-    return mesh->ice_stun_count == 0;
-}
-
-static void mesh_ice_drain_context(coro_context_t *ctx, uint64_t drain_ms) {
-    uint64_t deadline_ms = 0;
-
-    if (!ctx || drain_ms == 0) {
-        return;
-    }
-
-    deadline_ms = mesh_now_ms() + drain_ms;
-    do {
-        coro_context_run(ctx, TURBO_RUN_ONCE);
-        if (!coro_context_alive(ctx)) {
-            break;
-        }
-        turbo_sleep_ms(1);
-    } while (mesh_now_ms() < deadline_ms);
-}
-
-static void mesh_ice_maybe_start_checks(mesh_peer_t *peer) {
-    coro_context_t *ctx = NULL;
-
-    if (peer) {
-        mesh_ice_tracef("mesh_ice_maybe_start_checks peer=%s real=%s started=%d gather=%d creds=%d remote=%d eoc=%d",
-                        peer->virtual_ip, peer->real_ip, peer->ice_checks_started,
-                        peer->ice_gathering_complete, peer->ice_remote_credentials_set,
-                        peer->ice_remote_candidate_count, peer->ice_remote_end_of_candidates);
-    }
-
-    if (!peer || !peer->ice_agent || peer->ice_checks_started ||
-        !peer->ice_gathering_complete || !peer->ice_remote_credentials_set ||
-        peer->ice_remote_candidate_count == 0 ||
-        !peer->ice_remote_end_of_candidates) {
-        return;
-    }
-
-    ctx = peer->mesh->ice_ctx;
-    if (!ctx) {
-        return;
-    }
-
-    peer->ice_check_start_local_candidate_count = peer->ice_local_candidate_count;
-    peer->ice_check_start_remote_candidate_count = peer->ice_remote_candidate_count;
-    peer->mesh->ice_checks_started++;
-    peer->mesh->ice_last_check_local_candidate_count = (uint32_t)peer->ice_local_candidate_count;
-    peer->mesh->ice_last_check_remote_candidate_count = (uint32_t)peer->ice_remote_candidate_count;
-    peer->ice_checks_started = 1;
-    peer->ice_checks_running = 1;
-    if (coro_context_spawn(ctx, mesh_ice_checks_task, peer) != 0) {
-        peer->ice_checks_started = 0;
-        peer->ice_checks_running = 0;
-        TLOG_WARN("Failed to spawn ICE checks for {}", peer->real_ip);
-    }
-}
-
-static void mesh_ice_on_state_changed(turbo_ice_agent_t *agent, ice_state_t old_state,
-                                      ice_state_t new_state, void *user_data) {
-    mesh_peer_t *peer = (mesh_peer_t *)user_data;
-    coro_context_t *ctx = NULL;
-    ice_candidate_t local;
-    ice_candidate_t remote;
-    char local_endpoint[64] = {0};
-    char remote_endpoint[64] = {0};
-    (void)agent;
-    (void)old_state;
-
-    if (!peer || !peer->mesh) {
-        return;
-    }
-
-    mesh_ice_update_last_state(peer, ice_state_name(new_state));
-    if ((new_state == ICE_STATE_CONNECTED || new_state == ICE_STATE_COMPLETED) &&
-        ice_agent_get_selected_pair(peer->ice_agent, &local, &remote) == 0) {
-        fmt(local_endpoint, sizeof(local_endpoint), "{}:{}",
-                       local.ip, (unsigned)local.port);
-        fmt(remote_endpoint, sizeof(remote_endpoint), "{}:{}",
-                       remote.ip, (unsigned)remote.port);
-        strncpy(peer->ice_selected_local_endpoint, local_endpoint,
-                sizeof(peer->ice_selected_local_endpoint) - 1);
-        strncpy(peer->ice_selected_remote_endpoint, remote_endpoint,
-                sizeof(peer->ice_selected_remote_endpoint) - 1);
-        strncpy(peer->mesh->last_ice_selected_local_endpoint, local_endpoint,
-                sizeof(peer->mesh->last_ice_selected_local_endpoint) - 1);
-        strncpy(peer->mesh->last_ice_selected_remote_endpoint, remote_endpoint,
-                sizeof(peer->mesh->last_ice_selected_remote_endpoint) - 1);
-        if (!peer->p2p_peer) {
-            strncpy(peer->real_ip, remote_endpoint, sizeof(peer->real_ip) - 1);
-            strncpy(peer->advertised_real_ip, remote_endpoint,
-                    sizeof(peer->advertised_real_ip) - 1);
-            if (!peer->is_connected) {
-                peer->is_connected = 1;
-            }
-            if (!peer->announced) {
-                peer->announced = 1;
-                if (peer->mesh->on_peer_connected) {
-                    peer->mesh->on_peer_connected(peer, peer->mesh->user_data);
-                }
-            }
-        }
-        TLOG_INFO("ICE selected pair for {} local={} remote={}",
-                  peer->real_ip, local_endpoint, remote_endpoint);
-        ctx = peer->mesh->ice_ctx;
-        if (ctx && !peer->ice_selected_io_running) {
-            peer->ice_selected_io_running = 1;
-            if (coro_context_spawn(ctx, mesh_ice_selected_io_task, peer) != 0) {
-                peer->ice_selected_io_running = 0;
-                TLOG_WARN("Failed to spawn ICE selected I/O for {}", peer->real_ip);
-            }
-        }
-
-    } else if (new_state == ICE_STATE_FAILED || new_state == ICE_STATE_DISCONNECTED ||
-               new_state == ICE_STATE_CLOSED) {
-        peer->ice_selected_io_running = 0;
-        if (!peer->p2p_peer) {
-            peer->is_connected = 0;
-            peer->announced = 0;
-        }
-    }
-}
-
-static void mesh_ice_on_gathering_changed(turbo_ice_agent_t *agent,
-                                          ice_gathering_state_t state,
-                                          void *user_data) {
-    mesh_peer_t *peer = (mesh_peer_t *)user_data;
-    (void)agent;
-
-    if (!peer) {
-        return;
-    }
-
-    if (state == ICE_GATHERING_COMPLETE) {
-        peer->ice_gathering_complete = 1;
-        mesh_ice_tracef("mesh_ice_on_gathering_changed peer=%s real=%s state=complete",
-                        peer->virtual_ip, peer->real_ip);
-        mesh_ice_send_end_of_candidates(peer);
-        mesh_ice_maybe_start_checks(peer);
-    }
-}
-
-static void mesh_ice_on_candidate_discovered(turbo_ice_agent_t *agent,
-                                             const ice_candidate_t *candidate,
-                                             void *user_data) {
-    mesh_peer_t *peer = (mesh_peer_t *)user_data;
-    char candidate_sdp[512];
-    char msg[640];
-    int len = 0;
-    (void)agent;
-
-    if (!peer || !peer->mesh || !candidate) {
-        return;
-    }
-
-    len = ice_candidate_to_sdp(candidate, candidate_sdp, sizeof(candidate_sdp));
-    if (len <= 0) {
-        return;
-    }
-
-    peer->ice_local_candidate_count++;
-    fmt(msg, sizeof(msg), "MESH_ICE_CANDIDATE:{}:{}",
-                   peer->mesh->virtual_ip, candidate_sdp);
-    if (mesh_send_control_message(peer->mesh, peer->virtual_ip, msg) == MESH_OK) {
-        peer->mesh->ice_candidate_messages_tx++;
-    }
-}
-
-static void mesh_ice_gather_task(coro_t *co, void *arg) {
-    mesh_peer_t *peer = (mesh_peer_t *)arg;
-    (void)co;
-
-    if (!peer || !peer->ice_agent) {
-        return;
-    }
-
-    if (ice_agent_gather_candidates(peer->ice_agent) != 0) {
-        TLOG_WARN("ICE gather failed for {}", peer->real_ip);
-    }
-}
-
-static void mesh_ice_checks_task(coro_t *co, void *arg) {
-    mesh_peer_t *peer = (mesh_peer_t *)arg;
-    (void)co;
-
-    if (!peer || !peer->ice_agent) {
-        return;
-    }
-
-    if (ice_agent_start_checks(peer->ice_agent) != 0) {
-        peer->ice_checks_started = 0;
-        peer->ice_checks_running = 0;
-        TLOG_WARN("ICE checks failed for {}", peer->real_ip);
-        return;
-    }
-
-    peer->ice_checks_running = 0;
-}
-
-static void mesh_ice_selected_io_task(coro_t *co, void *arg) {
-    mesh_peer_t *peer = (mesh_peer_t *)arg;
-    (void)co;
-
-    if (!peer) {
-        return;
-    }
-
-    while (peer->ice_selected_io_running) {
-        if (!peer->ice_agent || !mesh_peer_has_active_ice_path(peer)) {
-            break;
-        }
-
-        ice_agent_poll_selected_pair(peer->ice_agent, 1);
-        coro_yield();
-    }
-
-    peer->ice_selected_io_running = 0;
-}
-
-static void mesh_ice_init_peer(mesh_network_t *mesh, mesh_peer_t *peer) {
-    ice_config_t config;
-    ice_callbacks_t callbacks;
-    coro_context_t *ctx = NULL;
-    int stun_count = 0;
-
-    if (!mesh || !peer || !mesh->ice_enabled || peer->ice_agent) {
-        return;
-    }
-
-    ctx = mesh->ice_ctx;
-    if (!ctx) {
-        return;
-    }
-
-    config = ice_default_config();
-    config.is_controlling = strcmp(mesh->virtual_ip, peer->virtual_ip) < 0 ? 1 : 0;
-    config.allow_loopback = mesh->ice_allow_loopback ? 1 : 0;
-    /*
-     * mesh currently uses ICE as direct-path control-plane groundwork, not as
-     * the primary packet transport. Keep checks short so teardown does not sit
-     * on a 12s connectivity loop when the process is stopping.
-     */
-    config.connectivity_timeout_ms = MESH_ICE_CONNECTIVITY_TIMEOUT_MS;
-    stun_count = mesh->ice_stun_count > ICE_MAX_STUN_SERVERS
-               ? ICE_MAX_STUN_SERVERS
-               : mesh->ice_stun_count;
-    config.stun_server_count = stun_count;
-    for (int i = 0; i < stun_count; i++) {
-        strncpy(config.stun_servers[i].url, mesh->ice_stun_servers[i],
-                sizeof(config.stun_servers[i].url) - 1);
-    }
-
-    peer->ice_agent = ice_agent_create(ctx, &config);
-    if (!peer->ice_agent) {
-        TLOG_WARN("Failed to create ICE agent for {}", peer->real_ip);
-        return;
-    }
-
-    memset(&callbacks, 0, sizeof(callbacks));
-    callbacks.on_state_change = mesh_ice_on_state_changed;
-    callbacks.on_gathering_change = mesh_ice_on_gathering_changed;
-    callbacks.on_candidate = mesh_ice_on_candidate_discovered;
-    /* ICE is path discovery, not an authenticated IP data receiver. */
-    callbacks.user_data = peer;
-    ice_agent_set_callbacks(peer->ice_agent, &callbacks);
-    ice_agent_set_allow_loopback(peer->ice_agent, mesh->ice_allow_loopback ? 1 : 0);
-    ice_agent_get_local_credentials(peer->ice_agent,
-                                    peer->ice_local_ufrag, sizeof(peer->ice_local_ufrag),
-                                    peer->ice_local_pwd, sizeof(peer->ice_local_pwd));
-    mesh_ice_update_last_state(peer, ice_state_name(ice_agent_get_state(peer->ice_agent)));
-    mesh_ice_send_auth(peer);
-    if (mesh_ice_can_gather_inline(mesh)) {
-        mesh_ice_gather_task(NULL, peer);
-        return;
-    }
-    if (coro_context_spawn(ctx, mesh_ice_gather_task, peer) != 0) {
-        TLOG_WARN("Failed to spawn ICE gather for {}", peer->real_ip);
-    }
-}
-
-static void mesh_ice_quiesce_peer(mesh_peer_t *peer) {
-    ice_callbacks_t callbacks;
-
-    if (!peer || !peer->ice_agent) {
-        return;
-    }
-
-    peer->ice_selected_io_running = 0;
-
-    /* Close first so the state machine stops scheduling work while its context drains. */
-    ice_agent_close(peer->ice_agent);
-    memset(&callbacks, 0, sizeof(callbacks));
-    ice_agent_set_callbacks(peer->ice_agent, &callbacks);
-}
-
-static void mesh_ice_reset_peer_state(mesh_peer_t *peer) {
-    if (!peer) {
-        return;
-    }
-
-    memset(peer->ice_local_ufrag, 0, sizeof(peer->ice_local_ufrag));
-    memset(peer->ice_local_pwd, 0, sizeof(peer->ice_local_pwd));
-    memset(peer->ice_remote_ufrag, 0, sizeof(peer->ice_remote_ufrag));
-    memset(peer->ice_remote_pwd, 0, sizeof(peer->ice_remote_pwd));
-    peer->ice_remote_credentials_set = 0;
-    peer->ice_gathering_complete = 0;
-    peer->ice_checks_started = 0;
-    peer->ice_checks_running = 0;
-    peer->ice_selected_io_running = 0;
-    peer->ice_local_candidate_count = 0;
-    peer->ice_remote_candidate_count = 0;
-    peer->ice_auth_sent = 0;
-    peer->ice_end_of_candidates_sent = 0;
-    peer->ice_remote_end_of_candidates = 0;
-    peer->ice_check_start_local_candidate_count = 0;
-    peer->ice_check_start_remote_candidate_count = 0;
-    memset(peer->ice_state, 0, sizeof(peer->ice_state));
-    memset(peer->ice_selected_local_endpoint, 0, sizeof(peer->ice_selected_local_endpoint));
-    memset(peer->ice_selected_remote_endpoint, 0, sizeof(peer->ice_selected_remote_endpoint));
-}
-
-static void mesh_ice_destroy_peer(mesh_peer_t *peer) {
-    if (!peer) {
-        return;
-    }
-    if (!peer->ice_agent) {
-        mesh_ice_reset_peer_state(peer);
-        return;
-    }
-
-    mesh_ice_quiesce_peer(peer);
-    if (peer->mesh && peer->mesh->ice_ctx) {
-        /*
-         * ice_agent_close() flips the public state to CLOSED immediately, but
-         * the checks coroutine can still be unwinding on ice_ctx. Drain the
-         * dedicated ICE context unconditionally before freeing the agent.
-         */
-        uint64_t deadline_ms = mesh_now_ms() + MESH_ICE_SHUTDOWN_DRAIN_MS;
-        do {
-            mesh_ice_drain_context(peer->mesh->ice_ctx, 1);
-            if (!peer->ice_checks_running &&
-                !peer->ice_selected_io_running &&
-                ice_agent_get_gathering_state(peer->ice_agent) != ICE_GATHERING_GATHERING) {
-                break;
-            }
-        } while (mesh_now_ms() < deadline_ms);
-    }
-    ice_agent_destroy(peer->ice_agent);
-    peer->ice_agent = NULL;
-    mesh_ice_reset_peer_state(peer);
-}
-
-static void mesh_ice_handle_auth(mesh_peer_t *peer, const char *payload) {
-    char virtual_ip[16] = {0};
-    char ufrag[32] = {0};
-    char pwd[64] = {0};
-    unsigned long capabilities = 0;
-    int parsed = 0;
-
-    if (!peer || !peer->mesh || !peer->ice_agent || !payload) {
-        return;
-    }
-
-    parsed = sscanf(payload, "%15[^:]:%31[^:]:%63[^:]:caps=%lx",
-                    virtual_ip, ufrag, pwd, &capabilities);
-    if (parsed < 3) {
-        return;
-    }
-    if (parsed == 4 && capabilities <= UINT32_MAX) {
-        peer->capabilities = (uint32_t)capabilities;
-        mesh_peer_refresh_negotiated_capabilities(peer);
-    }
-
-    strncpy(peer->ice_remote_ufrag, ufrag, sizeof(peer->ice_remote_ufrag) - 1);
-    strncpy(peer->ice_remote_pwd, pwd, sizeof(peer->ice_remote_pwd) - 1);
-    peer->ice_remote_credentials_set = 1;
-    peer->mesh->ice_auth_messages_rx++;
-    if (ice_agent_set_remote_credentials(peer->ice_agent, ufrag, pwd) == 0) {
-        mesh_ice_tracef("mesh_ice_handle_auth peer=%s real=%s", peer->virtual_ip, peer->real_ip);
-        mesh_ice_maybe_start_checks(peer);
-    }
-}
-
-static void mesh_ice_handle_candidate(mesh_peer_t *peer, const char *candidate_sdp) {
-    if (!peer || !peer->mesh || !peer->ice_agent || !candidate_sdp || candidate_sdp[0] == '\0') {
-        return;
-    }
-
-    if (ice_agent_add_remote_candidate(peer->ice_agent, candidate_sdp) == 0) {
-        peer->ice_remote_candidate_count++;
-        peer->mesh->ice_candidate_messages_rx++;
-        mesh_ice_tracef("mesh_ice_handle_candidate peer=%s real=%s remote=%d",
-                        peer->virtual_ip, peer->real_ip, peer->ice_remote_candidate_count);
-        mesh_ice_maybe_start_checks(peer);
-    }
-}
-
-static void mesh_ice_handle_end_of_candidates(mesh_peer_t *peer) {
-    if (!peer || !peer->ice_agent) {
-        return;
-    }
-
-    peer->ice_remote_end_of_candidates = 1;
-    peer->mesh->ice_end_of_candidates_rx++;
-    ice_agent_end_of_candidates(peer->ice_agent);
-    mesh_ice_tracef("mesh_ice_handle_end_of_candidates peer=%s real=%s remote=%d",
-                    peer->virtual_ip, peer->real_ip, peer->ice_remote_candidate_count);
-    mesh_ice_maybe_start_checks(peer);
-}
-
-static int mesh_ice_has_pending_work(mesh_network_t *mesh) {
-    mesh_peer_t *peer = NULL;
-
-    if (!mesh) {
-        return 0;
-    }
-
-    peer = mesh->peers;
-    while (peer) {
-        if (mesh_ice_agent_has_pending_work(peer->ice_agent)) {
-            return 1;
-        }
-        peer = peer->next;
-    }
-
-    peer = mesh->retired_peers;
-    while (peer) {
-        if (mesh_ice_agent_has_pending_work(peer->ice_agent)) {
-            return 1;
-        }
-        peer = peer->next;
-    }
-
-    return 0;
-}
-
 static void mesh_cleanup_retired_peers(mesh_network_t *mesh) {
-    mesh_peer_t **current = NULL;
-    int destroyed_peer = 0;
-
-    if (!mesh) {
-        return;
-    }
-
-    current = &mesh->retired_peers;
-    while (*current) {
-        mesh_peer_t *peer = *current;
-        int keep = 0;
-
-        if (peer->p2p_peer != NULL) {
-            keep = 1;
-        }
-        else if (mesh_ice_agent_has_pending_work(peer->ice_agent)) {
-            keep = 1;
-        }
-
-        if (keep) {
-            current = &peer->next;
-            continue;
-        }
-
-        *current = peer->next;
-        peer->next = NULL;
+    /* Keep logically removed peers alive through the dispatch turn. */
+    while (mesh->retired_peers) {
+        mesh_peer_t *peer = mesh->retired_peers;
+        mesh->retired_peers = peer->next;
         mesh_peer_destroy(peer);
-        destroyed_peer = 1;
-    }
-
-    if (destroyed_peer && mesh->ice_ctx) {
-        mesh_ice_drain_context(mesh->ice_ctx, 1);
-    }
-}
-
-static void mesh_ice_shutdown_all(mesh_network_t *mesh) {
-    mesh_peer_t *peer = NULL;
-
-    if (!mesh || !mesh->ice_ctx) {
-        return;
-    }
-
-    peer = mesh->peers;
-    while (peer) {
-        mesh_ice_quiesce_peer(peer);
-        peer = peer->next;
-    }
-
-    peer = mesh->retired_peers;
-    while (peer) {
-        mesh_ice_quiesce_peer(peer);
-        peer = peer->next;
-    }
-
-    if (mesh_ice_has_pending_work(mesh)) {
-        mesh_ice_drain_context(mesh->ice_ctx, MESH_ICE_SHUTDOWN_DRAIN_MS);
     }
 }
 
@@ -2393,15 +1681,13 @@ static int mesh_try_direct_connect(mesh_network_t *mesh, const char *virtual_ip,
 
     direct_peer = mesh_find_peer_any_virtual(mesh, virtual_ip);
     if (direct_peer &&
-        (direct_peer->is_connected || direct_peer->p2p_peer ||
-         mesh_peer_has_inflight_ice(direct_peer))) {
+        (direct_peer->is_connected || direct_peer->p2p_peer )) {
         return 0;
     }
 
     endpoint_peer = mesh_find_peer_by_endpoint(mesh, endpoint);
     if (endpoint_peer &&
-        (endpoint_peer->is_connected || endpoint_peer->p2p_peer ||
-         mesh_peer_has_inflight_ice(endpoint_peer))) {
+        (endpoint_peer->is_connected || endpoint_peer->p2p_peer )) {
         return 0;
     }
 
@@ -2418,7 +1704,7 @@ static int mesh_try_direct_connect(mesh_network_t *mesh, const char *virtual_ip,
     strncpy(mesh->last_direct_attempt_endpoint, endpoint,
             sizeof(mesh->last_direct_attempt_endpoint) - 1);
     mesh->direct_connect_attempts++;
-    TLOG_INFO("Attempting direct mesh connect to {} via {}:{}", virtual_ip,
+    TLOG_INFOF("Attempting direct mesh connect to {} via {}:{}", virtual_ip,
               endpoint_ip, endpoint_port);
     if (p2p_connect(mesh->p2p_node, endpoint_ip, endpoint_port) == P2P_OK) {
         mesh->direct_connect_started++;
@@ -2426,85 +1712,6 @@ static int mesh_try_direct_connect(mesh_network_t *mesh, const char *virtual_ip,
     }
 
     return 0;
-}
-
-static int mesh_try_routed_ice_connect(mesh_network_t *mesh, const char *virtual_ip, int force) {
-    mesh_route_t *route = NULL;
-    mesh_peer_t *peer = NULL;
-    uint64_t now_ms = 0;
-    ice_state_t state;
-
-    if (!mesh || !mesh->ice_enabled || !virtual_ip || virtual_ip[0] == '\0') {
-        return 0;
-    }
-
-    if (strcmp(virtual_ip, mesh->virtual_ip) == 0) {
-        return 0;
-    }
-    if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_DIRECT_CONNECT, virtual_ip)) {
-        return 0;
-    }
-
-    if (mesh_find_peer_internal(mesh, virtual_ip)) {
-        return 0;
-    }
-
-    route = mesh_route_find(mesh, virtual_ip);
-    if (!route || !route->next_hop || !route->next_hop->is_connected) {
-        return 0;
-    }
-
-    now_ms = mesh_now_ms();
-    if (!force && route->direct_connect_after_ms > now_ms) {
-        return 0;
-    }
-    route->direct_connect_after_ms = now_ms + 5000;
-
-    peer = mesh_find_or_create_signal_peer(mesh, NULL, virtual_ip);
-    if (!peer) {
-        return 0;
-    }
-
-    if (peer->ice_agent) {
-        state = ice_agent_get_state(peer->ice_agent);
-        if (state == ICE_STATE_FAILED || state == ICE_STATE_DISCONNECTED ||
-            state == ICE_STATE_CLOSED) {
-            mesh_ice_destroy_peer(peer);
-            peer->ice_remote_credentials_set = 0;
-            peer->ice_gathering_complete = 0;
-            peer->ice_checks_started = 0;
-            peer->ice_checks_running = 0;
-            peer->ice_selected_io_running = 0;
-            peer->ice_local_candidate_count = 0;
-            peer->ice_remote_candidate_count = 0;
-            peer->ice_auth_sent = 0;
-            peer->ice_end_of_candidates_sent = 0;
-            peer->ice_remote_end_of_candidates = 0;
-            peer->ice_check_start_local_candidate_count = 0;
-            peer->ice_check_start_remote_candidate_count = 0;
-            peer->ice_local_ufrag[0] = '\0';
-            peer->ice_local_pwd[0] = '\0';
-            peer->ice_remote_ufrag[0] = '\0';
-            peer->ice_remote_pwd[0] = '\0';
-            peer->ice_state[0] = '\0';
-            peer->ice_selected_local_endpoint[0] = '\0';
-            peer->ice_selected_remote_endpoint[0] = '\0';
-        }
-    }
-
-    if (peer->ice_agent || peer->ice_checks_started || peer->ice_selected_io_running ||
-        peer->is_connected) {
-        return 0;
-    }
-
-    mesh->direct_connect_attempts++;
-    strncpy(mesh->last_direct_attempt_endpoint, route->dest_real_ip,
-            sizeof(mesh->last_direct_attempt_endpoint) - 1);
-    TLOG_INFO("Attempting routed ICE direct path to {} via relay {}",
-              virtual_ip, route->next_hop->virtual_ip);
-    mesh_ice_init_peer(mesh, peer);
-    mesh->direct_connect_started++;
-    return 1;
 }
 
 static int mesh_has_connected_peers(mesh_network_t *mesh) {
@@ -2922,95 +2129,6 @@ static mesh_peer_t *mesh_next_hop_find(mesh_network_t *mesh, const char *dest_ip
     return result.peer;
 }
 
-static mesh_peer_t *mesh_find_or_create_signal_peer(mesh_network_t *mesh,
-                                                    p2p_peer_t *p2p_peer,
-                                                    const char *virtual_ip) {
-    mesh_peer_t *peer = NULL;
-    mesh_route_t *route = NULL;
-
-    if (!mesh || !virtual_ip || virtual_ip[0] == '\0') {
-        return NULL;
-    }
-    if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_SEND_CONTROL, virtual_ip)) {
-        TLOG_DEBUG("Dropping control signal peer {} blocked by peer admission policy",
-                   virtual_ip);
-        return NULL;
-    }
-
-    if (p2p_peer) {
-        peer = mesh_find_peer_by_p2p(mesh, p2p_peer);
-        if (peer) {
-            return peer;
-        }
-    }
-
-    peer = mesh_find_peer_any_virtual(mesh, virtual_ip);
-    if (peer) {
-        return peer;
-    }
-
-    peer = mesh_peer_create_virtual(mesh, virtual_ip);
-    if (!peer) {
-        return NULL;
-    }
-
-    route = mesh_route_find(mesh, virtual_ip);
-    if (route && route->dest_real_ip[0] != '\0') {
-        strncpy(peer->advertised_real_ip, route->dest_real_ip,
-                sizeof(peer->advertised_real_ip) - 1);
-        strncpy(peer->real_ip, route->dest_real_ip, sizeof(peer->real_ip) - 1);
-    }
-
-    return peer;
-}
-
-static int mesh_send_control_message(mesh_network_t *mesh, const char *dest_virtual_ip,
-                                     const char *msg) {
-    mesh_peer_t *next_hop = NULL;
-    char *routed_msg = NULL;
-    size_t routed_len = 0;
-    int ret = MESH_OK;
-
-    if (!mesh || !dest_virtual_ip || !msg || msg[0] == '\0') {
-        return MESH_ERR_INVALID_ARG;
-    }
-    if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_SEND_CONTROL, dest_virtual_ip)) {
-        return MESH_ERR_NOT_FOUND;
-    }
-
-    next_hop = mesh_next_hop_find(mesh, dest_virtual_ip);
-    if (!next_hop || !next_hop->p2p_peer) {
-        return MESH_ERR_NOT_FOUND;
-    }
-
-    if (strcmp(next_hop->virtual_ip, dest_virtual_ip) == 0) {
-        return p2p_send_message(mesh->p2p_node, next_hop->p2p_peer, P2P_MSG_CUSTOM,
-                                msg, strlen(msg) + 1) == P2P_OK
-             ? MESH_OK
-             : MESH_ERR_NETWORK;
-    }
-
-    if (!mesh_peer_has_capability(next_hop, MESH_CAP_ROUTED_CONTROL)) {
-        TLOG_DEBUG("Dropping routed control message to {} via {} without routed-control capability",
-                   dest_virtual_ip, next_hop->virtual_ip);
-        return MESH_ERR_NOT_FOUND;
-    }
-
-    routed_len = strlen("MESH_CTRL:") + strlen(dest_virtual_ip) + 1 + strlen(msg) + 1;
-    routed_msg = (char *)malloc(routed_len);
-    if (!routed_msg) {
-        return MESH_ERR_NO_MEMORY;
-    }
-
-    fmt(routed_msg, routed_len, "MESH_CTRL:{}:{}", dest_virtual_ip, msg);
-    ret = p2p_send_message(mesh->p2p_node, next_hop->p2p_peer, P2P_MSG_CUSTOM,
-                           routed_msg, routed_len) == P2P_OK
-        ? MESH_OK
-        : MESH_ERR_NETWORK;
-    free(routed_msg);
-    return ret;
-}
-
 static int mesh_route_add_or_update(mesh_network_t *mesh, const char *dest_ip,
                                     mesh_peer_t *next_hop, uint8_t hop_count,
                                     const char *dest_real_ip) {
@@ -3021,7 +2139,7 @@ static int mesh_route_add_or_update(mesh_network_t *mesh, const char *dest_ip,
         dest_real_ip = NULL;
     }
     if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_LEARN_ROUTE, dest_ip)) {
-        TLOG_WARN("Rejecting learned route to {}: blocked by peer admission policy", dest_ip);
+        TLOG_WARNF("Rejecting learned route to {}: blocked by peer admission policy", dest_ip);
         return 0;
     }
     now_ms = mesh_now_ms();
@@ -3257,7 +2375,7 @@ static void mesh_send_routes_to_peer(mesh_network_t *mesh, mesh_peer_t *target) 
         route = route->next;
     }
 
-    TLOG_DEBUG("Sending routes to {} via {}: {}",
+    TLOG_DEBUGF("Sending routes to {} via {}: {}",
                target->virtual_ip, target->real_ip, msg);
     p2p_send_message(mesh->p2p_node, target->p2p_peer, P2P_MSG_CUSTOM,
                      msg, strlen(msg) + 1);
@@ -3424,7 +2542,7 @@ static void mesh_send_hello(mesh_network_t *mesh, p2p_peer_t *p2p_peer) {
 
     p2p_send_message(mesh->p2p_node, p2p_peer, P2P_MSG_CUSTOM,
                      hello_msg, strlen(hello_msg) + 1);
-    TLOG_DEBUG("Sent HELLO with virtual IP {}", mesh->virtual_ip);
+    TLOG_DEBUGF("Sent HELLO with virtual IP {}", mesh->virtual_ip);
 }
 
 static void mesh_on_p2p_peer_connected(p2p_peer_t *p2p_peer, void *user_data) {
@@ -3438,7 +2556,7 @@ static void mesh_on_p2p_peer_connected(p2p_peer_t *p2p_peer, void *user_data) {
     int peer_port;
     p2p_peer_get_address(p2p_peer, peer_ip, &peer_port);
 
-    TLOG_INFO("P2P peer connected: {}:{}", peer_ip, peer_port);
+    TLOG_INFOF("P2P peer connected: {}:{}", peer_ip, peer_port);
     mesh->peer_connect_events++;
 
     /* Create mesh peer wrapper */
@@ -3453,7 +2571,7 @@ static void mesh_on_p2p_peer_connected(p2p_peer_t *p2p_peer, void *user_data) {
             mesh_mgmt_agent_router_offer_peer_connected_v1(mesh->mgmt_router, p2p_peer);
         if (mgmt_result != MESH_MGMT_AGENT_ROUTER_OK &&
             mgmt_result != MESH_MGMT_AGENT_ROUTER_DUPLICATE_PEER) {
-            TLOG_WARN("Management peer attach failed: {}", (int)mgmt_result);
+            TLOG_WARNF("Management peer attach failed: {}", (int)mgmt_result);
             return;
         }
     }
@@ -3476,7 +2594,7 @@ static void mesh_on_p2p_peer_disconnected(p2p_peer_t *p2p_peer, void *user_data)
     int peer_port;
     p2p_peer_get_address(p2p_peer, peer_ip, &peer_port);
 
-    TLOG_INFO("P2P peer disconnected: {}:{}", peer_ip, peer_port);
+    TLOG_INFOF("P2P peer disconnected: {}:{}", peer_ip, peer_port);
     mesh->peer_disconnect_events++;
 
     mesh_peer_t *peer = mesh->peers;
@@ -3511,25 +2629,6 @@ static void mesh_on_p2p_peer_disconnected(p2p_peer_t *p2p_peer, void *user_data)
 /* =============================================================================
  * Packet Transport Helpers
  * ============================================================================= */
-
-static int mesh_peer_has_active_ice_path(const mesh_peer_t *peer) {
-    ice_state_t state;
-
-    if (!peer || !peer->ice_agent) {
-        return 0;
-    }
-
-    if (!mesh_peer_has_capability(peer, MESH_CAP_SELECTED_PAIR_IP)) {
-        return 0;
-    }
-
-    state = ice_agent_get_state(peer->ice_agent);
-    if (state != ICE_STATE_CONNECTED && state != ICE_STATE_COMPLETED) {
-        return 0;
-    }
-
-    return ice_agent_get_selected_pair(peer->ice_agent, NULL, NULL) == 0;
-}
 
 static int mesh_send_to_peer(mesh_peer_t *peer, const void *data, size_t len) {
     if (!peer || !peer->mesh || !data || len == 0) {
@@ -3571,29 +2670,29 @@ static void mesh_handle_ip_packet(mesh_network_t *mesh, mesh_peer_t *incoming_pe
     uint32_to_ip_str(extract_src_ip(ip_packet, len), src_ip_str);
 
     if (mesh_ip_is_multicast(dst_ip)) {
-        TLOG_DEBUG("Dropping non-mesh packet {} -> {}", src_ip_str, dst_ip_str);
+        TLOG_DEBUGF("Dropping non-mesh packet {} -> {}", src_ip_str, dst_ip_str);
         return;
     }
 
     if (!mesh_ip_in_virtual_network(mesh, dst_ip)) {
         if (!mesh_local_egress_find(mesh, dst_ip)) {
-            TLOG_DEBUG("Dropping non-mesh packet {} -> {} without local egress policy",
+            TLOG_DEBUGF("Dropping non-mesh packet {} -> {} without local egress policy",
                        src_ip_str, dst_ip_str);
             return;
         }
         if (!mesh_policy_allows_local_egress_source(mesh, incoming_peer,
                                                     extract_src_ip(ip_packet, len))) {
-            TLOG_DEBUG("Dropping non-mesh packet {} -> {} blocked by local egress source policy",
+            TLOG_DEBUGF("Dropping non-mesh packet {} -> {} blocked by local egress source policy",
                        src_ip_str, dst_ip_str);
             return;
         }
         if (!mesh_packet_policy_allows(mesh, MESH_PACKET_POLICY_LOCAL_EGRESS, ip_packet, len)) {
-            TLOG_DEBUG("Dropping non-mesh packet {} -> {} blocked by packet policy",
+            TLOG_DEBUGF("Dropping non-mesh packet {} -> {} blocked by packet policy",
                        src_ip_str, dst_ip_str);
             return;
         }
 
-        TLOG_DEBUG("Delivering packet {} -> {} to local egress", src_ip_str, dst_ip_str);
+        TLOG_DEBUGF("Delivering packet {} -> {} to local egress", src_ip_str, dst_ip_str);
         if (mesh->on_packet_received) {
             mesh->on_packet_received(ip_packet, len, mesh->user_data);
         }
@@ -3605,7 +2704,7 @@ static void mesh_handle_ip_packet(mesh_network_t *mesh, mesh_peer_t *incoming_pe
     my_ip = ip_str_to_uint32(mesh->virtual_ip);
     if (dst_ip == my_ip) {
         if (!mesh_packet_policy_allows(mesh, MESH_PACKET_POLICY_IN, ip_packet, len)) {
-            TLOG_DEBUG("Dropping inbound packet {} -> {} blocked by packet policy",
+            TLOG_DEBUGF("Dropping inbound packet {} -> {} blocked by packet policy",
                        src_ip_str, dst_ip_str);
             return;
         }
@@ -3623,12 +2722,12 @@ static void mesh_handle_ip_packet(mesh_network_t *mesh, mesh_peer_t *incoming_pe
     }
 
     if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_FORWARD_PACKET, dst_ip_str)) {
-        TLOG_DEBUG("Dropping forwarded packet {} -> {} blocked by peer admission policy",
+        TLOG_DEBUGF("Dropping forwarded packet {} -> {} blocked by peer admission policy",
                    src_ip_str, dst_ip_str);
         return;
     }
     if (!mesh_packet_policy_allows(mesh, MESH_PACKET_POLICY_FORWARD, ip_packet, len)) {
-        TLOG_DEBUG("Dropping forwarded packet {} -> {} blocked by packet policy",
+        TLOG_DEBUGF("Dropping forwarded packet {} -> {} blocked by packet policy",
                    src_ip_str, dst_ip_str);
         return;
     }
@@ -3656,7 +2755,7 @@ static void mesh_handle_ip_packet(mesh_network_t *mesh, mesh_peer_t *incoming_pe
                 }
             }
 
-            TLOG_DEBUG("Forwarding packet {} -> {} via {}",
+            TLOG_DEBUGF("Forwarding packet {} -> {} via {}",
                        src_ip_str, dst_ip_str, next_hop->virtual_ip);
             mesh_note_active_relay_next_hop(mesh, next_hop);
             if (mesh_send_to_peer(next_hop, forward_packet, len) == MESH_OK) {
@@ -3667,133 +2766,6 @@ static void mesh_handle_ip_packet(mesh_network_t *mesh, mesh_peer_t *incoming_pe
             free(forward_packet);
         }
     }
-}
-
-static void mesh_disconnect_all_p2p_peers(mesh_network_t *mesh) {
-    enum { MESH_DISCONNECT_POLL_LIMIT = 100, MESH_DISCONNECT_POLL_INTERVAL_MS = 1 };
-    p2p_peer_t **peers = NULL;
-    size_t count = 0;
-
-    if (!mesh || !mesh->p2p_node) {
-        return;
-    }
-
-    for (mesh_peer_t *peer = mesh->peers; peer; peer = peer->next) {
-        if (peer->p2p_peer) {
-            count++;
-        }
-    }
-    for (mesh_peer_t *peer = mesh->retired_peers; peer; peer = peer->next) {
-        if (peer->p2p_peer) {
-            count++;
-        }
-    }
-    if (count == 0) {
-        return;
-    }
-
-    peers = (p2p_peer_t **)calloc(count, sizeof(*peers));
-    if (!peers) {
-        return;
-    }
-
-    count = 0;
-    for (mesh_peer_t *peer = mesh->peers; peer; peer = peer->next) {
-        if (peer->p2p_peer) {
-            peers[count++] = peer->p2p_peer;
-        }
-    }
-    for (mesh_peer_t *peer = mesh->retired_peers; peer; peer = peer->next) {
-        if (peer->p2p_peer) {
-            peers[count++] = peer->p2p_peer;
-        }
-    }
-
-    for (size_t i = 0; i < count; i++) {
-        if (peers[i]) {
-            p2p_disconnect_peer(peers[i]);
-        }
-    }
-    free(peers);
-
-    for (int i = 0; i < MESH_DISCONNECT_POLL_LIMIT; i++) {
-        int result = p2p_poll(mesh->p2p_node);
-        if (result != P2P_OK) {
-            TLOG_ERROR("Failed to poll P2P during mesh disconnect: {}", result);
-            return;
-        }
-        turbo_sleep_ms(MESH_DISCONNECT_POLL_INTERVAL_MS);
-    }
-}
-
-static int mesh_handle_control_payload(mesh_network_t *mesh, p2p_peer_t *p2p_peer,
-                                       const char *msg) {
-    mesh_peer_t *peer = NULL;
-    char virtual_ip[16] = {0};
-    const char *payload = NULL;
-    const char *sep = NULL;
-
-    if (!mesh || !msg) {
-        return 0;
-    }
-
-    if (strncmp(msg, "MESH_ICE_AUTH:", 14) == 0) {
-        payload = msg + 14;
-        sep = strchr(payload, ':');
-        if (!sep) {
-            return 1;
-        }
-        if ((size_t)(sep - payload) >= sizeof(virtual_ip)) {
-            return 1;
-        }
-        memcpy(virtual_ip, payload, (size_t)(sep - payload));
-        peer = mesh_find_or_create_signal_peer(mesh, p2p_peer, virtual_ip);
-        if (peer) {
-            if (!peer->ice_agent) {
-                mesh_ice_init_peer(mesh, peer);
-            }
-            mesh_ice_handle_auth(peer, payload);
-        }
-        return 1;
-    }
-
-    if (strncmp(msg, "MESH_ICE_CANDIDATE:", 19) == 0) {
-        payload = msg + 19;
-        sep = strchr(payload, ':');
-        if (!sep) {
-            return 1;
-        }
-        if ((size_t)(sep - payload) >= sizeof(virtual_ip)) {
-            return 1;
-        }
-        memcpy(virtual_ip, payload, (size_t)(sep - payload));
-        peer = mesh_find_or_create_signal_peer(mesh, p2p_peer, virtual_ip);
-        if (peer) {
-            if (!peer->ice_agent) {
-                mesh_ice_init_peer(mesh, peer);
-            }
-            mesh_ice_handle_candidate(peer, sep + 1);
-        }
-        return 1;
-    }
-
-    if (strncmp(msg, "MESH_ICE_EOC:", 13) == 0) {
-        payload = msg + 13;
-        if (payload[0] == '\0' || strlen(payload) >= sizeof(virtual_ip)) {
-            return 1;
-        }
-        strncpy(virtual_ip, payload, sizeof(virtual_ip) - 1);
-        peer = mesh_find_or_create_signal_peer(mesh, p2p_peer, virtual_ip);
-        if (peer) {
-            if (!peer->ice_agent) {
-                mesh_ice_init_peer(mesh, peer);
-            }
-            mesh_ice_handle_end_of_candidates(peer);
-        }
-        return 1;
-    }
-
-    return 0;
 }
 
 /* =============================================================================
@@ -3812,7 +2784,7 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
                                                      data, len);
         if (mgmt_result != MESH_MGMT_AGENT_ROUTER_NOT_MMP) {
             if (mgmt_result != MESH_MGMT_AGENT_ROUTER_OK) {
-                TLOG_WARN("Management message rejected: {}", (int)mgmt_result);
+                TLOG_WARNF("Management message rejected: {}", (int)mgmt_result);
             }
             return;
         }
@@ -3842,7 +2814,8 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
     const char *msg = (const char *)data;
 
     /* Check if this is a MESH_HELLO message */
-    if (strncmp(msg, "MESH_HELLO:", 11) == 0) {
+    if (len >= 11u && memcmp(data, "MESH_HELLO:", 11u) == 0) {
+        if (msg[len - 1u] != '\0' || memchr(msg, '\0', len - 1u)) return;
         char virtual_ip[16] = {0};
         char advertised_ip[64] = {0};
         int advertised_port = 0;
@@ -3863,7 +2836,7 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
             return;
         }
 
-        TLOG_DEBUG("Received HELLO from peer with virtual IP: {}", virtual_ip);
+        TLOG_DEBUGF("Received HELLO from peer with virtual IP: {}", virtual_ip);
 
         peer = mesh_find_peer_by_p2p(mesh, p2p_peer);
         if (!peer) {
@@ -3872,56 +2845,40 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         }
 
         if (!mesh_p2p_peer_id_matches(p2p_peer, node_id)) {
-            TLOG_WARN("Rejecting mesh peer {} via {}: HELLO node id does not match P2P identity",
+            TLOG_WARNF("Rejecting mesh peer {} via {}: HELLO node id does not match P2P identity",
                       virtual_ip, peer->real_ip);
             mesh_peer_remove(mesh, peer);
             p2p_disconnect_peer(p2p_peer);
-            if (mesh->ice_ctx) {
-                mesh_ice_drain_context(mesh->ice_ctx, 50);
-                mesh_cleanup_retired_peers(mesh);
-            }
             return;
         }
 
         if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_ADMIT_PEER, virtual_ip)) {
-            TLOG_WARN("Rejecting mesh peer {} via {}: blocked by peer admission policy",
+            TLOG_WARNF("Rejecting mesh peer {} via {}: blocked by peer admission policy",
                       virtual_ip, peer->real_ip);
             mesh_peer_remove(mesh, peer);
             p2p_disconnect_peer(p2p_peer);
-            if (mesh->ice_ctx) {
-                mesh_ice_drain_context(mesh->ice_ctx, 50);
-                mesh_cleanup_retired_peers(mesh);
-            }
             return;
         }
 
         if (!mesh_peer_acl_allows_node_id(mesh, node_id)) {
-            TLOG_WARN("Rejecting mesh peer {} via {}: node id {} blocked by identity admission policy",
+            TLOG_WARNF("Rejecting mesh peer {} via {}: node id {} blocked by identity admission policy",
                       virtual_ip, peer->real_ip, node_id);
             mesh_peer_remove(mesh, peer);
             p2p_disconnect_peer(p2p_peer);
-            if (mesh->ice_ctx) {
-                mesh_ice_drain_context(mesh->ice_ctx, 50);
-                mesh_cleanup_retired_peers(mesh);
-            }
             return;
         }
 
         if (!mesh_peer_protocol_major_allowed(mesh, protocol_major)) {
             if (mesh->peer_protocol_major > 0 && protocol_major == 0) {
-                TLOG_WARN("Rejecting mesh peer {} via {}: peer did not advertise protocol version, required major {}",
+                TLOG_WARNF("Rejecting mesh peer {} via {}: peer did not advertise protocol version, required major {}",
                           virtual_ip, peer->real_ip, mesh->peer_protocol_major);
             } else {
-                TLOG_WARN("Rejecting mesh peer {} via {}: peer protocol {}.{} does not satisfy required major {}",
+                TLOG_WARNF("Rejecting mesh peer {} via {}: peer protocol {}.{} does not satisfy required major {}",
                           virtual_ip, peer->real_ip, protocol_major, protocol_minor,
                           mesh->peer_protocol_major);
             }
             mesh_peer_remove(mesh, peer);
             p2p_disconnect_peer(p2p_peer);
-            if (mesh->ice_ctx) {
-                mesh_ice_drain_context(mesh->ice_ctx, 50);
-                mesh_cleanup_retired_peers(mesh);
-            }
             return;
         }
 
@@ -3929,18 +2886,14 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         if (duplicate) {
             if (node_id[0] != '\0' && duplicate->peer_id[0] != '\0' &&
                 strcmp(node_id, duplicate->peer_id) != 0) {
-                TLOG_WARN("Rejecting duplicate mesh peer for {} via {}: node id mismatch",
+                TLOG_WARNF("Rejecting duplicate mesh peer for {} via {}: node id mismatch",
                           virtual_ip, peer->real_ip);
             } else {
-                TLOG_INFO("Dropping duplicate mesh peer for {} via {} (keeping {})",
+                TLOG_INFOF("Dropping duplicate mesh peer for {} via {} (keeping {})",
                           virtual_ip, peer->real_ip, duplicate->real_ip);
             }
             mesh_peer_remove(mesh, peer);
             p2p_disconnect_peer(p2p_peer);
-            if (mesh->ice_ctx) {
-                mesh_ice_drain_context(mesh->ice_ctx, 50);
-                mesh_cleanup_retired_peers(mesh);
-            }
             return;
         }
 
@@ -3958,7 +2911,7 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
                 "{}:{}", advertised_ip, advertised_port);
         }
         mesh_route_delete(mesh, peer->virtual_ip);
-        TLOG_INFO("Updated peer virtual IP to: {}", peer->virtual_ip);
+        TLOG_INFOF("Updated peer virtual IP to: {}", peer->virtual_ip);
         if (!peer->announced) {
             peer->announced = 1;
             notify_connected = 1;
@@ -3979,11 +2932,6 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         if (notify_connected && mesh->on_peer_connected) {
             mesh->on_peer_connected(peer, mesh->user_data);
         }
-        if (mesh_peer_has_capability(peer, MESH_CAP_SELECTED_PAIR_IP)) {
-            mesh_ice_init_peer(mesh, peer);
-        } else {
-            mesh_ice_destroy_peer(peer);
-        }
         (void)mesh_ensure_virtual_ip_registered(mesh);
         mesh_publish_routes(mesh);
         mesh_send_routes_to_peer(mesh, peer);
@@ -3991,49 +2939,13 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         return;
     }
 
-    if (strncmp(msg, "MESH_CTRL:", 10) == 0) {
-        const char *dst = msg + 10;
-        const char *sep = strchr(dst, ':');
-        char dst_virtual_ip[16] = {0};
-        mesh_peer_t *incoming = mesh_find_peer_by_p2p(mesh, p2p_peer);
+    /* Neither retired routed control nor ICE signaling may fall through
+     * to the raw packet decoder. No signaling Owner is installed. */
+    if ((len >= 10u && memcmp(data, "MESH_CTRL:", 10u) == 0) ||
+        (len >= 9u && memcmp(data, "MESH_ICE_", 9u) == 0)) return;
 
-        if (!sep) {
-            return;
-        }
-        if (!mesh_peer_has_capability(incoming, MESH_CAP_ROUTED_CONTROL)) {
-            TLOG_DEBUG("Dropping routed control message from peer without routed-control capability");
-            return;
-        }
-        if ((size_t)(sep - dst) >= sizeof(dst_virtual_ip)) {
-            return;
-        }
-
-        memcpy(dst_virtual_ip, dst, (size_t)(sep - dst));
-        if (strcmp(dst_virtual_ip, mesh->virtual_ip) == 0) {
-            (void)mesh_handle_control_payload(mesh, NULL, sep + 1);
-            return;
-        }
-        if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_SEND_CONTROL, dst_virtual_ip)) {
-            TLOG_DEBUG("Dropping routed control message to {} blocked by peer admission policy",
-                       dst_virtual_ip);
-            return;
-        }
-
-        peer = mesh_next_hop_find(mesh, dst_virtual_ip);
-        if (peer && peer->p2p_peer) {
-            if (strcmp(peer->virtual_ip, dst_virtual_ip) != 0 &&
-                !mesh_peer_has_capability(peer, MESH_CAP_ROUTED_CONTROL)) {
-                TLOG_DEBUG("Dropping routed control message to {} via {} without routed-control capability",
-                           dst_virtual_ip, peer->virtual_ip);
-                return;
-            }
-            p2p_send_message(mesh->p2p_node, peer->p2p_peer, P2P_MSG_CUSTOM,
-                             msg, len);
-        }
-        return;
-    }
-
-    if (strncmp(msg, "MESH_ROUTES:", 12) == 0) {
+    if (len >= 12u && memcmp(data, "MESH_ROUTES:", 12u) == 0) {
+        if (msg[len - 1u] != '\0' || memchr(msg, '\0', len - 1u)) return;
         mesh_peer_t *next_hop = mesh->peers;
         char routes[1024];
         char *token = NULL;
@@ -4051,7 +2963,7 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
 
         strncpy(routes, msg + 12, sizeof(routes) - 1);
         routes[sizeof(routes) - 1] = '\0';
-        TLOG_DEBUG("Received routes from {} via {}: {}",
+        TLOG_DEBUGF("Received routes from {} via {}: {}",
                    next_hop->virtual_ip, next_hop->real_ip, routes);
 
         token = strtok(routes, ",");
@@ -4064,7 +2976,7 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
                 hops > 0 &&
                 strcmp(ip, mesh->virtual_ip) != 0 &&
                 strcmp(ip, next_hop->virtual_ip) != 0) {
-                TLOG_DEBUG("Route learned: {} via {} hops={}",
+                TLOG_DEBUGF("Route learned: {} via {} hops={}",
                            ip, next_hop->virtual_ip, hops);
                 mesh_route_add_or_update(mesh, ip, next_hop, (uint8_t)hops,
                                          dest_real_ip[0] ? dest_real_ip : NULL);
@@ -4075,9 +2987,6 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         return;
     }
 
-    if (mesh_handle_control_payload(mesh, p2p_peer, msg)) {
-        return;
-    }
 
     peer = mesh_find_peer_by_p2p(mesh, p2p_peer);
     if (!peer || !peer->announced) {
@@ -4092,111 +3001,21 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
  * Lifecycle API
  * ============================================================================= */
 
-static void mesh_ice_free_stun_servers(char **servers, int server_count) {
-    if (!servers) {
-        return;
-    }
-
-    for (int i = 0; i < server_count; i++) {
-        free(servers[i]);
-    }
-    free(servers);
-}
-
 int mesh_ice_setup(mesh_network_t *mesh, const mesh_ice_config_t *config) {
-    char **servers = NULL;
-
     if (!mesh || !config || config->stun_server_count < 0 ||
-        config->stun_server_count > ICE_MAX_STUN_SERVERS ||
-        (config->stun_server_count > 0 && !config->stun_servers)) {
+        (config->stun_server_count > 0 && !config->stun_servers))
         return MESH_ERR_INVALID_ARG;
-    }
-    if (mesh->ice_enabled || mesh->ice_ctx) {
-        return MESH_ERR_BUSY;
-    }
-
-    if (config->stun_server_count > 0) {
-        servers = (char **)calloc((size_t)config->stun_server_count, sizeof(char *));
-        if (!servers) {
-            return MESH_ERR_NO_MEMORY;
-        }
-
-        for (int i = 0; i < config->stun_server_count; i++) {
-            const char *server = config->stun_servers[i];
-
-            if (!server || server[0] == '\0' ||
-                strlen(server) >= sizeof(((ice_config_t *)0)->stun_servers[0].url)) {
-                mesh_ice_free_stun_servers(servers, config->stun_server_count);
-                return MESH_ERR_INVALID_ARG;
-            }
-            servers[i] = strdup(server);
-            if (!servers[i]) {
-                mesh_ice_free_stun_servers(servers, config->stun_server_count);
-                return MESH_ERR_NO_MEMORY;
-            }
-        }
-    }
-
-    mesh_ice_free_stun_servers(mesh->ice_stun_servers, mesh->ice_stun_count);
-    mesh->ice_stun_servers = servers;
-    mesh->ice_stun_count = config->stun_server_count;
-    mesh->ice_allow_loopback = config->allow_loopback ? 1 : 0;
-    return MESH_OK;
+    return config->stun_server_count ? MESH_ERR_UNSUPPORTED : MESH_OK;
 }
 
 int mesh_ice_enable(mesh_network_t *mesh) {
-    /* Do not report enabled or allocate a legacy ICE owner until the
-     * selected path authenticates the peer and protects application data. */
     return mesh ? MESH_ERR_UNSUPPORTED : MESH_ERR_INVALID_ARG;
 }
 
 int mesh_ice_disable(mesh_network_t *mesh) {
-    mesh_peer_t *peer = NULL;
-
-    if (!mesh) {
-        return MESH_ERR_INVALID_ARG;
-    }
-    if (!mesh->ice_enabled && !mesh->ice_ctx) {
-        return MESH_OK;
-    }
-
-    mesh->ice_enabled = 0;
-    peer = mesh->peers;
-    while (peer) {
-        mesh_peer_refresh_negotiated_capabilities(peer);
-        if (peer->p2p_peer) {
-            mesh_send_hello(mesh, peer->p2p_peer);
-        }
-        peer = peer->next;
-    }
-
-    mesh_ice_shutdown_all(mesh);
-    if (mesh->ice_ctx) {
-        mesh_ice_drain_context(mesh->ice_ctx, MESH_ICE_SHUTDOWN_DRAIN_MS);
-    }
-
-    peer = mesh->peers;
-    while (peer) {
-        mesh_ice_destroy_peer(peer);
-        peer = peer->next;
-    }
-
-    peer = mesh->retired_peers;
-    while (peer) {
-        mesh_ice_destroy_peer(peer);
-        peer = peer->next;
-    }
-
-    if (mesh->ice_ctx) {
-        /* UDP socket close callbacks must run before the backend is destroyed. */
-        coro_context_stop(mesh->ice_ctx);
-        mesh_ice_drain_context(mesh->ice_ctx, MESH_ICE_CLOSE_DRAIN_MS);
-        coro_context_destroy(mesh->ice_ctx);
-        mesh->ice_ctx = NULL;
-    }
-
-    return MESH_OK;
+    return mesh ? MESH_OK : MESH_ERR_INVALID_ARG;
 }
+
 
 int mesh_stream_admission_enable(mesh_network_t *mesh) {
     mesh_peer_t *peer = NULL;
@@ -4257,10 +3076,9 @@ void mesh_config_init(mesh_config_t *config) {
 }
 
 mesh_network_t *mesh_create(const mesh_config_t *config) {
-    mesh_ice_config_t ice_config;
     int identity_source_count;
 
-    if (!config || config->enable_ice) {
+    if (!config || config->enable_ice || config->ice_stun_count != 0) {
         return NULL;
     }
     identity_source_count = (config->identity_private_key != NULL) +
@@ -4371,14 +3189,6 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
         }
     }
 
-    memset(&ice_config, 0, sizeof(ice_config));
-    ice_config.stun_servers = config->ice_stun_servers;
-    ice_config.stun_server_count = config->ice_stun_count;
-    ice_config.allow_loopback = config->ice_allow_loopback;
-    if (mesh_ice_setup(mesh, &ice_config) != MESH_OK) {
-        mesh_destroy(mesh);
-        return NULL;
-    }
 
     if (config->route_rules && config->route_rule_count > 0) {
         mesh->route_rules = (mesh_route_rule_entry_t *)calloc((size_t)config->route_rule_count,
@@ -4607,11 +3417,11 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
                                identity_secret,
                                sizeof(identity_secret)) ||
             p2p_node_set_private_key(mesh->p2p_node, identity_secret) != P2P_OK) {
-            turbo_crypto_wipe(identity_secret, sizeof(identity_secret));
+            mesh_mgmt_crypto_wipe(identity_secret, sizeof(identity_secret));
             mesh_destroy(mesh);
             return NULL;
         }
-        turbo_crypto_wipe(identity_secret, sizeof(identity_secret));
+        mesh_mgmt_crypto_wipe(identity_secret, sizeof(identity_secret));
     }
     if (mesh_configure_p2p_security(mesh, config) != MESH_OK) {
         mesh_destroy(mesh);
@@ -4625,29 +3435,17 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
     return mesh;
 }
 
-void mesh_destroy(mesh_network_t *mesh) {
-    if (!mesh) return;
-    if (mesh->multi_network_state) {
-        TLOG_ERROR("Logical Network handles must be detached with mesh_fabric_detach_network_v2");
-        return;
-    }
-
-    (void)mesh_ice_disable(mesh);
-
-    if (mesh->mgmt_router) {
-        mesh_mgmt_agent_router_v1_t *router = mesh->mgmt_router;
-        mesh_mgmt_agent_router_result_t result =
-            mesh_mgmt_mesh_router_detach_v1(mesh, router);
-        if (result != MESH_MGMT_AGENT_ROUTER_OK) {
-            TLOG_ERROR("Failed to detach management router during mesh destroy: {}",
-                       (int)result);
-        }
-    }
-
-    /* Destroy P2P node first so no more peer callbacks race with teardown. */
+int mesh_destroy(mesh_network_t *mesh) {
+    int result;
+    if (!mesh) return MESH_OK;
+    if (mesh->multi_network_state) return MESH_ERR_INVALID_ARG;
+    if (mesh->polling || mesh->stopping) return MESH_ERR_BUSY;
+    result = mesh_stop(mesh);
+    if (result != MESH_OK) return result;
     if (mesh->p2p_node) {
-        mesh_disconnect_all_p2p_peers(mesh);
-        p2p_destroy(mesh->p2p_node);
+        result = p2p_destroy_v2(mesh->p2p_node);
+        if (result != P2P_OK)
+            return result == P2P_ERR_TIMEOUT ? MESH_ERR_TIMEOUT : MESH_ERR_NETWORK;
         mesh->p2p_node = NULL;
     }
 
@@ -4682,7 +3480,6 @@ void mesh_destroy(mesh_network_t *mesh) {
         free(mesh->bootstrap_peers);
     }
 
-    mesh_ice_free_stun_servers(mesh->ice_stun_servers, mesh->ice_stun_count);
 
     free(mesh->route_rules);
     free(mesh->local_egress_cidrs);
@@ -4694,6 +3491,7 @@ void mesh_destroy(mesh_network_t *mesh) {
     free(mesh->packet_policy_rules);
 
     free(mesh);
+    return MESH_OK;
 }
 
 p2p_node_t *mesh_mgmt_mesh_borrow_p2p_node_v1(mesh_network_t *mesh) {
@@ -4707,7 +3505,7 @@ mesh_mgmt_mesh_router_attach_v1(mesh_network_t *mesh,
 
     if (!mesh || !router)
         return MESH_MGMT_AGENT_ROUTER_INVALID_ARG;
-    if (mesh->p2p_running || mesh->mgmt_router ||
+    if (mesh->terminal || mesh->p2p_running || mesh->mgmt_router ||
         router->node != mesh->p2p_node ||
         router->state != MESH_MGMT_AGENT_ROUTER_READY)
         return MESH_MGMT_AGENT_ROUTER_INVALID_STATE;
@@ -4743,11 +3541,14 @@ mesh_mgmt_mesh_router_detach_v1(mesh_network_t *mesh,
 
 
 int mesh_start(mesh_network_t *mesh) {
-    if (!mesh) return MESH_ERR_INVALID_ARG;
-
-    /* Start P2P in non-blocking mode */
-    TLOG_INFO("Starting P2P node...");
-    int ret = p2p_start_nonblocking(mesh->p2p_node);
+    p2p_runtime_config_v2_t runtime;
+    if (!mesh || mesh->multi_network_state) return MESH_ERR_INVALID_ARG;
+    if (mesh->terminal) return MESH_ERR_CLOSED;
+    if (mesh->p2p_running || mesh->polling || mesh->stopping) return MESH_ERR_BUSY;
+    TLOG_INFO("Starting CNet P2P node...");
+    int ret = p2p_runtime_config_v2_init(&runtime);
+    if (ret == P2P_OK)
+        ret = p2p_start_nonblocking_v2(mesh->p2p_node, &runtime);
     if (ret != P2P_OK) {
         TLOG_ERROR("Failed to start P2P node");
         return MESH_ERR_NETWORK;
@@ -4767,23 +3568,34 @@ int mesh_start(mesh_network_t *mesh) {
     return MESH_OK;
 }
 
-void mesh_stop(mesh_network_t *mesh) {
-    if (!mesh) return;
-
-    mesh_disconnect_all_p2p_peers(mesh);
-
-    /* Mark any remaining peer wrappers disconnected. P2P callbacks remove the
-     * normal live peers; this covers wrappers without an active transport. */
-    mesh_peer_t *peer = mesh->peers;
-    while (peer) {
-        if (peer->announced && peer->is_connected && mesh->on_peer_disconnected) {
-            mesh->on_peer_disconnected(peer, mesh->user_data);
-        }
-        peer->is_connected = 0;
-        peer = peer->next;
+int mesh_stop(mesh_network_t *mesh) {
+    int result;
+    if (!mesh || mesh->multi_network_state) return MESH_ERR_INVALID_ARG;
+    if (mesh->polling || mesh->stopping) return MESH_ERR_BUSY;
+    if (mesh->stopped) return MESH_OK;
+    mesh->terminal = 1;
+    mesh->p2p_running = 0;
+    mesh->stopping = 1;
+    /* Logical detach is synchronous. Physical observers remain owned by
+     * CNet until checked stop drains them. */
+    while (mesh->peers) {
+        mesh_peer_t *peer = mesh->peers;
+        if (peer->p2p_peer) p2p_disconnect_peer(peer->p2p_peer);
+        if (mesh->peers == peer) mesh_peer_remove(mesh, peer);
     }
-
+    if (mesh->mgmt_router &&
+        mesh_mgmt_mesh_router_detach_v1(mesh, mesh->mgmt_router) !=
+            MESH_MGMT_AGENT_ROUTER_OK) {
+        mesh->stopping = 0;
+        return MESH_ERR_BUSY;
+    }
+    result = mesh->p2p_node ? p2p_stop_v2(mesh->p2p_node) : P2P_OK;
     mesh_cleanup_retired_peers(mesh);
+    mesh->stopping = 0;
+    if (result != P2P_OK)
+        return result == P2P_ERR_TIMEOUT ? MESH_ERR_TIMEOUT : MESH_ERR_NETWORK;
+    mesh->stopped = 1;
+    return MESH_OK;
 }
 
 /* =============================================================================
@@ -4803,14 +3615,14 @@ int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len) {
     int dst_in_virtual_network = 0;
     uint32_to_ip_str(dst_ip, dst_ip_str);
 
-    TLOG_DEBUG("Routing packet to {}", dst_ip_str);
+    TLOG_DEBUGF("Routing packet to {}", dst_ip_str);
 
     if (mesh_ip_is_multicast(dst_ip)) {
-        TLOG_DEBUG("Dropping multicast packet: {}", dst_ip_str);
+        TLOG_DEBUGF("Dropping multicast packet: {}", dst_ip_str);
         return MESH_ERR_NOT_FOUND;
     }
     if (!mesh_packet_policy_allows(mesh, MESH_PACKET_POLICY_OUT, data, len)) {
-        TLOG_DEBUG("Dropping outbound packet to {} blocked by packet policy", dst_ip_str);
+        TLOG_DEBUGF("Dropping outbound packet to {} blocked by packet policy", dst_ip_str);
         return MESH_ERR_NOT_FOUND;
     }
 
@@ -4819,31 +3631,27 @@ int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len) {
     if (next_hop_result.kind == MESH_NEXT_HOP_POLICY) {
         send_to_peer = next_hop_result.peer;
         if (!send_to_peer) {
-            TLOG_DEBUG("Pinned route matched {} but next hop {} is unavailable",
+            TLOG_DEBUGF("Pinned route matched {} but next hop {} is unavailable",
                        dst_ip_str, next_hop_result.rule->next_hop_virtual_ip);
             return MESH_ERR_NOT_FOUND;
         }
 
-        TLOG_DEBUG("Pinned route matched {} via {}",
+        TLOG_DEBUGF("Pinned route matched {} via {}",
                    dst_ip_str, next_hop_result.rule->next_hop_virtual_ip);
         if (strcmp(send_to_peer->virtual_ip, dst_ip_str) != 0) {
             mesh_note_active_relay_next_hop(mesh, send_to_peer);
         }
     } else if (next_hop_result.kind == MESH_NEXT_HOP_DIRECT) {
         send_to_peer = next_hop_result.peer;
-        TLOG_DEBUG("Found direct peer with virtual_ip={}", send_to_peer->virtual_ip);
+        TLOG_DEBUGF("Found direct peer with virtual_ip={}", send_to_peer->virtual_ip);
     } else if (next_hop_result.kind == MESH_NEXT_HOP_LEARNED) {
         mesh_route_t *route = next_hop_result.route;
         mesh_peer_t *next_hop = next_hop_result.peer;
 
-        if (mesh->ice_enabled && route && next_hop->announced &&
-            strcmp(next_hop->virtual_ip, dst_ip_str) != 0) {
-            (void)mesh_try_routed_ice_connect(mesh, dst_ip_str, 0);
-        }
         if (next_hop->announced && route && route->dest_real_ip[0] != '\0') {
             (void)mesh_try_direct_connect(mesh, dst_ip_str, route->dest_real_ip, 0);
         }
-        TLOG_DEBUG("Routing packet to {} via {}", dst_ip_str, next_hop->virtual_ip);
+        TLOG_DEBUGF("Routing packet to {} via {}", dst_ip_str, next_hop->virtual_ip);
         mesh_note_active_relay_next_hop(mesh, next_hop);
         send_to_peer = next_hop;
     } else {
@@ -4853,24 +3661,24 @@ int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len) {
         size_t dht_len = sizeof(dht_value) - 1u; /* reserve room for NUL */
 
         if (!dst_in_virtual_network) {
-            TLOG_DEBUG("Dropping non-mesh packet {} without pinned route policy", dst_ip_str);
+            TLOG_DEBUGF("Dropping non-mesh packet {} without pinned route policy", dst_ip_str);
             return MESH_ERR_NOT_FOUND;
         }
 
-        TLOG_DEBUG("No route found for {}", dst_ip_str);
+        TLOG_DEBUGF("No route found for {}", dst_ip_str);
         TLOG_DEBUG("Known peers:");
         p = mesh->peers;
         while (p) {
-            TLOG_DEBUG("  - virtual_ip={}, connected={}", p->virtual_ip, p->is_connected);
+            TLOG_DEBUGF("  - virtual_ip={}, connected={}", p->virtual_ip, p->is_connected);
             p = p->next;
         }
 
         if (!mesh_has_connected_peers(mesh)) {
-            TLOG_DEBUG("No peers available for DHT discovery of {}", dst_ip_str);
+            TLOG_DEBUGF("No peers available for DHT discovery of {}", dst_ip_str);
             return MESH_ERR_NOT_FOUND;
         }
         if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_DIRECT_CONNECT, dst_ip_str)) {
-            TLOG_DEBUG("Direct connect to {} blocked by peer admission policy",
+            TLOG_DEBUGF("Direct connect to {} blocked by peer admission policy",
                        dst_ip_str);
             return MESH_ERR_NOT_FOUND;
         }
@@ -4905,13 +3713,14 @@ int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len) {
 }
 
 int mesh_poll(mesh_network_t *mesh, int timeout_ms) {
-    if (!mesh) return -1;
-
+    if (!mesh || mesh->multi_network_state || timeout_ms < 0) return MESH_ERR_INVALID_ARG;
+    if (mesh->terminal || !mesh->p2p_running) return MESH_ERR_CLOSED;
+    if (mesh->polling || mesh->stopping) return MESH_ERR_BUSY;
+    mesh->polling = 1;
     /* P2P callbacks remain on the thread that owns mesh_poll. */
-    if (mesh->p2p_node && p2p_poll(mesh->p2p_node) != P2P_OK)
+    if (p2p_poll(mesh->p2p_node) != P2P_OK) {
+        mesh->polling = 0;
         return MESH_ERR_NETWORK;
-    if (mesh->ice_ctx) {
-        coro_context_run(mesh->ice_ctx, TURBO_RUN_NOWAIT);
     }
     mesh_cleanup_retired_peers(mesh);
     if (mesh_refresh_stream_metrics(mesh)) {
@@ -4964,7 +3773,8 @@ int mesh_poll(mesh_network_t *mesh, int timeout_ms) {
     }
 
     (void)timeout_ms;
-    return 0;
+    mesh->polling = 0;
+    return MESH_OK;
 }
 
 /* =============================================================================
@@ -5385,7 +4195,6 @@ mesh_peer_t *mesh_find_peer(mesh_network_t *mesh, const char *virtual_ip) {
 
 int mesh_connect_peer(mesh_network_t *mesh, const char *virtual_ip) {
     mesh_route_t *route = NULL;
-    mesh_peer_t *signal_peer = NULL;
     if (!mesh || !virtual_ip) return MESH_ERR_INVALID_ARG;
     if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_DIRECT_CONNECT, virtual_ip)) return MESH_ERR_NOT_FOUND;
 
@@ -5396,15 +4205,6 @@ int mesh_connect_peer(mesh_network_t *mesh, const char *virtual_ip) {
     }
 
     route = mesh_route_find(mesh, virtual_ip);
-    if (mesh->ice_enabled && route && route->next_hop && route->next_hop->is_connected) {
-        if (mesh_try_routed_ice_connect(mesh, virtual_ip, 1)) {
-            return MESH_OK;
-        }
-        signal_peer = mesh_find_peer_any_virtual(mesh, virtual_ip);
-        if (mesh_peer_has_inflight_ice(signal_peer)) {
-            return MESH_OK;
-        }
-    }
     if (route && route->dest_real_ip[0] != '\0') {
         if (mesh_try_direct_connect(mesh, virtual_ip, route->dest_real_ip, 1)) {
             return MESH_OK;
@@ -5526,35 +4326,11 @@ int mesh_get_diag_info(mesh_network_t *mesh, mesh_diag_info_t *info) {
     strncpy(info->last_active_relay_next_hop_real_ip,
             mesh->last_active_relay_next_hop_real_ip,
             sizeof(info->last_active_relay_next_hop_real_ip) - 1);
-    info->ice_enabled = mesh->ice_enabled;
-    info->ice_auth_messages_tx = mesh->ice_auth_messages_tx;
-    info->ice_auth_messages_rx = mesh->ice_auth_messages_rx;
-    info->ice_candidate_messages_tx = mesh->ice_candidate_messages_tx;
-    info->ice_candidate_messages_rx = mesh->ice_candidate_messages_rx;
-    info->ice_end_of_candidates_tx = mesh->ice_end_of_candidates_tx;
-    info->ice_end_of_candidates_rx = mesh->ice_end_of_candidates_rx;
-    info->ice_checks_started = mesh->ice_checks_started;
-    info->ice_last_check_local_candidate_count = mesh->ice_last_check_local_candidate_count;
-    info->ice_last_check_remote_candidate_count = mesh->ice_last_check_remote_candidate_count;
-    strncpy(info->last_ice_state, mesh->last_ice_state,
-            sizeof(info->last_ice_state) - 1);
-    strncpy(info->last_ice_selected_local_endpoint, mesh->last_ice_selected_local_endpoint,
-            sizeof(info->last_ice_selected_local_endpoint) - 1);
-    strncpy(info->last_ice_selected_remote_endpoint, mesh->last_ice_selected_remote_endpoint,
-            sizeof(info->last_ice_selected_remote_endpoint) - 1);
 
     peer = mesh->peers;
     while (peer) {
         if (peer->announced && peer->is_connected) {
             info->direct_peer_count++;
-        }
-        if (peer->ice_agent) {
-            info->ice_peer_count++;
-            if (peer->ice_state[0] != '\0' &&
-                (strcmp(peer->ice_state, "CONNECTED") == 0 ||
-                 strcmp(peer->ice_state, "COMPLETED") == 0)) {
-                info->ice_connected_peer_count++;
-            }
         }
         peer = peer->next;
     }
@@ -5861,7 +4637,7 @@ int mesh_internal_visit_v2_peers(
  * Utility API
  * ============================================================================= */
 
-CXX_C_API const char *mesh_error_string(mesh_error_t error) {
+MESH_API const char *mesh_error_string(mesh_error_t error) {
     switch (error) {
         case MESH_OK: return "Success";
         case MESH_ERR_INVALID_ARG: return "Invalid argument";
@@ -5882,11 +4658,11 @@ CXX_C_API const char *mesh_error_string(mesh_error_t error) {
     }
 }
 
-CXX_C_API const char *mesh_version(void) {
+MESH_API const char *mesh_version(void) {
     return "1.0.0";
 }
 
-CXX_C_API const char *mesh_path_mode_string(mesh_path_mode_t mode) {
+MESH_API const char *mesh_path_mode_string(mesh_path_mode_t mode) {
     switch (mode) {
         case MESH_PATH_MODE_DIRECT_ONLY:
             return "direct-only";
