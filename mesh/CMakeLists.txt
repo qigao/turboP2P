@@ -77,6 +77,7 @@ add_library(mesh SHARED
   src/mesh_stream_multisource.c
   src/mesh_stream_source_selector.c
   src/m3_object_manifest.c
+  src/m3_chunk_store.c
   src/mesh_media_index.c
   src/mesh_media_playlist.c
   src/mesh_release.c

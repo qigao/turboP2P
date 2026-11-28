@@ -48,6 +48,7 @@ add_library(foundation STATIC
   "${mesh_src}/mesh_stream_multisource.c"
   "${mesh_src}/mesh_stream_source_selector.c"
   "${mesh_src}/m3_object_manifest.c"
+  "${mesh_src}/m3_chunk_store.c"
   "${mesh_src}/mesh_media_index.c"
   "${mesh_src}/mesh_media_playlist.c"
   "${mesh_src}/mesh_release.c"
