@@ -3,6 +3,9 @@
 #include "m3_object_snapshot.h"
 #include "mesh_mgmt_execution_ack.h"
 #include "mesh_mgmt_execution_runner.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define MESH_MGMT_EXECUTION_OBJECT_RESOURCES_MAX 64u
 /* Local administrative catalog, not ambient CID lookup. */
 typedef struct {
@@ -37,4 +40,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_object_load_v1(
     const mesh_mgmt_execution_object_broker_v1_t *,const mesh_mgmt_execution_grant_v1_t *,
     const mesh_mgmt_execution_requester_v1_t *,const mesh_mgmt_execution_request_v1_t *,
     const mesh_mgmt_execution_effective_policy_v1_t *,m3_object_snapshot_v1_t *);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "data/execution_input_fixture.h"
+#include "data/execution_object_fixture.h"
 #include "data/execution_output_fixture.h"
 
 enum { WAIT_MS=12000 };
@@ -209,6 +209,10 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     mesh_mgmt_execution_node_v1_t node={0};
     mesh_mgmt_execution_inbox_v1_t inbox={0};
     mesh_mgmt_execution_node_config_v1_t nc={0};
+    mesh_mgmt_execution_object_resource_v1_t resource={0};
+    m3_chunk_store_v1_t cas={0};
+    m3_chunk_cid_v1_t chunks[2]={{0}};
+    uint8_t object_bytes[TEST_OBJECT_BYTES];
     mesh_mgmt_execution_deployment_v1_t deployment={0};
     mesh_mgmt_execution_inbox_config_v1_t ic={0};
     mesh_mgmt_execution_inbox_completion_v1_t accepted={0},recovered={0};
@@ -227,6 +231,8 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     char ip[P2P_MAX_IP];
     char *store_path=tt_make_temp_file("ack-executor",".journal");
     char *inbox_path=tt_make_temp_file("ack-requester",".journal");
+    char *cas_root=tt_make_temp_dir("ack-object-cas");
+    check_not_null(cas_root);
     check_not_null(store_path);
     check_not_null(inbox_path);
     (void)remove(store_path);
@@ -235,11 +241,28 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     prepare(&executor,33u);
     requester.inbox=&inbox;
     executor.executor=&node;
+    fill_test_object(object_bytes);
+    check_equal(m3_chunk_store_open_v1(&cas,cas_root,TEST_OBJECT_CHUNK),M3_CHUNK_STORE_OK);
+    for (size_t i=0;i<2u;++i) {
+      const uint8_t *bytes=object_bytes+i*TEST_OBJECT_CHUNK;
+      check_equal(m3_chunk_cid_calculate_v1(bytes,TEST_OBJECT_CHUNK,&chunks[i]),M3_CHUNK_STORE_OK);
+      uint8_t created=0u;
+      check_equal(m3_chunk_store_put_bytes_v1(&cas,&chunks[i],bytes,TEST_OBJECT_CHUNK,&created),M3_CHUNK_STORE_OK);
+      check_equal(created,1u);
+    }
+    m3_chunk_store_close_v1(&cas);
+    resource.manifest.version=M3_OBJECT_MANIFEST_VERSION_2;
+    resource.manifest.chunks=chunks;
+    resource.manifest.chunk_count=2u;
+    check_equal(m3_chunk_cid_calculate_v1(object_bytes,TEST_OBJECT_BYTES,&resource.manifest.object_cid),M3_CHUNK_STORE_OK);
+    memcpy(resource.requester.mesh_id,requester.identity.signer.expected_mesh_id_hash,32u);
+    memcpy(resource.requester.node_id,requester.identity.signer.hello.managed_node_id,32u);
+    memcpy(resource.requester.principal_key,requester.identity.signer.hello.management_key,32u);
 
     memset(deployment.deployment_id,0x21,16u);
     deployment.generation=1u;
     deployment.runtime=MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1;
-    deployment.module_path=MESH_TEST_EXECUTION_IO_WASM;
+    deployment.module_path=MESH_TEST_EXECUTION_OBJECT_WASM;
     check_equal(mesh_mgmt_execution_runner_module_digest_v1(deployment.module_path,
         1024u*1024u,deployment.module_digest,NULL),MESH_MGMT_EXECUTION_RUNNER_OK);
     nc.store_path=store_path;
@@ -253,8 +276,13 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     memcpy(nc.local_node_id,executor.identity.signer.hello.managed_node_id,32u);
     memset(nc.result_private_key,0x81,32u);
     memcpy(nc.grant_issuer_key,executor.identity.dispatch.session.trusted_issuer_key,32u);
-    nc.host_capabilities=nc.hard_capabilities=MESH_MGMT_EXECUTION_IO_WASM_CAPABILITIES_V1;
+    nc.host_capabilities=nc.hard_capabilities=MESH_MGMT_EXECUTION_OBJECT_IO_WASM_CAPABILITIES_V1;
+    nc.object_broker.cas_root=cas_root;
+    nc.object_broker.max_chunk_bytes=TEST_OBJECT_CHUNK;
+    nc.object_broker.resources=&resource;
+    nc.object_broker.resource_count=1u;
     configure_limits(&nc.host_limits);
+    nc.host_limits.input_bytes=TEST_OBJECT_BYTES;
     nc.hard_limits=nc.host_limits;
     nc.worker_generation=1u;
     nc.clock_now_ms=runtime_now_ms;
@@ -287,6 +315,8 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     memcpy(grant.package_digest,deployment.module_digest,32u);
     grant.operation=MESH_MGMT_EXECUTION_OPERATION_RUN_PRESTAGED_WASM;
     grant.capabilities=nc.host_capabilities;
+    grant.mount_count=1u;
+    check_equal(mesh_mgmt_execution_object_mount_id_v1(&resource.requester,&resource.manifest.object_cid,grant.mount_ids[0]),MESH_MGMT_EXECUTION_RUNNER_OK);
     grant.max_limits=nc.host_limits;
     grant.not_before_ms=TEST_NOW_MS-1000u;
     grant.expires_at_ms=TEST_NOW_MS+10000u;
@@ -298,11 +328,37 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     memcpy(request.deployment_id,grant.deployment_id,16u);
     request.deployment_generation=1u;
     memcpy(request.package_digest,grant.package_digest,32u);
-    fill_inline_input(&request);
+    fill_object_request(&request,&resource.manifest.object_cid);
     request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_DIGEST;
     request.deadline_ms=TEST_NOW_MS+2000u;
     memset(request.request_nonce,0x55,16u);
     memset(request.correlation_id,0x66,16u);
+    /* Test verified but out-of-scope grants before journal allocation.
+     * The real MMP test below still sends the original signed request. */
+    mesh_mgmt_execution_authorization_input_v1_t auth=node.authorization_template;
+    auth.requested_capabilities=grant.capabilities;
+    auth.requested_limits=grant.max_limits;
+    const uint64_t untouched=node.store.journal.generation;
+    mesh_mgmt_execution_result_v1_t denied={0};
+    mesh_mgmt_execution_grant_v1_t altered=grant;
+    altered.mount_ids[0][0]^=1u;
+    check_equal(mesh_mgmt_execution_grant_sign_v1(&altered,ISSUER_SEED),MESH_MGMT_EXECUTION_WIRE_OK);
+    check_equal(mesh_mgmt_execution_orchestrator_execute_v1(&node.orchestrator,&altered,&request,
+        resource.requester.node_id,&auth,NULL,&denied),MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
+    uint8_t other_node[32];
+    memcpy(other_node,resource.requester.node_id,32u);
+    other_node[0]^=1u;
+    check_equal(mesh_mgmt_execution_orchestrator_execute_v1(&node.orchestrator,&grant,&request,
+        other_node,&auth,NULL,&denied),MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
+    request.input_digest[0]^=1u;
+    check_equal(mesh_mgmt_execution_orchestrator_execute_v1(&node.orchestrator,&grant,&request,
+        resource.requester.node_id,&auth,NULL,&denied),MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
+    request.input_digest[0]^=1u;
+    --auth.requested_limits.input_bytes;
+    check_equal(mesh_mgmt_execution_orchestrator_execute_v1(&node.orchestrator,&grant,&request,
+        resource.requester.node_id,&auth,NULL,&denied),MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
+    check_equal(node.store.journal.generation,untouched);
+    check_equal(node.process.started,0u);
     check_equal(mesh_mgmt_execution_command_request_encode_v1(&grant,&request,
         payload,sizeof(payload),&size),MESH_MGMT_EXECUTION_WIRE_OK);
     memcpy(binding.command_id,request.command_id,16u);
@@ -449,6 +505,12 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(node.process.succeeded,1u);
     check_equal(node.process.crashed,0u);
     check_equal(mesh_mgmt_execution_node_destroy_v2(&node),MESH_MGMT_EXECUTION_NODE_OK);
+    /* Remove the physical CAS bytes. The immutable catalog still authorizes
+     * the old command, but the retired replay must never attempt to reload. */
+    check_equal(m3_chunk_store_open_v1(&cas,cas_root,TEST_OBJECT_CHUNK),M3_CHUNK_STORE_OK);
+    check_equal(m3_chunk_store_delete_v1(&cas,&chunks[0]),M3_CHUNK_STORE_OK);
+    check_equal(m3_chunk_store_delete_v1(&cas,&chunks[1]),M3_CHUNK_STORE_OK);
+    m3_chunk_store_close_v1(&cas);
     check_equal(mesh_mgmt_execution_node_init_v1(&node,&nc),MESH_MGMT_EXECUTION_NODE_OK);
     check_equal(mesh_mgmt_ack_delivery_prepare_v1(&delivery,&recovered,&ic.requester,
         binding.result_signer_public_key),MESH_MGMT_ACK_DELIVERY_OK);
@@ -508,6 +570,8 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     mesh_mgmt_execution_store_close_v1(&reopened);
     cleanup_file(store_path);
     cleanup_file(inbox_path);
+    (void)tt_remove_tree(cas_root);
+    free(cas_root);
     free(store_path);
     free(inbox_path);
   }

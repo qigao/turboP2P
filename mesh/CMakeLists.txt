@@ -183,7 +183,7 @@ if(BUILD_TESTS)
   turbop2p_add_raw_wasm_guest(mesh_execution_success_guest
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/execution_success_guest.c"
     OUTPUT "${mesh_execution_success_guest}")
-  foreach(kind IN ITEMS input input_oob input_unknown io output output_failed output_oob)
+  foreach(kind IN ITEMS input input_oob input_unknown io output output_failed output_oob object)
     set(mesh_execution_${kind}_guest "${CMAKE_CURRENT_BINARY_DIR}/execution_${kind}_guest.wasm")
     turbop2p_add_raw_wasm_guest(mesh_execution_${kind}_guest
       SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/execution_${kind}_guest.c"
@@ -214,9 +214,9 @@ if(BUILD_TESTS)
     MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_link_libraries(test_mesh_mgmt_execution_node PRIVATE CMeta::CSTL CMeta::CMeta)
-  add_dependencies(test_mesh_mgmt_execution_ack_reconnect mesh_execution_io_guest)
+  add_dependencies(test_mesh_mgmt_execution_ack_reconnect mesh_execution_object_guest)
   target_compile_definitions(test_mesh_mgmt_execution_ack_reconnect PRIVATE
-    MESH_TEST_EXECUTION_IO_WASM="${mesh_execution_io_guest}")
+    MESH_TEST_EXECUTION_OBJECT_WASM="${mesh_execution_object_guest}")
   target_link_libraries(test_mesh_mgmt_execution_ack_reconnect PRIVATE
     CMeta::CSTL CMeta::CMeta Salts::CNet TurboP2P::P2P OpenSSL::Crypto)
     add_executable(test_mesh_mgmt_execution_process tests/test_mesh_mgmt_execution_process.c)
@@ -232,7 +232,7 @@ if(BUILD_TESTS)
     endforeach()
     add_dependencies(test_mesh_mgmt_execution_process mesh-execution-worker
       mesh-execution-sandbox-probe mesh-execution-fault-1 mesh-execution-fault-2
-      mesh-execution-fault-3 mesh_execution_guest mesh_execution_success_guest mesh_execution_input_guest mesh_execution_io_guest)
+      mesh-execution-fault-3 mesh_execution_guest mesh_execution_success_guest mesh_execution_input_guest mesh_execution_io_guest mesh_execution_object_guest)
     target_compile_definitions(test_mesh_mgmt_execution_process PRIVATE
       MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker>"
       MESH_TEST_EXECUTION_SANDBOX_PROBE="$<TARGET_FILE:mesh-execution-sandbox-probe>"
@@ -242,7 +242,8 @@ if(BUILD_TESTS)
       MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
       MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}"
       MESH_TEST_EXECUTION_INPUT_WASM="${mesh_execution_input_guest}"
-      MESH_TEST_EXECUTION_IO_WASM="${mesh_execution_io_guest}")
+      MESH_TEST_EXECUTION_IO_WASM="${mesh_execution_io_guest}"
+      MESH_TEST_EXECUTION_OBJECT_WASM="${mesh_execution_object_guest}")
     add_test(NAME test_mesh_mgmt_execution_process COMMAND test_mesh_mgmt_execution_process)
     set_tests_properties(test_mesh_mgmt_execution_process PROPERTIES TIMEOUT 60)
     add_executable(mesh-execution-wrong-worker tests/data/execution_wrong_worker.c)

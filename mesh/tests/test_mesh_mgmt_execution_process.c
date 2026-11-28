@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include "data/execution_input_fixture.h"
 #include "data/execution_output_fixture.h"
+#include "data/execution_object_fixture.h"
 
 typedef struct {
   mesh_mgmt_execution_runner_v1_t runner;
@@ -171,6 +172,42 @@ static void output_child(void) {
   check_equal(f.process.started,2u);
   destroy(&f);
 }
+static void object_child(void) {
+  fixture f;
+  uint8_t bytes[TEST_OBJECT_BYTES],digest[32];
+  m3_chunk_cid_v1_t cid={0};
+  mesh_mgmt_execution_runner_output_v1_t out={0};
+  mesh_mgmt_execution_runner_io_v1_t io={0};
+  fill_test_object(bytes);
+  check_equal(m3_chunk_cid_calculate_v1(bytes,sizeof(bytes),&cid),M3_CHUNK_STORE_OK);
+  setup(&f,MESH_TEST_EXECUTION_OBJECT_WASM,MESH_TEST_EXECUTION_WORKER);
+  fill_object_request(&f.request,&cid);
+  f.policy.capabilities=MESH_MGMT_EXECUTION_OBJECT_IO_WASM_CAPABILITIES_V1;
+  f.policy.limits.input_bytes=sizeof(bytes);
+  f.policy.limits.host_calls=4u;
+  f.policy.limits.copied_guest_bytes=8u;
+  f.policy.limits.stdout_bytes=4u;
+  check_equal(mesh_mgmt_execution_process_init_v1(&f.process,&f.config),MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(run(&f,&out),MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
+  check_equal(f.process.started,0u);
+  io.object_input=bytes;
+  io.object_input_size=sizeof(bytes);
+  bytes[0]^=1u;
+  check_equal(mesh_mgmt_execution_process_run_v1(&f.process,&f.runner,&f.request,&f.policy,1000u,&io,&out),
+              MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH);
+  bytes[0]^=1u;
+  check_equal(f.process.started,0u);
+  check_equal(mesh_mgmt_execution_process_run_v1(&f.process,&f.runner,&f.request,&f.policy,1000u,&io,&out),
+              MESH_MGMT_EXECUTION_RUNNER_OK);
+  expected_output_digest(digest,0);
+  check_equal(out.guest_exit_code,0);
+  check_equal(out.host_calls,4u);
+  check_equal(out.copied_guest_bytes,8u);
+  check_equal(out.stdout_bytes,4u);
+  check_equal(out.stdout_digest,digest,32u);
+  check_equal(f.process.started,1u);
+  destroy(&f);
+}
 static void fault_child(const char *path,mesh_mgmt_execution_runner_result_t expected) {
   fixture f;
   mesh_mgmt_execution_runner_output_v1_t out={0};
@@ -228,6 +265,7 @@ spec("Restricted Linux TurboWasm execution process") {
   it("executes the actual raw guest only in the restricted worker") { real_child(); }
   it("copies signed inline input through bounded imports inside the restricted worker") { input_child(); }
   it("commits a bounded output digest through restricted child IPC") { output_child(); }
+  it("transfers a verified 128 KiB object without path or fd authority") { object_child(); }
   it("enforces inherited descriptor, clean environment, filesystem/network/process/mapping restrictions and AS limit") {
     kernel_probe();
   }

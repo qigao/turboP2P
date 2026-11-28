@@ -493,3 +493,34 @@ authorization API. Tests exercise actual CAS publish/reopen, exclusive
 owner, idempotency, enumeration, missing/altered chunks, swapped order,
 wrong CID, limit and range rejection, final symlink denial and independent
 snapshot lifetime. No new WASM capability or external I/O enabled.
+
+## Explicit OBJECT_READ local CAS mount
+
+CI #174 qualified CAS/snapshot. OBJECT_READ (bit 9) is separate from
+INPUT_READ and mutually exclusive with it. A node with effective object
+capability must configure a bounded local catalog (max 64) and exclusive
+CAS. Catalog entries copy exact requester mesh/node/principal and
+manifest; the signed Grant has exactly one mount ID: first 16 bytes of
+BLAKE2b-256 over domain MMP-OBJ-MOUNT1 (16 bytes including zeros), mesh,
+node, principal, SHA256 algorithm byte, big-endian length and full digest.
+The full requester and CID must also match the trusted local entry.
+Authorization precedes journal allocation; duplicate result/retired
+requests check scope but never load object bytes. A fresh claimed command
+stages the complete verified snapshot on the existing worker; elapsed
+staging time reduces remaining execution budget. The current local
+synchronous disk read cannot be interrupted mid-syscall; no remote fetch.
+IPC appends exactly the object length to the authenticated canonical
+request. Its digest binds the bytes, and the parent and child independently
+verify them. Child applies OS resource limits before receiving the object,
+rejects truncated/trailing input, and retains original seccomp guard before
+Wasm parse. Only mesh.object.v1 size/read and optional independently
+authorized digest output are available. Read <=4096 bytes per call;
+16 MiB maximum object, input/copy/call limits apply. The real CNet
+regression uses a 128 KiB object with a read crossing a two-chunk
+boundary; checks out-of-scope signed mount, requester, digest and input
+budget before journal mutation; then runs actual restricted guest and
+ACK/compaction/restart, deletes CAS bytes and verifies RETIRED replay
+launches no guest. Separate process test checks missing/tampered object
+before spawn. No guest path/FD, external I/O, remote namespace lookup,
+or actual output artifact publication; meshd YAML object configuration
+and other OS backends remain outside this gate. Exact-head CI pending.
