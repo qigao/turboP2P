@@ -505,16 +505,26 @@ if(P2P_TURBOWASM_SDK_GATE)
     mesh_wasm_success_guest
     SOURCE "${mesh_tests}/data/execution_success_guest.c"
     OUTPUT "${_guest_success}")
+  foreach(kind IN ITEMS input input_oob input_unknown)
+    set(_guest_${kind} "${CMAKE_CURRENT_BINARY_DIR}/mesh_execution_${kind}.wasm")
+    turbop2p_add_raw_wasm_guest(mesh_wasm_${kind}_guest
+      SOURCE "${mesh_tests}/data/execution_${kind}_guest.c"
+      OUTPUT "${_guest_${kind}}")
+  endforeach()
   add_executable(test_mesh_mgmt_execution_runner_sdk
     "${mesh_tests}/test_mesh_mgmt_execution_runner.c"
     "${mesh_src}/mesh_mgmt_execution_runner.c")
   set_property(TARGET test_mesh_mgmt_execution_runner_sdk
     PROPERTY LINKER_LANGUAGE CXX)
   add_dependencies(test_mesh_mgmt_execution_runner_sdk
-    mesh_wasm_failure_guest mesh_wasm_success_guest)
+    mesh_wasm_failure_guest mesh_wasm_success_guest
+    mesh_wasm_input_guest mesh_wasm_input_oob_guest mesh_wasm_input_unknown_guest)
   target_compile_definitions(test_mesh_mgmt_execution_runner_sdk PRIVATE
     MESH_TEST_EXECUTION_WASM="${_guest_failure}"
-    MESH_TEST_EXECUTION_SUCCESS_WASM="${_guest_success}")
+    MESH_TEST_EXECUTION_SUCCESS_WASM="${_guest_success}"
+    MESH_TEST_EXECUTION_INPUT_WASM="${_guest_input}"
+    MESH_TEST_EXECUTION_INPUT_OOB_WASM="${_guest_input_oob}"
+    MESH_TEST_EXECUTION_INPUT_UNKNOWN_WASM="${_guest_input_unknown}")
   target_include_directories(test_mesh_mgmt_execution_runner_sdk PRIVATE
     "${mesh_src}")
   target_link_libraries(test_mesh_mgmt_execution_runner_sdk PRIVATE

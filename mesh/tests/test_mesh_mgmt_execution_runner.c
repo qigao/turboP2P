@@ -3,6 +3,7 @@
 #include "tinytest.h"
 
 #include <string.h>
+#include "data/execution_input_fixture.h"
 
 static void fill_bytes(uint8_t *bytes, size_t size, uint8_t value) {
   memset(bytes, value, size);
@@ -191,6 +192,70 @@ static void test_rejects_capability_semantic_drift(void) {
   mesh_mgmt_execution_runner_destroy_v1(&runner);
 }
 
+static void test_input_host_profile(void) {
+  mesh_mgmt_execution_runner_v1_t runner={0};
+  mesh_mgmt_execution_deployment_v1_t d[3]={{0}};
+  mesh_mgmt_execution_request_v1_t request={0};
+  mesh_mgmt_execution_effective_policy_v1_t policy={0};
+  mesh_mgmt_execution_runner_output_v1_t out={0};
+  const char *modules[]={MESH_TEST_EXECUTION_INPUT_WASM,
+      MESH_TEST_EXECUTION_INPUT_OOB_WASM,MESH_TEST_EXECUTION_INPUT_UNKNOWN_WASM};
+  check_equal(mesh_mgmt_execution_runner_init_v1(&runner,3u),MESH_MGMT_EXECUTION_RUNNER_OK);
+  for (size_t i=0;i<3u;++i) {
+    memset(d[i].deployment_id,(int)(0x70u+i),16u);
+    d[i].generation=1u;
+    d[i].module_path=modules[i];
+    check_equal(mesh_mgmt_execution_runner_module_digest_v1(modules[i],1024u*1024u,
+        d[i].module_digest,NULL),MESH_MGMT_EXECUTION_RUNNER_OK);
+    check_equal(mesh_mgmt_execution_runner_register_v1(&runner,&d[i]),MESH_MGMT_EXECUTION_RUNNER_OK);
+  }
+  make_request(&request,d[0].deployment_id,d[0].module_digest);
+  request.deployment_generation=1u;
+  make_policy(&policy);
+  fill_inline_input(&request);
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
+  policy.capabilities=MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1;
+  policy.limits.host_calls=3u;
+  policy.limits.copied_guest_bytes=6u;
+  policy.limits.input_bytes=4u;
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(out.guest_exit_code,0);
+  check_equal(out.host_calls,3u);
+  check_equal(out.copied_guest_bytes,6u);
+  request.input_digest[0]^=1u;
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH);
+  check_equal(out.host_calls,0u);
+  request.input_digest[0]^=1u;
+  policy.limits.input_bytes=3u;
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED);
+  policy.limits.input_bytes=4u;
+  policy.limits.host_calls=2u;
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED);
+  check_equal(out.host_calls,2u);
+  check_equal(out.copied_guest_bytes,4u);
+  policy.limits.host_calls=3u;
+  policy.limits.copied_guest_bytes=5u;
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED);
+  check_equal(out.host_calls,3u);
+  check_equal(out.copied_guest_bytes,4u);
+  policy.limits.copied_guest_bytes=6u;
+  for (size_t i=1u;i<3u;++i) {
+    memcpy(request.deployment_id,d[i].deployment_id,16u);
+    memcpy(request.package_digest,d[i].module_digest,32u);
+    check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+        i==1u ? MESH_MGMT_EXECUTION_RUNNER_RUNTIME : MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
+    check_equal(out.copied_guest_bytes,0u);
+    check_equal(out.host_calls,i==1u ? 1u : 0u);
+  }
+  mesh_mgmt_execution_runner_destroy_v1(&runner);
+}
+
 spec("mesh management local node execution runner E1") {
   describe("prestaged deployment registry") {
     it("is idempotent and rejects digest rebinding") {
@@ -206,6 +271,9 @@ spec("mesh management local node execution runner E1") {
     }
     it("rejects capabilities outside the raw Wasm profile") {
       test_rejects_capability_semantic_drift();
+    }
+    it("qualifies exact input imports, digest, protected memory and cumulative budgets") {
+      test_input_host_profile();
     }
   }
 }

@@ -422,3 +422,26 @@ the profile instead of injecting a callback; full meshd port remains open.
 Actual Linux x64 qualification pending. Non-Linux backend support is not
 claimed. Trusted local worker/launcher and immutable loader assets remain
 a requirement, and isolated execution still exposes no host imports.
+
+## First explicit Mesh Host capability: immutable inline input
+
+CI #171 qualified mandatory isolated Execution Node ownership. This stage
+introduces INPUT_READ (bit 7), with two exact profiles: raw import-free,
+or raw plus INPUT_READ. The existing signed Grant, host policy and hard
+policy must all authorize the new capability; input is the exact signed
+request's inline bytes, at most 4096, with independent SHA-256 validation
+and effective input budget checks in parent and child. No M3 object,
+external filesystem, service, HTTP or provider resolution. Only the
+namespace mesh.input.v1 admits read(offset,dst,len)->i32 and optional
+size()->i32, with exact i32 signatures, one private memory32, no start,
+duplicate/unknown import rejection. Use TurboWasm 0.3.1 protected
+memory_write64, charge attempted host calls and successful cumulative
+copies, trap invalid ranges, stop on quota/interrupt; do not expose
+guest pointers or descriptors. Child response counters are bounded again
+in parent. OS seccomp and restricted process startup are unchanged.
+Real guest checks four specific bytes and repeated reads, with signed
+result counters 3 calls/6 bytes. Regression includes missing capability,
+bad digest, input/call/copy budgets, invalid guest destination and unknown
+import. Existing CNet ACK reconnect/retirement test now sends the actual
+signed inline request to the restricted child. CI pending. This is
+a pure local data import, not yet an external Mesh service/object broker.
