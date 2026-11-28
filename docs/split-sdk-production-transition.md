@@ -282,3 +282,17 @@ signature and copying the immutable receipt to the original Worker. No
 codec exception or fallback. The real SG test now distinguishes structural
 rejection of raw receipt from typed AUTH_FAILED for a tampered canonical
 receipt, followed by valid repeated ACKs. Keep original acceptance gates.
+
+## Explicit ACK delivery owner
+
+Introduce a single address-stable ACK attempt object. Prepare requires an
+Inbox ACCEPT/RECOVER durable completion and exact trusted executor key
+and requester receipt verification. Send binds the active runtime's
+configured mesh/node/principal, constructs a fresh signed envelope using
+the existing CNet terminal path, and retains one local attempt until its
+original native terminal or rejected admission is explicitly taken.
+Neither native success nor failure deletes durable Inbox records. A new
+attempt must be explicitly prepared, preferably after recovering the same
+receipt from disk, and uses only the currently authenticated session.
+No replay of old encrypted bytes, hidden retry scheduler, remote
+ACK-of-ACK or automatic retirement is introduced.

@@ -530,6 +530,7 @@ if(P2P_TURBOWASM_SDK_GATE)
     "${mesh_src}/mesh_mgmt_execution_runner.c"
     "${mesh_src}/mesh_mgmt_execution_store.c"
     "${mesh_src}/mesh_mgmt_execution_inbox.c"
+    "${mesh_src}/mesh_mgmt_execution_ack_delivery.c"
     "${mesh_src}/mesh_control_durable_outbox.c"
     "${mesh_src}/mesh_mgmt_execution_orchestrator.c"
     "${mesh_src}/mesh_mgmt_execution_service.c"
