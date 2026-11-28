@@ -242,6 +242,7 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
         1024u*1024u,deployment.module_digest,NULL),MESH_MGMT_EXECUTION_RUNNER_OK);
     nc.store_path=store_path;
     nc.store_capacity=4u;
+    nc.tombstone_capacity=8u;
     nc.deployment_capacity=1u;
     nc.worker_queue_capacity=4u;
     nc.egress_capacity=2u;
@@ -475,7 +476,7 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(mesh_mgmt_execution_inbox_close_v1(&inbox),MESH_MGMT_EXECUTION_INBOX_OK);
     check_equal(mesh_mgmt_execution_node_destroy_v2(&node),MESH_MGMT_EXECUTION_NODE_OK);
     mesh_mgmt_execution_store_v1_t reopened={0};
-    check_equal(mesh_mgmt_execution_store_open_v1(&reopened,store_path,4u,NULL),
+    check_equal(mesh_mgmt_execution_store_open_v1(&reopened,store_path,4u,8u,NULL),
         MESH_MGMT_EXECUTION_STORE_OK);
     check_equal(mesh_mgmt_execution_store_get_ack_v1(&reopened,binding.command_id,persisted),
         MESH_MGMT_EXECUTION_STORE_OK);

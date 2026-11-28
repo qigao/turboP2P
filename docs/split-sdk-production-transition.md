@@ -339,3 +339,25 @@ no pre-ACK or live-worker retirement, invalid signer/receipt, retained
 capacity and dedupe, and real WASM/ACK reconnect followed by compaction,
 restart, fresh duplicate ACK and actual MMP RETIRED STATUS on replay.
 Exact-head qualification pending.
+
+## Independent active and tombstone budgets
+
+The v4 wire/disk record layout is unchanged. Separate the active journal
+from a dense sorted tombstone index (binary search on command ID), with
+explicit independent capacity at open and node configuration. Compaction
+atomically moves a terminal ACKed network command into the archive and
+releases its active slot, within the same durable snapshot. Full archive
+rejects compaction without state mutation, and the original result/receipt
+remains available. Old tombstone ID is checked before active allocation,
+including when active capacity is exhausted. Reopen rejects insufficient
+active/archive capacity, duplicate identities across partitions and
+corrupt records. No tombstone deletion, TTL or eviction. Local-only
+provider storage explicitly uses zero archive capacity; the inactive
+meshd composition config selects the bounded maximum (16384).
+The mixed-store test now demonstrates actual active slot reuse, archive
+full rejection, explicit archive expansion, preserved old receipts and
+reopen of both partitions. This reclaims active capacity only up to the
+configured historical budget, not unlimited lifetime operation. A future
+issuer-enforced namespace/retention fence or durable indexed storage
+remains a separate design. Trusted local storage assumption unchanged.
+Exact-head CI pending.

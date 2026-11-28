@@ -507,6 +507,7 @@ int meshd_execution_config_build_node(
   memset(out_config, 0, sizeof(*out_config));
   out_config->store_path = config->store_file;
   out_config->store_capacity = config->worker_queue_capacity;
+  out_config->tombstone_capacity = MESH_MGMT_EXECUTION_TOMBSTONE_MAX;
   out_config->deployment_capacity = config->deployment_count;
   out_config->worker_queue_capacity = config->worker_queue_capacity;
   out_config->egress_capacity = config->egress_capacity;

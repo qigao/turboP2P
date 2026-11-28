@@ -70,7 +70,7 @@ static void test_persists_dedupe_and_recovers_running(void) {
   fill_bytes(command_id, sizeof(command_id), 1u);
   fill_bytes(request_digest, sizeof(request_digest), 2u);
 
-  check_equal(mesh_mgmt_execution_store_open_v1(&first, path, 4u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&first, path, 4u, 1u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(mesh_mgmt_execution_store_submit_v1(
                    &first, command_id, request_digest, &entry),
@@ -86,12 +86,12 @@ static void test_persists_dedupe_and_recovers_running(void) {
                    &first, command_id, MESH_MGMT_EXECUTION_STATE_RUNNING,
                    0, &entry),
                MESH_MGMT_EXECUTION_STORE_OK);
-  check_equal(mesh_mgmt_execution_store_open_v1(&second, path, 4u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&second, path, 4u, 1u, NULL),
                MESH_MGMT_EXECUTION_STORE_LOCKED);
   mesh_mgmt_execution_store_close_v1(&first);
 
   check_equal(mesh_mgmt_execution_store_open_v1(
-                   &second, path, 4u, &recovered),
+                   &second, path, 4u, 1u, &recovered),
                MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(recovered, 1u);
   check_equal(mesh_mgmt_execution_store_get_v1(
@@ -116,7 +116,7 @@ static void test_rejects_corrupt_snapshot(void) {
   data.base = "corrupt";
   data.len = 7u;
   check_equal(fs_write_file(path, &data), 0);
-  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, 1u, NULL),
                MESH_MGMT_EXECUTION_STORE_CORRUPT);
   cleanup_store_files(path);
   free(path);
@@ -139,7 +139,7 @@ static void test_atomically_persists_terminal_result(void) {
   fill_bytes(request_digest, sizeof(request_digest), 13u);
   make_signed_result(&result, command_id, request_digest);
 
-  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, 1u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(mesh_mgmt_execution_store_submit_v1(
                    &store, command_id, request_digest, &entry),
@@ -164,7 +164,7 @@ static void test_atomically_persists_terminal_result(void) {
                MESH_MGMT_EXECUTION_STORE_OK);
   mesh_mgmt_execution_store_close_v1(&store);
 
-  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, 1u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(mesh_mgmt_execution_store_get_result_v1(
                    &store, command_id, &restored),
@@ -186,7 +186,7 @@ static void test_atomically_persists_terminal_result(void) {
                MESH_MGMT_EXECUTION_STORE_NOT_FOUND);
   mesh_mgmt_execution_store_close_v1(&store);
   check_equal(mesh_mgmt_execution_store_open_v1(
-                   &store, path, 2u, NULL),
+                   &store, path, 2u, 1u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(mesh_mgmt_execution_store_get_v1(
                    &store, command_id, &entry),
@@ -220,7 +220,7 @@ static void test_mixed_tombstone_and_live_records(void) {
   check_equal(mesh_mgmt_ed25519_public_from_private(requester_key,requester.principal_key),
               MESH_MGMT_CRYPTO_OK);
   make_signed_result(&result,command,digest);
-  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u,NULL),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u, 1u, NULL),MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,command,digest,&requester,&entry),
               MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(mesh_mgmt_execution_store_transition_v1(&store,command,MESH_MGMT_EXECUTION_STATE_STAGING,0,&entry),
@@ -249,9 +249,13 @@ static void test_mixed_tombstone_and_live_records(void) {
   check_equal(before.size,64u+2u*980u);
   check_equal(after.size,64u+412u+980u);
   check_equal(store.journal.generation,ack_generation+1u);
-  check_equal(store.journal.count,2u);
+  check_equal(store.journal.count,1u);
+  check_equal(store.tombstone_count,1u);
   mesh_mgmt_execution_store_close_v1(&store);
-  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u,NULL),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u,0u,NULL),MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED);
+  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u,1u,NULL),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(store.journal.count,1u);
+  check_equal(store.tombstone_count,1u);
   check_equal(store.journal.generation,ack_generation+1u);
   check_equal(mesh_mgmt_execution_store_get_result_v1(&store,command,&restored),
               MESH_MGMT_EXECUTION_STORE_RETIRED);
@@ -278,9 +282,61 @@ static void test_mixed_tombstone_and_live_records(void) {
               MESH_MGMT_EXECUTION_STORE_CONFLICT);
   check_equal(mesh_mgmt_execution_store_forget_terminal_v1(&store,command),
               MESH_MGMT_EXECUTION_STORE_INVALID_STATE);
-  check_equal(mesh_mgmt_execution_store_submit_v1(&store,third,digest,&entry),
+  /* Reuse the released active slot with another bound command. */
+  check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,third,digest,&requester,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(store.journal.count,2u);
+  check_equal(store.tombstone_count,1u);
+  check_equal(store.journal.generation,ack_generation+2u);
+  check_equal(mesh_mgmt_execution_store_transition_v1(&store,third,MESH_MGMT_EXECUTION_STATE_STAGING,0,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_store_transition_v1(&store,third,MESH_MGMT_EXECUTION_STATE_RUNNING,0,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  mesh_mgmt_execution_result_v1_t third_result={0};
+  uint8_t third_receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1],fourth[16];
+  memset(fourth,0x66,16u);
+  make_signed_result(&third_result,third,digest);
+  check_equal(mesh_mgmt_execution_store_commit_result_v1(&store,&third_result,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(mesh_mgmt_execution_ack_build_v1(&requester,&third_result,third_result.signer_public_key,
+      requester_key,third_receipt),MESH_MGMT_EXECUTION_RESULT_OK);
+  check_equal(mesh_mgmt_execution_store_commit_ack_v1(&store,third,third_result.signer_public_key,
+      third_receipt,sizeof(third_receipt)),MESH_MGMT_EXECUTION_STORE_OK);
+  const uint64_t full_generation=store.journal.generation;
+  /* Archive FULL cannot silently delete an old replay fence or a new result. */
+  check_equal(mesh_mgmt_execution_store_compact_acked_v1(&store,third,third_result.signer_public_key),
               MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED);
-  check_equal(store.journal.generation,ack_generation+1u);
+  check_equal(store.journal.generation,full_generation);
+  check_equal(mesh_mgmt_execution_store_get_result_v1(&store,third,&restored),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(restored.signature,third_result.signature,sizeof(restored.signature));
+  check_equal(mesh_mgmt_execution_store_submit_v1(&store,fourth,digest,&entry),
+              MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED);
+  check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,command,digest,&requester,&entry),
+              MESH_MGMT_EXECUTION_STORE_RETIRED);
+  mesh_mgmt_execution_store_close_v1(&store);
+  /* Explicitly increase independent archive budget on reopen. */
+  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u,2u,NULL),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(store.journal.generation,full_generation);
+  check_equal(mesh_mgmt_execution_store_compact_acked_v1(&store,third,third_result.signer_public_key),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(store.journal.count,1u);
+  check_equal(store.tombstone_count,2u);
+  check_equal(mesh_mgmt_execution_store_get_ack_v1(&store,third,actual),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(actual,third_receipt,sizeof(actual));
+  check_equal(mesh_mgmt_execution_store_get_ack_v1(&store,command,actual),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(actual,receipt,sizeof(actual));
+  check_equal(mesh_mgmt_execution_store_submit_v1(&store,fourth,digest,&entry),
+              MESH_MGMT_EXECUTION_STORE_OK);
+  mesh_mgmt_execution_store_close_v1(&store);
+  check_equal(mesh_mgmt_execution_store_open_v1(&store,path,2u,2u,NULL),MESH_MGMT_EXECUTION_STORE_OK);
+  check_equal(store.journal.count,2u);
+  check_equal(store.tombstone_count,2u);
+  check_equal(store.journal.generation,full_generation+2u);
+  check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,third,digest,&requester,&entry),
+              MESH_MGMT_EXECUTION_STORE_RETIRED);
+  check_equal(mesh_mgmt_execution_store_submit_bound_v1(&store,command,digest,&requester,&entry),
+              MESH_MGMT_EXECUTION_STORE_RETIRED);
   mesh_mgmt_execution_store_close_v1(&store);
   cleanup_store_files(path);
   free(path);

@@ -628,7 +628,7 @@ mesh_control_result_t mesh_control_execution_provider_init_v1(
   if (!impl->pool) goto failed;
   if (mesh_mgmt_execution_store_open_v1(
           &impl->journal, config->journal_path,
-          config->journal_capacity, NULL) != MESH_MGMT_EXECUTION_STORE_OK) {
+          config->journal_capacity, 0u, NULL) != MESH_MGMT_EXECUTION_STORE_OK) {
     failure_result = MESH_CONTROL_INVALID_STATE;
     goto failed;
   }

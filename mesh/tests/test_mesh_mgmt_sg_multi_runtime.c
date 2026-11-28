@@ -419,6 +419,7 @@ static void init_real_execution_node(signed_final *f) {
           deployment->module_digest, NULL));
   config.store_path = f->execution_store_path;
   config.store_capacity = 8u;
+  config.tombstone_capacity = 16u;
   config.deployment_capacity = 1u;
   config.worker_queue_capacity = 4u;
   config.egress_capacity = 4u;
@@ -2026,7 +2027,7 @@ static void test_multi_final(size_t final_count, int command_mode) {
       check_true(f->execution_store_path != NULL);
       mesh_mgmt_execution_store_v1_t reopened={0};
       check_equal(MESH_MGMT_EXECUTION_STORE_OK,
-          mesh_mgmt_execution_store_open_v1(&reopened,f->execution_store_path,8u,NULL));
+          mesh_mgmt_execution_store_open_v1(&reopened,f->execution_store_path,8u,16u,NULL));
       check_equal(MESH_MGMT_EXECUTION_STORE_OK,
           mesh_mgmt_execution_store_get_ack_v1(&reopened,f->expected_command_id,persisted_ack));
       check_equal(f->result_ack,persisted_ack,sizeof(persisted_ack));
@@ -2535,7 +2536,7 @@ static void test_signed_reconnect_across_finals(size_t final_count, int command_
     mesh_mgmt_execution_store_v1_t reopened = {0};
     mesh_mgmt_execution_result_v1_t recovered = {0};
     check_equal(MESH_MGMT_EXECUTION_STORE_OK,
-        mesh_mgmt_execution_store_open_v1(&reopened, old->execution_store_path, 8u, NULL));
+        mesh_mgmt_execution_store_open_v1(&reopened, old->execution_store_path, 8u, 16u, NULL));
     check_equal(MESH_MGMT_EXECUTION_STORE_OK,
         mesh_mgmt_execution_store_get_result_v1(&reopened, old->expected_command_id, &recovered));
     check_equal(saved.signature, recovered.signature, sizeof(saved.signature));

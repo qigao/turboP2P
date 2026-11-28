@@ -186,7 +186,7 @@ static void test_executes_once_and_replays_signed_result(void) {
                MESH_MGMT_EXECUTION_RUNNER_OK);
   check_equal(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
                MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, 2u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
 
   memset(&grant, 0, sizeof(grant));
@@ -326,7 +326,7 @@ static void test_executes_once_and_replays_signed_result(void) {
   /* Reopen the real persisted snapshot before testing explicit duplicates. */
   mesh_mgmt_execution_orchestrator_destroy_v1(&orchestrator);
   mesh_mgmt_execution_store_close_v1(&store);
-  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, NULL),
+  check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, 2u, NULL),
               MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(store.journal.generation, terminal_generation);
   check_equal(mesh_mgmt_execution_orchestrator_init_v1(&orchestrator, &config),

@@ -61,6 +61,7 @@ static void fill_config(
                MESH_MGMT_EXECUTION_RUNNER_OK);
   config->store_path = store_path;
   config->store_capacity = 8u;
+  config->tombstone_capacity = 16u;
   config->deployment_capacity = 1u;
   config->worker_queue_capacity = 4u;
   config->egress_capacity = 4u;
@@ -496,7 +497,8 @@ static void test_worker_executes_real_prestaged_wasm_once(void) {
   check_equal(node.store.journal.generation,generation);
   check_equal(fs_stat(path,&after),0);
   check_equal(before.size-after.size,568u);
-  check_equal(node.store.journal.count,1u);
+  check_equal(node.store.journal.count,0u);
+  check_equal(node.store.tombstone_count,1u);
   check_equal(mesh_mgmt_execution_node_compact_acked_v1(&node,command.request.command_id),
               MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(node.store.journal.generation,generation);

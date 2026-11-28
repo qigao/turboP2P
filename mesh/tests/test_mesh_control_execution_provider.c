@@ -182,7 +182,7 @@ static void run_provider_case(uint16_t runtime, const char *module_path,
                  MESH_CONTROL_OK);
     check_int_eq(mesh_mgmt_execution_store_open_v1(
                      &store, journal_path,
-                     provider_config.journal_capacity, NULL),
+                     provider_config.journal_capacity, 0u, NULL),
                  MESH_MGMT_EXECUTION_STORE_OK);
     check_int_eq(mesh_mgmt_execution_store_submit_v1(
                      &store, request.operation.operation_id,
