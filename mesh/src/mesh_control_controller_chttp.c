@@ -57,13 +57,13 @@ static cmeta_status bean_create(void *context, const cmeta_data_desc *data,
 static int hex_digit(char c) {
   if (c >= '0' && c <= '9') return c-'0';
   if (c >= 'a' && c <= 'f') return c-'a'+10;
-  if (c >= 'A' && c <= 'F') return c-'A'+10;
   return -1;
 }
-static int verified_digest(const char *value, uint8_t out[32]) {
-  if (!value || strncmp(value, "sha256:", 7u) || strlen(value) != 71u) return 0;
-  for (size_t i=0; i<32u; ++i) {
-    int hi=hex_digit(value[7u+2u*i]), lo=hex_digit(value[8u+2u*i]);
+static int verified_digest(const char *value, uint8_t out[MESH_CONTROL_DIGEST_SIZE]) {
+  /* CHttp forwards CNet's verified leaf digest: lowercase hex, no prefix. */
+  if (!value || strlen(value) != 2u*MESH_CONTROL_DIGEST_SIZE) return 0;
+  for (size_t i=0; i<MESH_CONTROL_DIGEST_SIZE; ++i) {
+    int hi=hex_digit(value[2u*i]), lo=hex_digit(value[2u*i+1u]);
     if (hi < 0 || lo < 0) return 0;
     out[i]=(uint8_t)((hi<<4)|lo);
   }

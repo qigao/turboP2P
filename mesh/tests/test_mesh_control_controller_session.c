@@ -561,6 +561,24 @@ static void test_real_chttp_h2_control_delivery(void) {
    * the leaf bound into the signed HELLO. */
   tls_client.cert_file=next_cert; tls_client.key_file=next_key;
   check_equal(MESH_CONTROL_OK,mesh_control_agent_http_client_init_v1(&wrong,&agent_config));
+  /* Prove the wrong leaf reached the H2 application and was denied there,
+   * rather than treating an arbitrary transport failure as identity rejection. */
+  const chttp_header sync_headers[] = {
+    {"Content-Type", MESH_CONTROL_CONTROLLER_SYNC_MEDIA_TYPE_V1},
+    {"Accept", MESH_CONTROL_CONTROLLER_SYNC_MEDIA_TYPE_V1}
+  };
+  const chttp_options rejected_hello = {
+    .connection_uri=wrong.connection_uri,.authority=wrong.authority,
+    .target=MESH_CONTROL_CONTROLLER_SYNC_PATH_V1,.headers=sync_headers,.header_count=2u,
+    .body=frame,.body_size=frame_size,.timeout_ms=wrong.timeout_ms,
+    .tls=&wrong.tls,.protocol=CHTTP_HTTP_2
+  };
+  chttp_response denied={0};
+  chttp_error denied_error={0};
+  check_equal(SALTS_OK,chttp_post(&wrong.http,&rejected_hello,&denied,&denied_error));
+  check_equal(2u,denied.http_major);
+  check_equal(403u,denied.status_code);
+  chttp_response_destroy(&denied);
   check_equal(MESH_CONTROL_PROVIDER_UNAVAILABLE,
     mesh_control_agent_http_client_exchange_v1(&wrong,frame,frame_size,
       response_bytes,sizeof(response_bytes),&response_size));
