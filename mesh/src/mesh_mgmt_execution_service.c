@@ -109,7 +109,8 @@ mesh_mgmt_execution_service_result_t mesh_mgmt_execution_service_execute_v1(
 
   memset(&result, 0, sizeof(result));
   orchestrator_result = mesh_mgmt_execution_orchestrator_execute_v1(
-      service->orchestrator, &command->grant, &command->request, authorization,
+      service->orchestrator, &command->grant, &command->request, command->reply_node_id,
+      authorization,
       io, &result);
   service_result =
       mesh_mgmt_execution_service_map_orchestrator_result(orchestrator_result);

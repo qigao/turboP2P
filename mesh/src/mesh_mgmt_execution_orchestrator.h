@@ -85,6 +85,7 @@ mesh_mgmt_execution_orchestrator_execute_v1(
     mesh_mgmt_execution_orchestrator_v1_t *orchestrator,
     const mesh_mgmt_execution_grant_v1_t *grant,
     const mesh_mgmt_execution_request_v1_t *request,
+    const uint8_t requester_node_id[32],
     const mesh_mgmt_execution_authorization_input_v1_t *authorization,
     const mesh_mgmt_execution_runner_io_v1_t *io,
     mesh_mgmt_execution_result_v1_t *out_result);

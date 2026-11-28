@@ -10,8 +10,10 @@
 #include <string.h>
 
 #define EXECUTION_STORE_HEADER_SIZE 64u
-#define EXECUTION_STORE_RECORD_SIZE_V1 64u
-#define EXECUTION_STORE_RECORD_SIZE_V2 576u
+#define EXECUTION_STORE_RECORD_SIZE_V3 980u
+#define EXECUTION_STORE_REQUESTER_OFFSET 576u
+#define EXECUTION_STORE_ACK_OFFSET 672u
+_Static_assert(EXECUTION_STORE_ACK_OFFSET + MESH_MGMT_EXECUTION_ACK_SIZE_V1 == EXECUTION_STORE_RECORD_SIZE_V3, "receipt layout");
 #define EXECUTION_STORE_RESULT_FLAG_OFFSET 64u
 #define EXECUTION_STORE_RESULT_CANONICAL_OFFSET 72u
 #define EXECUTION_STORE_RESULT_SIGNATURE_OFFSET 511u
@@ -21,6 +23,12 @@
 
 static const uint8_t execution_store_magic[8] = {
     'T', 'M', 'E', 'X', 'J', 'N', 'L', '1'};
+
+static int zero_bytes(const uint8_t *bytes,size_t size) {
+  uint8_t combined=0u;
+  for (size_t i=0;i<size;++i) combined|=bytes[i];
+  return combined==0u;
+}
 
 static void write_u32(uint8_t *output, uint32_t value) {
   output[0] = (uint8_t)(value >> 24u);
@@ -113,7 +121,7 @@ static mesh_mgmt_execution_store_result_t read_exact_file(
   const uint64_t max_size =
       EXECUTION_STORE_HEADER_SIZE +
       (uint64_t)MESH_MGMT_EXECUTION_JOURNAL_MAX *
-          EXECUTION_STORE_RECORD_SIZE_V2;
+          EXECUTION_STORE_RECORD_SIZE_V3;
   fs_stat_t stat;
   file_t file = SALTS_INVALID_FILE;
   uint8_t *bytes = NULL;
@@ -169,7 +177,7 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
     return MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
   count = store->journal.count;
   size =
-      EXECUTION_STORE_HEADER_SIZE + count * EXECUTION_STORE_RECORD_SIZE_V2;
+      EXECUTION_STORE_HEADER_SIZE + count * EXECUTION_STORE_RECORD_SIZE_V3;
   bytes = (uint8_t *)calloc(1u, size);
   if (!bytes) {
     result = MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
@@ -177,7 +185,7 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
   }
   memcpy(bytes, execution_store_magic, sizeof(execution_store_magic));
   write_u32(bytes + 8u, MESH_MGMT_EXECUTION_STORE_VERSION);
-  write_u32(bytes + 12u, EXECUTION_STORE_RECORD_SIZE_V2);
+  write_u32(bytes + 12u, EXECUTION_STORE_RECORD_SIZE_V3);
   write_u32(bytes + 16u, (uint32_t)count);
   write_u64(bytes + 24u, store->journal.generation);
   count = 0u;
@@ -188,7 +196,7 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
         &store->results[index];
     uint8_t *record =
         bytes + EXECUTION_STORE_HEADER_SIZE +
-        count * EXECUTION_STORE_RECORD_SIZE_V2;
+        count * EXECUTION_STORE_RECORD_SIZE_V3;
     size_t canonical_size = 0u;
 
     if (!entry->occupied)
@@ -213,6 +221,17 @@ static mesh_mgmt_execution_store_result_t persist_snapshot(
       memcpy(record + EXECUTION_STORE_RESULT_SIGNATURE_OFFSET,
              stored_result->result.signature,
              MESH_MGMT_EXECUTION_SIGNATURE_SIZE);
+    }
+    if (stored_result->requester_bound) {
+      record[65u]=1u;
+      memcpy(record+EXECUTION_STORE_REQUESTER_OFFSET,stored_result->requester.mesh_id,32u);
+      memcpy(record+EXECUTION_STORE_REQUESTER_OFFSET+32u,stored_result->requester.node_id,32u);
+      memcpy(record+EXECUTION_STORE_REQUESTER_OFFSET+64u,stored_result->requester.principal_key,32u);
+    }
+    if (stored_result->acknowledged) {
+      record[66u]=1u;
+      memcpy(record+EXECUTION_STORE_ACK_OFFSET,stored_result->receipt,
+             MESH_MGMT_EXECUTION_ACK_SIZE_V1);
     }
     count++;
   }
@@ -284,9 +303,8 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
   }
   version = read_u32(bytes + 8u);
   record_size = read_u32(bytes + 12u);
-  if (!((version == 1u && record_size == EXECUTION_STORE_RECORD_SIZE_V1) ||
-        (version == MESH_MGMT_EXECUTION_STORE_VERSION &&
-         record_size == EXECUTION_STORE_RECORD_SIZE_V2))) {
+  if (version != MESH_MGMT_EXECUTION_STORE_VERSION ||
+      record_size != EXECUTION_STORE_RECORD_SIZE_V3) {
     result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
     goto cleanup;
   }
@@ -332,17 +350,17 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
       uint8_t has_result = record[EXECUTION_STORE_RESULT_FLAG_OFFSET];
       size_t reserved_index;
 
-      if (has_result > 1u) {
+      if (has_result > 1u || record[65u] > 1u || record[66u] > 1u) {
         result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
         goto cleanup;
       }
-      for (reserved_index = 65u; reserved_index < 72u; ++reserved_index) {
+      for (reserved_index = 67u; reserved_index < 72u; ++reserved_index) {
         if (record[reserved_index] != 0u) {
           result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
           goto cleanup;
         }
       }
-      if (record[EXECUTION_STORE_RECORD_SIZE_V2 - 1u] != 0u) {
+      if (record[575u] != 0u) {
         result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
         goto cleanup;
       }
@@ -375,13 +393,37 @@ static mesh_mgmt_execution_store_result_t load_snapshot(
         store->results[index].occupied = 1u;
       } else {
         for (reserved_index = EXECUTION_STORE_RESULT_CANONICAL_OFFSET;
-             reserved_index < EXECUTION_STORE_RECORD_SIZE_V2;
+             reserved_index < EXECUTION_STORE_REQUESTER_OFFSET;
              ++reserved_index) {
           if (record[reserved_index] != 0u) {
             result = MESH_MGMT_EXECUTION_STORE_CORRUPT;
             goto cleanup;
           }
         }
+      }
+      mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[index];
+      if (record[65u]) {
+        memcpy(meta->requester.mesh_id,record+EXECUTION_STORE_REQUESTER_OFFSET,32u);
+        memcpy(meta->requester.node_id,record+EXECUTION_STORE_REQUESTER_OFFSET+32u,32u);
+        memcpy(meta->requester.principal_key,record+EXECUTION_STORE_REQUESTER_OFFSET+64u,32u);
+        if (!mesh_mgmt_execution_requester_valid_v1(&meta->requester)) {
+          result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
+        }
+        meta->requester_bound=1u;
+      } else if (!zero_bytes(record+EXECUTION_STORE_REQUESTER_OFFSET,96u)) {
+        result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
+      }
+      if (record[66u]) {
+        if (!meta->requester_bound || !meta->occupied ||
+            mesh_mgmt_execution_ack_verify_v1(&meta->requester,&meta->result,
+                meta->result.signer_public_key,record+EXECUTION_STORE_ACK_OFFSET,
+                MESH_MGMT_EXECUTION_ACK_SIZE_V1)!=MESH_MGMT_EXECUTION_RESULT_OK) {
+          result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
+        }
+        memcpy(meta->receipt,record+EXECUTION_STORE_ACK_OFFSET,sizeof(meta->receipt));
+        meta->acknowledged=1u;
+      } else if (!zero_bytes(record+EXECUTION_STORE_ACK_OFFSET,MESH_MGMT_EXECUTION_ACK_SIZE_V1)) {
+        result=MESH_MGMT_EXECUTION_STORE_CORRUPT; goto cleanup;
       }
     }
   }
@@ -541,10 +583,14 @@ void mesh_mgmt_execution_store_close_v1(
   store->lock_file = SALTS_INVALID_FILE;
 }
 
-mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_submit_v1(
+static size_t find_entry_index(const mesh_mgmt_execution_store_v1_t *store,
+                               const uint8_t command_id[16]);
+
+static mesh_mgmt_execution_store_result_t submit(
     mesh_mgmt_execution_store_v1_t *store,
     const uint8_t command_id[MESH_MGMT_EXECUTION_ID_SIZE],
     const uint8_t request_digest[MESH_MGMT_EXECUTION_DIGEST_SIZE],
+    const mesh_mgmt_execution_requester_v1_t *requester,
     mesh_mgmt_execution_journal_entry_v1_t *out_entry) {
   size_t saved_count;
   uint64_t saved_generation;
@@ -561,12 +607,37 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_submit_v1(
   result = map_journal_result(journal_result);
   if (result != MESH_MGMT_EXECUTION_STORE_OK)
     return result;
-  if (store->journal.generation == saved_generation)
+  size_t index=find_entry_index(store,command_id);
+  mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[index];
+  if (store->journal.generation == saved_generation) {
+    if (meta->requester_bound != (requester!=NULL) ||
+        (requester && memcmp(&meta->requester,requester,sizeof(*requester))!=0))
+      return MESH_MGMT_EXECUTION_STORE_CONFLICT;
     return MESH_MGMT_EXECUTION_STORE_OK;
+  }
+  if (requester) {
+    meta->requester=*requester;
+    meta->requester_bound=1u;
+  }
   result = persist_snapshot(store);
   if (result != MESH_MGMT_EXECUTION_STORE_OK)
     restore_rollback(store, saved_count, saved_generation);
   return result;
+}
+
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_submit_v1(
+    mesh_mgmt_execution_store_v1_t *store, const uint8_t command_id[16],
+    const uint8_t digest[32], mesh_mgmt_execution_journal_entry_v1_t *out_entry) {
+  return submit(store,command_id,digest,NULL,out_entry);
+}
+
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_submit_bound_v1(
+    mesh_mgmt_execution_store_v1_t *store, const uint8_t command_id[16],
+    const uint8_t digest[32], const mesh_mgmt_execution_requester_v1_t *requester,
+    mesh_mgmt_execution_journal_entry_v1_t *out_entry) {
+  if (!mesh_mgmt_execution_requester_valid_v1(requester))
+    return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  return submit(store,command_id,digest,requester,out_entry);
 }
 
 static size_t find_entry_index(
@@ -714,6 +785,51 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_transition_v1(
   return result;
 }
 
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_commit_ack_v1(
+    mesh_mgmt_execution_store_v1_t *store, const uint8_t command_id[16],
+    const uint8_t expected_executor_key[32],const uint8_t *receipt,size_t size) {
+  if (!store || !store->open || !command_id || !expected_executor_key ||
+      !receipt || size!=MESH_MGMT_EXECUTION_ACK_SIZE_V1)
+    return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted) return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  size_t index=find_entry_index(store,command_id);
+  if (index==store->journal.capacity) return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
+  mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[index];
+  if (!meta->requester_bound || !meta->occupied ||
+      !mesh_mgmt_execution_state_is_terminal_v1(store->journal.entries[index].state))
+    return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
+  if (mesh_mgmt_execution_ack_verify_v1(&meta->requester,&meta->result,
+          expected_executor_key,receipt,size)!=MESH_MGMT_EXECUTION_RESULT_OK)
+    return MESH_MGMT_EXECUTION_STORE_CONFLICT;
+  if (meta->acknowledged)
+    return memcmp(meta->receipt,receipt,size)==0
+        ? MESH_MGMT_EXECUTION_STORE_OK : MESH_MGMT_EXECUTION_STORE_CONFLICT;
+  if (store->journal.generation==UINT64_MAX)
+    return MESH_MGMT_EXECUTION_STORE_RESOURCE_EXHAUSTED;
+  size_t count;
+  uint64_t generation;
+  save_rollback(store,&count,&generation);
+  memcpy(meta->receipt,receipt,size);
+  meta->acknowledged=1u;
+  store->journal.entries[index].generation=++store->journal.generation;
+  mesh_mgmt_execution_store_result_t rc=persist_snapshot(store);
+  if (rc!=MESH_MGMT_EXECUTION_STORE_OK) restore_rollback(store,count,generation);
+  return rc;
+}
+
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_ack_v1(
+    const mesh_mgmt_execution_store_v1_t *store,const uint8_t command_id[16],
+    uint8_t output[MESH_MGMT_EXECUTION_ACK_SIZE_V1]) {
+  if (!store || !store->open || !command_id || !output)
+    return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted) return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  size_t index=find_entry_index(store,command_id);
+  if (index==store->journal.capacity || !store->results[index].acknowledged)
+    return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
+  memcpy(output,store->results[index].receipt,MESH_MGMT_EXECUTION_ACK_SIZE_V1);
+  return MESH_MGMT_EXECUTION_STORE_OK;
+}
+
 mesh_mgmt_execution_store_result_t
 mesh_mgmt_execution_store_forget_terminal_v1(
     mesh_mgmt_execution_store_v1_t *store,
@@ -730,8 +846,8 @@ mesh_mgmt_execution_store_forget_terminal_v1(
   index = find_entry_index(store, command_id);
   if (index == store->journal.capacity)
     return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
-  if (!mesh_mgmt_execution_state_is_terminal_v1(
-          store->journal.entries[index].state))
+  if (store->results[index].requester_bound ||
+      !mesh_mgmt_execution_state_is_terminal_v1(store->journal.entries[index].state))
     return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
   save_rollback(store, &saved_count, &saved_generation);
   memset(&store->journal.entries[index], 0,

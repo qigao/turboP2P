@@ -133,6 +133,7 @@ mesh_mgmt_execution_orchestrator_execute_v1(
     mesh_mgmt_execution_orchestrator_v1_t *orchestrator,
     const mesh_mgmt_execution_grant_v1_t *grant,
     const mesh_mgmt_execution_request_v1_t *request,
+    const uint8_t requester_node_id[32],
     const mesh_mgmt_execution_authorization_input_v1_t *authorization,
     const mesh_mgmt_execution_runner_io_v1_t *io,
     mesh_mgmt_execution_result_v1_t *out_result) {
@@ -150,7 +151,7 @@ mesh_mgmt_execution_orchestrator_execute_v1(
   mesh_mgmt_execution_store_result_t store_result;
 
   if (!orchestrator || !orchestrator->initialized || !grant || !request ||
-      !authorization || !out_result)
+      !requester_node_id || !authorization || !out_result)
     return MESH_MGMT_EXECUTION_ORCHESTRATOR_INVALID_ARG;
   memset(out_result, 0, sizeof(*out_result));
   now_ms = orchestrator->clock_now_ms(orchestrator->clock_context);
@@ -186,8 +187,12 @@ mesh_mgmt_execution_orchestrator_execute_v1(
       MESH_MGMT_EXECUTION_RESULT_OK)
     return MESH_MGMT_EXECUTION_ORCHESTRATOR_INVALID_ARG;
 
-  store_result = mesh_mgmt_execution_store_submit_v1(
-      orchestrator->store, request->command_id, request_digest, &entry);
+  mesh_mgmt_execution_requester_v1_t requester;
+  memcpy(requester.mesh_id,grant->mesh_id,32u);
+  memcpy(requester.node_id,requester_node_id,32u);
+  memcpy(requester.principal_key,grant->subject_principal,32u);
+  store_result = mesh_mgmt_execution_store_submit_bound_v1(
+      orchestrator->store, request->command_id, request_digest, &requester, &entry);
   if (store_result != MESH_MGMT_EXECUTION_STORE_OK)
     return map_store_result(store_result);
   if (mesh_mgmt_execution_state_is_terminal_v1(entry.state)) {

@@ -1,0 +1,54 @@
+#ifndef MESH_MGMT_EXECUTION_ACK_H
+#define MESH_MGMT_EXECUTION_ACK_H
+#include "mesh_mgmt_execution_result.h"
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MESH_MGMT_EXECUTION_ACK_SIZE_V1 308u
+#define MESH_MGMT_EXECUTION_ACK_SIGNED_SIZE_V1 244u
+
+/* Authenticated MMP requester identity captured when admitting a command.
+ * The Grant binds the principal; the original authenticated session binds
+ * the requester node. Neither may be substituted by a later receipt. */
+typedef struct {
+  uint8_t mesh_id[32];
+  uint8_t node_id[32];
+  uint8_t principal_key[32];
+} mesh_mgmt_execution_requester_v1_t;
+
+int mesh_mgmt_execution_requester_valid_v1(
+    const mesh_mgmt_execution_requester_v1_t *requester);
+
+/* Canonical receipt, all fields immutable:
+ * 0 domain[16], 16 version u16 BE, 18 reserved u16=0,
+ * 20 mesh[32], 52 requester node[32], 84 requester principal[32],
+ * 116 executor node[32], 148 command[16], 164 correlation[16],
+ * 180 request digest[32], 212 BLAKE2b-256(canonical signed RESULT wire)[32],
+ * 244 requester Ed25519 signature[64].
+ *
+ * The caller MUST durably accept the independently authenticated RESULT
+ * before building a receipt. This codec alone does not perform persistence.
+ * No time/session/transport ticket is part of the receipt identity.
+ * A repeat of the same receipt is idempotent across reconnect/restart.
+ */
+mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_build_v1(
+    const mesh_mgmt_execution_requester_v1_t *requester,
+    const mesh_mgmt_execution_result_v1_t *result,
+    const uint8_t expected_executor_key[32],
+    const uint8_t requester_private_key[32],
+    uint8_t output[MESH_MGMT_EXECUTION_ACK_SIZE_V1]);
+
+mesh_mgmt_execution_result_codec_result_t mesh_mgmt_execution_ack_verify_v1(
+    const mesh_mgmt_execution_requester_v1_t *requester,
+    const mesh_mgmt_execution_result_v1_t *result,
+    const uint8_t expected_executor_key[32],
+    const uint8_t *receipt, size_t receipt_size);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -2,7 +2,7 @@
 #define TURBO_P2P_MESH_MGMT_EXECUTION_STORE_H
 
 #include "mesh_mgmt_execution.h"
-#include "mesh_mgmt_execution_result.h"
+#include "mesh_mgmt_execution_ack.h"
 #include <file/fs.h>
 
 #include <stddef.h>
@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define MESH_MGMT_EXECUTION_STORE_VERSION 2u
+#define MESH_MGMT_EXECUTION_STORE_VERSION 3u
 #define MESH_MGMT_EXECUTION_STORE_PATH_MAX 4096u
 
 typedef enum {
@@ -30,7 +30,9 @@ typedef enum {
 
 typedef struct {
   mesh_mgmt_execution_result_v1_t result;
-  uint8_t occupied;
+  mesh_mgmt_execution_requester_v1_t requester;
+  uint8_t receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
+  uint8_t occupied, requester_bound, acknowledged;
 } mesh_mgmt_execution_stored_result_v1_t;
 
 /**
@@ -64,6 +66,21 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_submit_v1(
     const uint8_t request_digest[MESH_MGMT_EXECUTION_DIGEST_SIZE],
     mesh_mgmt_execution_journal_entry_v1_t *out_entry);
 
+/* Network commands atomically bind the original requester before execution.
+ * A different identity or an unbound local command cannot reuse this ID. */
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_submit_bound_v1(
+    mesh_mgmt_execution_store_v1_t *store,
+    const uint8_t command_id[16], const uint8_t request_digest[32],
+    const mesh_mgmt_execution_requester_v1_t *requester,
+    mesh_mgmt_execution_journal_entry_v1_t *out_entry);
+
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_commit_ack_v1(
+    mesh_mgmt_execution_store_v1_t *store, const uint8_t command_id[16],
+    const uint8_t expected_executor_key[32], const uint8_t *receipt, size_t size);
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_ack_v1(
+    const mesh_mgmt_execution_store_v1_t *store, const uint8_t command_id[16],
+    uint8_t output[MESH_MGMT_EXECUTION_ACK_SIZE_V1]);
+
 mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_v1(
     const mesh_mgmt_execution_store_v1_t *store,
     const uint8_t command_id[MESH_MGMT_EXECUTION_ID_SIZE],
@@ -92,7 +109,9 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_result_v1(
 
 /**
  * Removes one terminal command after its outcome has been committed to the
- * owning control-plane WAL. Non-terminal commands are never removable.
+ * owning control-plane WAL. Non-terminal and network-bound commands are
+ * never removable here: even ACKed network commands need a dedupe retention
+ * policy/tombstone before safe retirement.
  */
 mesh_mgmt_execution_store_result_t
 mesh_mgmt_execution_store_forget_terminal_v1(

@@ -161,6 +161,8 @@ static void test_executes_once_and_replays_signed_result(void) {
   mesh_mgmt_execution_result_v1_t empty_result;
   sender_test_io_t sender_io;
   test_context_t context = {1000u, 0u};
+  uint8_t requester_node_id[32];
+  fill_bytes(requester_node_id,sizeof(requester_node_id),11u);
   uint8_t module_digest[MESH_MGMT_EXECUTION_DIGEST_SIZE];
   uint8_t result_payload[MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1];
   size_t result_payload_size = 0u;
@@ -257,7 +259,7 @@ static void test_executes_once_and_replays_signed_result(void) {
   check_equal(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
               MESH_MGMT_EXECUTION_WIRE_OK);
   check_equal(mesh_mgmt_execution_orchestrator_execute_v1(
-                   &orchestrator, &grant, &request, &authorization, NULL,
+                   &orchestrator, &grant, &request, requester_node_id, &authorization, NULL,
                    &first_result),
                MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
   check_equal(store.journal.generation, terminal_generation);
@@ -314,7 +316,7 @@ static void test_executes_once_and_replays_signed_result(void) {
   terminal_generation = store.journal.generation;
 
   check_equal(mesh_mgmt_execution_orchestrator_execute_v1(
-                   &orchestrator, &grant, &request, &authorization, NULL,
+                   &orchestrator, &grant, &request, requester_node_id, &authorization, NULL,
                    &repeated_result),
                MESH_MGMT_EXECUTION_ORCHESTRATOR_OK);
   check_equal(repeated_result.signature, first_result.signature,
@@ -330,7 +332,7 @@ static void test_executes_once_and_replays_signed_result(void) {
   check_equal(mesh_mgmt_execution_orchestrator_init_v1(&orchestrator, &config),
               MESH_MGMT_EXECUTION_ORCHESTRATOR_OK);
   check_equal(mesh_mgmt_execution_orchestrator_execute_v1(
-      &orchestrator, &grant, &request, &authorization, NULL, &repeated_result),
+      &orchestrator, &grant, &request, requester_node_id, &authorization, NULL, &repeated_result),
       MESH_MGMT_EXECUTION_ORCHESTRATOR_OK);
   check_equal(repeated_result.signature, first_result.signature,
               sizeof(first_result.signature));
