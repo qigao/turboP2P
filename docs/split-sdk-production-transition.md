@@ -445,3 +445,26 @@ bad digest, input/call/copy budgets, invalid guest destination and unknown
 import. Existing CNet ACK reconnect/retirement test now sends the actual
 signed inline request to the restricted child. CI pending. This is
 a pure local data import, not yet an external Mesh service/object broker.
+
+## Bounded digest-only output capability
+
+After CI #172, add explicit OUTPUT_WRITE (bit 8), independent of INPUT_READ.
+The exact profiles remain raw plus independently granted input/output bits.
+mesh.output.v1.write(src,len)->i32 uses protected guest-memory reads only,
+a wiped 4096-byte scratch, and an incremental SHA-256; no OS stream or
+external side effect. Require OUTPUT_DIGEST, exact namespace/signature,
+one private memory32 and no start; share host-call and copy budgets
+across input/output; apply effective stdout budget plus a 1 MiB hard
+total ceiling and 4096-byte chunk ceiling. Only a successful zero-exit
+invocation commits its ordered byte count and digest into the existing
+signed RESULT fields; trap, quota failure or nonzero exit discards partial
+output, while actual usage remains accounted. Parent verifies output
+mode, capability, counters and empty-digest semantics on authenticated
+child IPC. No change to OS sandbox, RESULT wire layout, journal or ACK.
+This is digest-only output: the actual bytes are not persisted or
+retrievable; M3 artifact publication requires a separate durable broker
+and content-addressed storage gate. Actual guest fixtures test ordered
+writes, missing permission, wrong output mode, shared quotas, invalid
+guest source, nonzero exit and partial-output discard. Restricted child
+and real CNet ACK reconnect/retirement tests use combined I/O and exact
+SHA-256 of output. Exact-head CI pending.

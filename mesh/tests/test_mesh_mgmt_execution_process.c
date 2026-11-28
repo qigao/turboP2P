@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "data/execution_input_fixture.h"
+#include "data/execution_output_fixture.h"
 
 typedef struct {
   mesh_mgmt_execution_runner_v1_t runner;
@@ -136,6 +137,40 @@ static void input_child(void) {
   check_equal(f.process.succeeded,1u);
   destroy(&f);
 }
+static void output_child(void) {
+  fixture f;
+  mesh_mgmt_execution_runner_output_v1_t out={0};
+  uint8_t digest[32],empty[32];
+  expected_output_digest(digest,0);
+  expected_output_digest(empty,1);
+  setup(&f,MESH_TEST_EXECUTION_IO_WASM,MESH_TEST_EXECUTION_WORKER);
+  fill_inline_input(&f.request);
+  f.policy.capabilities=MESH_MGMT_EXECUTION_IO_WASM_CAPABILITIES_V1;
+  f.policy.limits.host_calls=4u;
+  f.policy.limits.copied_guest_bytes=8u;
+  f.policy.limits.input_bytes=4u;
+  f.policy.limits.stdout_bytes=4u;
+  check_equal(mesh_mgmt_execution_process_init_v1(&f.process,&f.config),MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(mesh_mgmt_execution_process_probe_v1(&f.process),MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(run(&f,&out),MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(out.guest_exit_code,0);
+  check_equal(out.host_calls,4u);
+  check_equal(out.copied_guest_bytes,8u);
+  check_equal(out.stdout_bytes,4u);
+  check_equal(out.stdout_digest,digest,32u);
+  check_equal(f.process.started,1u);
+  f.policy.limits.stdout_bytes=3u;
+  check_equal(run(&f,&out),MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED);
+  check_equal(out.host_calls,4u);
+  check_equal(out.copied_guest_bytes,6u);
+  check_equal(out.stdout_bytes,0u);
+  check_equal(out.stdout_digest,empty,32u);
+  check_equal(f.process.started,2u);
+  f.request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_NONE;
+  check_equal(run(&f,&out),MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
+  check_equal(f.process.started,2u);
+  destroy(&f);
+}
 static void fault_child(const char *path,mesh_mgmt_execution_runner_result_t expected) {
   fixture f;
   mesh_mgmt_execution_runner_output_v1_t out={0};
@@ -192,6 +227,7 @@ static void kernel_probe(void) {
 spec("Restricted Linux TurboWasm execution process") {
   it("executes the actual raw guest only in the restricted worker") { real_child(); }
   it("copies signed inline input through bounded imports inside the restricted worker") { input_child(); }
+  it("commits a bounded output digest through restricted child IPC") { output_child(); }
   it("enforces inherited descriptor, clean environment, filesystem/network/process/mapping restrictions and AS limit") {
     kernel_probe();
   }

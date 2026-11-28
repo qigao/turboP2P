@@ -4,6 +4,7 @@
 
 #include <string.h>
 #include "data/execution_input_fixture.h"
+#include "data/execution_output_fixture.h"
 
 static void fill_bytes(uint8_t *bytes, size_t size, uint8_t value) {
   memset(bytes, value, size);
@@ -256,6 +257,78 @@ static void test_input_host_profile(void) {
   mesh_mgmt_execution_runner_destroy_v1(&runner);
 }
 
+static void test_output_host_profile(void) {
+  mesh_mgmt_execution_runner_v1_t runner={0};
+  mesh_mgmt_execution_deployment_v1_t d[4]={{0}};
+  mesh_mgmt_execution_request_v1_t request={0};
+  mesh_mgmt_execution_effective_policy_v1_t policy={0};
+  mesh_mgmt_execution_runner_output_v1_t out={0};
+  uint8_t digest[32],empty[32];
+  expected_output_digest(digest,0);
+  expected_output_digest(empty,1);
+  const char *modules[]={MESH_TEST_EXECUTION_IO_WASM,MESH_TEST_EXECUTION_OUTPUT_WASM,
+    MESH_TEST_EXECUTION_OUTPUT_FAILED_WASM,MESH_TEST_EXECUTION_OUTPUT_OOB_WASM};
+  check_equal(mesh_mgmt_execution_runner_init_v1(&runner,4u),MESH_MGMT_EXECUTION_RUNNER_OK);
+  for (size_t i=0;i<4u;++i) {
+    memset(d[i].deployment_id,(int)(0x90u+i),16u);
+    d[i].generation=1u;
+    d[i].module_path=modules[i];
+    check_equal(mesh_mgmt_execution_runner_module_digest_v1(modules[i],1024u*1024u,
+        d[i].module_digest,NULL),MESH_MGMT_EXECUTION_RUNNER_OK);
+    check_equal(mesh_mgmt_execution_runner_register_v1(&runner,&d[i]),MESH_MGMT_EXECUTION_RUNNER_OK);
+  }
+  make_request(&request,d[0].deployment_id,d[0].module_digest);
+  request.deployment_generation=1u;
+  make_policy(&policy);
+  fill_inline_input(&request);
+  policy.capabilities=MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1;
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
+  policy.capabilities=MESH_MGMT_EXECUTION_IO_WASM_CAPABILITIES_V1;
+  policy.limits.host_calls=4u;
+  policy.limits.copied_guest_bytes=8u;
+  policy.limits.stdout_bytes=4u;
+  policy.limits.input_bytes=4u;
+  request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_NONE;
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
+  request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_DIGEST;
+  check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+              MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(out.guest_exit_code,0);
+  check_equal(out.host_calls,4u);
+  check_equal(out.copied_guest_bytes,8u);
+  check_equal(out.stdout_bytes,4u);
+  check_equal(out.stdout_digest,digest,32u);
+  check_equal(out.stderr_digest,empty,32u);
+  for (unsigned i=0;i<3u;++i) {
+    policy.limits.host_calls=i==0u?3u:4u;
+    policy.limits.copied_guest_bytes=i==1u?7u:8u;
+    policy.limits.stdout_bytes=i==2u?3u:4u;
+    check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+                MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED);
+    check_equal(out.host_calls,i==0u?3u:4u);
+    check_equal(out.copied_guest_bytes,6u);
+    check_equal(out.stdout_bytes,0u);
+    check_equal(out.stdout_digest,empty,32u);
+  }
+  policy.capabilities=MESH_MGMT_EXECUTION_OUTPUT_WASM_CAPABILITIES_V1;
+  policy.limits.host_calls=2u;
+  policy.limits.copied_guest_bytes=8u;
+  policy.limits.stdout_bytes=8u;
+  for (size_t i=1u;i<4u;++i) {
+    make_request(&request,d[i].deployment_id,d[i].module_digest);
+    request.deployment_generation=1u;
+    check_equal(mesh_mgmt_execution_runner_run_v1(&runner,&request,&policy,1000u,NULL,&out),
+          i==3u ? MESH_MGMT_EXECUTION_RUNNER_RUNTIME : MESH_MGMT_EXECUTION_RUNNER_OK);
+    check_equal(out.host_calls,i==3u?2u:1u);
+    check_equal(out.copied_guest_bytes,i==3u?2u:4u);
+    check_equal(out.stdout_bytes,i==1u?4u:0u);
+    check_equal(out.stdout_digest,i==1u?digest:empty,32u);
+    if (i==2u) check_equal(out.guest_exit_code,7);
+  }
+  mesh_mgmt_execution_runner_destroy_v1(&runner);
+}
 spec("mesh management local node execution runner E1") {
   describe("prestaged deployment registry") {
     it("is idempotent and rejects digest rebinding") {
@@ -274,6 +347,9 @@ spec("mesh management local node execution runner E1") {
     }
     it("qualifies exact input imports, digest, protected memory and cumulative budgets") {
       test_input_host_profile();
+    }
+    it("commits ordered digest output only on success and enforces shared budgets") {
+      test_output_host_profile();
     }
   }
 }

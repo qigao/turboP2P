@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "data/execution_input_fixture.h"
+#include "data/execution_output_fixture.h"
 
 enum { WAIT_MS=12000 };
 static const uint8_t ISSUER_SEED[32]={
@@ -238,7 +239,7 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     memset(deployment.deployment_id,0x21,16u);
     deployment.generation=1u;
     deployment.runtime=MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1;
-    deployment.module_path=MESH_TEST_EXECUTION_INPUT_WASM;
+    deployment.module_path=MESH_TEST_EXECUTION_IO_WASM;
     check_equal(mesh_mgmt_execution_runner_module_digest_v1(deployment.module_path,
         1024u*1024u,deployment.module_digest,NULL),MESH_MGMT_EXECUTION_RUNNER_OK);
     nc.store_path=store_path;
@@ -252,7 +253,7 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     memcpy(nc.local_node_id,executor.identity.signer.hello.managed_node_id,32u);
     memset(nc.result_private_key,0x81,32u);
     memcpy(nc.grant_issuer_key,executor.identity.dispatch.session.trusted_issuer_key,32u);
-    nc.host_capabilities=nc.hard_capabilities=MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1;
+    nc.host_capabilities=nc.hard_capabilities=MESH_MGMT_EXECUTION_IO_WASM_CAPABILITIES_V1;
     configure_limits(&nc.host_limits);
     nc.hard_limits=nc.host_limits;
     nc.worker_generation=1u;
@@ -350,8 +351,12 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(accepted.ack_ready,1u);
     check_equal(accepted.result.state,MESH_MGMT_EXECUTION_STATE_SUCCEEDED);
     check_equal(accepted.result.usage.invocations,1u);
-    check_equal(accepted.result.usage.host_calls,3u);
-    check_equal(accepted.result.usage.copied_guest_bytes,6u);
+    check_equal(accepted.result.usage.host_calls,4u);
+    check_equal(accepted.result.usage.copied_guest_bytes,8u);
+    uint8_t output_digest[32];
+    expected_output_digest(output_digest,0);
+    check_equal(accepted.result.stdout_bytes,4u);
+    check_equal(accepted.result.stdout_digest,output_digest,32u);
     const uint64_t result_generation=node.store.journal.generation;
     check_equal(mesh_mgmt_ack_delivery_prepare_v1(&delivery,&accepted,&ic.requester,
         binding.result_signer_public_key),MESH_MGMT_ACK_DELIVERY_OK);
