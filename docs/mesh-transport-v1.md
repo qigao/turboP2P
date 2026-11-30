@@ -109,3 +109,29 @@ in this integration fixture, not a claimed shared Fabric owner or routed
 delivery. Exact-head CI required; no new workflow. Routed reliability, smaller
 MTU segmentation, multiple concurrent ticket requests per controller and
 daemon/public API integration remain separate gates.
+
+## T1b.3a — ordered MTS1 record segmentation on Direct Delivery
+
+CI #222 passed exact `5ab36f6`. Replace 3/1.0 with the single 3/1.1
+fragment format (no dual decoder): magic (4), ticket prefix (16), record
+kind (1), reserved zero (3), per-direction record sequence (8), total
+body length (4), contiguous offset (4), body fragment. Noise XX/Ticket
+and application Stream records are fragmented after encoding/encryption,
+never encrypted independently per fragment. Prologue version advances.
+The selected path must allow at least 64-byte upper payload, not an entire
+INIT. The caller's configured Noise plaintext cap bounds storage independently
+of path MTU. One TX record, one native fragment pending, four bounded RX
+record slots; ingress checks exact peer/scope/sequence/offset/length and copies
+only, no dispatch reentry or allocation from a packet. Owner progress sends
+the next fragment after the prior native terminal and revalidates the original
+path/grant; logical write completion requires all fragments. Failure after
+cipher advancement seals the endpoint; no retransmit, route switch or counter
+reuse. Only a complete ordered body reaches the existing Noise and Stream
+decoders. Partial data cannot reach application callbacks or advance credit.
+The last native terminal remains the actual final/completed fragment, with
+separate logical body size and endpoint result. Update the existing real
+MMP-to-MTS1 fixture to MTU 256, 1,200 binary bytes in two 600-byte DATA
+frames, including segmented Ticket INIT and intermediate pending/offset checks.
+Keep the existing direct certificate, replay and grant-retirement test.
+CI required. This does not yet qualify out-of-order/lost fragments, routed
+end-to-end acknowledgments, retransmission or non-adjacent service grants.

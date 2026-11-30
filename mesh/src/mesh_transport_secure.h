@@ -11,7 +11,9 @@ extern "C" {
 
 #define MESH_TRANSPORT_SECURE_PROTOCOL_ID 3u
 #define MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR 1u
-#define MESH_TRANSPORT_SECURE_HEADER 24u
+#define MESH_TRANSPORT_SECURE_PROTOCOL_MINOR 1u
+#define MESH_TRANSPORT_SECURE_HEADER 40u
+#define MESH_TRANSPORT_SECURE_MIN_FRAGMENT 64u
 #define MESH_TRANSPORT_SECURE_TAG 16u
 
 typedef struct mesh_transport_secure_s mesh_transport_secure_t;
@@ -26,6 +28,7 @@ typedef struct {
     mesh_network_t *network;
     const mesh_delivery_backend_v1_t *delivery;
     mesh_service_authority_v1_t *authority;
+    size_t record_plain_limit; /* maximum application Stream frame, <= Noise plaintext limit */
     /* Exactly one role. The requester supplies the previously accepted
      * delivery (original deadline/grant generation); responder supplies
      * the expected issued ticket and its original store. Copied ticket,
@@ -36,8 +39,8 @@ typedef struct {
 } mesh_transport_secure_config_v1_t;
 
 /* One explicitly provisioned endpoint Noise XX session, using the existing
- * Noise-C provider. Caller registers protocol 3/1.0 and demultiplexes
- * authenticated ingress to this object outside the Fabric callback.
+ * Noise-C provider. Caller registers protocol 3/1.1 and demultiplexes
+ * authenticated ingress into bounded record storage in the Fabric callback.
  * The existing signed INIT/ACCEPT/CONFIRM runs inside the Noise channel
  * before application IO. No raw preauthorization record send. Both private
  * keys must match their certified identities. The responder store must
@@ -45,7 +48,8 @@ typedef struct {
  * This slice requires adjacent grants; no routed reliability claim.
  * Network, authority, backend outlive open session. Close before detach or
  * destroying them. No automatic handshake retry, new socket or poll loop.
- * Only one pending write; early inbound records must be retained by owner. */
+ * One logical record in flight, one native fragment at a time. A bounded
+ * queue retains four complete/partial inbound records. No routed reliability. */
 int mesh_transport_secure_create_v1(const mesh_transport_secure_config_v1_t *config,
     const uint8_t local_member_private[32],const uint8_t local_principal_private[32],
     mesh_transport_secure_t **out);
@@ -54,28 +58,33 @@ int mesh_transport_secure_destroy_v1(mesh_transport_secure_t *session);
 int mesh_transport_secure_revalidate_v1(mesh_transport_secure_t *session);
 mesh_transport_secure_state_t mesh_transport_secure_state_v1(const mesh_transport_secure_t *session);
 int mesh_transport_secure_pending_v1(const mesh_transport_secure_t *session);
-/* Copy the last completed native write and its endpoint-lifetime result.
- * Returns NOT_FOUND until a write completes, BUSY while a write is pending.
- * Native success is neither peer acceptance nor a live grant. */
+/* Last native fragment terminal and independent logical record result.
+ * record_size is the complete record body (Noise handshake or ciphertext,
+ * excluding fragment headers). Success requires all fragments written.
+ * Returns BUSY through the entire logical write, NOT_FOUND before any native
+ * terminal. Native success is not a remote receipt. */
 int mesh_transport_secure_get_terminal_v1(const mesh_transport_secure_t *session,
-    mesh_fabric_send_terminal_v1_t *terminal,int *endpoint_result);
+    mesh_fabric_send_terminal_v1_t *terminal,int *endpoint_result,size_t *record_size);
 
-/* Advance the current outbound Noise or Ticket handshake flight. Success
- * admits exactly one original first-hop native write. The caller
- * must wait for its terminal (pending becomes zero) before advancing.
- * On failure after encryption/handshake advancement the session closes:
- * a consumed Noise counter cannot be retried on this ordered channel. */
+/* Drive the next fragment outside Fabric dispatch. One admitted native write
+ * at a time. Revalidate the exact route and grant before every fragment.
+ * Failure after cipher advancement closes; no retry or counter reuse. */
+int mesh_transport_secure_progress_v1(mesh_transport_secure_t *session);
 int mesh_transport_secure_send_handshake_v1(mesh_transport_secure_t *session);
 int mesh_transport_secure_send_record_v1(mesh_transport_secure_t *session,const uint8_t *plain,size_t length);
 
-/* Authenticated origin is supplied by the selected delivery's actual receive
- * boundary, never decoded from attacker-controlled bytes. Output scratch
- * capacity for a record must cover its ciphertext length. Handshake returns
- * zero bytes, including encrypted Ticket handshake flights. Wrong ingress/session scope is rejected without consuming a
- * record; bad ordering/tag/replay in this session closes it. BUSY leaves
- * state unchanged while an admitted write owns its terminal. */
-int mesh_transport_secure_receive_v1(mesh_transport_secure_t *session,mesh_network_t *network,
-    const uint8_t authenticated_source[32],const uint8_t *wire,size_t length,
+/* Ingress borrows actual authenticated Network/member and copies only into
+ * preallocated storage. No crypto, authority or reentrant Fabric operations.
+ * Wrong scope is rejected without mutation; malformed matching ingress seals
+ * the receive queue, and owner progress closes the session. */
+int mesh_transport_secure_ingress_v1(mesh_transport_secure_t *session,mesh_network_t *network,
+    const uint8_t authenticated_source[32],const uint8_t *wire,size_t length);
+int mesh_transport_secure_receive_ready_v1(const mesh_transport_secure_t *session);
+int mesh_transport_secure_receive_pending_v1(const mesh_transport_secure_t *session);
+/* Consume exactly one complete ordered record outside the Fabric callback.
+ * Handshake returns zero plaintext bytes. BUSY during a logical send;
+ * NOT_FOUND for no complete record. No plaintext before full Noise validation. */
+int mesh_transport_secure_receive_v1(mesh_transport_secure_t *session,
     uint8_t *plain,size_t capacity,size_t *plain_length);
 /* Immutable demultiplexing and ticket projection. This descriptor is NOT an
  * authorization proof until the original session reaches READY and revalidates.
@@ -83,7 +92,7 @@ int mesh_transport_secure_receive_v1(mesh_transport_secure_t *session,mesh_netwo
 typedef struct {
     uint8_t ticket_prefix[16],remote_member[32];
     mesh_stream_channel_admission_v1_t admission;
-    size_t wire_limit,plain_limit;
+    size_t wire_limit,plain_limit,scratch_limit;
     int initiator;
 } mesh_transport_secure_endpoint_v1_t;
 int mesh_transport_secure_endpoint_v1(const mesh_transport_secure_t *session,

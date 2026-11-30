@@ -370,7 +370,8 @@ static void test_real_p2p_ticket_exchange(void) {
 }
 
 
-typedef struct { size_t opens,closes,len; uint8_t bytes[8]; int deny; } service_stream_sink_t;
+enum { SERVICE_DATA_BYTES=600, SERVICE_TOTAL_BYTES=1200 };
+typedef struct { size_t opens,closes,len; uint8_t bytes[SERVICE_TOTAL_BYTES]; int deny; } service_stream_sink_t;
 static int consume_service_stream(void *context,const mesh_stream_receive_event_v1_t *event) {
     service_stream_sink_t *sink=context;
     if(event->frame.type==MESH_STREAM_FRAME_OPEN) ++sink->opens;
@@ -384,11 +385,11 @@ static int consume_service_stream(void *context,const mesh_stream_receive_event_
 }
 static mesh_stream_transport_config_v1_t service_stream_config(void) {
     mesh_stream_transport_config_v1_t config={0};
-    config.receiver.max_frame_size=256u;
-    config.receiver.initial_receive_window=4u; config.receiver.max_receive_window=4u;
-    config.receiver.max_total_size=8u; config.receiver.allowed_class_mask=MESH_STREAM_CLASS_MEDIA_MASK;
+    config.receiver.max_frame_size=1024u;
+    config.receiver.initial_receive_window=SERVICE_DATA_BYTES; config.receiver.max_receive_window=SERVICE_DATA_BYTES;
+    config.receiver.max_total_size=SERVICE_TOTAL_BYTES; config.receiver.allowed_class_mask=MESH_STREAM_CLASS_MEDIA_MASK;
     config.window_update_threshold=1u; config.receive_timeout_ms=5000u;
-    config.send_high_watermark=256u;
+    config.send_high_watermark=1024u;
     return config;
 }
 static int select_service_receiver(void *context,const mesh_stream_bind_claims_v1_t *claims,
@@ -449,7 +450,7 @@ static void wait_credit(live_service_t *live,live_endpoint_t ep[2],
 static void test_real_mmp_to_mts_stream(void) {
     static const uint8_t principal[2][32]={{0x51},{0x52}};
     live_service_t live;
-    live_service_fabric_setup(&live,principal[0],principal[1],24101);
+    live_service_fabric_setup(&live,principal[0],principal[1],24101,256u);
     live_endpoint_t ep[2]={0};
     mesh_transport_endpoint_registry_t *r[2]={0};
     service_stream_sink_t sink={0};
@@ -520,24 +521,32 @@ static void test_real_mmp_to_mts_stream(void) {
         pump_certified_stream(&live,ep);
     check_equal(MESH_TRANSPORT_SECURE_READY,service_info(r[0],h[0]).secure_state);
     check_equal(MESH_STREAM_CHANNEL_READY,service_info(r[1],h[1]).receiver.state);
-    const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,0u,8u};
-    const uint8_t payload[]={1u,0u,2u,3u,4u,5u,6u,7u};
+    const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,4u,176u};
+    uint8_t payload[SERVICE_TOTAL_BYTES];
+    for(size_t i=0;i<sizeof(payload);++i) payload[i]=(uint8_t)(i%251u);
     mesh_stream_frame_input_t f={0};
     memcpy(f.stream_id,message.stream_id,MESH_STREAM_ID_SIZE); f.stream_epoch=message.stream_epoch;
     f.type=MESH_STREAM_FRAME_OPEN; f.metadata=metadata; f.metadata_len=sizeof(metadata);
     check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&f));
-    wait_credit(&live,ep,r[0],h[0],4u);
+    wait_credit(&live,ep,r[0],h[0],SERVICE_DATA_BYTES);
     f.type=MESH_STREAM_FRAME_DATA; f.metadata=NULL; f.metadata_len=0u;
-    f.sequence=1u; f.payload=payload; f.payload_len=4u;
+    f.sequence=1u; f.payload=payload; f.payload_len=SERVICE_DATA_BYTES;
     check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&f));
-    wait_credit(&live,ep,r[0],h[0],8u);
-    f.sequence=2u; f.offset=4u; f.payload=payload+4u; f.flags=MESH_STREAM_FLAG_END_STREAM;
+    /* A 664-byte ciphertext body needs four fragments at MTU 256.
+     * One native progress turn cannot publish the whole DATA terminal. */
+    check_equal(MESH_OK,mesh_fabric_poll_v2(live.fabric[0],1));
+    check_true(service_info(r[0],h[0]).pending);
+    check_equal(0u,service_info(r[0],h[0]).sent_offset);
+    check_equal(MESH_OK,mesh_fabric_poll_v2(live.fabric[1],1));
+    check_equal(0u,sink.len);
+    wait_credit(&live,ep,r[0],h[0],SERVICE_TOTAL_BYTES);
+    f.sequence=2u; f.offset=SERVICE_DATA_BYTES; f.payload=payload+SERVICE_DATA_BYTES; f.flags=MESH_STREAM_FLAG_END_STREAM;
     check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&f));
     deadline=monotonic_ms()+5000u;
     while(service_info(r[0],h[0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED && monotonic_ms()<deadline)
         pump_certified_stream(&live,ep);
     const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
-    f.type=MESH_STREAM_FRAME_CLOSE; f.sequence=3u; f.offset=8u; f.flags=0u;
+    f.type=MESH_STREAM_FRAME_CLOSE; f.sequence=3u; f.offset=SERVICE_TOTAL_BYTES; f.flags=0u;
     f.payload=NULL; f.payload_len=0u; f.metadata=reason; f.metadata_len=sizeof(reason);
     check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&f));
     deadline=monotonic_ms()+5000u;

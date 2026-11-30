@@ -4,8 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define INBOX_COUNT 4u
-
 typedef struct {
     mesh_transport_secure_t *secure;
     mesh_transport_secure_endpoint_v1_t route;
@@ -16,11 +14,10 @@ typedef struct {
     mesh_stream_receive_preparation_v1_t prepared;
     mesh_stream_transport_event_fn on_event;
     void *event_context;
-    uint8_t *inbox,*scratch;
-    size_t lengths[INBOX_COUNT],head,count;
+    uint8_t *scratch;
     uint64_t generation,last_receive,control_token;
     size_t pending_size;
-    int result,overflow,channel_registered,ready,closed,activated;
+    int result,channel_registered,ready,closed,activated;
     int pending_kind; /* 1: receiver control, 2: initiator frame */
 } endpoint_t;
 
@@ -45,13 +42,11 @@ static void close_endpoint(endpoint_t *e,int result) {
     e->closed=1;
     mesh_transport_secure_close_v1(e->secure);
     if(e->channel_registered) (void)mesh_stream_registry_close_v1(e->streams,e->channel);
-    e->count=0u;
     if(!mesh_transport_secure_pending_v1(e->secure)) e->pending_kind=0;
 }
 static void stream_retire(void *context) {
     endpoint_t *e=context;
     e->closed=1;
-    e->count=0u;
     mesh_transport_secure_close_v1(e->secure);
     if(!mesh_transport_secure_pending_v1(e->secure)) e->pending_kind=0;
 }
@@ -145,11 +140,11 @@ static int receive_plain(endpoint_t *e,const uint8_t *bytes,size_t len) {
 static int settle(endpoint_t *e) {
     if(!e->pending_kind) return MESH_OK;
     mesh_fabric_send_terminal_v1_t terminal;
-    int result;
-    int rc=mesh_transport_secure_get_terminal_v1(e->secure,&terminal,&result);
+    int result; size_t record_size=0u;
+    int rc=mesh_transport_secure_get_terminal_v1(e->secure,&terminal,&result,&record_size);
     if(rc!=MESH_OK) return rc;
     if(result!=MESH_OK) return result;
-    if(terminal.payload_size!=e->pending_size+MESH_TRANSPORT_SECURE_HEADER+MESH_TRANSPORT_SECURE_TAG)
+    if(record_size!=e->pending_size+MESH_TRANSPORT_SECURE_TAG)
         return MESH_ERR_NETWORK;
     int kind=e->pending_kind;
     size_t len=e->pending_size;
@@ -165,16 +160,15 @@ static int settle(endpoint_t *e) {
         close_endpoint(e,MESH_OK);
     return MESH_OK;
 }
-static void progress_endpoint(mesh_network_t *network,endpoint_t *e) {
+static void progress_endpoint(endpoint_t *e) {
     if(e->closed) {
         if(!mesh_transport_secure_pending_v1(e->secure)) e->pending_kind=0;
         return;
     }
-    if(e->overflow) { close_endpoint(e,MESH_ERR_RESOURCE_EXHAUSTED); return; }
     if(mesh_transport_secure_state_v1(e->secure)==MESH_TRANSPORT_SECURE_CLOSED) {
         mesh_fabric_send_terminal_v1_t terminal;
-        int result=MESH_ERR_CLOSED,actual;
-        if(mesh_transport_secure_get_terminal_v1(e->secure,&terminal,&actual)==MESH_OK &&
+        int result=MESH_ERR_CLOSED,actual; size_t record_size=0u;
+        if(mesh_transport_secure_get_terminal_v1(e->secure,&terminal,&actual,&record_size)==MESH_OK &&
            actual!=MESH_OK) result=actual;
         close_endpoint(e,result);
         return;
@@ -185,18 +179,17 @@ static void progress_endpoint(mesh_network_t *network,endpoint_t *e) {
     if(e->ready && monotonic_ms()-e->last_receive>=e->config.receive_timeout_ms) {
         close_endpoint(e,MESH_ERR_TIMEOUT); return;
     }
+    rc=mesh_transport_secure_progress_v1(e->secure);
+    if(rc!=MESH_OK) { close_endpoint(e,rc); return; }
     if(mesh_transport_secure_pending_v1(e->secure)) return;
     rc=settle(e);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return; }
     if(mesh_transport_secure_state_v1(e->secure)==MESH_TRANSPORT_SECURE_CLOSED) return;
     rc=publish_ready(e);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return; }
-    while(e->count && !mesh_transport_secure_pending_v1(e->secure)) {
-        size_t plain_len=0u,wire_len=e->lengths[e->head];
-        const uint8_t *wire=e->inbox+e->head*e->route.wire_limit;
-        rc=mesh_transport_secure_receive_v1(e->secure,network,e->route.remote_member,
-            wire,wire_len,e->scratch,e->route.wire_limit,&plain_len);
-        e->head=(e->head+1u)%INBOX_COUNT; --e->count;
+    while(mesh_transport_secure_receive_ready_v1(e->secure) && !mesh_transport_secure_pending_v1(e->secure)) {
+        size_t plain_len=0u;
+        rc=mesh_transport_secure_receive_v1(e->secure,e->scratch,e->route.scratch_limit,&plain_len);
         if(rc==MESH_OK) rc=publish_ready(e);
         if(rc==MESH_OK && plain_len) {
             e->last_receive=monotonic_ms();
@@ -214,10 +207,10 @@ static void progress_endpoint(mesh_network_t *network,endpoint_t *e) {
 static endpoint_t *match(mesh_transport_endpoint_registry_t *r,mesh_network_t *network,
     const uint8_t remote[32],const uint8_t *wire,size_t len) {
     if(!r->registered || network!=r->network || !remote || !wire ||
-       len<=MESH_TRANSPORT_SECURE_HEADER || memcmp(wire,"MTS1",4u)) return NULL;
+       len<20u || memcmp(wire,"MTS1",4u)) return NULL;
     for(size_t i=0;i<r->streams.config.capacity;++i) {
         endpoint_t *e=&r->slots[i];
-        if(e->secure && !e->overflow &&
+        if(e->secure &&
            mesh_transport_secure_state_v1(e->secure)!=MESH_TRANSPORT_SECURE_CLOSED &&
            !memcmp(remote,e->route.remote_member,32u) &&
            !memcmp(wire+4u,e->route.ticket_prefix,16u)) return e;
@@ -233,15 +226,13 @@ static void receive(mesh_network_t *network,const uint8_t remote[32],
     const uint8_t *wire,size_t len,void *context) {
     endpoint_t *e=match(context,network,remote,wire,len);
     if(!e) return;
-    if(len>e->route.wire_limit || e->count==INBOX_COUNT) { e->overflow=1; return; }
-    size_t tail=(e->head+e->count)%INBOX_COUNT;
-    memcpy(e->inbox+tail*e->route.wire_limit,wire,len);
-    e->lengths[tail]=len; ++e->count;
+    (void)mesh_transport_secure_ingress_v1(e->secure,network,remote,wire,len);
 }
 static void progress(mesh_network_t *network,void *context) {
+    (void)network;
     mesh_transport_endpoint_registry_t *r=context;
     for(size_t i=0;i<r->streams.config.capacity;++i)
-        if(r->slots[i].secure) progress_endpoint(network,&r->slots[i]);
+        if(r->slots[i].secure) progress_endpoint(&r->slots[i]);
 }
 static void retire(mesh_network_t *network,void *context) {
     (void)network;
@@ -265,7 +256,8 @@ int mesh_transport_endpoint_registry_create_v1(mesh_network_t *network,
     if(!r->slots) { mesh_stream_registry_destroy_v1(&r->streams); free(r); return MESH_ERR_NO_MEMORY; }
     r->network=network;
     mesh_fabric_protocol_v1_t p={.protocol_id=MESH_TRANSPORT_SECURE_PROTOCOL_ID,
-        .major=MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR,.authorize=authorize,.receive=receive,
+        .major=MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR,.minor=MESH_TRANSPORT_SECURE_PROTOCOL_MINOR,
+        .authorize=authorize,.receive=receive,
         .context=r,.progress=progress,.retire=retire};
     int rc=mesh_network_register_protocol_v1(network,&p);
     if(rc!=MESH_OK) { free(r->slots); mesh_stream_registry_destroy_v1(&r->streams); free(r); return rc; }
@@ -279,7 +271,7 @@ static int free_endpoint(endpoint_t *e) {
     }
     int rc=mesh_transport_secure_destroy_v1(e->secure);
     if(rc!=MESH_OK) return rc;
-    free(e->inbox); free(e->scratch);
+    free(e->scratch);
     uint64_t generation=e->generation;
     memset(e,0,sizeof(*e)); e->generation=generation;
     return MESH_OK;
@@ -317,7 +309,9 @@ int mesh_transport_endpoint_provision_v1(mesh_transport_endpoint_registry_t *r,
         return MESH_ERR_INVALID_ARG;
     if(!r->registered) return MESH_ERR_CLOSED;
     mesh_transport_secure_t *session=NULL;
-    int rc=mesh_transport_secure_create_v1(secure,member_key,principal_key,&session);
+    mesh_transport_secure_config_v1_t selected=*secure;
+    selected.record_plain_limit=stream->receiver.max_frame_size;
+    int rc=mesh_transport_secure_create_v1(&selected,member_key,principal_key,&session);
     if(rc!=MESH_OK) return rc;
     mesh_transport_secure_endpoint_v1_t route;
     rc=mesh_transport_secure_endpoint_v1(session,&route);
@@ -351,11 +345,11 @@ int mesh_transport_endpoint_provision_v1(mesh_transport_endpoint_registry_t *r,
     if(!slot || peers>=r->streams.config.max_channels_per_peer) {
         rc=MESH_ERR_RESOURCE_EXHAUSTED; goto bad;
     }
-    uint8_t *inbox=malloc(INBOX_COUNT*route.wire_limit),*scratch=malloc(route.wire_limit);
-    if(!inbox || !scratch) { free(inbox); free(scratch); rc=MESH_ERR_NO_MEMORY; goto bad; }
+    uint8_t *scratch=malloc(route.scratch_limit);
+    if(!scratch) { rc=MESH_ERR_NO_MEMORY; goto bad; }
     slot->secure=session; slot->route=route; slot->config=*stream; slot->streams=&r->streams;
     slot->sender=sender; slot->on_event=on_event; slot->event_context=context;
-    slot->inbox=inbox; slot->scratch=scratch; ++slot->generation;
+    slot->scratch=scratch; ++slot->generation;
     out->registry=r; out->owner_generation=r->streams.config.owner_generation;
     out->slot=index; out->generation=slot->generation;
     return MESH_OK;
@@ -368,7 +362,6 @@ int mesh_transport_endpoint_activate_v1(mesh_transport_endpoint_registry_t *r,
     int rc=lookup(r,h,&e); if(rc!=MESH_OK) return rc;
     if(e->closed) return e->result?e->result:MESH_ERR_CLOSED;
     if(e->activated) return MESH_ERR_ALREADY_EXISTS;
-    if(e->overflow) { close_endpoint(e,MESH_ERR_RESOURCE_EXHAUSTED); return MESH_ERR_RESOURCE_EXHAUSTED; }
     rc=mesh_transport_secure_revalidate_v1(e->secure);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return rc; }
     e->activated=1;
@@ -380,16 +373,15 @@ int mesh_transport_endpoint_send_v1(mesh_transport_endpoint_registry_t *r,
     int rc=lookup(r,h,&e); if(rc!=MESH_OK) return rc;
     if(!frame || !e->route.initiator) return MESH_ERR_INVALID_ARG;
     if(mesh_transport_secure_state_v1(e->secure)==MESH_TRANSPORT_SECURE_CLOSED) return MESH_ERR_CLOSED;
-    if(e->overflow) { close_endpoint(e,MESH_ERR_RESOURCE_EXHAUSTED); return MESH_ERR_RESOURCE_EXHAUSTED; }
-    if(!e->ready || e->pending_kind || e->count || mesh_transport_secure_pending_v1(e->secure))
-        return MESH_ERR_BUSY;
     rc=mesh_transport_secure_revalidate_v1(e->secure);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return rc; }
+    if(!e->ready || e->pending_kind || mesh_transport_secure_receive_pending_v1(e->secure) ||
+       mesh_transport_secure_pending_v1(e->secure)) return MESH_ERR_BUSY;
     size_t len=0u,used=0u,required=0u;
     mesh_stream_receive_event_v1_t event;
     mesh_stream_receive_preparation_v1_t prep;
     if(mesh_stream_frame_encode(frame,e->config.receiver.max_frame_size,e->scratch,
-        e->route.wire_limit,&len)!=MESH_STREAM_CODEC_OK) return MESH_ERR_INVALID_ARG;
+        e->route.scratch_limit,&len)!=MESH_STREAM_CODEC_OK) return MESH_ERR_INVALID_ARG;
     mesh_stream_session_result_t sr=mesh_stream_receiver_prepare_v1(&e->sender,e->scratch,len,
         &event,&prep,&used,&required);
     if(sr!=MESH_STREAM_SESSION_OK || used!=len) {

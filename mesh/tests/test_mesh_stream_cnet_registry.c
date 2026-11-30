@@ -101,7 +101,7 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
 static void qualify_registered_secure_stream(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims);
 
 static void live_service_setup(live_service_t *live,test_pair_t *pair) {
-  live_service_fabric_setup(live,INITIATOR_KEY,RESPONDER_KEY,24001);
+  live_service_fabric_setup(live,INITIATOR_KEY,RESPONDER_KEY,24001,1024u);
   const uint8_t seed[32]={0x71},cert_seed[32]={0x78};
   const uint64_t cert_now=realtime_ms();
   uint8_t private_keys[2][32],ids[2][32];
@@ -194,14 +194,15 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
     mesh_transport_secure_t *session[2]={0};
     for(size_t i=0;i<2u;++i) {
         mesh_fabric_protocol_v1_t p={.protocol_id=MESH_TRANSPORT_SECURE_PROTOCOL_ID,
-            .major=MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR,.authorize=secure_allow,
+            .major=MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR,.minor=MESH_TRANSPORT_SECURE_PROTOCOL_MINOR,
+            .authorize=secure_allow,
             .receive=secure_receive,.context=&box[i]};
         check_equal(MESH_OK,mesh_network_register_protocol_v1(live->network[i],&p));
     }
     for(size_t i=0;i<2u;++i) {
         mesh_transport_secure_config_v1_t cfg={0};
         cfg.network=live->network[i]; cfg.delivery=mesh_delivery_direct_backend_v1();
-        cfg.authority=&live->authority[i];
+        cfg.authority=&live->authority[i]; cfg.record_plain_limit=1024u;
         if(i==0u) cfg.requester=&delivery;
         else { cfg.responder_store=&store; cfg.responder_ticket=&ticket; }
         uint8_t key[32]; memset(key,(int)((i+1u)*0x11u),32u);
@@ -223,8 +224,8 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
         check_equal(MESH_OK,mesh_transport_secure_create_v1(&cfg,key,principal,&session[i]));
     }
     uint8_t plain[1024],transcript[2][32]; size_t length=0;
-    mesh_fabric_send_terminal_v1_t terminal={0}; int endpoint_result=0;
-    check_equal(MESH_ERR_NOT_FOUND,mesh_transport_secure_get_terminal_v1(session[0],&terminal,&endpoint_result));
+    mesh_fabric_send_terminal_v1_t terminal={0}; int endpoint_result=0; size_t record_size=0u;
+    check_equal(MESH_ERR_NOT_FOUND,mesh_transport_secure_get_terminal_v1(session[0],&terminal,&endpoint_result,&record_size));
     const uint8_t payload[]={0x10,0,0x92,0xff,0x31};
     for(size_t step=0;step<6u;++step) {
         if(step==3u) {
@@ -240,10 +241,10 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
         check_equal(MESH_OK,mesh_transport_secure_send_handshake_v1(session[i]));
         check_true(mesh_transport_secure_pending_v1(session[i]));
         check_true(mesh_transport_secure_state_v1(session[i])!=MESH_TRANSPORT_SECURE_READY);
-        check_equal(MESH_ERR_BUSY,mesh_transport_secure_get_terminal_v1(session[i],&terminal,&endpoint_result));
+        check_equal(MESH_ERR_BUSY,mesh_transport_secure_get_terminal_v1(session[i],&terminal,&endpoint_result,&record_size));
         check_equal(MESH_ERR_BUSY,mesh_transport_secure_send_handshake_v1(session[i]));
         secure_wait(live,session[i],&box[j]);
-        check_equal(MESH_OK,mesh_transport_secure_get_terminal_v1(session[i],&terminal,&endpoint_result));
+        check_equal(MESH_OK,mesh_transport_secure_get_terminal_v1(session[i],&terminal,&endpoint_result,&record_size));
         check_equal(P2P_OK,terminal.native_status); check_true(terminal.admission_current);
         check_equal(MESH_OK,endpoint_result);
         if(step==5u) {
@@ -251,8 +252,9 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
             check_equal(MESH_TRANSPORT_SECURE_BINDING,mesh_transport_secure_state_v1(session[1]));
             check_false(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
         }
-        check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[j],live->network[j],
-            box[j].source,box[j].wire,box[j].length,plain,sizeof(plain),&length));
+        check_equal(MESH_OK,mesh_transport_secure_ingress_v1(session[j],live->network[j],
+            box[j].source,box[j].wire,box[j].length));
+        check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[j],plain,sizeof(plain),&length));
         check_equal(0u,length); box[j].length=0u;
         if(step<5u) check_true(mesh_transport_secure_state_v1(session[0])!=MESH_TRANSPORT_SECURE_READY);
         if(step==4u) check_false(mesh_stream_bind_ticket_issued_v1(&store,&ticket,monotonic_ms()));
@@ -265,7 +267,7 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
     check_true(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
     mesh_transport_secure_config_v1_t reused={0};
     reused.network=live->network[1]; reused.delivery=mesh_delivery_direct_backend_v1();
-    reused.authority=&live->authority[1]; reused.responder_store=&store; reused.responder_ticket=&ticket;
+    reused.authority=&live->authority[1]; reused.record_plain_limit=1024u; reused.responder_store=&store; reused.responder_ticket=&ticket;
     uint8_t receiver_key[32]; memset(receiver_key,0x22,32u);
     mesh_transport_secure_t *rejected=NULL;
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_create_v1(&reused,receiver_key,RESPONDER_KEY,&rejected));
@@ -274,14 +276,17 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
     secure_wait(live,session[0],&box[1]);
     check_equal(MESH_TRANSPORT_SECURE_HEADER+sizeof(payload)+MESH_TRANSPORT_SECURE_TAG,box[1].length);
     check_true(memcmp(payload,box[1].wire+MESH_TRANSPORT_SECURE_HEADER,sizeof(payload))!=0);
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_receive_v1(session[1],live->network[0],
-        box[1].source,box[1].wire,box[1].length,plain,sizeof(plain),&length));
-    check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[1],live->network[1],
-        box[1].source,box[1].wire,box[1].length,plain,sizeof(plain),&length));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_ingress_v1(session[1],live->network[0],
+        box[1].source,box[1].wire,box[1].length));
+    check_equal(MESH_OK,mesh_transport_secure_ingress_v1(session[1],live->network[1],
+        box[1].source,box[1].wire,box[1].length));
+    check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[1],plain,sizeof(plain),&length));
+    check_equal(sizeof(payload)+MESH_TRANSPORT_SECURE_TAG,box[1].length-MESH_TRANSPORT_SECURE_HEADER);
     check_equal(sizeof(payload),length); check_equal(payload,plain,length);
     /* Replay the original protected record at the actual endpoint boundary. */
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_receive_v1(session[1],live->network[1],
-        box[1].source,box[1].wire,box[1].length,plain,sizeof(plain),&length));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_transport_secure_ingress_v1(session[1],live->network[1],
+        box[1].source,box[1].wire,box[1].length));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_transport_secure_progress_v1(session[1]));
     check_equal(MESH_TRANSPORT_SECURE_CLOSED,mesh_transport_secure_state_v1(session[1]));
     check_false(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
     box[1].length=0u;
@@ -295,7 +300,7 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
         for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(live->fabric[i],1));
     check_false(mesh_transport_secure_pending_v1(session[0]));
     check_equal(MESH_TRANSPORT_SECURE_CLOSED,mesh_transport_secure_state_v1(session[0]));
-    check_equal(MESH_OK,mesh_transport_secure_get_terminal_v1(session[0],&terminal,&endpoint_result));
+    check_equal(MESH_OK,mesh_transport_secure_get_terminal_v1(session[0],&terminal,&endpoint_result,&record_size));
     check_equal(P2P_OK,terminal.native_status); check_true(terminal.admission_current);
     check_equal(MESH_ERR_UNAUTHORIZED,endpoint_result);
     for(size_t i=0;i<2u;++i) {

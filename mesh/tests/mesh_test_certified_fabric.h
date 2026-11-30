@@ -17,7 +17,7 @@ typedef struct {
 } live_service_t;
 
 static void live_service_fabric_setup(live_service_t *live,const uint8_t initiator_key[32],
-    const uint8_t responder_key[32],int base_port) {
+    const uint8_t responder_key[32],int base_port,uint16_t mtu) {
   memset(live,0,sizeof(*live));
   const uint8_t seed[32]={0x71},cert_seed[32]={0x78};
   uint8_t cert_issuer[32];
@@ -58,7 +58,7 @@ static void live_service_fabric_setup(live_service_t *live,const uint8_t initiat
     spec.struct_size=sizeof(spec); spec.name="stream-service";
     memcpy(spec.network_uid.bytes,claim->service.network_uid,16u);
     spec.generation=claim->service.network_generation; spec.policy_epoch=claim->service.policy_epoch;
-    spec.mtu=1024u; spec.lifecycle=MESH_NETWORK_ACTIVE; spec.attach_mode=MESH_NETWORK_ATTACH_USERSPACE;
+    spec.mtu=mtu; spec.lifecycle=MESH_NETWORK_ACTIVE; spec.attach_mode=MESH_NETWORK_ATTACH_USERSPACE;
     spec.authorized_peer_count=1u; spec.authorized_peer_node_ids=ids[1u-i];
     mesh_network_membership_ticket_v1_t *member=&spec.local_membership;
     memcpy(member->mesh_id,claim->mesh_id_hash,32u); member->network_uid=spec.network_uid;
