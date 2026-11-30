@@ -70,7 +70,8 @@ extern "C" {
 #define MESH_CAP_POLICY_EPOCH       (1u << 3) /* Reserved */
 #define MESH_CAP_STREAM_V1          (1u << 4)
 #define MESH_CAP_MULTI_NETWORK_V2   (1u << 5)
-#define MESH_CAP_NETWORK_FRAME_V2   (1u << 6)
+#define MESH_CAP_NETWORK_FRAME_V2   (1u << 6) /* retired TMN2 */
+#define MESH_CAP_FABRIC_FRAME_V1    (1u << 11)
 #define MESH_CAP_NETWORK_MEMBERSHIP_V1 (1u << 7)
 #define MESH_CAP_NETWORK_OVERLAP_OS (1u << 8)
 #define MESH_CAP_NETWORK_IPV6       (1u << 9) /* Reserved until IPv6 gate passes */

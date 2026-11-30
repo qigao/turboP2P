@@ -61,6 +61,28 @@ static void mesh_multi_test_packet_received(
     memcpy(receiver->last_packet, packet, packet_len);
 }
 
+typedef struct {
+    unsigned received;
+    int allow;
+    uint8_t bytes[64],peer[32];
+    size_t length;
+} fabric_probe_t;
+static int fabric_probe_authorize(mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
+    const uint8_t remote[32],const uint8_t *payload,size_t length,void *context) {
+    (void)network;(void)direction;(void)remote;(void)payload;(void)length;
+    return ((fabric_probe_t *)context)->allow;
+}
+static void fabric_probe_receive(mesh_network_t *network,const uint8_t remote[32],
+    const uint8_t *payload,size_t length,void *context) {
+    fabric_probe_t *probe=context;
+    check_equal(mesh_network_unregister_protocol_v1(network,17u),MESH_ERR_BUSY);
+    check_true(length<=sizeof(probe->bytes));
+    if(length<=sizeof(probe->bytes)) {
+        memcpy(probe->bytes,payload,length); memcpy(probe->peer,remote,32u);
+        probe->length=length; probe->received++;
+    }
+}
+
 static void mesh_multi_test_make_packet(uint8_t packet[20],
                                         uint32_t source,
                                         uint32_t destination) {
@@ -642,6 +664,74 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_true(new_grant!=grant_a_generation);
     check_equal(new_grant,mesh_service_authority_authorize_v1(&authority,&grant_a));
     check_equal(grant_b_generation,mesh_service_authority_authorize_v1(&authority,&grant_b));
+    /* Addressless logical Network on the same authenticated P2P pair. */
+    mesh_network_uid_t uid;
+    memset(&uid,0xd4,sizeof(uid));
+    mesh_network_t *lg=NULL,*rg=NULL;
+    memset(&spec,0,sizeof(spec));
+    spec.struct_size=sizeof(spec);
+    spec.network_uid=uid; spec.name="opaque";
+    spec.generation=1u; spec.policy_epoch=1u; spec.mtu=64u;
+    spec.lifecycle=MESH_NETWORK_ACTIVE; spec.attach_mode=MESH_NETWORK_ATTACH_USERSPACE;
+    spec.authorized_peer_count=1u; spec.authorized_peer_node_ids=left_public;
+    mesh_multi_test_fill_ticket(&spec.local_membership,mesh_id,&uid,right_public,0u,0x41u,&issuer);
+    spec.local_membership.ipv4_prefix=0u;
+    check_equal(MESH_OK,mesh_network_membership_ticket_sign_v1(&spec.local_membership,CONTROLLER_PRIVATE_KEY));
+    check_equal(MESH_OK,mesh_fabric_attach_network_v2(right,&spec,&rg));
+    spec.authorized_peer_node_ids=right_public;
+    mesh_multi_test_fill_ticket(&spec.local_membership,mesh_id,&uid,left_public,0u,0x42u,&issuer);
+    spec.local_membership.ipv4_prefix=0u;
+    check_equal(MESH_OK,mesh_network_membership_ticket_sign_v1(&spec.local_membership,CONTROLLER_PRIVATE_KEY));
+    check_equal(MESH_OK,mesh_fabric_attach_network_v2(left,&spec,&lg));
+    mesh_network_t *pair[2]={lg,rg};
+    check(mesh_multi_test_wait_bindings(left,right,pair,2u));
+    fabric_probe_t tx={.allow=1},rx1={.allow=1},rx2={.allow=1};
+    mesh_fabric_protocol_v1_t p={17u,1u,0u,fabric_probe_authorize,fabric_probe_receive,&tx};
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(lg,&p));
+    check_equal(MESH_ERR_ALREADY_EXISTS,mesh_network_register_protocol_v1(lg,&p));
+    p.context=&rx1;
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(rg,&p));
+    p.protocol_id=18u; p.context=&tx;
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(lg,&p));
+    p.context=&rx2;
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(rg,&p));
+    const uint8_t opaque[]={0x45u,0u,0xffu,0u,0xa5u};
+    check_equal(MESH_ERR_UNSUPPORTED,mesh_network_send_packet_v2(lg,packet,sizeof(packet),1000u));
+    check_equal(MESH_ERR_UNSUPPORTED,mesh_network_send_frame_v1(lg,right_public,17u,2u,0u,opaque,sizeof(opaque)));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_send_frame_v1(lg,left_public,17u,1u,0u,opaque,sizeof(opaque)));
+    tx.allow=0;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_send_frame_v1(lg,right_public,17u,1u,0u,opaque,sizeof(opaque)));
+    tx.allow=1;
+    check_equal(MESH_OK,mesh_network_send_frame_v1(lg,right_public,17u,1u,0u,opaque,sizeof(opaque)));
+    check_equal(MESH_OK,mesh_network_send_frame_v1(lg,right_public,18u,1u,0u,opaque,sizeof(opaque)));
+    for(size_t round=0;(rx1.received<1u || rx2.received<1u) && round<500u;++round) {
+        (void)mesh_fabric_poll_v2(left,0); (void)mesh_fabric_poll_v2(right,0); mesh_test_sleep_ms(2);
+    }
+    check_equal(1u,rx1.received); check_equal(1u,rx2.received);
+    check_equal(sizeof(opaque),rx1.length);
+    check_equal(rx1.bytes,opaque,sizeof(opaque)); check_equal(rx2.bytes,opaque,sizeof(opaque));
+    check_equal(rx1.peer,left_public,32u);
+    /* Same protocol on another Network must not dispatch to this one. */
+    p.protocol_id=17u; p.context=&tx;
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(left_b,&p));
+    mesh_network_status_v2_t before={0},after={0};
+    before.struct_size=sizeof(before); after.struct_size=sizeof(after);
+    check_equal(MESH_OK,mesh_network_get_status_v2(right_b,&before));
+    check_equal(MESH_OK,mesh_network_send_frame_v1(left_b,right_public,17u,1u,0u,opaque,sizeof(opaque)));
+    rx1.allow=0;
+    check_equal(MESH_OK,mesh_network_send_frame_v1(lg,right_public,17u,1u,0u,opaque,sizeof(opaque)));
+    check_equal(MESH_OK,mesh_network_send_frame_v1(lg,right_public,18u,1u,0u,opaque,sizeof(opaque)));
+    for(size_t round=0;rx2.received<2u && round<500u;++round) {
+        (void)mesh_fabric_poll_v2(left,0); (void)mesh_fabric_poll_v2(right,0); mesh_test_sleep_ms(2);
+    }
+    check_equal(2u,rx2.received); check_equal(1u,rx1.received);
+    check_equal(MESH_OK,mesh_network_get_status_v2(right_b,&after));
+    check_equal(before.rejected_frames+1u,after.rejected_frames);
+    check_equal(2u,right_b_rx.received);
+    check_equal(MESH_OK,mesh_network_unregister_protocol_v1(lg,17u));
+    check_equal(MESH_ERR_UNSUPPORTED,mesh_network_send_frame_v1(lg,right_public,17u,1u,0u,opaque,sizeof(opaque)));
+    check_equal(MESH_OK,mesh_network_unregister_protocol_v1(left_b,17u));
+    check_equal(MESH_OK,mesh_fabric_detach_network_v2(left,&uid,100u));
     mesh_service_authority_destroy_v1(&authority);
     check_equal(MESH_OK, mesh_fabric_destroy_v2(left));
     check_equal(MESH_OK, mesh_fabric_destroy_v2(right));

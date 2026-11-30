@@ -220,3 +220,7 @@ CI #196 passed `55ff968`. Route scoped Ticket metadata through the existing sign
 ## B3c.1 accepted; protocol-first next gate
 
 CI #197 ([46383422002](https://github.com/qigao/turboP2P/actions/runs/46383422002)) succeeded at `a67db9e`. The next slices are governed by the five protocol drafts linked in section 1. The immediate gate is F1: generic direct Fabric frame and membership without mandatory IPv4 semantics, then extract VPN addressing/routes and the optional Routing and Transport contracts. Preserve the current scoped Ticket, terminal ownership, signature, expiry, replay and durable artifact verification invariants while migrating their callers. Do not begin a new routed stream or extend legacy MMP artifact bytes before the layer contracts are established. See Issue #86 for staged acceptance.
+
+## F1a — first protocol-neutral Fabric DATA path
+
+Replace TMN2 with TMF1, 128-byte header, explicit upper protocol registration and direct adjacent opaque frame send. IPv4 is a reserved profile using the same framing and per-link sequence. Logical Network admission supports signed addressless members; signed IP extension and legacy underlay setup remain until F1b/F2. Existing multi-network native test extends to an addressless Network and two protocol receivers. No new routing/transport implementation; see mesh-fabric-v1.md. Exact-head CI pending.

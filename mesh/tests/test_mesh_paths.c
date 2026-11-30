@@ -338,7 +338,7 @@ static void test_protocol_attachment_real_path(void) {
     mesh_protocol_attachment_v1_t b=protocol_probe_config(&second,"TPA2");
     mesh_protocol_attachment_v1_t s=protocol_probe_config(&sender,"TPA1");
     mesh_protocol_attachment_v1_t collision=protocol_probe_config(&second,"TPA1");
-    mesh_protocol_attachment_v1_t reserved=protocol_probe_config(&second,"TMN2");
+    mesh_protocol_attachment_v1_t reserved=protocol_probe_config(&second,"TMF1");
     if (!nodes[0] || !nodes[1]) goto cleanup;
     check_equal(MESH_OK,mesh_protocol_attach_v1(nodes[0],&a));
     check_equal(MESH_ERR_ALREADY_EXISTS,mesh_protocol_attach_v1(nodes[0],&collision));

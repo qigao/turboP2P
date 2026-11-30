@@ -471,7 +471,7 @@ static uint32_t mesh_local_capabilities(const mesh_network_t *mesh) {
     }
     if (mesh && mesh->multi_network_fabric) {
         capabilities |= MESH_CAP_MULTI_NETWORK_V2 |
-                        MESH_CAP_NETWORK_FRAME_V2 |
+                        MESH_CAP_FABRIC_FRAME_V1 |
                         MESH_CAP_NETWORK_MEMBERSHIP_V1;
     }
     return capabilities;
@@ -2801,13 +2801,14 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
     /* The binary V2 discriminant is never eligible for legacy raw-IPv4
      * fallback. This keeps malformed or capability-mismatched frames from
      * being interpreted as packets in the default Network. */
-    if (len >= 4u && memcmp(data, "TMN2", 4u) == 0) {
+    if (len >= 4u && memcmp(data, "TMN2", 4u) == 0) return;
+    if (len >= 4u && memcmp(data, "TMF1", 4u) == 0) {
         uint8_t authenticated_node_id[MESH_NETWORK_IDENTITY_SIZE];
         peer = mesh_find_peer_by_p2p(mesh, p2p_peer);
         if (!mesh->multi_network_fabric || !peer || !peer->announced ||
             !mesh_peer_has_capability(
                 peer, MESH_CAP_MULTI_NETWORK_V2 |
-                          MESH_CAP_NETWORK_FRAME_V2 |
+                          MESH_CAP_FABRIC_FRAME_V1 |
                           MESH_CAP_NETWORK_MEMBERSHIP_V1) ||
             !mesh_hex_to_bytes(peer->peer_id, authenticated_node_id,
                                sizeof(authenticated_node_id))) {
@@ -2928,7 +2929,7 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         if (mesh->multi_network_fabric &&
             mesh_peer_has_capability(
                 peer, MESH_CAP_MULTI_NETWORK_V2 |
-                          MESH_CAP_NETWORK_FRAME_V2 |
+                          MESH_CAP_FABRIC_FRAME_V1 |
                           MESH_CAP_NETWORK_MEMBERSHIP_V1)) {
             uint8_t authenticated_node_id[MESH_NETWORK_IDENTITY_SIZE];
             if (mesh_hex_to_bytes(peer->peer_id, authenticated_node_id,
@@ -3521,6 +3522,7 @@ int mesh_protocol_attach_v1(mesh_network_t *mesh,
         (attachment->prefix[0] >> 4u) == 4u ||
         (attachment->prefix[0] >> 4u) == 6u ||
         memcmp(attachment->prefix, "TMN2", 4u) == 0 ||
+        memcmp(attachment->prefix, "TMF1", 4u) == 0 ||
         memcmp(attachment->prefix, "MESH", 4u) == 0)
         return MESH_ERR_INVALID_ARG;
     if (mesh->terminal) return MESH_ERR_CLOSED;
@@ -4630,7 +4632,7 @@ int mesh_internal_send_to_node_v2(
         }
         if (!mesh_peer_has_capability(
                 peer, MESH_CAP_MULTI_NETWORK_V2 |
-                          MESH_CAP_NETWORK_FRAME_V2 |
+                          MESH_CAP_FABRIC_FRAME_V1 |
                           MESH_CAP_NETWORK_MEMBERSHIP_V1)) {
             return MESH_ERR_UNSUPPORTED;
         }
@@ -4658,7 +4660,7 @@ int mesh_internal_visit_v2_peers(
         if (!peer->announced || !peer->is_connected ||
             !mesh_peer_has_capability(
                 peer, MESH_CAP_MULTI_NETWORK_V2 |
-                          MESH_CAP_NETWORK_FRAME_V2 |
+                          MESH_CAP_FABRIC_FRAME_V1 |
                           MESH_CAP_NETWORK_MEMBERSHIP_V1) ||
             !mesh_hex_to_bytes(peer->peer_id, node_id, sizeof(node_id))) {
             continue;

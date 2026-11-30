@@ -27,6 +27,8 @@ extern "C" {
 #define MESH_NETWORK_ISSUER_HARD_LIMIT 64u
 #define MESH_NETWORK_PEER_HARD_LIMIT 256u
 #define MESH_NETWORK_ROUTE_HARD_LIMIT 256u
+#define MESH_FABRIC_PROTOCOL_LIMIT 8u
+#define MESH_FABRIC_PROTOCOL_IPV4 1u
 #define MESH_NETWORK_PACKET_DEFAULT_MAX 65400u
 #define MESH_NETWORK_MTU_MIN 576u
 #define MESH_NETWORK_MTU_MAX 9000u
@@ -130,6 +132,24 @@ typedef void (*mesh_network_packet_received_v2_fn)(
     const uint8_t *packet,
     size_t packet_len,
     void *user_data);
+
+/* Exact local upper protocol registration. Authorization applies in both
+ * directions; callbacks return nonzero to permit and must not reenter.
+ * Context is borrowed until unregister/detach, bytes only during callback.
+ * Protocol 1 is reserved for the IPv4 profile. */
+typedef int (*mesh_fabric_frame_authorize_fn)(
+    mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
+    const uint8_t remote[32],const uint8_t *payload,size_t length,void *context);
+typedef void (*mesh_fabric_frame_receive_fn)(
+    mesh_network_t *network,const uint8_t remote[32],
+    const uint8_t *payload,size_t length,void *context);
+typedef struct {
+    uint32_t protocol_id;
+    uint16_t major,minor;
+    mesh_fabric_frame_authorize_fn authorize;
+    mesh_fabric_frame_receive_fn receive;
+    void *context;
+} mesh_fabric_protocol_v1_t;
 
 typedef struct {
     size_t struct_size;
@@ -278,6 +298,17 @@ MESH_API int mesh_fabric_detach_network_v2(
 MESH_API int mesh_network_send_packet_v2(
     mesh_network_t *network, const uint8_t *packet, size_t packet_len,
     uint64_t deadline_after_ms);
+
+/* Register one upper protocol per Network; exact version, no wildcard.
+ * These are local owner registrations, not peer-provisioned service grants. */
+MESH_API int mesh_network_register_protocol_v1(mesh_network_t *network,
+    const mesh_fabric_protocol_v1_t *protocol);
+MESH_API int mesh_network_unregister_protocol_v1(mesh_network_t *network,uint32_t protocol_id);
+/* Direct adjacent member send; local admission only, not a remote receipt.
+ * No route selection, fragmentation, retransmission or silent fallback. */
+MESH_API int mesh_network_send_frame_v1(mesh_network_t *network,
+    const uint8_t remote[32],uint32_t protocol_id,uint16_t major,uint16_t minor,
+    const uint8_t *payload,size_t length);
 
 MESH_API int mesh_network_get_status_v2(
     mesh_network_t *network, mesh_network_status_v2_t *out_status);
