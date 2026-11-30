@@ -252,3 +252,7 @@ After #204 success, add bounded copied member link enumeration and exact-generat
 ## F2b.2a — independent VPN credential wire
 
 After #205 success, generic OPEN carries only MFM1 and generic member bindings contain no VPN state. MVP1 enrollment is an explicit upper protocol 1/2.0 request/response on READY links; the same protocol has an explicit IPv4 kind. Profile owns bounded link-generation-scoped peer credentials and native enrollment terminal records. Actual native test qualifies separate enrollment and asymmetrically enabled VPN alongside unrelated Fabric payload. Local composed profile state and build-target extraction remain F2b.2b. Exact-head CI pending.
+
+## F2b.2b — independent MeshVpn target
+
+After #206 success, remove local VPN state/spec from base Fabric. Generic snapshot-owned protocol factories preserve transactional configuration and independent manual registrations; copied descriptor and shared send-budget queries replace private-state access. MeshVpn owns heap profile context and is built only when selected or required by current VPN-aware Management. Existing CI core/data configuration disables VPN and tests real generic Factory transaction on native Fabric; existing multi-network VPN test moves to enabled product configuration. No additional workflow. Historical standalone VPN code in mesh.c and TCN2 specialization remain explicit follow-up; no claim of completed MRP. Exact-head CI pending.

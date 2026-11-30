@@ -1,5 +1,9 @@
 #include <tinytest.h>
 #include <turbo_mesh.h>
+#include <turbo_mesh_multi_network.h>
+#include <crypto/sha256.h>
+#include "mesh_mgmt_crypto.h"
+#include <stdlib.h>
 #include <p2p.h>
 #include "mesh_path_optimizer.h"
 #include "mesh_test_security.h"
@@ -7,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -16,7 +21,6 @@ static void sleep_ms(int ms) {
 
 #else
 #include <unistd.h>
-#include <time.h>
 static void sleep_ms(int ms) {
     usleep((useconds_t)ms * 1000);
 }
@@ -3072,7 +3076,196 @@ static void test_path_observer_rejects_invalid_observations(void) {
     check_equal(store.count, 0);
 }
 
+/* This gate is linked only against Mesh, with MeshVpn OFF in CI.
+ * Exercise a real Fabric path and the new atomic upper-protocol factory
+ * contract; the separate VPN test covers actual enrollment and IP routing. */
+typedef struct {
+    uint32_t id;
+    unsigned prepared,retired,received;
+    int fail;
+} fabric_core_factory_probe_t;
+typedef struct {
+    fabric_core_factory_probe_t *probe;
+} fabric_core_context_t;
+static const uint8_t core_payload[]={0x45u,0u,0xfeu,0x00u,0x82u};
+static int core_authorize(mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
+    const uint8_t remote[32],const uint8_t *payload,size_t len,void *context) {
+    (void)network;(void)direction;(void)remote;(void)context;
+    return len==sizeof(core_payload) && memcmp(payload,core_payload,len)==0;
+}
+static void core_receive(mesh_network_t *network,const uint8_t remote[32],
+    const uint8_t *payload,size_t len,void *context) {
+    (void)network;(void)remote;
+    fabric_core_context_t *c=context;
+    check_equal(sizeof(core_payload),len);
+    check_equal(core_payload,payload,len);
+    c->probe->received++;
+}
+static void core_retire(mesh_network_t *network,void *context) {
+    fabric_core_context_t *c=context;
+    check_equal(MESH_ERR_BUSY,mesh_network_unregister_protocol_v1(network,c->probe->id));
+    c->probe->retired++;
+    free(c);
+}
+static int core_prepare(const mesh_network_spec_v2_t *spec,const mesh_network_issuer_v1_t *issuer,
+    const void *config,mesh_fabric_protocol_v1_t *out) {
+    fabric_core_factory_probe_t *p=(fabric_core_factory_probe_t *)config;
+    check_equal(spec->local_membership.issuer_key_id,issuer->key_id,32u);
+    check_equal(spec->generation,spec->local_membership.network_generation);
+    if(p->fail) return MESH_ERR_UNAUTHORIZED;
+    fabric_core_context_t *c=calloc(1,sizeof(*c));
+    if(!c) return MESH_ERR_NO_MEMORY;
+    c->probe=p;
+    p->prepared++;
+    *out=(mesh_fabric_protocol_v1_t){.protocol_id=p->id,.major=1u,
+        .authorize=core_authorize,.receive=core_receive,.context=c,.retire=core_retire};
+    return MESH_OK;
+}
+typedef struct { unsigned calls; int status,current; uint64_t generation; } fabric_core_terminal_t;
+static void core_terminal(void *context,const mesh_fabric_send_terminal_v1_t *terminal) {
+    fabric_core_terminal_t *p=context;
+    p->calls++;
+    p->status=terminal->native_status;
+    p->current=terminal->admission_current;
+    p->generation=terminal->link.generation;
+}
+static int core_wait_links(mesh_fabric_t *left,mesh_fabric_t *right,mesh_network_t *a,mesh_network_t *b,
+    const uint8_t lkey[32],const uint8_t rkey[32],mesh_fabric_member_link_v1_t *link) {
+    for(size_t round=0;round<500u;++round) {
+        if(mesh_fabric_poll_v2(left,0)!=MESH_OK || mesh_fabric_poll_v2(right,0)!=MESH_OK) return 0;
+        mesh_fabric_member_link_v1_t other;
+        if(mesh_network_get_member_link_v1(a,rkey,link)==MESH_OK &&
+           mesh_network_get_member_link_v1(b,lkey,&other)==MESH_OK &&
+           link->state==MESH_FABRIC_MEMBER_READY && other.state==MESH_FABRIC_MEMBER_READY) return 1;
+        sleep_ms(2);
+    }
+    return 0;
+}
+static void core_sign_member(mesh_network_spec_v2_t *spec,const uint8_t member[32],
+    const uint8_t mesh_id[32],const mesh_network_issuer_v1_t *issuer,const uint8_t seed[32]) {
+    mesh_network_membership_ticket_v1_t *t=&spec->local_membership;
+    memset(t,0,sizeof(*t));
+    memcpy(t->mesh_id,mesh_id,32u);
+    t->network_uid=spec->network_uid;
+    memcpy(t->membership_id,member,sizeof(t->membership_id));
+    memcpy(t->managed_node_id,member,32u);
+    check_equal(MESH_OK,mesh_network_public_key_digest_v1(member,t->node_public_key_digest));
+    t->network_generation=spec->generation; t->membership_generation=spec->generation;
+    t->node_key_epoch=1u; t->policy_epoch=spec->policy_epoch;
+    const uint64_t now=(uint64_t)time(NULL);
+    t->issued_at_unix_s=now-1u; t->not_before_unix_s=now-1u; t->not_after_unix_s=now+3600u;
+    memcpy(t->issuer_key_id,issuer->key_id,32u);
+    check_equal(MESH_OK,mesh_network_membership_ticket_sign_v1(t,seed));
+}
+static void test_core_protocol_factory_transaction(void) {
+    uint8_t ls[32],rs[32],lk[32],rk[32],mesh_id[32],seed[32];
+    memset(ls,0x11,sizeof(ls)); memset(rs,0x22,sizeof(rs)); memset(seed,0x73,sizeof(seed));
+    check_equal(P2P_OK,p2p_public_key_from_private_key(ls,lk));
+    check_equal(P2P_OK,p2p_public_key_from_private_key(rs,rk));
+    char lh[65],rh[65];
+    mesh_test_bytes_to_hex(lk,32u,lh,sizeof(lh)); mesh_test_bytes_to_hex(rk,32u,rh,sizeof(rh));
+    const char *trusted[]={lh,rh};
+    const char *bootstrap[]={"127.0.0.1:23994"};
+    mesh_network_issuer_v1_t issuer={0};
+    memset(issuer.key_id,0x71,sizeof(issuer.key_id));
+    check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(seed,issuer.public_key));
+    check_equal(SALTS_CRYPTO_OK,salts_crypto_sha256("fabric-core",11u,mesh_id));
+
+    mesh_fabric_config_v2_t lc,rc;
+    mesh_fabric_config_init_v2(&lc); mesh_fabric_config_init_v2(&rc);
+    lc.underlay.listen_port=23993; rc.underlay.listen_port=23994;
+    lc.underlay.network_id="fabric-core"; rc.underlay.network_id="fabric-core";
+    lc.underlay.identity_private_key=ls; rc.underlay.identity_private_key=rs;
+    lc.underlay.identity_private_key_size=32u; rc.underlay.identity_private_key_size=32u;
+    lc.underlay.peer_allow_node_ids=trusted; rc.underlay.peer_allow_node_ids=trusted;
+    lc.underlay.peer_allow_node_id_count=2; rc.underlay.peer_allow_node_id_count=2;
+    lc.underlay.bootstrap_peers=bootstrap; lc.underlay.bootstrap_count=1;
+    lc.trusted_issuers=&issuer; rc.trusted_issuers=&issuer;
+    lc.trusted_issuer_count=1u; rc.trusted_issuer_count=1u;
+    mesh_fabric_t *left=NULL,*right=NULL;
+    check_equal(MESH_OK,mesh_fabric_create_v2(&rc,&right));
+    check_equal(MESH_OK,mesh_fabric_create_v2(&lc,&left));
+    fabric_core_factory_probe_t a={.id=31u},b={.id=31u},failed={.id=33u,.fail=1},manual={.id=32u};
+    mesh_fabric_protocol_factory_v1_t af={31u,core_prepare,&a},bf={31u,core_prepare,&b};
+    mesh_network_spec_v2_t spec={0};
+    spec.struct_size=sizeof(spec);
+    memset(spec.network_uid.bytes,0x39,sizeof(spec.network_uid.bytes));
+    spec.name="core-only"; spec.generation=1u; spec.policy_epoch=1u; spec.mtu=128u;
+    spec.lifecycle=MESH_NETWORK_ACTIVE; spec.attach_mode=MESH_NETWORK_ATTACH_USERSPACE;
+    spec.authorized_peer_count=1u; spec.authorized_peer_node_ids=lk;
+    spec.protocols=&bf; spec.protocol_count=1u;
+    core_sign_member(&spec,rk,mesh_id,&issuer,seed);
+    mesh_network_t *ln=NULL,*rn=NULL;
+    check_equal(MESH_OK,mesh_fabric_attach_network_v2(right,&spec,&rn));
+    spec.authorized_peer_node_ids=rk; spec.protocols=&af;
+    core_sign_member(&spec,lk,mesh_id,&issuer,seed);
+    check_equal(MESH_OK,mesh_fabric_attach_network_v2(left,&spec,&ln));
+    fabric_core_context_t manual_context={&manual};
+    mesh_fabric_protocol_v1_t manual_desc={.protocol_id=32u,.major=1u,
+        .authorize=core_authorize,.receive=core_receive,.context=&manual_context};
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(ln,&manual_desc));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_unregister_protocol_v1(ln,31u));
+    check_equal(MESH_OK,mesh_fabric_start_v2(right));
+    check_equal(MESH_OK,mesh_fabric_start_v2(left));
+    mesh_fabric_member_link_v1_t old_link={0},new_link={0};
+    check(core_wait_links(left,right,ln,rn,lk,rk,&old_link));
+    mesh_fabric_protocol_v1_t old_desc={0},actual={0};
+    check_equal(MESH_OK,mesh_network_get_protocol_v1(ln,31u,&old_desc));
+    fabric_core_terminal_t terminal={0};
+
+    spec.generation=2u; spec.policy_epoch=2u;
+    core_sign_member(&spec,lk,mesh_id,&issuer,seed);
+    mesh_fabric_protocol_factory_v1_t bad[2]={af,{33u,core_prepare,&failed}};
+    spec.protocols=bad; spec.protocol_count=2u;
+    uint64_t applied=0u;
+    /* The first prepared candidate is destroyed when the second fails.
+     * The installed protocol, snapshot and original link remain untouched. */
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_apply_snapshot_v2(ln,1u,&spec,&applied));
+    check_equal(1u,applied);
+    check_equal(2u,a.prepared); check_equal(1u,a.retired);
+    check_equal(MESH_OK,mesh_network_get_protocol_v1(ln,31u,&actual));
+    check(old_desc.context==actual.context);
+    check_equal(MESH_OK,mesh_network_send_frame_v1(ln,rk,old_link.generation,31u,1u,0u,
+        core_payload,sizeof(core_payload),core_terminal,&terminal));
+    for(size_t round=0;(terminal.calls<1u || b.received<1u) && round<500u;++round) {
+        check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
+        check_equal(MESH_OK,mesh_fabric_poll_v2(right,0)); sleep_ms(2);
+    }
+    check_equal(1u,terminal.calls); check_equal(P2P_OK,terminal.status); check_true(terminal.current);
+    check_equal(1u,b.received);
+
+    /* New snapshot installs a fresh owner while preserving manual entries. */
+    spec.protocol_count=1u; spec.protocols=&bf; spec.authorized_peer_node_ids=lk;
+    core_sign_member(&spec,rk,mesh_id,&issuer,seed);
+    check_equal(MESH_OK,mesh_network_apply_snapshot_v2(rn,1u,&spec,&applied));
+    spec.protocols=&af; spec.authorized_peer_node_ids=rk;
+    core_sign_member(&spec,lk,mesh_id,&issuer,seed);
+    check_equal(MESH_OK,mesh_network_apply_snapshot_v2(ln,1u,&spec,&applied));
+    check_equal(2u,applied); check_equal(3u,a.prepared); check_equal(2u,a.retired);
+    check_equal(MESH_OK,mesh_network_get_protocol_v1(ln,32u,&actual));
+    check(actual.context==&manual_context);
+    check(core_wait_links(left,right,ln,rn,lk,rk,&new_link));
+    check_true(new_link.generation!=old_link.generation);
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_network_send_frame_v1(ln,rk,old_link.generation,31u,1u,0u,
+        core_payload,sizeof(core_payload),core_terminal,&terminal));
+    check_equal(MESH_OK,mesh_network_send_frame_v1(ln,rk,new_link.generation,31u,1u,0u,
+        core_payload,sizeof(core_payload),core_terminal,&terminal));
+    for(size_t round=0;(terminal.calls<2u || b.received<2u) && round<500u;++round) {
+        check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
+        check_equal(MESH_OK,mesh_fabric_poll_v2(right,0)); sleep_ms(2);
+    }
+    check_equal(2u,terminal.calls); check_equal(2u,b.received);
+    check_equal(P2P_OK,terminal.status); check_true(terminal.current);
+    check_equal(new_link.generation,terminal.generation);
+    check_equal(MESH_OK,mesh_fabric_destroy_v2(left));
+    check_equal(MESH_OK,mesh_fabric_destroy_v2(right));
+    check_equal(a.prepared,a.retired); check_equal(b.prepared,b.retired);
+}
+
 spec("mesh path regressions") {
+    it("composes independent protocols and atomically replaces Fabric snapshots without VPN") {
+        test_core_protocol_factory_transaction();
+    }
     describe("configuration") {
         it("rejects incomplete counted arrays") {
             test_mesh_config_rejects_incomplete_counted_arrays();
