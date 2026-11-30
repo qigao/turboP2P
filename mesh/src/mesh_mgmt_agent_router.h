@@ -86,6 +86,7 @@ typedef struct {
   uint8_t failure_reported;
   uint8_t close_reported;
   mesh_mgmt_agent_router_close_reason_t close_reason;
+  const mesh_mgmt_dispatch_event_v1_t *active_event;
 } mesh_mgmt_agent_router_slot_v1_t;
 
 typedef struct {
@@ -339,6 +340,25 @@ mesh_mgmt_agent_router_send_execution_terminal_v4(
     const uint8_t target_node_id[32],
     const uint8_t *payload, size_t payload_len,
     p2p_app_send_terminal_fn complete, void *context);
+
+/* Borrow the exact current authenticated event's dispatcher, only inside
+ * the originating event callback. Never retain it or the event. */
+const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_agent_router_event_dispatcher_v1(
+    mesh_mgmt_agent_router_v1_t *router,p2p_peer_t *peer,
+    const mesh_mgmt_dispatch_event_v1_t *event);
+
+/* Prepare a service control send against the actual signed frame and selected
+ * current dispatcher, synchronously before native admission. A nonzero result
+ * rejects the send. No reentry/retained frame or dispatcher borrow. */
+typedef int (*mesh_mgmt_agent_router_signed_prepare_fn)(
+    void *context,const mesh_mgmt_dispatcher_v1_t *dispatcher,
+    const uint8_t *frame,size_t length);
+mesh_mgmt_agent_router_result_t mesh_mgmt_agent_router_send_service_control_terminal_v1(
+    mesh_mgmt_agent_router_v1_t *router,uint8_t kind,const uint8_t target_node_id[32],
+    const uint8_t expected_connection_id[16],
+    const uint8_t *payload,size_t payload_len,
+    mesh_mgmt_agent_router_signed_prepare_fn prepare,void *prepare_context,
+    p2p_app_send_terminal_fn complete,void *context);
 
 mesh_mgmt_agent_router_result_t mesh_mgmt_agent_router_pool_acquire_v1(
     const mesh_mgmt_agent_router_v1_t *router, const p2p_peer_t *peer,

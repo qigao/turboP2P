@@ -222,6 +222,14 @@ static int entry_authorized(const mesh_stream_bind_store_v1_t *store,
       mesh_stream_bind_authorization_v1(&store->authority,&entry->ticket.claims)==
           entry->authorization_generation;
 }
+int mesh_stream_bind_ticket_issued_v1(mesh_stream_bind_store_v1_t *store,
+                                    const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
+  if(!ticket) return 0;
+  mesh_stream_bind_store_entry_v1_t *entry=find_ticket(store,ticket->ticket_id);
+  return entry && entry->state==MESH_STREAM_BIND_TICKET_ISSUED &&
+      now_ms>=entry->ticket.issued_at_ms && now_ms<entry->ticket.expires_at_ms &&
+      entry_authorized(store,entry);
+}
 int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
                                        const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
   if(!ticket) return 0;
@@ -355,9 +363,13 @@ mesh_stream_bind_ticket_invalidate_v1(mesh_stream_bind_store_v1_t *store,
     return MESH_STREAM_BIND_INVALID_ARG;
   entry = find_ticket(store, ticket_id);
   result = validate_live_entry(entry, now_ms);
-  if (result != MESH_STREAM_BIND_OK)
+  /* A local delivery failure may occur after the peer used a ticket. Revoke
+   * its consumed authorization as well, without removing the replay tombstone. */
+  if (result != MESH_STREAM_BIND_OK &&
+      !(result==MESH_STREAM_BIND_REPLAY && entry->authorization_generation))
     return result;
   entry->state = MESH_STREAM_BIND_TICKET_CONSUMED;
+  entry->authorization_generation=0u;
   memset(entry->init_hash, 0, sizeof(entry->init_hash));
   memset(entry->accept_hash, 0, sizeof(entry->accept_hash));
   memset(entry->channel_binding, 0, sizeof(entry->channel_binding));

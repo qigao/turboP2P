@@ -435,6 +435,19 @@ mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
     mesh_mgmt_agent_command_terminal_fn_v4 complete,
     void *context, uint64_t *out_ticket);
 
+/* Service ticket control send on the existing ordinary dedicated Runtime.
+ * Shares its one retained native-terminal slot; no second transport or Pool.
+ * SG/signed-Pool and shared-Fabric composition are not admitted by this slice.
+ * Prepare runs only before native send, complete runs once on accepted send.
+ * An issued response must name the original Router connection generation.
+ */
+mesh_mgmt_agent_runtime_result_t mesh_mgmt_agent_runtime_send_service_control_terminal_v1(
+    mesh_mgmt_agent_runtime_v1_t *runtime,uint8_t kind,const uint8_t target_node_id[32],
+    const uint8_t expected_connection_id[16],
+    const uint8_t *payload,size_t payload_len,
+    mesh_mgmt_agent_router_signed_prepare_fn prepare,void *prepare_context,
+    mesh_mgmt_agent_command_terminal_fn_v4 complete,void *context,uint64_t *out_ticket);
+
 /**
  * Revalidates and copies a request supplied to the configured runtime event
  * callback. The copy may be submitted to an out-of-loop worker.

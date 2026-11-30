@@ -146,6 +146,10 @@ mesh_stream_bind_result_t mesh_stream_bind_requester_ticket_accept_v1(
     const mesh_service_authorizer_v1_t *authority,uint64_t original_authorization_generation,
     uint64_t request_started_ms,uint64_t now_ms,
     mesh_stream_bind_requester_ticket_v1_t *out);
+/* Verify that a responder-owned ticket is still eligible to be delivered.
+ * Revocation zeros the authorization generation even for a consumed ticket. */
+int mesh_stream_bind_ticket_issued_v1(mesh_stream_bind_store_v1_t *store,
+                                    const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms);
 int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
                                        const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms);
 

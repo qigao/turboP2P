@@ -1363,32 +1363,29 @@ static void runtime_unmanaged_response_terminal(void *context,
   runtime->in_api = was_busy;
 }
 
-mesh_mgmt_agent_runtime_result_t
-mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
-    mesh_mgmt_agent_runtime_v1_t *runtime, uint8_t kind,
-    const uint8_t target_node_id[32],
-    const uint8_t *payload, size_t payload_len,
-    mesh_mgmt_agent_command_terminal_fn_v4 complete,
-    void *context, uint64_t *out_ticket) {
+static mesh_mgmt_agent_runtime_result_t runtime_send_unmanaged_terminal(
+    mesh_mgmt_agent_runtime_v1_t *runtime,uint8_t kind,const uint8_t target_node_id[32],
+    const uint8_t expected_connection_id[16],const uint8_t *payload,size_t payload_len,
+    mesh_mgmt_agent_router_signed_prepare_fn prepare,void *prepare_context,
+    mesh_mgmt_agent_command_terminal_fn_v4 complete,void *context,uint64_t *out_ticket) {
   mesh_mgmt_agent_router_result_t router_result;
   uint64_t ticket;
 
   if (out_ticket) *out_ticket = 0u;
   if (!runtime || !target_node_id || !payload || !payload_len ||
-      !complete || !out_ticket ||
-      (kind != MESH_MGMT_KIND_COMMAND_RESULT &&
-       kind != MESH_MGMT_KIND_COMMAND_STATUS &&
-       kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK &&
-       kind != MESH_MGMT_KIND_ARTIFACT_REQUEST &&
-       kind != MESH_MGMT_KIND_ARTIFACT_RESPONSE))
+      !complete || !out_ticket)
     return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
   if (runtime->state != MESH_MGMT_AGENT_RUNTIME_RUNNING ||
       runtime_is_busy(runtime) || !runtime->node)
     return MESH_MGMT_AGENT_RUNTIME_INVALID_STATE;
-  if (runtime->signed_pool_enabled)
+  if (runtime->signed_pool_enabled) {
+    if(prepare) return MESH_MGMT_AGENT_RUNTIME_INVALID_STATE;
     return mesh_mgmt_agent_runtime_send_execution_leased_v4(
         runtime, kind, target_node_id, payload, payload_len,
         complete, context, out_ticket);
+  }
+  if(prepare && (runtime->shared_mesh || runtime->sg_final_mode))
+    return MESH_MGMT_AGENT_RUNTIME_INVALID_STATE;
 
   if (runtime->response_terminal_active)
     return MESH_MGMT_AGENT_RUNTIME_RESOURCE_EXHAUSTED;
@@ -1406,9 +1403,13 @@ mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
   runtime->response_terminal_context = context;
   runtime->response_terminal_active = 1u;
   runtime->in_api = 1u;
-  router_result = mesh_mgmt_agent_router_send_execution_terminal_v4(
-      &runtime->router, kind, target_node_id, payload, payload_len,
-      runtime_unmanaged_response_terminal, runtime);
+  router_result = prepare
+      ? mesh_mgmt_agent_router_send_service_control_terminal_v1(
+          &runtime->router,kind,target_node_id,expected_connection_id,payload,payload_len,
+          prepare,prepare_context,runtime_unmanaged_response_terminal,runtime)
+      : mesh_mgmt_agent_router_send_execution_terminal_v4(
+          &runtime->router,kind,target_node_id,payload,payload_len,
+          runtime_unmanaged_response_terminal,runtime);
   runtime->in_api = 0u;
   runtime->last_router_result = router_result;
   if (router_result == MESH_MGMT_AGENT_ROUTER_OK) {
@@ -1427,4 +1428,30 @@ mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
   if (router_result == MESH_MGMT_AGENT_ROUTER_RESOURCE_EXHAUSTED)
     return runtime_fail(runtime, MESH_MGMT_AGENT_RUNTIME_RESOURCE_EXHAUSTED);
   return runtime_fail(runtime, MESH_MGMT_AGENT_RUNTIME_SEND_FAILED);
+}
+
+mesh_mgmt_agent_runtime_result_t mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(
+    mesh_mgmt_agent_runtime_v1_t *runtime,uint8_t kind,const uint8_t target_node_id[32],
+    const uint8_t *payload,size_t payload_len,mesh_mgmt_agent_command_terminal_fn_v4 complete,
+    void *context,uint64_t *out_ticket) {
+  if(out_ticket) *out_ticket=0u;
+  if(kind!=MESH_MGMT_KIND_COMMAND_RESULT && kind!=MESH_MGMT_KIND_COMMAND_STATUS &&
+     kind!=MESH_MGMT_KIND_COMMAND_RESULT_ACK && kind!=MESH_MGMT_KIND_ARTIFACT_REQUEST &&
+     kind!=MESH_MGMT_KIND_ARTIFACT_RESPONSE) return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
+  return runtime_send_unmanaged_terminal(runtime,kind,target_node_id,NULL,payload,payload_len,
+                                         NULL,NULL,complete,context,out_ticket);
+}
+
+mesh_mgmt_agent_runtime_result_t mesh_mgmt_agent_runtime_send_service_control_terminal_v1(
+    mesh_mgmt_agent_runtime_v1_t *runtime,uint8_t kind,const uint8_t target_node_id[32],
+    const uint8_t expected_connection_id[16],const uint8_t *payload,size_t payload_len,
+    mesh_mgmt_agent_router_signed_prepare_fn prepare,void *prepare_context,
+    mesh_mgmt_agent_command_terminal_fn_v4 complete,void *context,uint64_t *out_ticket) {
+  if(out_ticket) *out_ticket=0u;
+  if(!prepare || (kind!=MESH_MGMT_KIND_STREAM_TICKET_REQUEST &&
+      kind!=MESH_MGMT_KIND_STREAM_TICKET_ISSUED) ||
+     (kind==MESH_MGMT_KIND_STREAM_TICKET_ISSUED && !expected_connection_id))
+    return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
+  return runtime_send_unmanaged_terminal(runtime,kind,target_node_id,expected_connection_id,
+      payload,payload_len,prepare,prepare_context,complete,context,out_ticket);
 }
