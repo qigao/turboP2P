@@ -6,7 +6,7 @@
 #include "turbo_mesh.h"
 #include "mesh_flow_runtime.h"
 #include "mesh_internal_flow_policy.h"
-#include "mesh_mgmt_mesh_bridge.h"
+#include "mesh_protocol_attachment.h"
 #include "mesh_multi_network_internal.h"
 #include "mesh_path_optimizer.h"
 #include <core/fmt.h>
@@ -175,7 +175,8 @@ typedef struct mesh_network_s {
 
     /* P2P layer */
     p2p_node_t *p2p_node;
-    mesh_mgmt_agent_router_v1_t *mgmt_router;
+    mesh_protocol_attachment_v1_t protocols[MESH_PROTOCOL_ATTACHMENT_MAX];
+    unsigned protocol_callback_depth;
     int p2p_running;
     int polling;
     int stopping;
@@ -2548,7 +2549,6 @@ static void mesh_send_hello(mesh_network_t *mesh, p2p_peer_t *p2p_peer) {
 static void mesh_on_p2p_peer_connected(p2p_peer_t *p2p_peer, void *user_data) {
     mesh_network_t *mesh = (mesh_network_t *)user_data;
     mesh_peer_t *mesh_peer = NULL;
-    mesh_mgmt_agent_router_result_t mgmt_result;
     if (!mesh) return;
 
     /* Get peer address for logging */
@@ -2566,12 +2566,14 @@ static void mesh_on_p2p_peer_connected(p2p_peer_t *p2p_peer, void *user_data) {
         return;
     }
 
-    if (mesh->mgmt_router) {
-        mgmt_result =
-            mesh_mgmt_agent_router_offer_peer_connected_v1(mesh->mgmt_router, p2p_peer);
-        if (mgmt_result != MESH_MGMT_AGENT_ROUTER_OK &&
-            mgmt_result != MESH_MGMT_AGENT_ROUTER_DUPLICATE_PEER) {
-            TLOG_WARNF("Management peer attach failed: {}", (int)mgmt_result);
+    for (size_t i = 0; i < MESH_PROTOCOL_ATTACHMENT_MAX; ++i) {
+        mesh_protocol_attachment_v1_t *protocol = &mesh->protocols[i];
+        if (!protocol->context) continue;
+        ++mesh->protocol_callback_depth;
+        const int status = protocol->on_peer_connected(protocol->context, p2p_peer);
+        --mesh->protocol_callback_depth;
+        if (status != MESH_OK) {
+            TLOG_WARNF("Protocol peer admission failed: {}", status);
             return;
         }
     }
@@ -2584,9 +2586,12 @@ static void mesh_on_p2p_peer_disconnected(p2p_peer_t *p2p_peer, void *user_data)
     mesh_network_t *mesh = (mesh_network_t *)user_data;
     if (!mesh) return;
 
-    if (mesh->mgmt_router) {
-        (void)mesh_mgmt_agent_router_offer_peer_disconnected_v1(mesh->mgmt_router,
-                                                                p2p_peer);
+    for (size_t i = 0; i < MESH_PROTOCOL_ATTACHMENT_MAX; ++i) {
+        mesh_protocol_attachment_v1_t *protocol = &mesh->protocols[i];
+        if (!protocol->context) continue;
+        ++mesh->protocol_callback_depth;
+        protocol->on_peer_disconnected(protocol->context, p2p_peer);
+        --mesh->protocol_callback_depth;
     }
 
     /* Get peer address for logging */
@@ -2778,14 +2783,17 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
     mesh_peer_t *peer = NULL;
     if (!mesh || len == 0) return;
 
-    if (mesh->mgmt_router) {
-        mesh_mgmt_agent_router_result_t mgmt_result =
-            mesh_mgmt_agent_router_offer_message_v1(mesh->mgmt_router, node, p2p_peer,
-                                                     data, len);
-        if (mgmt_result != MESH_MGMT_AGENT_ROUTER_NOT_MMP) {
-            if (mgmt_result != MESH_MGMT_AGENT_ROUTER_OK) {
-                TLOG_WARNF("Management message rejected: {}", (int)mgmt_result);
-            }
+    if (len >= 4u) {
+        for (size_t i = 0; i < MESH_PROTOCOL_ATTACHMENT_MAX; ++i) {
+            mesh_protocol_attachment_v1_t *protocol = &mesh->protocols[i];
+            if (!protocol->context || memcmp(data, protocol->prefix, 4u) != 0)
+                continue;
+            ++mesh->protocol_callback_depth;
+            const int status = protocol->on_message(protocol->context, node, p2p_peer,
+                                                      data, len);
+            --mesh->protocol_callback_depth;
+            if (status != MESH_OK)
+                TLOG_WARNF("Protocol message rejected: {}", status);
             return;
         }
     }
@@ -2994,6 +3002,12 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         return;
     }
 
+    /* Only an actual IPv4 header is eligible for the existing VPN path.
+     * Unknown or detached protocol payloads are not IP packets. */
+    const uint8_t first = ((const uint8_t *)data)[0];
+    if (len < 20u || (first >> 4u) != 4u ||
+        (first & 0x0fu) < 5u || (size_t)(first & 0x0fu) * 4u > len)
+        return;
     mesh_handle_ip_packet(mesh, peer, (const uint8_t *)data, len);
 }
 
@@ -3439,7 +3453,7 @@ int mesh_destroy(mesh_network_t *mesh) {
     int result;
     if (!mesh) return MESH_OK;
     if (mesh->multi_network_state) return MESH_ERR_INVALID_ARG;
-    if (mesh->polling || mesh->stopping) return MESH_ERR_BUSY;
+    if (mesh->polling || mesh->stopping || mesh->protocol_callback_depth) return MESH_ERR_BUSY;
     result = mesh_stop(mesh);
     if (result != MESH_OK) return result;
     if (mesh->p2p_node) {
@@ -3494,44 +3508,66 @@ int mesh_destroy(mesh_network_t *mesh) {
     return MESH_OK;
 }
 
-p2p_node_t *mesh_mgmt_mesh_borrow_p2p_node_v1(mesh_network_t *mesh) {
-    return mesh ? mesh->p2p_node : NULL;
+p2p_node_t *mesh_protocol_borrow_p2p_node_v1(mesh_network_t *mesh) {
+    return mesh && !mesh->multi_network_state && !mesh->terminal ? mesh->p2p_node : NULL;
 }
 
-mesh_mgmt_agent_router_result_t
-mesh_mgmt_mesh_router_attach_v1(mesh_network_t *mesh,
-                               mesh_mgmt_agent_router_v1_t *router) {
-    mesh_mgmt_agent_router_result_t result;
-
-    if (!mesh || !router)
-        return MESH_MGMT_AGENT_ROUTER_INVALID_ARG;
-    if (mesh->terminal || mesh->p2p_running || mesh->mgmt_router ||
-        router->node != mesh->p2p_node ||
-        router->state != MESH_MGMT_AGENT_ROUTER_READY)
-        return MESH_MGMT_AGENT_ROUTER_INVALID_STATE;
-
-    result = mesh_mgmt_agent_router_start_embedded_v1(router);
-    if (result != MESH_MGMT_AGENT_ROUTER_OK)
-        return result;
-    mesh->mgmt_router = router;
-    return MESH_MGMT_AGENT_ROUTER_OK;
+int mesh_protocol_attach_v1(mesh_network_t *mesh,
+                            const mesh_protocol_attachment_v1_t *attachment) {
+    if (!mesh || mesh->multi_network_state || !attachment || !attachment->context ||
+        !attachment->start || !attachment->stop || !attachment->on_peer_connected ||
+        !attachment->on_peer_disconnected || !attachment->on_message ||
+        attachment->prefix[0] == 0u ||
+        (attachment->prefix[0] >> 4u) == 4u ||
+        (attachment->prefix[0] >> 4u) == 6u ||
+        memcmp(attachment->prefix, "TMN2", 4u) == 0 ||
+        memcmp(attachment->prefix, "MESH", 4u) == 0)
+        return MESH_ERR_INVALID_ARG;
+    if (mesh->terminal) return MESH_ERR_CLOSED;
+    if (!mesh->p2p_node || mesh->p2p_running || mesh->polling || mesh->stopping ||
+        mesh->protocol_callback_depth)
+        return MESH_ERR_BUSY;
+    mesh_protocol_attachment_v1_t *slot = NULL;
+    for (size_t i = 0; i < MESH_PROTOCOL_ATTACHMENT_MAX; ++i) {
+        mesh_protocol_attachment_v1_t *current = &mesh->protocols[i];
+        if (current->context) {
+            if (current->context == attachment->context ||
+                memcmp(current->prefix, attachment->prefix, 4u) == 0)
+                return MESH_ERR_ALREADY_EXISTS;
+        } else if (!slot) {
+            slot = current;
+        }
+    }
+    if (!slot) return MESH_ERR_RESOURCE_EXHAUSTED;
+    ++mesh->protocol_callback_depth;
+    const int status = attachment->start(attachment->context);
+    --mesh->protocol_callback_depth;
+    if (status != MESH_OK) return status;
+    *slot = *attachment;
+    return MESH_OK;
 }
 
-mesh_mgmt_agent_router_result_t
-mesh_mgmt_mesh_router_detach_v1(mesh_network_t *mesh,
-                               mesh_mgmt_agent_router_v1_t *router) {
-    mesh_mgmt_agent_router_result_t result;
+static int mesh_protocol_stop_slot(mesh_network_t *mesh,
+                                   mesh_protocol_attachment_v1_t *slot) {
+    const mesh_protocol_attachment_v1_t saved = *slot;
+    /* Suppress nested peer dispatch during protocol retirement. */
+    memset(slot, 0, sizeof(*slot));
+    ++mesh->protocol_callback_depth;
+    const int status = saved.stop(saved.context);
+    --mesh->protocol_callback_depth;
+    if (status != MESH_OK) *slot = saved;
+    return status;
+}
 
-    if (!mesh || !router)
-        return MESH_MGMT_AGENT_ROUTER_INVALID_ARG;
-    if (mesh->mgmt_router != router)
-        return MESH_MGMT_AGENT_ROUTER_INVALID_STATE;
-
-    mesh->mgmt_router = NULL;
-    result = mesh_mgmt_agent_router_stop_v1(router);
-    if (result != MESH_MGMT_AGENT_ROUTER_OK)
-        mesh->mgmt_router = router;
-    return result;
+int mesh_protocol_detach_v1(mesh_network_t *mesh, void *context) {
+    if (!mesh || mesh->multi_network_state || !context) return MESH_ERR_INVALID_ARG;
+    if (mesh->polling || mesh->stopping || mesh->protocol_callback_depth)
+        return MESH_ERR_BUSY;
+    for (size_t i = 0; i < MESH_PROTOCOL_ATTACHMENT_MAX; ++i) {
+        mesh_protocol_attachment_v1_t *slot = &mesh->protocols[i];
+        if (slot->context == context) return mesh_protocol_stop_slot(mesh, slot);
+    }
+    return MESH_ERR_NOT_FOUND;
 }
 
 /* =============================================================================
@@ -3544,7 +3580,7 @@ int mesh_start(mesh_network_t *mesh) {
     p2p_runtime_config_v2_t runtime;
     if (!mesh || mesh->multi_network_state) return MESH_ERR_INVALID_ARG;
     if (mesh->terminal) return MESH_ERR_CLOSED;
-    if (mesh->p2p_running || mesh->polling || mesh->stopping) return MESH_ERR_BUSY;
+    if (mesh->p2p_running || mesh->polling || mesh->stopping || mesh->protocol_callback_depth) return MESH_ERR_BUSY;
     TLOG_INFO("Starting CNet P2P node...");
     int ret = p2p_runtime_config_v2_init(&runtime);
     if (ret == P2P_OK)
@@ -3571,7 +3607,7 @@ int mesh_start(mesh_network_t *mesh) {
 int mesh_stop(mesh_network_t *mesh) {
     int result;
     if (!mesh || mesh->multi_network_state) return MESH_ERR_INVALID_ARG;
-    if (mesh->polling || mesh->stopping) return MESH_ERR_BUSY;
+    if (mesh->polling || mesh->stopping || mesh->protocol_callback_depth) return MESH_ERR_BUSY;
     if (mesh->stopped) return MESH_OK;
     mesh->terminal = 1;
     mesh->p2p_running = 0;
@@ -3583,11 +3619,13 @@ int mesh_stop(mesh_network_t *mesh) {
         if (peer->p2p_peer) p2p_disconnect_peer(peer->p2p_peer);
         if (mesh->peers == peer) mesh_peer_remove(mesh, peer);
     }
-    if (mesh->mgmt_router &&
-        mesh_mgmt_mesh_router_detach_v1(mesh, mesh->mgmt_router) !=
-            MESH_MGMT_AGENT_ROUTER_OK) {
-        mesh->stopping = 0;
-        return MESH_ERR_BUSY;
+    for (size_t i = 0; i < MESH_PROTOCOL_ATTACHMENT_MAX; ++i) {
+        if (!mesh->protocols[i].context) continue;
+        result = mesh_protocol_stop_slot(mesh, &mesh->protocols[i]);
+        if (result != MESH_OK) {
+            mesh->stopping = 0;
+            return result;
+        }
     }
     result = mesh->p2p_node ? p2p_stop_v2(mesh->p2p_node) : P2P_OK;
     mesh_cleanup_retired_peers(mesh);
@@ -3715,7 +3753,7 @@ int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len) {
 int mesh_poll(mesh_network_t *mesh, int timeout_ms) {
     if (!mesh || mesh->multi_network_state || timeout_ms < 0) return MESH_ERR_INVALID_ARG;
     if (mesh->terminal || !mesh->p2p_running) return MESH_ERR_CLOSED;
-    if (mesh->polling || mesh->stopping) return MESH_ERR_BUSY;
+    if (mesh->polling || mesh->stopping || mesh->protocol_callback_depth) return MESH_ERR_BUSY;
     mesh->polling = 1;
     /* P2P callbacks remain on the thread that owns mesh_poll. */
     if (p2p_poll(mesh->p2p_node) != P2P_OK) {

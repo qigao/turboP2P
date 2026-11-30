@@ -3,6 +3,7 @@
 #include <p2p.h>
 #include "mesh_path_optimizer.h"
 #include "mesh_test_security.h"
+#include "mesh_protocol_attachment.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -260,6 +261,135 @@ static int mesh_test_wait_for_peer_pair(mesh_network_t **nodes,
     }
 
     return 0;
+}
+
+typedef struct {
+    mesh_network_t *mesh;
+    p2p_peer_t *peer;
+    unsigned started, stopped, messages;
+    uint8_t value;
+} protocol_probe_t;
+
+static int protocol_probe_start(void *context) {
+    protocol_probe_t *p=context;
+    ++p->started;
+    return MESH_OK;
+}
+static int protocol_probe_stop(void *context) {
+    protocol_probe_t *p=context;
+    ++p->stopped;
+    p->peer=NULL;
+    return MESH_OK;
+}
+static int protocol_probe_connected(void *context,p2p_peer_t *peer) {
+    protocol_probe_t *p=context;
+    p->peer=peer;
+    return MESH_OK;
+}
+static void protocol_probe_disconnected(void *context,p2p_peer_t *peer) {
+    protocol_probe_t *p=context;
+    if (p->peer==peer) p->peer=NULL;
+}
+static int protocol_probe_message(void *context,p2p_node_t *node,p2p_peer_t *peer,
+                                  const void *bytes,size_t length) {
+    protocol_probe_t *p=context;
+    check_equal(node,mesh_protocol_borrow_p2p_node_v1(p->mesh));
+    check_equal(peer,p->peer);
+    check_equal(MESH_ERR_BUSY,mesh_protocol_detach_v1(p->mesh,p));
+    ++p->messages;
+    if (length!=5u) return MESH_ERR_INVALID_ARG;
+    p->value=((const uint8_t *)bytes)[4];
+    return MESH_OK;
+}
+static mesh_protocol_attachment_v1_t protocol_probe_config(protocol_probe_t *p,
+                                                           const char prefix[4]) {
+    mesh_protocol_attachment_v1_t a={
+        .context=p,.start=protocol_probe_start,.stop=protocol_probe_stop,
+        .on_peer_connected=protocol_probe_connected,
+        .on_peer_disconnected=protocol_probe_disconnected,
+        .on_message=protocol_probe_message};
+    memcpy(a.prefix,prefix,4u);
+    return a;
+}
+
+static void test_protocol_attachment_real_path(void) {
+    const char *bootstrap[]={"127.0.0.1:20891"};
+    mesh_config_t c1,c2;
+    mesh_packet_counter_t received={0};
+    mesh_config_init(&c1);
+    c1.virtual_ip="10.42.9.11";
+    c1.listen_port=20891;
+    check(mesh_test_security_configure(&c1,0));
+    c1.on_packet_received=on_packet_received_counting;
+    c1.user_data=&received;
+    mesh_config_init(&c2);
+    c2.virtual_ip="10.42.9.12";
+    c2.listen_port=20892;
+    c2.bootstrap_peers=bootstrap;
+    c2.bootstrap_count=1;
+    check(mesh_test_security_configure(&c2,1));
+    mesh_network_t *nodes[2]={mesh_create(&c1),mesh_create(&c2)};
+    check_not_null(nodes[0]);
+    check_not_null(nodes[1]);
+    protocol_probe_t first={.mesh=nodes[0]},second={.mesh=nodes[0]},sender={.mesh=nodes[1]};
+    mesh_protocol_attachment_v1_t a=protocol_probe_config(&first,"TPA1");
+    mesh_protocol_attachment_v1_t b=protocol_probe_config(&second,"TPA2");
+    mesh_protocol_attachment_v1_t s=protocol_probe_config(&sender,"TPA1");
+    mesh_protocol_attachment_v1_t collision=protocol_probe_config(&second,"TPA1");
+    mesh_protocol_attachment_v1_t reserved=protocol_probe_config(&second,"TMN2");
+    if (!nodes[0] || !nodes[1]) goto cleanup;
+    check_equal(MESH_OK,mesh_protocol_attach_v1(nodes[0],&a));
+    check_equal(MESH_ERR_ALREADY_EXISTS,mesh_protocol_attach_v1(nodes[0],&collision));
+    check_equal(MESH_ERR_INVALID_ARG,mesh_protocol_attach_v1(nodes[0],&reserved));
+    check_equal(MESH_OK,mesh_protocol_attach_v1(nodes[0],&b));
+    check_equal(MESH_OK,mesh_protocol_attach_v1(nodes[1],&s));
+    check_equal(MESH_OK,mesh_start(nodes[0]));
+    sleep_ms(300);
+    check_equal(MESH_OK,mesh_start(nodes[1]));
+    if (!mesh_test_wait_for_peer_pair(nodes,c2.virtual_ip,c1.virtual_ip,80)) {
+        check(0);
+        goto cleanup;
+    }
+    check_not_null(sender.peer);
+    if (!sender.peer) goto cleanup;
+    p2p_node_t *underlay=mesh_protocol_borrow_p2p_node_v1(nodes[1]);
+    check_equal(MESH_ERR_BUSY,mesh_protocol_attach_v1(nodes[0],&a));
+    const uint8_t one[]={'T','P','A','1',17};
+    const uint8_t two[]={'T','P','A','2',29};
+    uint8_t malformed[60];
+    mesh_test_build_ipv4_packet(malformed,sizeof(malformed),10,42,9,12,10,42,9,11);
+    memcpy(malformed,"TPA1",4u);
+    check_equal(P2P_OK,p2p_send_message(underlay,sender.peer,P2P_MSG_CUSTOM,one,sizeof(one)));
+    check_equal(P2P_OK,p2p_send_message(underlay,sender.peer,P2P_MSG_CUSTOM,two,sizeof(two)));
+    check_equal(P2P_OK,p2p_send_message(underlay,sender.peer,P2P_MSG_CUSTOM,malformed,sizeof(malformed)));
+    for (int i=0;i<80 && (first.messages<2u || second.messages<1u);++i)
+        mesh_test_poll_many(nodes,2,1,100,20);
+    check_equal(2u,first.messages);
+    check_equal(1u,second.messages);
+    check_equal(17u,first.value);
+    check_equal(29u,second.value);
+    check_equal(0,received.packet_received_count);
+    check_equal(MESH_OK,mesh_protocol_detach_v1(nodes[0],&first));
+    check_equal(1u,first.stopped);
+    check_equal(P2P_OK,p2p_send_message(underlay,sender.peer,P2P_MSG_CUSTOM,malformed,sizeof(malformed)));
+    check_equal(P2P_OK,p2p_send_message(underlay,sender.peer,P2P_MSG_CUSTOM,two,sizeof(two)));
+    uint8_t packet[60];
+    mesh_test_build_ipv4_packet(packet,sizeof(packet),10,42,9,12,10,42,9,11);
+    check_equal(MESH_OK,mesh_send_packet(nodes[1],packet,sizeof(packet)));
+    for (int i=0;i<80 && (second.messages<2u || received.packet_received_count<1);++i)
+        mesh_test_poll_many(nodes,2,1,100,20);
+    check_equal(2u,first.messages);
+    check_equal(2u,second.messages);
+    check_equal(1,received.packet_received_count);
+cleanup:
+    mesh_test_stop_destroy(&nodes[1]);
+    mesh_test_stop_destroy(&nodes[0]);
+    check_equal(1u,first.started);
+    check_equal(1u,second.started);
+    check_equal(1u,sender.started);
+    check_equal(1u,first.stopped);
+    check_equal(1u,second.stopped);
+    check_equal(1u,sender.stopped);
 }
 
 static void test_ice_runtime_lifecycle(void) {
@@ -2945,6 +3075,7 @@ spec("mesh path regressions") {
         }
 
         it("rejects ICE on two nodes while preserving the existing P2P path") { test_ice_rejected_two_nodes_keep_p2p(); }
+        it("dispatches distinct protocol prefixes on one real P2P owner and detaches independently") { test_protocol_attachment_real_path(); }
 
         it("rejects routed ice until origin identity is authenticated end to end") {
             test_routed_ice_fails_closed_without_end_to_end_identity();
