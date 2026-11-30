@@ -227,9 +227,11 @@ endif()
 # remains usable without Management, and Management never links Stream.
 if(TARGET mesh_stream)
   turbop2p_add_mesh_data_library(mesh_service_control MeshServiceControl
-    src/mesh_stream_mgmt_ticket.c)
+    src/mesh_stream_mgmt_ticket.c
+    src/mesh_service_control_runtime.c)
   target_link_libraries(mesh_service_control PUBLIC
-    TurboP2P::MeshManagement TurboP2P::MeshStream)
+    TurboP2P::MeshManagement TurboP2P::MeshStream
+    PRIVATE Salts::Core Salts::CNet CMeta::CSTL)
 endif()
 
 if(BUILD_TESTS)
@@ -257,6 +259,7 @@ if(BUILD_TESTS)
   # neither production library acquires a dependency on the other.
   if(TARGET mesh_stream)
     turbop2p_add_mesh_native_test(test_mesh_stream_mgmt_ticket TurboP2P::MeshServiceControl)
+    target_link_libraries(test_mesh_stream_mgmt_ticket PRIVATE Salts::CNet CMeta::CSTL)
     turbop2p_add_mesh_native_test(test_mesh_mgmt_cnet_tls_policy TurboP2P::MeshManagement)
     target_link_libraries(test_mesh_mgmt_cnet_tls_policy PRIVATE
       TurboP2P::MeshStream Salts::CNet OpenSSL::SSL)
