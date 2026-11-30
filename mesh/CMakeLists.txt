@@ -184,7 +184,7 @@ if(BUILD_TESTS)
   turbop2p_add_raw_wasm_guest(mesh_execution_success_guest
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/execution_success_guest.c"
     OUTPUT "${mesh_execution_success_guest}")
-  foreach(kind IN ITEMS input input_oob input_unknown io output output_failed output_oob object)
+  foreach(kind IN ITEMS input input_oob input_unknown io output output_failed output_oob object object_artifact)
     set(mesh_execution_${kind}_guest "${CMAKE_CURRENT_BINARY_DIR}/execution_${kind}_guest.wasm")
     turbop2p_add_raw_wasm_guest(mesh_execution_${kind}_guest
       SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/execution_${kind}_guest.c"
@@ -215,9 +215,9 @@ if(BUILD_TESTS)
     MESH_TEST_EXECUTION_WASM="${mesh_execution_guest}"
     MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}")
   target_link_libraries(test_mesh_mgmt_execution_node PRIVATE CMeta::CSTL CMeta::CMeta)
-  add_dependencies(test_mesh_mgmt_execution_ack_reconnect mesh_execution_object_guest)
+  add_dependencies(test_mesh_mgmt_execution_ack_reconnect mesh_execution_object_artifact_guest)
   target_compile_definitions(test_mesh_mgmt_execution_ack_reconnect PRIVATE
-    MESH_TEST_EXECUTION_OBJECT_WASM="${mesh_execution_object_guest}")
+    MESH_TEST_EXECUTION_OBJECT_WASM="${mesh_execution_object_artifact_guest}")
   target_link_libraries(test_mesh_mgmt_execution_ack_reconnect PRIVATE
     CMeta::CSTL CMeta::CMeta Salts::CNet TurboP2P::P2P OpenSSL::Crypto)
     add_executable(test_mesh_mgmt_execution_process tests/test_mesh_mgmt_execution_process.c)

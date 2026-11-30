@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "data/execution_object_fixture.h"
-#include "data/execution_output_fixture.h"
+#define TEST_ARTIFACT_BYTES 8193u
 
 enum { WAIT_MS=12000 };
 static const uint8_t ISSUER_SEED[32]={
@@ -30,11 +30,8 @@ typedef struct endpoint {
   mesh_mgmt_execution_status_v1_t retired_status;
   mesh_mgmt_execution_node_v1_t *executor;
   mesh_mgmt_execution_inbox_v1_t *inbox;
-  const mesh_mgmt_execution_requester_v1_t *artifact_requester;
-  const mesh_mgmt_execution_result_v1_t *artifact_result;
-  const uint8_t *artifact_executor_key;
-  uint8_t artifact_bytes[4];
-  unsigned artifact_received;
+  mesh_mgmt_execution_artifact_download_v1_t artifact_download;
+  uint8_t artifact_bytes[TEST_ARTIFACT_BYTES];
 } endpoint;
 
 static int on_event(void *context,p2p_peer_t *peer,const uint8_t remote[32],
@@ -81,13 +78,11 @@ static int on_event(void *context,p2p_peer_t *peer,const uint8_t remote[32],
       return -1;
   } else if (event->type==MESH_MGMT_DISPATCH_EVENT_ARTIFACT_RESPONSE) {
     mesh_mgmt_execution_artifact_status_v1_t status;
-    if (!ep->artifact_requester || !ep->artifact_result || ep->artifact_received ||
-        mesh_mgmt_execution_artifact_accept_v1(&event->envelope,ep->artifact_requester,
-            ep->artifact_result,ep->artifact_executor_key,0u,ep->artifact_bytes,
-            sizeof(ep->artifact_bytes),&status)!=MESH_MGMT_EXECUTION_WIRE_OK ||
+    if (mesh_mgmt_execution_artifact_download_accept_v1(&ep->artifact_download,
+            &event->envelope,&status)!=MESH_MGMT_EXECUTION_WIRE_OK ||
         status!=MESH_MGMT_EXECUTION_ARTIFACT_OK)
       return -1;
-    ++ep->artifact_received;
+
   }
   return 0;
 }
@@ -310,13 +305,13 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     nc.object_broker.resource_count=1u;
     configure_limits(&nc.host_limits);
     nc.host_limits.input_bytes=TEST_OBJECT_BYTES;
-    nc.host_limits.stdout_bytes=1024u;
+    nc.host_limits.stdout_bytes=TEST_ARTIFACT_BYTES;
     nc.hard_limits=nc.host_limits;
     nc.worker_generation=1u;
     nc.clock_now_ms=runtime_now_ms;
     nc.process.worker_program=MESH_TEST_EXECUTION_WORKER;
     nc.process.maximum_worker_bytes=64u*1024u*1024u;
-    nc.process.maximum_output_bytes=4096u;
+    nc.process.maximum_output_bytes=16384u;
     nc.process.maximum_address_space_bytes=UINT64_C(536870912);
     check_equal(mesh_mgmt_execution_runner_module_digest_v1(nc.process.worker_program,
         nc.process.maximum_worker_bytes,nc.process.worker_sha256,NULL),
@@ -451,12 +446,15 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(accepted.ack_ready,1u);
     check_equal(accepted.result.state,MESH_MGMT_EXECUTION_STATE_SUCCEEDED);
     check_equal(accepted.result.usage.invocations,1u);
-    check_equal(accepted.result.usage.host_calls,4u);
-    check_equal(accepted.result.usage.copied_guest_bytes,8u);
-    uint8_t output_digest[32];
-    expected_output_digest(output_digest,0);
-    check_equal(accepted.result.stdout_bytes,4u);
-    check_equal(accepted.result.stdout_digest,output_digest,32u);
+    check_equal(accepted.result.usage.host_calls,5u);
+    check_equal(accepted.result.usage.copied_guest_bytes,TEST_ARTIFACT_BYTES+4u);
+    uint8_t expected_bytes[TEST_ARTIFACT_BYTES];
+    const uint8_t pattern[]={0x56,0x78,0x12,0x34};
+    for (size_t i=0;i<sizeof(expected_bytes);++i) expected_bytes[i]=pattern[i%sizeof(pattern)];
+    m3_chunk_cid_v1_t expected_cid={0};
+    check_equal(m3_chunk_cid_calculate_v1(expected_bytes,sizeof(expected_bytes),&expected_cid),M3_CHUNK_STORE_OK);
+    check_equal(accepted.result.stdout_bytes,sizeof(expected_bytes));
+    check_equal(accepted.result.stdout_digest,expected_cid.digest,32u);
     check_equal(accepted.result.has_output_artifact,1u);
     const uint64_t result_generation=node.store.journal.generation;
     check_equal(mesh_mgmt_ack_delivery_prepare_v1(&delivery,&accepted,&ic.requester,
@@ -585,7 +583,7 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     /* The retained signed result reconstructs the independently committed
      * output even after the input has disappeared and the journal retired. */
     m3_object_snapshot_v1_t artifact={0};
-    const uint8_t expected_bytes[]={0x56,0x78,0x12,0x34};
+
     check_equal(mesh_mgmt_execution_object_restore_output_v1(&cas,&recovered.result,
         binding.result_signer_public_key,sizeof(expected_bytes),&artifact),M3_CHUNK_STORE_OK);
     check_equal(artifact.size,sizeof(expected_bytes));
@@ -632,66 +630,86 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     /* Original requester retrieves output after executor restart and retirement.
      * Both native terminals are drained on their original owners. A separate
      * requester CAS receives only the exact signed-result-bound bytes. */
-    requester.artifact_requester=&ic.requester;
-    requester.artifact_result=&recovered.result;
-    requester.artifact_executor_key=binding.result_signer_public_key;
+    check_equal(mesh_mgmt_execution_artifact_download_init_v1(&requester.artifact_download,
+        &ic.requester,&recovered.result,binding.result_signer_public_key,requester.artifact_bytes,
+        sizeof(requester.artifact_bytes)-1u),MESH_MGMT_EXECUTION_WIRE_RESOURCE_EXHAUSTED);
+    check_equal(mesh_mgmt_execution_artifact_download_init_v1(&requester.artifact_download,
+        &ic.requester,&recovered.result,binding.result_signer_public_key,requester.artifact_bytes,
+        sizeof(requester.artifact_bytes)),MESH_MGMT_EXECUTION_WIRE_OK);
+    check_equal(requester.artifact_download.range_count,3u);
     uint8_t artifact_request[MESH_MGMT_EXECUTION_ARTIFACT_REQUEST_BYTES_V1];
     size_t artifact_request_size=0u;
-    check_equal(mesh_mgmt_execution_artifact_request_encode_v1(&recovered.result,1u,
+    check_equal(mesh_mgmt_execution_artifact_request_encode_v1(&recovered.result,3u,
         artifact_request,sizeof(artifact_request),&artifact_request_size),
         MESH_MGMT_EXECUTION_WIRE_INVALID_SCHEMA);
-    check_equal(mesh_mgmt_execution_artifact_request_encode_v1(&recovered.result,0u,
-        artifact_request,sizeof(artifact_request),&artifact_request_size),MESH_MGMT_EXECUTION_WIRE_OK);
-    artifact_terminal_t request_terminal={0},response_terminal={0};
-    uint64_t request_ticket=0u,response_ticket=0u;
-    check_equal(mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(&requester.runtime,
-        MESH_MGMT_KIND_ARTIFACT_REQUEST,binding.target_node_id,
-        artifact_request,artifact_request_size,artifact_terminal,&request_terminal,&request_ticket),
-        MESH_MGMT_AGENT_RUNTIME_OK);
-    mesh_mgmt_execution_requester_v1_t recipient={0};
-    mesh_mgmt_execution_artifact_response_v1_t artifact_response={0};
-    int taken=0;
-    deadline=monotonic_ms()+WAIT_MS;
-    while ((!taken || !request_terminal.completed) && monotonic_ms()<deadline) {
-      poll_pair(&requester,&executor);
-      if (!taken) {
-        mesh_mgmt_execution_node_result_t rc=mesh_mgmt_execution_node_try_take_artifact_v1(
-            &node,&recipient,&artifact_response);
-        if (rc==MESH_MGMT_EXECUTION_NODE_OK) taken=1;
-        else check_equal(rc,MESH_MGMT_EXECUTION_NODE_EMPTY);
+    for (uint32_t index=0u;index<3u;++index) {
+      check_equal(requester.artifact_download.next_index,index);
+      check_true(!mesh_mgmt_execution_artifact_download_complete_v1(&requester.artifact_download));
+      check_equal(mesh_mgmt_execution_artifact_download_request_v1(&requester.artifact_download,
+          artifact_request,sizeof(artifact_request),&artifact_request_size),MESH_MGMT_EXECUTION_WIRE_OK);
+      artifact_terminal_t request_terminal={0},response_terminal={0};
+      uint64_t request_ticket=0u,response_ticket=0u;
+      check_equal(mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(&requester.runtime,
+          MESH_MGMT_KIND_ARTIFACT_REQUEST,binding.target_node_id,
+          artifact_request,artifact_request_size,artifact_terminal,&request_terminal,&request_ticket),
+          MESH_MGMT_AGENT_RUNTIME_OK);
+      mesh_mgmt_execution_requester_v1_t recipient={0};
+      mesh_mgmt_execution_artifact_response_v1_t artifact_response={0};
+      int taken=0;
+      deadline=monotonic_ms()+WAIT_MS;
+      while ((!taken || !request_terminal.completed) && monotonic_ms()<deadline) {
+        poll_pair(&requester,&executor);
+        if (!taken) {
+          mesh_mgmt_execution_node_result_t rc=mesh_mgmt_execution_node_try_take_artifact_v1(
+              &node,&recipient,&artifact_response);
+          if (rc==MESH_MGMT_EXECUTION_NODE_OK) taken=1;
+          else check_equal(rc,MESH_MGMT_EXECUTION_NODE_EMPTY);
+        }
+      }
+      check_equal(taken,1);
+      check_equal(request_terminal.completed,1u);
+      check_equal(request_terminal.ticket,request_ticket);
+      check_equal(request_terminal.status,P2P_OK);
+      check_equal(recipient.principal_key,ic.requester.principal_key,32u);
+      check_equal(artifact_response.status,MESH_MGMT_EXECUTION_ARTIFACT_OK);
+      check_equal(artifact_response.size,index==2u?1u:4096u);
+      uint8_t artifact_payload[MESH_MGMT_EXECUTION_ARTIFACT_RESPONSE_MAX_V1];
+      size_t artifact_payload_size=0u;
+      /* Wrong recipient principal must fail outbound preflight. */
+      if (index==0u) {
+      artifact_response.recipient_principal[0]^=1u;
+      check_equal(mesh_mgmt_execution_artifact_response_encode_v1(&artifact_response,
+          artifact_payload,sizeof(artifact_payload),&artifact_payload_size),MESH_MGMT_EXECUTION_WIRE_OK);
+      check_equal(mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(&executor.runtime,
+          MESH_MGMT_KIND_ARTIFACT_RESPONSE,recipient.node_id,artifact_payload,artifact_payload_size,
+          artifact_terminal,&response_terminal,&response_ticket),MESH_MGMT_AGENT_RUNTIME_SEND_FAILED);
+      check_equal(response_terminal.completed,0u);
+      check_equal(response_ticket,0u);
+      artifact_response.recipient_principal[0]^=1u;
+      }
+      check_equal(mesh_mgmt_execution_artifact_response_encode_v1(&artifact_response,
+          artifact_payload,sizeof(artifact_payload),&artifact_payload_size),MESH_MGMT_EXECUTION_WIRE_OK);
+      check_equal(mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(&executor.runtime,
+          MESH_MGMT_KIND_ARTIFACT_RESPONSE,recipient.node_id,artifact_payload,artifact_payload_size,
+          artifact_terminal,&response_terminal,&response_ticket),MESH_MGMT_AGENT_RUNTIME_OK);
+      deadline=monotonic_ms()+WAIT_MS;
+      while ((requester.artifact_download.next_index==index || !response_terminal.completed) &&
+             monotonic_ms()<deadline)
+        poll_pair(&requester,&executor);
+      check_equal(requester.artifact_download.next_index,index+1u);
+      check_equal(response_terminal.completed,1u);
+      check_equal(response_terminal.ticket,response_ticket);
+      check_equal(response_terminal.status,P2P_OK);
+      if (index==0u) {
+        /* Resume at the next range on a fresh authenticated route only after
+         * both original send terminals have settled. No new guest execution. */
+        p2p_disconnect_peer(executor.peer);
+        wait_connected(&requester,&executor,3u);
       }
     }
-    check_equal(taken,1);
-    check_equal(request_terminal.completed,1u);
-    check_equal(request_terminal.ticket,request_ticket);
-    check_equal(request_terminal.status,P2P_OK);
-    check_equal(recipient.principal_key,ic.requester.principal_key,32u);
-    check_equal(artifact_response.status,MESH_MGMT_EXECUTION_ARTIFACT_OK);
-    uint8_t artifact_payload[MESH_MGMT_EXECUTION_ARTIFACT_RESPONSE_MAX_V1];
-    size_t artifact_payload_size=0u;
-    /* Wrong recipient principal must fail outbound preflight, without
-     * transmitting bytes or retaining a terminal callback. */
-    artifact_response.recipient_principal[0]^=1u;
-    check_equal(mesh_mgmt_execution_artifact_response_encode_v1(&artifact_response,
-        artifact_payload,sizeof(artifact_payload),&artifact_payload_size),MESH_MGMT_EXECUTION_WIRE_OK);
-    check_equal(mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(&executor.runtime,
-        MESH_MGMT_KIND_ARTIFACT_RESPONSE,recipient.node_id,artifact_payload,artifact_payload_size,
-        artifact_terminal,&response_terminal,&response_ticket),MESH_MGMT_AGENT_RUNTIME_SEND_FAILED);
-    check_equal(response_terminal.completed,0u);
-    check_equal(response_ticket,0u);
-    artifact_response.recipient_principal[0]^=1u;
-    check_equal(mesh_mgmt_execution_artifact_response_encode_v1(&artifact_response,
-        artifact_payload,sizeof(artifact_payload),&artifact_payload_size),MESH_MGMT_EXECUTION_WIRE_OK);
-    check_equal(mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(&executor.runtime,
-        MESH_MGMT_KIND_ARTIFACT_RESPONSE,recipient.node_id,artifact_payload,artifact_payload_size,
-        artifact_terminal,&response_terminal,&response_ticket),MESH_MGMT_AGENT_RUNTIME_OK);
-    deadline=monotonic_ms()+WAIT_MS;
-    while ((!requester.artifact_received || !response_terminal.completed) && monotonic_ms()<deadline)
-      poll_pair(&requester,&executor);
-    check_equal(requester.artifact_received,1u);
-    check_equal(response_terminal.completed,1u);
-    check_equal(response_terminal.ticket,response_ticket);
-    check_equal(response_terminal.status,P2P_OK);
+    check_true(mesh_mgmt_execution_artifact_download_complete_v1(&requester.artifact_download));
+    check_equal(mesh_mgmt_execution_artifact_download_request_v1(&requester.artifact_download,
+        artifact_request,sizeof(artifact_request),&artifact_request_size),MESH_MGMT_EXECUTION_WIRE_INVALID_ARG);
     check_equal(requester.artifact_bytes,expected_bytes,sizeof(expected_bytes));
     char *requester_cas_root=tt_make_temp_dir("ack-requester-artifact");
     check_not_null(requester_cas_root);

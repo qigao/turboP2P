@@ -46,16 +46,39 @@ mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_response_encode_v
 mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_response_decode_v1(
     const uint8_t *payload,size_t size,mesh_mgmt_execution_artifact_response_v1_t *out);
 
-/* Call only on an authenticated current-session envelope. Match exact durable
- * Inbox RESULT, trusted executor key and original local requester identity.
- * Success copies only the requested range into caller-owned scratch.
- * Import the complete object through the verified CAS import API before use. */
-mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_accept_v1(
-    const mesh_mgmt_verified_envelope_v1_t *envelope,
+/* Owner-local sequential download. The durable Inbox supplies the exact
+ * signed RESULT, requester identity and trusted executor key. Scratch is
+ * caller-owned, exclusive, and remains live until completion or abandonment.
+ * A complete wire download is NOT a verified object: use the existing CAS
+ * import API to verify the full SHA-256 and manifest before publishing.
+ *
+ * The transport owner drains each actual native send terminal separately.
+ * Encoding never advances the cursor. After the previous attempt settles,
+ * a new authenticated session can request the same outstanding range.
+ * A denied/unavailable response leaves the cursor unchanged; caller decides
+ * whether to stop or explicitly retry. No automatic retries or socket owner. */
+typedef struct {
+  mesh_mgmt_execution_requester_v1_t requester;
+  mesh_mgmt_execution_result_v1_t result;
+  uint8_t *scratch;
+  uint32_t next_index;
+  uint32_t range_count;
+} mesh_mgmt_execution_artifact_download_v1_t;
+
+mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_download_init_v1(
+    mesh_mgmt_execution_artifact_download_v1_t *download,
     const mesh_mgmt_execution_requester_v1_t *requester,
-    const mesh_mgmt_execution_result_v1_t *result,const uint8_t expected_executor_key[32],
-    uint32_t index,uint8_t *buffer,size_t capacity,
+    const mesh_mgmt_execution_result_v1_t *result,
+    const uint8_t expected_executor_key[32],uint8_t *scratch,size_t capacity);
+mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_download_request_v1(
+    const mesh_mgmt_execution_artifact_download_v1_t *download,
+    uint8_t *output,size_t capacity,size_t *out_size);
+mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_download_accept_v1(
+    mesh_mgmt_execution_artifact_download_v1_t *download,
+    const mesh_mgmt_verified_envelope_v1_t *envelope,
     mesh_mgmt_execution_artifact_status_v1_t *out_status);
+int mesh_mgmt_execution_artifact_download_complete_v1(
+    const mesh_mgmt_execution_artifact_download_v1_t *download);
 
 #ifdef __cplusplus
 }

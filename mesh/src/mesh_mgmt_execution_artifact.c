@@ -131,21 +131,56 @@ mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_response_decode_v
   return MESH_MGMT_EXECUTION_WIRE_OK;
 }
 
-mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_accept_v1(
-    const mesh_mgmt_verified_envelope_v1_t *env,
+mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_download_init_v1(
+    mesh_mgmt_execution_artifact_download_v1_t *d,
     const mesh_mgmt_execution_requester_v1_t *requester,
-    const mesh_mgmt_execution_result_v1_t *result,const uint8_t executor_key[32],
-    uint32_t index,uint8_t *buffer,size_t capacity,
-    mesh_mgmt_execution_artifact_status_v1_t *out_status) {
-  if (!env || !requester || !result || !executor_key || !out_status)
+    const mesh_mgmt_execution_result_v1_t *result,
+    const uint8_t expected_executor_key[32],uint8_t *scratch,size_t capacity) {
+  if (!d || !requester || !result || !expected_executor_key)
     return MESH_MGMT_EXECUTION_WIRE_INVALID_ARG;
+  size_t offset=0u,length=0u;
+  if (!mesh_mgmt_execution_artifact_range_v1(result,0u,&offset,&length))
+    return MESH_MGMT_EXECUTION_WIRE_INVALID_SCHEMA;
+  if (!mesh_mgmt_execution_requester_valid_v1(requester) ||
+      mesh_mgmt_execution_result_verify_v1(result,expected_executor_key)!=MESH_MGMT_EXECUTION_RESULT_OK)
+    return MESH_MGMT_EXECUTION_WIRE_AUTH_FAILED;
+  const size_t total=(size_t)result->stdout_bytes;
+  if (total && (!scratch || capacity<total))
+    return MESH_MGMT_EXECUTION_WIRE_RESOURCE_EXHAUSTED;
+  *d=(mesh_mgmt_execution_artifact_download_v1_t){
+      .requester=*requester,.result=*result,.scratch=scratch,.next_index=0u,
+      .range_count=total?(uint32_t)((total-1u)/MESH_MGMT_EXECUTION_ARTIFACT_RANGE_BYTES_V1+1u):1u};
+  return MESH_MGMT_EXECUTION_WIRE_OK;
+}
+
+int mesh_mgmt_execution_artifact_download_complete_v1(
+    const mesh_mgmt_execution_artifact_download_v1_t *d) {
+  return d && d->range_count && d->next_index==d->range_count;
+}
+
+mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_download_request_v1(
+    const mesh_mgmt_execution_artifact_download_v1_t *d,
+    uint8_t *output,size_t capacity,size_t *out_size) {
+  if (!d || d->next_index>=d->range_count)
+    return MESH_MGMT_EXECUTION_WIRE_INVALID_ARG;
+  return mesh_mgmt_execution_artifact_request_encode_v1(&d->result,d->next_index,
+      output,capacity,out_size);
+}
+
+mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_download_accept_v1(
+    mesh_mgmt_execution_artifact_download_v1_t *d,
+    const mesh_mgmt_verified_envelope_v1_t *env,
+    mesh_mgmt_execution_artifact_status_v1_t *out_status) {
+  if (!d || !env || !out_status || d->next_index>=d->range_count)
+    return MESH_MGMT_EXECUTION_WIRE_INVALID_ARG;
+  const mesh_mgmt_execution_requester_v1_t *requester=&d->requester;
+  const mesh_mgmt_execution_result_v1_t *result=&d->result;
+  const uint32_t index=d->next_index;
   if (env->frame.kind!=MESH_MGMT_KIND_ARTIFACT_RESPONSE ||
       env->header.forward_budget ||
-      !mesh_mgmt_execution_requester_valid_v1(requester) ||
       !mesh_mgmt_crypto_equal_32(env->header.mesh_id_hash,requester->mesh_id) ||
       !mesh_mgmt_crypto_equal_32(env->header.target_node_id,requester->node_id) ||
-      !mesh_mgmt_crypto_equal_32(env->header.origin_node_id,result->target_node_id) ||
-      mesh_mgmt_execution_result_verify_v1(result,executor_key)!=MESH_MGMT_EXECUTION_RESULT_OK)
+      !mesh_mgmt_crypto_equal_32(env->header.origin_node_id,result->target_node_id))
     return MESH_MGMT_EXECUTION_WIRE_AUTH_FAILED;
   mesh_mgmt_execution_artifact_response_v1_t response;
   mesh_mgmt_execution_wire_result_t rc=mesh_mgmt_execution_artifact_response_decode_v1(
@@ -165,9 +200,8 @@ mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_accept_v1(
     if (!mesh_mgmt_execution_artifact_range_v1(result,index,&offset,&length) ||
         response.size!=length)
       return MESH_MGMT_EXECUTION_WIRE_INVALID_SCHEMA;
-    if (length && (!buffer || capacity<length))
-      return MESH_MGMT_EXECUTION_WIRE_RESOURCE_EXHAUSTED;
-    if (length) memcpy(buffer,response.bytes,length);
+    if (length) memcpy(d->scratch+offset,response.bytes,length);
+    ++d->next_index;
   }
   *out_status=response.status;
   return MESH_MGMT_EXECUTION_WIRE_OK;
