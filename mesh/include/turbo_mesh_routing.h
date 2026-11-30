@@ -19,7 +19,7 @@ extern "C" {
 #define MESH_ROUTING_MEMBER_LIMIT 64u
 #define MESH_ROUTING_EDGE_LIMIT 256u
 #define MESH_ROUTING_TOPOLOGY_MAX_LIFETIME_S 3600u
-#define MESH_ROUTING_TOPOLOGY_MAX_WIRE (128u + 129u*MESH_ROUTING_MEMBER_LIMIT + 8u*MESH_ROUTING_EDGE_LIMIT + 64u)
+#define MESH_ROUTING_TOPOLOGY_MAX_WIRE (128u + 133u*MESH_ROUTING_MEMBER_LIMIT + 8u*MESH_ROUTING_EDGE_LIMIT + 64u)
 
 typedef struct mesh_routing_s mesh_routing_t;
 #define MESH_ROUTING_PROTOCOL_ID 2u
@@ -33,6 +33,7 @@ typedef struct {
     uint8_t transit; /* 0 or 1: explicit authority grant, never a feature advertisement */
     uint8_t signing_public_key[32]; /* separate RFC 8032 key, authority-bound to this member */
     uint8_t incarnation[32]; /* fresh router nonce, signed by the topology authority */
+    uint32_t frame_limit; /* authority-bound Fabric DATA bytes, including MRP overhead */
 } mesh_routing_member_v1_t;
 
 typedef struct {
@@ -98,6 +99,7 @@ typedef struct {
     uint64_t topology_sequence,total_metric,not_after_unix_s;
     uint8_t topology_digest[32];
     mesh_fabric_member_link_v1_t first_hop;
+    size_t frame_limit; /* minimum signed member limit along the entire path */
     size_t member_count; /* source followed by each selected member, destination last */
     uint8_t members[MESH_ROUTING_MEMBER_LIMIT][32];
 } mesh_routing_route_v1_t;
@@ -159,8 +161,10 @@ MESH_ROUTING_API int mesh_routing_admit_data_v1(mesh_routing_t *router,
 MESH_ROUTING_API const mesh_delivery_backend_v1_t *mesh_routing_delivery_backend_v1(void);
 
 typedef struct {
-    size_t queued_forwards,pending_forwards;
+    size_t queued_forwards,pending_forwards,queue_peak;
     uint64_t rejected_frames,delivered_frames,forward_admitted,forward_written,forward_failed;
+    uint64_t queue_rejections,queued_retired; /* subsets of rejected_frames / forward_failed */
+    uint64_t forward_terminal_failed,forward_terminal_retired; /* disjoint terminal failures */
 } mesh_routing_status_v1_t;
 MESH_ROUTING_API int mesh_routing_get_status_v1(const mesh_routing_t *router,mesh_routing_status_v1_t *out);
 

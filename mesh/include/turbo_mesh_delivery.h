@@ -28,8 +28,9 @@ typedef enum {
  * For direct delivery first_hop is the final member. A routing provider
  * must bind the final target and a nonzero route generation separately
  * from the first-hop link and egress protocol. Payload limit is the maximum
- * upper payload admitted locally on the first hop, NOT remote path MTU,
- * available native or transport credit. */
+ * upper payload permitted by this backend (Direct: local frame bound;
+ * Routed: signed path-wide frame bound minus routing overhead), NOT
+ * available native or transport credit or a measured physical PMTU. */
 typedef struct {
     mesh_delivery_target_v1_t target;
     uint8_t source_member_id[32];

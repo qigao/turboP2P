@@ -1346,13 +1346,25 @@ int mesh_network_get_send_budget_v1(mesh_network_t *handle,size_t *available) {
     *available=network->fabric->max_pending_sends-network->fabric->pending_sends;
     return MESH_OK;
 }
+static size_t frame_payload_limit(const mesh_network_state_v2_t *network) {
+    return network->mtu<network->fabric->max_packet_size ? network->mtu : network->fabric->max_packet_size;
+}
+int mesh_network_get_frame_limit_v1(mesh_network_t *handle,size_t *limit) {
+    if(!limit) return MESH_ERR_INVALID_ARG;
+    *limit=0u;
+    mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
+    if(!network) return MESH_ERR_INVALID_ARG;
+    if(network->lifecycle!=MESH_NETWORK_ACTIVE) return MESH_ERR_CLOSED;
+    *limit=frame_payload_limit(network);
+    return MESH_OK;
+}
 static int data_admission(mesh_network_state_v2_t *network,size_t len,uint64_t now) {
     if(!network || !network->fabric || !len) return MESH_ERR_INVALID_ARG;
     if(network->fabric->dispatch_depth) return MESH_ERR_BUSY;
     if(network->lifecycle!=MESH_NETWORK_ACTIVE || network->fabric->lifecycle!=MESH_FABRIC_RUNNING)
         return MESH_ERR_CLOSED;
     if(!mesh_network_ticket_is_current(&network->local_membership,now)) return MESH_ERR_UNAUTHORIZED;
-    if(len>network->fabric->max_packet_size || len>network->mtu) return MESH_ERR_INVALID_ARG;
+    if(len>frame_payload_limit(network)) return MESH_ERR_INVALID_ARG;
     return MESH_OK;
 }
 int mesh_fabric_binding_current(const mesh_network_binding_v2_t *b,uint64_t now) {
@@ -1589,7 +1601,7 @@ static int mesh_network_accept_data(mesh_fabric_t *fabric,const uint8_t authenti
        frame->source_link_id!=b->remote_link_id || frame->destination_link_id!=b->local_link_id ||
        !mesh_mgmt_crypto_equal_32(frame->source_node_id,authenticated_node_id) ||
        !mesh_mgmt_crypto_equal_32(frame->destination_node_id,fabric->local_node_id) ||
-       frame->payload_len>fabric->max_packet_size || frame->payload_len>network->mtu) {
+       frame->payload_len>frame_payload_limit(network)) {
         network->rejected_frames++;
         return MESH_ERR_UNAUTHORIZED;
     }
@@ -1879,7 +1891,7 @@ static int direct_delivery_resolve(mesh_network_t *handle,
     out->egress_major=p->major;
     out->egress_minor=p->minor;
     out->egress_registration_generation=network->protocol_generations[(size_t)(p-network->protocols)];
-    out->payload_limit=network->mtu<fabric->max_packet_size ? network->mtu : fabric->max_packet_size;
+    out->payload_limit=frame_payload_limit(network);
     out->mode=MESH_DELIVERY_DIRECT;
     return MESH_OK;
 }

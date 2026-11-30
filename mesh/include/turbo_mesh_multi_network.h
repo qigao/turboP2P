@@ -326,6 +326,9 @@ MESH_API int mesh_network_get_protocol_v1(mesh_network_t *network,uint32_t proto
     mesh_fabric_protocol_v1_t *out);
 /* Available shared native terminal records; this is not a remote credit. */
 MESH_API int mesh_network_get_send_budget_v1(mesh_network_t *network,size_t *available);
+/* Effective local Fabric DATA payload bound, also available before start.
+ * Does not imply any remote link or transport credit. */
+MESH_API int mesh_network_get_frame_limit_v1(mesh_network_t *network,size_t *limit);
 typedef struct {
     mesh_fabric_member_link_v1_t link; /* Original admitted link, copied. */
     uint32_t protocol_id;
