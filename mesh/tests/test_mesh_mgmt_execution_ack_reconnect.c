@@ -1,5 +1,6 @@
 #include <tinytest.h>
 #include "mesh_mgmt_execution_ack_delivery.h"
+#include "mesh_mgmt_execution_artifact_checkpoint.h"
 #include "mesh_mgmt_execution_node.h"
 #include "mesh_mgmt_test_identity.h"
 #include <core/clock.h>
@@ -641,6 +642,15 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
         &ic.requester,&recovered.result,binding.result_signer_public_key,requester.artifact_bytes,
         sizeof(requester.artifact_bytes)),MESH_MGMT_EXECUTION_WIRE_OK);
     check_equal(requester.artifact_download.range_count,3u);
+    char *checkpoint_path=tt_make_temp_file("ack-artifact-checkpoint",".journal");
+    check_not_null(checkpoint_path);
+    (void)remove(checkpoint_path);
+    mesh_mgmt_execution_artifact_checkpoint_v1_t checkpoint={0};
+    check_equal(mesh_mgmt_execution_artifact_checkpoint_open_v1(&checkpoint,checkpoint_path,
+        ic.authentication_key,&requester.artifact_download),MESH_CONTROL_DURABLE_OUTBOX_OK);
+    check_equal(checkpoint.durable_index,0u);
+    check_equal(mesh_mgmt_execution_artifact_checkpoint_commit_v1(&checkpoint),
+        MESH_CONTROL_DURABLE_OUTBOX_INVALID_STATE);
     uint8_t artifact_request[MESH_MGMT_EXECUTION_ARTIFACT_REQUEST_BYTES_V1];
     size_t artifact_request_size=0u;
     check_equal(mesh_mgmt_execution_artifact_request_encode_v1(&recovered.result,3u,
@@ -704,13 +714,43 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
       check_equal(response_terminal.completed,1u);
       check_equal(response_terminal.ticket,response_ticket);
       check_equal(response_terminal.status,P2P_OK);
+      /* No persistence from the event callback. Commit the settled range on
+       * the serialized owner before admitting the next request. */
+      check_equal(mesh_mgmt_execution_artifact_checkpoint_commit_v1(&checkpoint),
+          MESH_CONTROL_DURABLE_OUTBOX_OK);
+      check_equal(checkpoint.durable_index,index+1u);
       if (index==0u) {
-        /* Resume at the next range on a fresh authenticated route only after
-         * both original send terminals have settled. No new guest execution. */
+        /* Destroy the local download state, close both durable ledgers and
+         * recover the signed result + staged prefix from disk. */
+        mesh_mgmt_execution_artifact_checkpoint_close_v1(&checkpoint);
+        check_equal(mesh_mgmt_execution_inbox_close_v1(&inbox),MESH_MGMT_EXECUTION_INBOX_OK);
+        memset(&requester.artifact_download,0,sizeof(requester.artifact_download));
+        memset(requester.artifact_bytes,0,sizeof(requester.artifact_bytes));
+        check_equal(mesh_mgmt_execution_inbox_open_v1(&inbox,&ic),MESH_MGMT_EXECUTION_INBOX_OK);
+        check_equal(mesh_mgmt_execution_inbox_try_recover_v1(&inbox,4u,binding.command_id),
+            MESH_MGMT_EXECUTION_INBOX_OK);
+        await_inbox(&inbox,&recovered);
+        check_equal(mesh_mgmt_execution_artifact_download_init_v1(&requester.artifact_download,
+            &ic.requester,&recovered.result,binding.result_signer_public_key,requester.artifact_bytes,
+            sizeof(requester.artifact_bytes)),MESH_MGMT_EXECUTION_WIRE_OK);
+        uint8_t wrong_key[32];
+        memcpy(wrong_key,ic.authentication_key,sizeof(wrong_key));
+        wrong_key[0]^=1u;
+        check_true(mesh_mgmt_execution_artifact_checkpoint_open_v1(&checkpoint,checkpoint_path,
+            wrong_key,&requester.artifact_download)!=MESH_CONTROL_DURABLE_OUTBOX_OK);
+        check_equal(requester.artifact_download.next_index,0u);
+        check_equal(mesh_mgmt_execution_artifact_checkpoint_open_v1(&checkpoint,checkpoint_path,
+            ic.authentication_key,&requester.artifact_download),MESH_CONTROL_DURABLE_OUTBOX_OK);
+        check_equal(checkpoint.durable_index,1u);
+        check_equal(requester.artifact_download.next_index,1u);
+        check_equal(requester.artifact_bytes,expected_bytes,4096u);
+        /* Resume on a fresh authenticated route, no guest execution. */
         p2p_disconnect_peer(executor.peer);
         wait_connected(&requester,&executor,3u);
       }
     }
+    check_equal(checkpoint.durable_index,3u);
+    mesh_mgmt_execution_artifact_checkpoint_close_v1(&checkpoint);
     check_true(mesh_mgmt_execution_artifact_download_complete_v1(&requester.artifact_download));
     check_equal(mesh_mgmt_execution_artifact_download_request_v1(&requester.artifact_download,
         artifact_request,sizeof(artifact_request),&artifact_request_size),MESH_MGMT_EXECUTION_WIRE_INVALID_ARG);
@@ -764,6 +804,8 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     mesh_mgmt_execution_store_close_v1(&reopened);
     cleanup_file(store_path);
     cleanup_file(inbox_path);
+    cleanup_file(checkpoint_path);
+    free(checkpoint_path);
     (void)tt_remove_tree(cas_root);
     free(cas_root);
     free(store_path);
