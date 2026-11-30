@@ -299,6 +299,26 @@ static int mesh_multi_test_wait_bindings(mesh_fabric_t *left,
     return 0;
 }
 
+static int wait_vpn_ready(mesh_fabric_t *left,mesh_fabric_t *right,
+                          mesh_network_t **networks,size_t count) {
+    for(size_t round=0;round<500u;++round) {
+        if(mesh_fabric_poll_v2(left,0)!=MESH_OK || mesh_fabric_poll_v2(right,0)!=MESH_OK) return 0;
+        int ready=1;
+        for(size_t i=0;i<count;++i) {
+            mesh_vpn_status_v1_t status;
+            if(mesh_vpn_get_status_v1(networks[i],&status)!=MESH_OK || status.ready_members!=1u) {
+                ready=0; break;
+            }
+        }
+        mesh_fabric_status_v2_t ls={.struct_size=sizeof(ls)},rs={.struct_size=sizeof(rs)};
+        if(ready && mesh_fabric_get_status_v2(left,&ls)==MESH_OK &&
+           mesh_fabric_get_status_v2(right,&rs)==MESH_OK && !ls.pending_sends && !rs.pending_sends)
+            return 1;
+        mesh_test_sleep_ms(2);
+    }
+    return 0;
+}
+
 static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     static const char *left_bootstrap[] = {"127.0.0.1:23992"};
     uint8_t left_private[32];
@@ -502,6 +522,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     all_networks[2] = left_b;
     all_networks[3] = right_b;
     check(mesh_multi_test_wait_bindings(left, right, all_networks, 4u));
+    check(wait_vpn_ready(left,right,all_networks,4u));
 
     /* The same actual native P2P owners admit both logical VPN profiles
      * without any physical virtual IP, VPN HELLO or VPN route publication. */
@@ -669,8 +690,14 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     mesh_fabric_member_link_v1_t vpn_link={0};
     check_equal(MESH_OK,mesh_network_get_member_link_v1(left_b,right_public,&vpn_link));
     mesh_multi_test_make_packet(packet,0x0a640001u,0xcb007107u);
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_send_frame_v1(left_b,right_public,
+    check_equal(MESH_ERR_UNSUPPORTED,mesh_network_send_frame_v1(left_b,right_public,
         vpn_link.generation,MESH_VPN_PROTOCOL_ID,1u,0u,packet,sizeof(packet),fabric_terminal,&vpn_terminal));
+    uint8_t vpn_wire[1u+sizeof(packet)];
+    vpn_wire[0]=MESH_VPN_KIND_IPV4;
+    memcpy(vpn_wire+1u,packet,sizeof(packet));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_send_frame_v1(left_b,right_public,
+        vpn_link.generation,MESH_VPN_PROTOCOL_ID,MESH_VPN_PROTOCOL_MAJOR,0u,
+        vpn_wire,sizeof(vpn_wire),fabric_terminal,&vpn_terminal));
     check_equal(4u,vpn_terminal.calls);
 
     /* A committed snapshot generation fences all bindings from the old
@@ -719,6 +746,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
         check_equal(2u, applied_generation);
         check(mesh_multi_test_wait_bindings(left, right, updated_networks,
                                             2u));
+        check(wait_vpn_ready(left,right,updated_networks,2u));
     }
     check_equal(0u,mesh_service_authority_authorize_v1(&authority,&grant_b));
     check_equal(grant_a_generation,mesh_service_authority_authorize_v1(&authority,&grant_a));
@@ -782,6 +810,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     {
         mesh_network_t *reattached[2]={left_a,right_a};
         check(mesh_multi_test_wait_bindings(left,right,reattached,2u));
+        check(wait_vpn_ready(left,right,reattached,2u));
     }
     check_equal(0u,mesh_service_authority_authorize_v1(&authority,&grant_a));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority,grant_a_generation));
@@ -789,18 +818,23 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_true(new_grant!=grant_a_generation);
     check_equal(new_grant,mesh_service_authority_authorize_v1(&authority,&grant_a));
     check_equal(grant_b_generation,mesh_service_authority_authorize_v1(&authority,&grant_b));
-    /* Addressless logical Network on the same authenticated P2P pair. */
+    /* Asymmetric profile: the right member enables VPN, the left member
+     * does not. MFM1 OPEN and unrelated upper protocols remain independent. */
     mesh_network_uid_t uid;
     memset(&uid,0xd4,sizeof(uid));
     mesh_network_t *lg=NULL,*rg=NULL;
     memset(&spec,0,sizeof(spec));
     spec.struct_size=sizeof(spec);
     spec.network_uid=uid; spec.name="opaque";
-    spec.generation=1u; spec.policy_epoch=1u; spec.mtu=64u;
+    spec.generation=1u; spec.policy_epoch=1u; spec.mtu=1280u;
     spec.lifecycle=MESH_NETWORK_ACTIVE; spec.attach_mode=MESH_NETWORK_ATTACH_USERSPACE;
     spec.authorized_peer_count=1u; spec.authorized_peer_node_ids=left_public;
-    mesh_multi_test_fill_ticket(&spec.local_membership,&vpn.membership,mesh_id,&uid,right_public,0u,0x41u,&issuer);
+    memset(&vpn,0,sizeof(vpn));
+    vpn.route_epoch=1u;
+    spec.vpn=&vpn;
+    mesh_multi_test_fill_ticket(&spec.local_membership,&vpn.membership,mesh_id,&uid,right_public,0x0a660002u,0x41u,&issuer);
     check_equal(MESH_OK,mesh_fabric_attach_network_v2(right,&spec,&rg));
+    spec.vpn=NULL;
     spec.authorized_peer_node_ids=right_public;
     mesh_multi_test_fill_ticket(&spec.local_membership,&vpn.membership,mesh_id,&uid,left_public,0u,0x42u,&issuer);
     check_equal(MESH_OK,mesh_fabric_attach_network_v2(left,&spec,&lg));
@@ -839,6 +873,9 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(opening.local_link_id,first_link.local_link_id);
     check_equal(first_link.local_link_id,peer_link.remote_link_id);
     check_equal(first_link.remote_link_id,peer_link.local_link_id);
+    check_equal(MESH_OK,mesh_vpn_get_status_v1(rg,&vpn_status));
+    check_equal(0u,vpn_status.ready_members);
+    check_equal(MESH_ERR_UNSUPPORTED,mesh_vpn_get_status_v1(lg,&vpn_status));
     size_t member_count=0u;
     mesh_fabric_member_link_v1_t member_links[1]={0};
     check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_network_copy_member_links_v1(lg,NULL,0u,&member_count));
@@ -867,6 +904,8 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
         (void)mesh_fabric_poll_v2(left,0); (void)mesh_fabric_poll_v2(right,0); mesh_test_sleep_ms(2);
     }
     check_equal(1u,rx1.received); check_equal(1u,rx2.received);
+    check_equal(MESH_OK,mesh_vpn_get_status_v1(rg,&vpn_status));
+    check_equal(0u,vpn_status.ready_members);
     check_equal(2u,terminal.calls); check_equal(2u,terminal.successful);
     check_equal(2u,terminal.current);
     check_equal(first_link.generation,terminal.last.link.generation);

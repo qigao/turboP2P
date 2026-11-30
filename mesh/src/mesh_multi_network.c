@@ -606,7 +606,7 @@ static int mesh_network_send_open_to_peer(
     mesh_network_state_v2_t *network,
     const uint8_t destination_node_id[MESH_NETWORK_IDENTITY_SIZE]) {
     mesh_network_frame_view_v2_t frame;
-    uint8_t ticket[MESH_NETWORK_TICKET_WIRE_SIZE+MESH_VPN_MEMBERSHIP_WIRE_SIZE];
+    uint8_t ticket[MESH_NETWORK_TICKET_WIRE_SIZE];
     size_t ticket_len = 0;
     int result;
     if (!network || !destination_node_id ||
@@ -621,11 +621,7 @@ static int mesh_network_send_open_to_peer(
     result = mesh_network_membership_ticket_encode_v1(
         &network->local_membership, ticket, sizeof(ticket), &ticket_len);
     if (result != MESH_OK) return result;
-    size_t profile_len=0u;
-    result=mesh_vpn_profile_encode(&network->vpn,ticket+ticket_len,
-        sizeof(ticket)-ticket_len,&profile_len);
-    if(result!=MESH_OK) return result;
-    ticket_len+=profile_len;
+
     mesh_network_binding_v2_t *b=NULL;
     result=ensure_link(network,destination_node_id,&b);
     if(result!=MESH_OK) return result;
@@ -1414,7 +1410,6 @@ static int mesh_network_accept_open(
     const mesh_network_frame_view_v2_t *frame) {
     mesh_network_state_v2_t *network;
     mesh_network_membership_ticket_v1_t ticket;
-    mesh_vpn_peer_state_t vpn={0};
     const mesh_network_issuer_v1_t *issuer;
     mesh_network_binding_v2_t *binding;
     uint8_t digest[32],open_digest[32];
@@ -1425,8 +1420,7 @@ static int mesh_network_accept_open(
     if (!network || network->lifecycle != MESH_NETWORK_ACTIVE ||
         !mesh_network_peer_authorized(network, authenticated_node_id) ||
         !mesh_network_ticket_is_current(&network->local_membership,mesh_fabric_now_unix_s()) ||
-        (frame->payload_len != MESH_NETWORK_TICKET_WIRE_SIZE &&
-         frame->payload_len != MESH_NETWORK_TICKET_WIRE_SIZE+MESH_VPN_MEMBERSHIP_WIRE_SIZE) ||
+        frame->payload_len != MESH_NETWORK_TICKET_WIRE_SIZE ||
         frame->generation != network->generation ||
         frame->policy_epoch != network->policy_epoch ||
         frame->sequence != 0u ||
@@ -1453,10 +1447,6 @@ static int mesh_network_accept_open(
         !mesh_mgmt_crypto_equal_32(ticket.node_public_key_digest, digest)) {
         goto cleanup;
     }
-    result=mesh_vpn_peer_verify(network,authenticated_node_id,&ticket,issuer,
-        frame->payload+MESH_NETWORK_TICKET_WIRE_SIZE,
-        frame->payload_len-MESH_NETWORK_TICKET_WIRE_SIZE,&vpn);
-    if(result!=MESH_OK) goto cleanup;
     binding=mesh_fabric_find_binding(fabric,network,authenticated_node_id);
     if(salts_crypto_sha256(frame->payload,frame->payload_len,open_digest)!=SALTS_CRYPTO_OK) {
         result=MESH_ERR_NETWORK;
@@ -1476,12 +1466,6 @@ static int mesh_network_accept_open(
                    ? MESH_OK : MESH_ERR_CONFLICT;
             goto cleanup;
         }
-        if(ticket.membership_generation==binding->remote_membership.membership_generation &&
-           ticket.node_key_epoch==binding->remote_membership.node_key_epoch &&
-           !mesh_vpn_peer_equal(&binding->vpn,&vpn)) {
-            result=MESH_ERR_CONFLICT;
-            goto cleanup;
-        }
     }
     result=ensure_link(network,authenticated_node_id,&binding);
     if(result!=MESH_OK) goto cleanup;
@@ -1495,7 +1479,6 @@ static int mesh_network_accept_open(
     binding->accept_received=0;
     binding->last_rx_sequence=0u;
     binding->next_tx_sequence=0u;
-    binding->vpn=vpn;
     binding->remote_membership=ticket;
     /* The peer might have attached after our initial OPEN. Advertise our
      * existing token once in response to its new OPEN before ACCEPT. */
@@ -1504,7 +1487,6 @@ static int mesh_network_accept_open(
 
 cleanup:
     mesh_mgmt_crypto_wipe(&ticket, sizeof(ticket));
-    mesh_mgmt_crypto_wipe(&vpn,sizeof(vpn));
     mesh_mgmt_crypto_wipe(digest, sizeof(digest));
     return result;
 }

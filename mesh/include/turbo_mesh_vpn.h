@@ -9,6 +9,10 @@ extern "C" {
 #define MESH_VPN_MEMBERSHIP_WIRE_SIZE 84u
 #define MESH_VPN_ROUTE_HARD_LIMIT 256u
 #define MESH_VPN_PROTOCOL_ID 1u
+#define MESH_VPN_PROTOCOL_MAJOR 2u
+#define MESH_VPN_KIND_ENROLL_REQUEST 1u
+#define MESH_VPN_KIND_ENROLL_RESPONSE 2u
+#define MESH_VPN_KIND_IPV4 3u
 #define MESH_VPN_MTU_MIN 576u
 #define MESH_VPN_MTU_MAX 9000u
 
@@ -85,6 +89,7 @@ typedef struct {
     uint8_t ipv4_prefix;
     uint64_t route_epoch;
     size_t route_count;
+    size_t ready_members;
     uint64_t routed_packets_tx,routed_packets_rx,route_misses;
 } mesh_vpn_status_v1_t;
 
@@ -100,8 +105,11 @@ MESH_API int mesh_vpn_membership_verify_v1(const mesh_vpn_membership_v1_t *profi
 
 
 /* Resolve a VPN IPv4 destination to a current adjacent member or configured
- * gateway, then send via the one Fabric protocol API. MESH_OK is admission,
- * not remote delivery. The same native terminal/ownership contract applies. */
+ * gateway only after independent VPN enrollment on the current READY link.
+ * Protocol 1/2.0 prefixes each payload with an explicit kind byte, so the
+ * maximum IPv4 packet length is the Network frame payload limit minus one.
+ * MESH_OK is local admission, not remote receipt. The native terminal reports
+ * the complete VPN wire payload (including kind byte). */
 MESH_API int mesh_vpn_send_packet_v1(mesh_network_t *network,const uint8_t *packet,
     size_t length,mesh_fabric_send_terminal_fn complete,void *context);
 MESH_API int mesh_vpn_get_status_v1(mesh_network_t *network,mesh_vpn_status_v1_t *out);

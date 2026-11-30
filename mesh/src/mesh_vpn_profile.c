@@ -264,62 +264,85 @@ static mesh_vpn_route_v1_t *mesh_network_routes_copy(
     return routes;
 }
 
-static int mesh_network_resolve_gateway(
-    mesh_network_state_v2_t *network, uint32_t destination,
-    uint64_t now_unix_s, const mesh_vpn_route_v1_t **out_route,
-    mesh_network_binding_v2_t **out_binding) {
-    const mesh_vpn_route_v1_t *best = NULL;
-    mesh_network_binding_v2_t *best_binding = NULL;
-    int saw_route = 0;
-    int saw_local = 0;
-    int saw_unauthorized = 0;
-    size_t index;
-    if (!network || !out_route || !out_binding) {
-        return MESH_ERR_INVALID_ARG;
+/* One verified VPN credential per current Fabric link. No remote address
+ * or VPN role is stored in the generic binding. */
+struct mesh_vpn_enroll_terminal_s {
+    unsigned refs;
+    int settled,success;
+};
+static void enrollment_release(mesh_vpn_enroll_terminal_t *p) {
+    if(p && --p->refs==0u) free(p);
+}
+static void enrollment_terminal(void *context,const mesh_fabric_send_terminal_v1_t *t) {
+    mesh_vpn_enroll_terminal_t *p=context;
+    p->settled=1;
+    p->success=t->native_status==P2P_OK && t->admission_current;
+    enrollment_release(p);
+}
+static void peer_clear(mesh_vpn_peer_state_t *peer) {
+    enrollment_release(peer->pending);
+    memset(peer,0,sizeof(*peer));
+}
+static int peer_current(mesh_network_t *network,const mesh_vpn_peer_state_t *peer) {
+    mesh_fabric_member_link_v1_t link;
+    return peer->link_generation &&
+        mesh_network_get_member_link_v1(network,peer->member_id,&link)==MESH_OK &&
+        link.state==MESH_FABRIC_MEMBER_READY && link.generation==peer->link_generation;
+}
+static mesh_vpn_peer_state_t *peer_find(mesh_vpn_profile_state_t *vpn,const uint8_t remote[32]) {
+    for(size_t i=0;i<vpn->peer_capacity;++i) {
+        mesh_vpn_peer_state_t *p=&vpn->peers[i];
+        if(p->link_generation && mesh_mgmt_crypto_equal_32(p->member_id,remote)) return p;
     }
-    *out_route = NULL;
-    *out_binding = NULL;
-    for (index = 0; index < network->vpn.route_count; ++index) {
-        const mesh_vpn_route_v1_t *route = &network->vpn.routes[index];
-        mesh_network_binding_v2_t *binding;
-        uint32_t required_role;
-        if (!mesh_network_prefix_contains(route->destination_network,
-                                          route->prefix_length,
-                                          destination)) {
+    return NULL;
+}
+static mesh_vpn_peer_state_t *peer_ensure(mesh_network_t *network,mesh_vpn_profile_state_t *vpn,
+                                        const mesh_fabric_member_link_v1_t *link) {
+    mesh_vpn_peer_state_t *p=peer_find(vpn,link->remote_member_id);
+    if(p && p->link_generation==link->generation) return p;
+    if(p) peer_clear(p);
+    for(size_t i=0;i<vpn->peer_capacity;++i) {
+        mesh_vpn_peer_state_t *entry=&vpn->peers[i];
+        if(entry->link_generation && !peer_current(network,entry)) peer_clear(entry);
+        if(!entry->link_generation) {
+            memcpy(entry->member_id,link->remote_member_id,32u);
+            entry->link_generation=link->generation;
+            return entry;
+        }
+    }
+    return NULL;
+}
+static int peer_ready(mesh_network_t *network,const mesh_vpn_peer_state_t *p) {
+    return p && p->verified && p->local_sent && !p->failed && peer_current(network,p);
+}
+static mesh_vpn_peer_state_t *vpn_find_destination(mesh_vpn_profile_state_t *vpn,uint32_t dest) {
+    for(size_t i=0;i<vpn->peer_capacity;++i)
+        if(vpn->peers[i].verified && vpn->peers[i].credential.ipv4_address==dest) return &vpn->peers[i];
+    return NULL;
+}
+static int mesh_network_resolve_gateway(mesh_network_state_v2_t *network,uint32_t dest,
+                                         mesh_vpn_peer_state_t **out) {
+    mesh_vpn_profile_state_t *vpn=&network->vpn;
+    const mesh_vpn_route_v1_t *best=NULL;
+    int local=0,denied=0;
+    *out=NULL;
+    for(size_t i=0;i<vpn->route_count;++i) {
+        const mesh_vpn_route_v1_t *route=&vpn->routes[i];
+        if(!mesh_network_prefix_contains(route->destination_network,route->prefix_length,dest)) continue;
+        if(mesh_mgmt_crypto_equal_32(route->next_hop_node_id,network->fabric->local_node_id)) {
+            local=1;
             continue;
         }
-        saw_route = 1;
-        if (mesh_mgmt_crypto_equal_32(route->next_hop_node_id,
-                                      network->fabric->local_node_id)) {
-            saw_local = 1;
-            continue;
+        mesh_vpn_peer_state_t *p=peer_find(vpn,route->next_hop_node_id);
+        if(!peer_ready(network->handle,p)) continue;
+        if(!(p->credential.roles & mesh_network_route_required_role(route))) {
+            denied=1; continue;
         }
-        binding=mesh_fabric_find_binding(network->fabric,network,route->next_hop_node_id);
-        if(!mesh_fabric_binding_current(binding,now_unix_s)) {
-            continue;
-        }
-        required_role = mesh_network_route_required_role(route);
-        if ((binding->vpn.roles & required_role) == 0u) {
-            saw_unauthorized = 1;
-            continue;
-        }
-        if (mesh_network_route_is_better(route, best)) {
-            best = route;
-            best_binding = binding;
-        }
+        if(mesh_network_route_is_better(route,best)) { best=route; *out=p; }
     }
-    if (best) {
-        *out_route = best;
-        *out_binding = best_binding;
-        return MESH_OK;
-    }
-    if (saw_unauthorized) {
-        return MESH_ERR_UNAUTHORIZED;
-    }
-    if (saw_local && saw_route) {
-        return MESH_ERR_UNSUPPORTED;
-    }
-    return MESH_ERR_NOT_FOUND;
+    if(best) return MESH_OK;
+    if(denied) return MESH_ERR_UNAUTHORIZED;
+    return local ? MESH_ERR_UNSUPPORTED : MESH_ERR_NOT_FOUND;
 }
 
 static int mesh_network_accepts_gateway_destination(
@@ -372,6 +395,8 @@ int mesh_vpn_profile_present(const mesh_vpn_profile_state_t *p) {
     return p->membership.ipv4_address!=0u;
 }
 void mesh_vpn_profile_destroy(mesh_vpn_profile_state_t *p) {
+    for(size_t i=0;i<p->peer_capacity;++i) peer_clear(&p->peers[i]);
+    free(p->peers);
     free(p->routes);
     memset(p,0,sizeof(*p));
 }
@@ -390,7 +415,7 @@ int mesh_vpn_profile_prepare(const mesh_fabric_t *fabric,const mesh_network_spec
     memset(out,0,sizeof(*out));
     if(!spec->vpn) return MESH_OK;
     const mesh_vpn_profile_spec_v1_t *vpn=spec->vpn;
-    if(spec->mtu<MESH_VPN_MTU_MIN || spec->mtu>MESH_VPN_MTU_MAX)
+    if(spec->mtu<=MESH_VPN_MTU_MIN || spec->mtu>MESH_VPN_MTU_MAX+1u)
         return MESH_ERR_INVALID_ARG;
     const mesh_network_issuer_v1_t *issuer=mesh_fabric_find_issuer(fabric,spec->local_membership.issuer_key_id);
     if(!issuer || mesh_vpn_membership_verify_v1(&vpn->membership,&spec->local_membership,issuer)!=MESH_OK)
@@ -399,107 +424,169 @@ int mesh_vpn_profile_prepare(const mesh_fabric_t *fabric,const mesh_network_spec
     if(rc!=MESH_OK) return rc;
     mesh_vpn_route_v1_t *routes=mesh_network_routes_copy(spec);
     if(vpn->route_count && !routes) return MESH_ERR_NO_MEMORY;
+    size_t wire_len=0u;
+    rc=mesh_vpn_membership_encode_v1(&vpn->membership,out->local_wire,sizeof(out->local_wire),&wire_len);
+    if(rc!=MESH_OK) { free(routes); return rc; }
+    if(spec->authorized_peer_count) {
+        out->peers=calloc(spec->authorized_peer_count,sizeof(*out->peers));
+        if(!out->peers) { free(routes); return MESH_ERR_NO_MEMORY; }
+    }
+    out->peer_capacity=spec->authorized_peer_count;
     out->membership=vpn->membership;
     out->routes=routes; out->route_count=vpn->route_count; out->route_epoch=vpn->route_epoch;
     out->authorize_packet=vpn->authorize_packet;
     out->on_packet_received=vpn->on_packet_received; out->user_data=vpn->user_data;
     return MESH_OK;
 }
-int mesh_vpn_profile_encode(const mesh_vpn_profile_state_t *p,uint8_t *out,size_t capacity,size_t *length) {
-    *length=0u;
-    return mesh_vpn_profile_present(p) ? mesh_vpn_membership_encode_v1(&p->membership,out,capacity,length) : MESH_OK;
-}
-int mesh_vpn_peer_equal(const mesh_vpn_peer_state_t *a,const mesh_vpn_peer_state_t *b) {
-    return a->ipv4_address==b->ipv4_address && a->ipv4_prefix==b->ipv4_prefix && a->roles==b->roles;
-}
-int mesh_vpn_peer_verify(const mesh_network_state_v2_t *network,const uint8_t remote[32],
-    const mesh_network_membership_ticket_v1_t *member,const mesh_network_issuer_v1_t *issuer,
-    const uint8_t *extension,size_t length,mesh_vpn_peer_state_t *out) {
-    memset(out,0,sizeof(*out));
-    if(!length) return MESH_OK;
-    mesh_vpn_membership_v1_t vpn;
-    if(mesh_vpn_membership_decode_v1(extension,length,&vpn)!=MESH_OK ||
-       mesh_vpn_membership_verify_v1(&vpn,member,issuer)!=MESH_OK) return MESH_ERR_UNAUTHORIZED;
-    if(mesh_vpn_profile_present(&network->vpn) &&
-       !mesh_network_prefix_contains(network->vpn.membership.ipv4_address,
-           network->vpn.membership.ipv4_prefix,vpn.ipv4_address)) return MESH_ERR_UNAUTHORIZED;
-    for(mesh_network_binding_v2_t *b=network->fabric->bindings;b;b=b->next) {
-        if(b->network==network && b->vpn.ipv4_address==vpn.ipv4_address &&
-           !mesh_mgmt_crypto_equal_32(b->node_id,remote)) return MESH_ERR_CONFLICT;
+/* The VPN wire is protocol 1/2.0, with one explicit kind byte.
+ * ENROLL_REQUEST/RESPONSE carry exactly one MVP1 credential; IPv4
+ * carries one validated packet. No raw-IP or extended-OPEN fallback. */
+static int accept_enrollment(mesh_network_t *handle,mesh_vpn_profile_state_t *vpn,
+    const uint8_t remote[32],const uint8_t *wire,size_t len) {
+    if(len!=1u+MESH_VPN_MEMBERSHIP_WIRE_SIZE) return 0;
+    mesh_fabric_member_link_v1_t link;
+    mesh_fabric_membership_proof_v1_t proof;
+    mesh_vpn_membership_v1_t credential;
+    if(mesh_network_get_member_link_v1(handle,remote,&link)!=MESH_OK ||
+       link.state!=MESH_FABRIC_MEMBER_READY ||
+       mesh_network_get_member_proof_v1(handle,remote,link.generation,&proof)!=MESH_OK ||
+       mesh_vpn_membership_decode_v1(wire+1u,len-1u,&credential)!=MESH_OK ||
+       mesh_vpn_membership_verify_v1(&credential,&proof.member,&proof.issuer)!=MESH_OK ||
+       credential.ipv4_address==vpn->membership.ipv4_address ||
+       !mesh_network_prefix_contains(vpn->membership.ipv4_address,vpn->membership.ipv4_prefix,
+                                    credential.ipv4_address)) return 0;
+    for(size_t i=0;i<vpn->peer_capacity;++i) {
+        mesh_vpn_peer_state_t *p=&vpn->peers[i];
+        if(!p->verified || !peer_current(handle,p)) continue;
+        if(mesh_mgmt_crypto_equal_32(p->member_id,remote)) {
+            /* An existing link cannot acquire a different VPN credential. */
+            if(memcmp(p->credential.signature,credential.signature,64u)!=0) return 0;
+        } else if(p->credential.ipv4_address==credential.ipv4_address) return 0;
     }
-    out->ipv4_address=vpn.ipv4_address; out->ipv4_prefix=vpn.ipv4_prefix; out->roles=vpn.roles;
-    return MESH_OK;
+    mesh_vpn_peer_state_t *p=peer_ensure(handle,vpn,&link);
+    if(!p) return 0;
+    p->credential=credential;
+    p->verified=1;
+    if(wire[0]==MESH_VPN_KIND_ENROLL_REQUEST && !p->replied) p->reply_due=1;
+    return 1;
 }
-static mesh_network_binding_v2_t *vpn_find_destination(mesh_network_state_v2_t *network,uint32_t dest) {
-    for(mesh_network_binding_v2_t *p=network->fabric->bindings;p;p=p->next)
-        if(p->network==network && p->vpn.ipv4_address && p->vpn.ipv4_address==dest) return p;
-    return NULL;
-}
-/* VPN is an ordinary registered upper protocol. It owns IPv4 parsing,
- * member-to-address resolution and one-hop terminal gateway policy. */
 static int vpn_authorize(mesh_network_t *handle,mesh_network_packet_direction_v2_t direction,
-                         const uint8_t remote[32],const uint8_t *packet,size_t len,void *context) {
+                         const uint8_t remote[32],const uint8_t *wire,size_t len,void *context) {
     mesh_network_state_v2_t *network=context;
     mesh_vpn_profile_state_t *vpn=&network->vpn;
-    mesh_network_binding_v2_t *b=mesh_fabric_find_binding(network->fabric,network,remote);
-    if(!mesh_vpn_profile_present(vpn) || !b || !b->vpn.ipv4_address || len<20u) return 0;
-    uint32_t destination=mesh_network_read_u32(packet+16u);
+    if(!len) return 0;
+    if(wire[0]==MESH_VPN_KIND_ENROLL_REQUEST || wire[0]==MESH_VPN_KIND_ENROLL_RESPONSE) {
+        if(direction==MESH_NETWORK_PACKET_IN) return accept_enrollment(handle,vpn,remote,wire,len);
+        return len==1u+sizeof(vpn->local_wire) && memcmp(wire+1u,vpn->local_wire,sizeof(vpn->local_wire))==0;
+    }
+    if(wire[0]!=MESH_VPN_KIND_IPV4 || len<21u) return 0;
+    const uint8_t *packet=wire+1u;
+    --len;
+    mesh_vpn_peer_state_t *p=peer_find(vpn,remote);
+    if(!p || !p->verified || p->failed || !peer_current(handle,p)) return 0;
+    const uint32_t dest=mesh_network_read_u32(packet+16u);
     if(direction==MESH_NETWORK_PACKET_IN) {
-        if(!mesh_network_ipv4_packet_valid(packet,len,b->vpn.ipv4_address,destination) ||
-           (destination!=vpn->membership.ipv4_address &&
-            !mesh_network_accepts_gateway_destination(network,destination))) return 0;
+        if(!mesh_network_ipv4_packet_valid(packet,len,p->credential.ipv4_address,dest) ||
+           (dest!=vpn->membership.ipv4_address &&
+            !mesh_network_accepts_gateway_destination(network,dest))) return 0;
     } else {
-        if(!mesh_network_ipv4_packet_valid(packet,len,vpn->membership.ipv4_address,destination)) return 0;
-        if(destination!=b->vpn.ipv4_address) {
-            /* A known member destination is not a gateway destination.
-             * Do not reinterpret an expired admitted member as a route miss. */
-            mesh_network_binding_v2_t *direct=vpn_find_destination(network,destination);
-            if(direct && direct->active) return 0;
-            /* Only a configured and role-authorized gateway may receive
-             * a non-member destination. Fabric never interprets IP. */
-            const mesh_vpn_route_v1_t *route=NULL;
-            mesh_network_binding_v2_t *gateway=NULL;
-            if(mesh_network_resolve_gateway(network,destination,mesh_fabric_now_unix_s(),&route,&gateway)!=MESH_OK ||
-               gateway!=b) return 0;
+        if(!p->local_sent ||
+           !mesh_network_ipv4_packet_valid(packet,len,vpn->membership.ipv4_address,dest)) return 0;
+        if(dest!=p->credential.ipv4_address) {
+            mesh_vpn_peer_state_t *direct=vpn_find_destination(vpn,dest);
+            if(direct && peer_current(handle,direct)) return 0;
+            mesh_vpn_peer_state_t *gateway=NULL;
+            if(mesh_network_resolve_gateway(network,dest,&gateway)!=MESH_OK || gateway!=p) return 0;
         }
     }
     return !vpn->authorize_packet ||
         vpn->authorize_packet(handle,direction,remote,packet,len,vpn->user_data);
 }
-static void vpn_receive(mesh_network_t *handle,const uint8_t remote[32],const uint8_t *packet,
+static void vpn_receive(mesh_network_t *handle,const uint8_t remote[32],const uint8_t *wire,
                         size_t len,void *context) {
+    if(wire[0]!=MESH_VPN_KIND_IPV4) return; /* enrollment committed by authorization */
     mesh_network_state_v2_t *network=context;
     mesh_vpn_profile_state_t *vpn=&network->vpn;
+    const uint8_t *packet=wire+1u;
     if(mesh_network_read_u32(packet+16u)!=vpn->membership.ipv4_address) vpn->routed_packets_rx++;
-    if(vpn->on_packet_received) vpn->on_packet_received(handle,remote,packet,len,vpn->user_data);
+    if(vpn->on_packet_received) vpn->on_packet_received(handle,remote,packet,len-1u,vpn->user_data);
+}
+static void vpn_progress(mesh_network_t *handle,void *context) {
+    mesh_network_state_v2_t *network=context;
+    mesh_vpn_profile_state_t *vpn=&network->vpn;
+    mesh_fabric_member_link_v1_t links[MESH_NETWORK_PEER_HARD_LIMIT];
+    size_t count=0u;
+    if(mesh_network_copy_member_links_v1(handle,links,MESH_NETWORK_PEER_HARD_LIMIT,&count)!=MESH_OK) return;
+    for(size_t i=0;i<vpn->peer_capacity;++i) {
+        mesh_vpn_peer_state_t *p=&vpn->peers[i];
+        if(p->link_generation && !peer_current(handle,p)) peer_clear(p);
+        if(p->pending && p->pending->settled) {
+            if(p->pending->success) p->local_sent=1;
+            else p->failed=1;
+            enrollment_release(p->pending);
+            p->pending=NULL;
+        }
+    }
+    for(size_t i=0;i<count;++i) {
+        if(links[i].state!=MESH_FABRIC_MEMBER_READY) continue;
+        mesh_vpn_peer_state_t *p=peer_ensure(handle,vpn,&links[i]);
+        if(!p || p->failed || p->pending) continue;
+        const int reply=p->reply_due && !p->replied;
+        if(!reply && p->requested) continue;
+        /* Do not enter native admission when the Fabric callback budget is
+         * already full. This schedules unsent work, not a wire retry. */
+        mesh_fabric_status_v2_t status={.struct_size=sizeof(status)};
+        if(mesh_fabric_get_status_v2(network->fabric,&status)!=MESH_OK ||
+           status.pending_sends>=status.max_pending_sends) return;
+        mesh_vpn_enroll_terminal_t *pending=calloc(1,sizeof(*pending));
+        if(!pending) { p->failed=1; return; }
+        pending->refs=2u;
+        p->pending=pending;
+        p->requested=1;
+        if(reply) { p->replied=1; p->reply_due=0; }
+        uint8_t wire[1u+MESH_VPN_MEMBERSHIP_WIRE_SIZE];
+        wire[0]=reply ? MESH_VPN_KIND_ENROLL_RESPONSE : MESH_VPN_KIND_ENROLL_REQUEST;
+        memcpy(wire+1u,vpn->local_wire,sizeof(vpn->local_wire));
+        const int rc=mesh_network_send_frame_v1(handle,p->member_id,p->link_generation,
+            MESH_VPN_PROTOCOL_ID,MESH_VPN_PROTOCOL_MAJOR,0u,wire,sizeof(wire),enrollment_terminal,pending);
+        if(rc!=MESH_OK) {
+            p->pending=NULL;
+            p->failed=1;
+            /* No native terminal on rejected admission. */
+            enrollment_release(pending);
+            enrollment_release(pending);
+        }
+        return; /* bounded: one new enrollment frame per profile per poll */
+    }
 }
 mesh_fabric_protocol_v1_t mesh_vpn_profile_protocol(mesh_network_state_v2_t *network) {
-    mesh_fabric_protocol_v1_t p={.protocol_id=MESH_VPN_PROTOCOL_ID,.major=1u,
-        .authorize=vpn_authorize,.receive=vpn_receive,.context=network};
+    mesh_fabric_protocol_v1_t p={.protocol_id=MESH_VPN_PROTOCOL_ID,.major=MESH_VPN_PROTOCOL_MAJOR,
+        .authorize=vpn_authorize,.receive=vpn_receive,.context=network,.progress=vpn_progress};
     return p;
 }
 int mesh_vpn_send_packet_v1(mesh_network_t *handle,const uint8_t *packet,size_t len,
                             mesh_fabric_send_terminal_fn complete,void *context) {
     mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
     if(!network || !packet || !complete) return MESH_ERR_INVALID_ARG;
-    if(!mesh_vpn_profile_present(&network->vpn)) return MESH_ERR_UNSUPPORTED;
-    if(len<20u || len>network->mtu) return MESH_ERR_INVALID_ARG;
-    uint32_t destination=mesh_network_read_u32(packet+16u);
-    if(!mesh_network_ipv4_packet_valid(packet,len,network->vpn.membership.ipv4_address,destination))
-        return MESH_ERR_INVALID_ARG;
-    mesh_network_binding_v2_t *b=vpn_find_destination(network,destination);
-    const uint64_t now=mesh_fabric_now_unix_s();
+    mesh_vpn_profile_state_t *vpn=&network->vpn;
+    if(!mesh_vpn_profile_present(vpn)) return MESH_ERR_UNSUPPORTED;
+    if(len<20u || len>=network->mtu) return MESH_ERR_INVALID_ARG;
+    const uint32_t dest=mesh_network_read_u32(packet+16u);
+    if(!mesh_network_ipv4_packet_valid(packet,len,vpn->membership.ipv4_address,dest)) return MESH_ERR_INVALID_ARG;
+    mesh_vpn_peer_state_t *p=vpn_find_destination(vpn,dest);
     int routed=0;
-    if(b && b->active && !mesh_fabric_binding_current(b,now)) return MESH_ERR_UNAUTHORIZED;
-    if(!b || !b->active) {
-        const mesh_vpn_route_v1_t *route=NULL;
-        int rc=mesh_network_resolve_gateway(network,destination,now,&route,&b);
-        if(rc!=MESH_OK) { network->vpn.route_misses++; return rc; }
+    if(p && !peer_ready(handle,p)) return MESH_ERR_UNAUTHORIZED;
+    if(!p) {
+        const int rc=mesh_network_resolve_gateway(network,dest,&p);
+        if(rc!=MESH_OK) { vpn->route_misses++; return rc; }
         routed=1;
     }
-    int rc=mesh_network_send_frame_v1(handle,b->node_id,b->service_member_generation,
-        MESH_VPN_PROTOCOL_ID,1u,0u,packet,len,complete,context);
-    if(rc==MESH_OK && routed) network->vpn.routed_packets_tx++;
+    uint8_t wire[MESH_VPN_MTU_MAX+1u];
+    wire[0]=MESH_VPN_KIND_IPV4;
+    memcpy(wire+1u,packet,len);
+    const int rc=mesh_network_send_frame_v1(handle,p->member_id,p->link_generation,
+        MESH_VPN_PROTOCOL_ID,MESH_VPN_PROTOCOL_MAJOR,0u,wire,len+1u,complete,context);
+    if(rc==MESH_OK && routed) vpn->routed_packets_tx++;
     return rc;
 }
 int mesh_vpn_get_status_v1(mesh_network_t *handle,mesh_vpn_status_v1_t *out) {
@@ -510,6 +597,8 @@ int mesh_vpn_get_status_v1(mesh_network_t *handle,mesh_vpn_status_v1_t *out) {
     if(!mesh_vpn_profile_present(p)) return MESH_ERR_UNSUPPORTED;
     out->ipv4_address=p->membership.ipv4_address; out->ipv4_prefix=p->membership.ipv4_prefix;
     out->route_epoch=p->route_epoch; out->route_count=p->route_count;
+    for(size_t i=0;i<p->peer_capacity;++i)
+        if(peer_ready(handle,&p->peers[i])) out->ready_members++;
     out->routed_packets_tx=p->routed_packets_tx; out->routed_packets_rx=p->routed_packets_rx;
     out->route_misses=p->route_misses;
     return MESH_OK;

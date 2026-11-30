@@ -15,7 +15,6 @@ typedef struct mesh_network_state_v2_s mesh_network_state_v2_t;
 typedef struct mesh_network_binding_v2_s {
     mesh_network_state_v2_t *network;
     uint8_t node_id[MESH_NETWORK_IDENTITY_SIZE];
-    mesh_vpn_peer_state_t vpn;
     mesh_network_membership_ticket_v1_t remote_membership;
     uint64_t service_member_generation;
     uint64_t last_rx_sequence;
