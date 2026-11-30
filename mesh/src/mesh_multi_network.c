@@ -17,12 +17,13 @@
 #define MESH_VPN_MEMBERSHIP_BODY_SIZE 20u
 #define MESH_VPN_MEMBERSHIP_MAGIC "MVP1"
 
-#define MESH_NETWORK_FRAME_MAGIC "TMF1"
-#define MESH_NETWORK_FRAME_VERSION 1u
-#define MESH_NETWORK_FRAME_HEADER_SIZE 128u
+#define MESH_NETWORK_FRAME_MAGIC "TMF2"
+#define MESH_NETWORK_FRAME_VERSION 2u
+#define MESH_NETWORK_FRAME_HEADER_SIZE 144u
 #define MESH_NETWORK_FRAME_KIND_OPEN 1u
 #define MESH_NETWORK_FRAME_KIND_DATA 2u
 #define MESH_NETWORK_FRAME_KIND_CLOSE 3u
+#define MESH_NETWORK_FRAME_KIND_ACCEPT 4u
 typedef enum {
     MESH_FABRIC_CREATED = 1,
     MESH_FABRIC_RUNNING = 2,
@@ -45,8 +46,10 @@ typedef struct mesh_network_binding_v2_s {
     uint32_t roles;
     uint64_t last_rx_sequence;
     uint64_t next_tx_sequence;
+    uint64_t local_link_id,remote_link_id;
+    uint8_t remote_open_digest[32];
     int active;
-    int open_sent;
+    int open_sent,accept_sent,accept_received;
     struct mesh_network_binding_v2_s *next;
 } mesh_network_binding_v2_t;
 
@@ -94,6 +97,7 @@ struct mesh_fabric_s {
     size_t network_count;
     size_t binding_count;
     uint64_t next_service_member_generation;
+    uint64_t next_link_id;
     size_t max_networks;
     size_t max_bindings;
     size_t max_packet_size;
@@ -114,6 +118,7 @@ typedef struct {
     uint64_t sequence;
     uint32_t protocol_id;
     uint16_t protocol_major,protocol_minor;
+    uint64_t source_link_id,destination_link_id;
     const uint8_t *payload;
     size_t payload_len;
 } mesh_network_frame_view_v2_t;
@@ -863,6 +868,8 @@ static int mesh_network_frame_encode(
     mesh_network_write_u32(out+120u,view->protocol_id);
     mesh_network_write_u16(out+124u,view->protocol_major);
     mesh_network_write_u16(out+126u,view->protocol_minor);
+    mesh_network_write_u64(out+128u,view->source_link_id);
+    mesh_network_write_u64(out+136u,view->destination_link_id);
     if (view->payload_len > 0u) {
         memcpy(out + MESH_NETWORK_FRAME_HEADER_SIZE, view->payload,
                view->payload_len);
@@ -901,17 +908,24 @@ static int mesh_network_frame_decode(const uint8_t *frame, size_t frame_len,
     view->protocol_id=mesh_network_read_u32(frame+120u);
     view->protocol_major=mesh_network_read_u16(frame+124u);
     view->protocol_minor=mesh_network_read_u16(frame+126u);
+    view->source_link_id=mesh_network_read_u64(frame+128u);
+    view->destination_link_id=mesh_network_read_u64(frame+136u);
     view->payload = frame + MESH_NETWORK_FRAME_HEADER_SIZE;
     view->payload_len = payload_len;
     if (mesh_network_bytes_are_zero(view->network_uid.bytes,
                                     sizeof(view->network_uid.bytes)) ||
         mesh_network_bytes_are_zero(view->source_node_id,32u) ||
         mesh_network_bytes_are_zero(view->destination_node_id,32u) ||
-        !view->generation || !view->policy_epoch ||
+        !view->generation || !view->policy_epoch || !view->source_link_id ||
+        (view->kind==MESH_NETWORK_FRAME_KIND_OPEN
+             ? view->destination_link_id!=0u : view->destination_link_id==0u) ||
         (view->kind==MESH_NETWORK_FRAME_KIND_DATA
            ? (!view->protocol_id || !view->protocol_major || !view->sequence || !payload_len)
-           : ((view->kind!=MESH_NETWORK_FRAME_KIND_OPEN && view->kind!=MESH_NETWORK_FRAME_KIND_CLOSE) ||
-              view->protocol_id || view->protocol_major || view->protocol_minor || view->sequence))) {
+           : ((view->kind!=MESH_NETWORK_FRAME_KIND_OPEN &&
+               view->kind!=MESH_NETWORK_FRAME_KIND_CLOSE &&
+               view->kind!=MESH_NETWORK_FRAME_KIND_ACCEPT) ||
+              view->protocol_id || view->protocol_major || view->protocol_minor || view->sequence ||
+              (view->kind!=MESH_NETWORK_FRAME_KIND_OPEN && payload_len)))) {
         return MESH_ERR_INVALID_ARG;
     }
     return MESH_OK;
@@ -964,6 +978,60 @@ static int mesh_network_send_frame(mesh_fabric_t *fabric,
     return result;
 }
 
+/* Pending OPEN consumes one bounded binding slot, but grants no data or
+ * service admission until both sides acknowledge the exact link pair. */
+static int ensure_link(mesh_network_state_v2_t *network,const uint8_t remote[32],
+                       mesh_network_binding_v2_t **out) {
+    mesh_fabric_t *fabric=network->fabric;
+    mesh_network_binding_v2_t *b=mesh_network_find_binding(fabric,network,remote,0u);
+    *out=NULL;
+    if(b) { *out=b; return MESH_OK; }
+    if(fabric->binding_count>=fabric->max_bindings || fabric->next_link_id==UINT64_MAX) {
+        fabric->capacity_rejections++;
+        return MESH_ERR_RESOURCE_EXHAUSTED;
+    }
+    b=calloc(1,sizeof(*b));
+    if(!b) return MESH_ERR_NO_MEMORY;
+    b->network=network;
+    memcpy(b->node_id,remote,32u);
+    b->local_link_id=++fabric->next_link_id;
+    b->next=fabric->bindings;
+    fabric->bindings=b;
+    fabric->binding_count++;
+    *out=b;
+    return MESH_OK;
+}
+static int activate_link(mesh_network_binding_v2_t *b) {
+    if(b->active || !b->open_sent || !b->remote_link_id || !b->accept_sent || !b->accept_received)
+        return MESH_OK;
+    mesh_fabric_t *fabric=b->network->fabric;
+    uint64_t now=mesh_network_now_unix_s();
+    if(!mesh_network_ticket_is_current(&b->network->local_membership,now) ||
+       now<b->not_before_unix_s || now>b->not_after_unix_s) return MESH_ERR_UNAUTHORIZED;
+    if(fabric->next_service_member_generation==UINT64_MAX) return MESH_ERR_RESOURCE_EXHAUSTED;
+    b->service_member_generation=++fabric->next_service_member_generation;
+    b->active=1;
+    return MESH_OK;
+}
+static int send_member_accept(mesh_network_binding_v2_t *b) {
+    if(b->accept_sent) return activate_link(b);
+    mesh_network_state_v2_t *network=b->network;
+    mesh_network_frame_view_v2_t frame={0};
+    frame.kind=MESH_NETWORK_FRAME_KIND_ACCEPT;
+    frame.network_uid=network->uid;
+    frame.generation=network->generation;
+    frame.policy_epoch=network->policy_epoch;
+    memcpy(frame.source_node_id,network->fabric->local_node_id,32u);
+    memcpy(frame.destination_node_id,b->node_id,32u);
+    frame.source_link_id=b->local_link_id;
+    frame.destination_link_id=b->remote_link_id;
+    int rc=mesh_network_send_frame(network->fabric,b->node_id,&frame);
+    /* On a failed native admission the physical peer may already be gone. */
+    if(rc!=MESH_OK) return rc;
+    b->accept_sent=1;
+    return activate_link(b);
+}
+
 static int mesh_network_send_open_to_peer(
     mesh_network_state_v2_t *network,
     const uint8_t destination_node_id[MESH_NETWORK_IDENTITY_SIZE]) {
@@ -990,8 +1058,12 @@ static int mesh_network_send_open_to_peer(
         if(result!=MESH_OK) return result;
         ticket_len+=profile_len;
     }
+    mesh_network_binding_v2_t *b=NULL;
+    result=ensure_link(network,destination_node_id,&b);
+    if(result!=MESH_OK) return result;
     memset(&frame, 0, sizeof(frame));
     frame.kind = MESH_NETWORK_FRAME_KIND_OPEN;
+    frame.source_link_id=b->local_link_id;
     frame.network_uid = network->uid;
     frame.generation = network->generation;
     frame.policy_epoch = network->policy_epoch;
@@ -1004,6 +1076,7 @@ static int mesh_network_send_open_to_peer(
     result = mesh_network_send_frame(network->fabric, destination_node_id,
                                      &frame);
     mesh_mgmt_crypto_wipe(ticket, sizeof(ticket));
+    if(result==MESH_OK) b->open_sent=1;
     return result;
 }
 
@@ -1177,7 +1250,7 @@ static void mesh_network_remove_bindings(mesh_fabric_t *fabric,
 
 static void mesh_network_send_close(mesh_network_binding_v2_t *binding) {
     mesh_network_frame_view_v2_t frame;
-    if (!binding || !binding->active || !binding->network ||
+    if (!binding || !binding->remote_link_id || !binding->network ||
         !binding->network->fabric) {
         return;
     }
@@ -1188,6 +1261,8 @@ static void mesh_network_send_close(mesh_network_binding_v2_t *binding) {
     frame.policy_epoch = binding->network->policy_epoch;
     memcpy(frame.source_node_id, binding->network->fabric->local_node_id, 32u);
     memcpy(frame.destination_node_id, binding->node_id, 32u);
+    frame.source_link_id=binding->local_link_id;
+    frame.destination_link_id=binding->remote_link_id;
     (void)mesh_network_send_frame(binding->network->fabric, binding->node_id,
                                   &frame);
 }
@@ -1649,6 +1724,8 @@ static int send_data(mesh_network_state_v2_t *network,mesh_network_binding_v2_t 
     memcpy(frame.source_node_id,network->fabric->local_node_id,32u);
     memcpy(frame.destination_node_id,b->node_id,32u);
     frame.sequence=++b->next_tx_sequence;
+    frame.source_link_id=b->local_link_id;
+    frame.destination_link_id=b->remote_link_id;
     frame.protocol_id=id; frame.protocol_major=major; frame.protocol_minor=minor;
     frame.payload=payload; frame.payload_len=len;
     int rc=mesh_network_send_frame(network->fabric,b->node_id,&frame);
@@ -1719,15 +1796,14 @@ static int mesh_network_accept_open(
     const mesh_network_issuer_v1_t *issuer;
     mesh_network_binding_v2_t *binding;
     mesh_network_binding_v2_t *address_owner;
-    uint8_t digest[32];
-    int new_binding = 0;
-    int epoch_advanced = 0;
+    uint8_t digest[32],open_digest[32];
     int result = MESH_ERR_UNAUTHORIZED;
     memset(&ticket, 0, sizeof(ticket));
     memset(digest, 0, sizeof(digest));
     network = mesh_network_find(fabric, &frame->network_uid);
     if (!network || network->lifecycle != MESH_NETWORK_ACTIVE ||
         !mesh_network_peer_authorized(network, authenticated_node_id) ||
+        !mesh_network_ticket_is_current(&network->local_membership,mesh_network_now_unix_s()) ||
         (frame->payload_len != MESH_NETWORK_TICKET_WIRE_SIZE &&
          frame->payload_len != MESH_NETWORK_TICKET_WIRE_SIZE+MESH_VPN_MEMBERSHIP_WIRE_SIZE) ||
         frame->generation != network->generation ||
@@ -1772,80 +1848,78 @@ static int mesh_network_accept_open(
         result = MESH_ERR_CONFLICT;
         goto cleanup;
     }
-    binding = mesh_network_find_binding(fabric, network,
-                                        authenticated_node_id, 0u);
-    if (binding &&
-        (ticket.membership_generation < binding->membership_generation ||
-         ticket.node_key_epoch < binding->node_key_epoch)) {
-        result = MESH_ERR_STALE_EPOCH;
+    binding=mesh_network_find_binding(fabric,network,authenticated_node_id,0u);
+    if(salts_crypto_sha256(frame->payload,frame->payload_len,open_digest)!=SALTS_CRYPTO_OK) {
+        result=MESH_ERR_NETWORK;
         goto cleanup;
     }
-    if (binding &&
-        ticket.membership_generation == binding->membership_generation &&
-        ticket.node_key_epoch == binding->node_key_epoch &&
-        (binding->ipv4_address != vpn.ipv4_address ||
-         binding->ipv4_prefix != vpn.ipv4_prefix || binding->roles != vpn.roles)) {
-        result = MESH_ERR_CONFLICT;
-        goto cleanup;
-    }
-    /* A renewed ticket after an expired membership is a new authorization
-     * lifetime even when the signed membership/key epochs are unchanged.
-     * Do not reset packet replay counters for that renewal alone. */
-    const uint64_t now=mesh_network_now_unix_s();
-    const int new_service_lifetime=!binding ||
-        ticket.membership_generation>binding->membership_generation ||
-        ticket.node_key_epoch>binding->node_key_epoch ||
-        now<binding->not_before_unix_s || now>binding->not_after_unix_s;
-    if (new_service_lifetime && fabric->next_service_member_generation==UINT64_MAX) {
-        result=MESH_ERR_RESOURCE_EXHAUSTED;
-        goto cleanup;
-    }
-    if (!binding) {
-        if (fabric->binding_count >= fabric->max_bindings) {
-            fabric->capacity_rejections++;
-            result = MESH_ERR_RESOURCE_EXHAUSTED;
+    if(binding && binding->remote_link_id) {
+        if(frame->source_link_id<binding->remote_link_id ||
+           ticket.membership_generation<binding->membership_generation ||
+           ticket.node_key_epoch<binding->node_key_epoch) {
+            result=MESH_ERR_STALE_EPOCH;
             goto cleanup;
         }
-        binding = (mesh_network_binding_v2_t *)calloc(1, sizeof(*binding));
-        if (!binding) {
-            result = MESH_ERR_NO_MEMORY;
+        if(frame->source_link_id==binding->remote_link_id) {
+            /* Same OPEN is idempotent; it cannot change a credential or
+             * restart a lifetime/replay window. No reply loop. */
+            result=mesh_mgmt_crypto_equal_32(open_digest,binding->remote_open_digest)
+                   ? MESH_OK : MESH_ERR_CONFLICT;
             goto cleanup;
         }
-        binding->network = network;
-        memcpy(binding->node_id, authenticated_node_id, 32u);
-        binding->next = fabric->bindings;
-        fabric->bindings = binding;
-        fabric->binding_count++;
-        new_binding = 1;
-    } else if (ticket.membership_generation > binding->membership_generation ||
-               ticket.node_key_epoch > binding->node_key_epoch) {
-        epoch_advanced = 1;
+        if(ticket.membership_generation==binding->membership_generation &&
+           ticket.node_key_epoch==binding->node_key_epoch &&
+           (binding->ipv4_address!=vpn.ipv4_address || binding->ipv4_prefix!=vpn.ipv4_prefix ||
+            binding->roles!=vpn.roles)) {
+            result=MESH_ERR_CONFLICT;
+            goto cleanup;
+        }
     }
-    binding->ipv4_address = vpn.ipv4_address;
-    binding->ipv4_prefix = vpn.ipv4_prefix;
-    binding->membership_generation = ticket.membership_generation;
-    binding->node_key_epoch = ticket.node_key_epoch;
-    binding->not_before_unix_s = ticket.not_before_unix_s;
-    binding->not_after_unix_s = ticket.not_after_unix_s;
-    binding->roles = vpn.roles;
-    if (new_service_lifetime)
-        binding->service_member_generation=++fabric->next_service_member_generation;
-    if (new_binding || epoch_advanced) {
-        binding->last_rx_sequence = 0u;
-        binding->next_tx_sequence = 0u;
-    }
-    binding->active = 1;
-    result = MESH_OK;
-    if (new_binding || !binding->open_sent) {
-        binding->open_sent = 1;
-        (void)mesh_network_send_open_to_peer(network, authenticated_node_id);
-    }
+    result=ensure_link(network,authenticated_node_id,&binding);
+    if(result!=MESH_OK) goto cleanup;
+    /* A new remote lifetime fences every old DATA/CLOSE and grant. Keep
+     * our local token until our own snapshot/detach/physical close. */
+    binding->active=0;
+    binding->service_member_generation=0u;
+    binding->remote_link_id=frame->source_link_id;
+    memcpy(binding->remote_open_digest,open_digest,32u);
+    binding->accept_sent=0;
+    binding->accept_received=0;
+    binding->last_rx_sequence=0u;
+    binding->next_tx_sequence=0u;
+    binding->ipv4_address=vpn.ipv4_address;
+    binding->ipv4_prefix=vpn.ipv4_prefix;
+    binding->membership_generation=ticket.membership_generation;
+    binding->node_key_epoch=ticket.node_key_epoch;
+    binding->not_before_unix_s=ticket.not_before_unix_s;
+    binding->not_after_unix_s=ticket.not_after_unix_s;
+    binding->roles=vpn.roles;
+    /* The peer might have attached after our initial OPEN. Advertise our
+     * existing token once in response to its new OPEN before ACCEPT. */
+    result=mesh_network_send_open_to_peer(network,authenticated_node_id);
+    if(result==MESH_OK) result=send_member_accept(binding);
 
 cleanup:
     mesh_mgmt_crypto_wipe(&ticket, sizeof(ticket));
     mesh_mgmt_crypto_wipe(&vpn,sizeof(vpn));
     mesh_mgmt_crypto_wipe(digest, sizeof(digest));
     return result;
+}
+
+static int mesh_network_accept_member(mesh_fabric_t *fabric,const uint8_t remote[32],
+                                     const mesh_network_frame_view_v2_t *frame) {
+    mesh_network_state_v2_t *network=mesh_network_find(fabric,&frame->network_uid);
+    if(!network || network->lifecycle!=MESH_NETWORK_ACTIVE ||
+       frame->generation!=network->generation || frame->policy_epoch!=network->policy_epoch ||
+       !mesh_mgmt_crypto_equal_32(frame->source_node_id,remote) ||
+       !mesh_mgmt_crypto_equal_32(frame->destination_node_id,fabric->local_node_id))
+        return MESH_ERR_UNAUTHORIZED;
+    mesh_network_binding_v2_t *b=mesh_network_find_binding(fabric,network,remote,0u);
+    if(!b || !b->open_sent || !b->remote_link_id ||
+       frame->source_link_id!=b->remote_link_id || frame->destination_link_id!=b->local_link_id)
+        return MESH_ERR_STALE_EPOCH;
+    b->accept_received=1;
+    return activate_link(b);
 }
 
 /* Only the explicit IPv4 profile interprets addresses and gateway routes. */
@@ -1873,6 +1947,7 @@ static int mesh_network_accept_data(mesh_fabric_t *fabric,const uint8_t authenti
     uint64_t now=mesh_network_now_unix_s();
     if(!binding_current(b,now) || !mesh_network_ticket_is_current(&network->local_membership,now) ||
        frame->generation!=network->generation || frame->policy_epoch!=network->policy_epoch ||
+       frame->source_link_id!=b->remote_link_id || frame->destination_link_id!=b->local_link_id ||
        !mesh_mgmt_crypto_equal_32(frame->source_node_id,authenticated_node_id) ||
        !mesh_mgmt_crypto_equal_32(frame->destination_node_id,fabric->local_node_id) ||
        frame->payload_len>fabric->max_packet_size || frame->payload_len>network->mtu) {
@@ -1919,6 +1994,9 @@ static int mesh_network_accept_close(
                                    fabric->local_node_id)) {
         return MESH_ERR_UNAUTHORIZED;
     }
+    mesh_network_binding_v2_t *b=mesh_network_find_binding(fabric,network,authenticated_node_id,0u);
+    if(!b || frame->source_link_id!=b->remote_link_id ||
+       frame->destination_link_id!=b->local_link_id) return MESH_ERR_STALE_EPOCH;
     mesh_network_remove_bindings(fabric, network, authenticated_node_id);
     return MESH_OK;
 }
@@ -1948,6 +2026,9 @@ int mesh_multi_network_offer_message_v2(
             if (result == MESH_ERR_UNAUTHORIZED) {
                 fabric->unauthorized_opens++;
             }
+            break;
+        case MESH_NETWORK_FRAME_KIND_ACCEPT:
+            result=mesh_network_accept_member(fabric,authenticated_node_id,&view);
             break;
         case MESH_NETWORK_FRAME_KIND_DATA:
             result = mesh_network_accept_data(fabric, authenticated_node_id,
@@ -1989,6 +2070,33 @@ void mesh_multi_network_peer_closed_v2(
     mesh_network_remove_bindings(fabric, NULL, authenticated_node_id);
 }
 
+int mesh_network_get_member_link_v1(mesh_network_t *handle,const uint8_t remote[32],
+                                    mesh_fabric_member_link_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
+    if(!network || !remote) return MESH_ERR_INVALID_ARG;
+    mesh_network_binding_v2_t *b=mesh_network_find_binding(network->fabric,network,remote,0u);
+    if(!b) return MESH_ERR_NOT_FOUND;
+    const uint64_t now=mesh_network_now_unix_s();
+    out->network_uid=network->uid;
+    memcpy(out->remote_member_id,b->node_id,32u);
+    out->network_generation=network->generation;
+    out->policy_epoch=network->policy_epoch;
+    out->local_link_id=b->local_link_id;
+    out->remote_link_id=b->remote_link_id;
+    out->state=MESH_FABRIC_MEMBER_OPENING;
+    if(binding_current(b,now) && mesh_network_ticket_is_current(&network->local_membership,now)) {
+        out->state=MESH_FABRIC_MEMBER_READY;
+        out->generation=b->service_member_generation;
+    } else if(b->remote_link_id &&
+              (now<b->not_before_unix_s || now>b->not_after_unix_s ||
+               !mesh_network_ticket_is_current(&network->local_membership,now))) {
+        out->state=MESH_FABRIC_MEMBER_EXPIRED;
+    }
+    return MESH_OK;
+}
+
 int mesh_network_get_status_v2(mesh_network_t *network_handle,
                                mesh_network_status_v2_t *out_status) {
     mesh_network_state_v2_t *network =
@@ -2009,7 +2117,9 @@ int mesh_network_get_status_v2(mesh_network_t *network_handle,
     out_status->ipv4_prefix = network->local_vpn.ipv4_prefix;
     out_status->mtu = network->mtu;
     for (binding = network->fabric->bindings; binding; binding = binding->next) {
-        if (binding->network == network && binding->active) {
+        if (binding->network == network &&
+            binding_current(binding,mesh_network_now_unix_s()) &&
+            mesh_network_ticket_is_current(&network->local_membership,mesh_network_now_unix_s())) {
             out_status->active_bindings++;
         }
     }

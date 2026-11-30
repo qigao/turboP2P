@@ -2831,9 +2831,9 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
 
     /* The two compositions never interpret one another's wire format.
      * The Fabric physical owner accepts only explicit registered protocols
-     * (above) and TMF1. No virtual-IP HELLO, route or raw-IP fallback. */
+     * (above) and TMF2. No virtual-IP HELLO, route or raw-IP fallback. */
     if(mesh->multi_network_fabric) {
-        if(len>=4u && memcmp(data,"TMF1",4u)==0) {
+        if(len>=4u && memcmp(data,"TMF2",4u)==0) {
             uint8_t member_id[32];
             peer=mesh_find_peer_by_p2p(mesh,p2p_peer);
             if(peer && peer->announced && peer->transport_authenticated &&
@@ -2844,7 +2844,8 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         }
         return;
     }
-    if(len>=4u && (memcmp(data,"TMN2",4u)==0 || memcmp(data,"TMF1",4u)==0))
+    if(len>=4u && (memcmp(data,"TMN2",4u)==0 || memcmp(data,"TMF1",4u)==0 ||
+                  memcmp(data,"TMF2",4u)==0))
         return;
 
     const char *msg = (const char *)data;
@@ -3566,6 +3567,7 @@ int mesh_protocol_attach_v1(mesh_network_t *mesh,
         (attachment->prefix[0] >> 4u) == 6u ||
         memcmp(attachment->prefix, "TMN2", 4u) == 0 ||
         memcmp(attachment->prefix, "TMF1", 4u) == 0 ||
+        memcmp(attachment->prefix, "TMF2", 4u) == 0 ||
         memcmp(attachment->prefix, "MESH", 4u) == 0)
         return MESH_ERR_INVALID_ARG;
     if (mesh->terminal) return MESH_ERR_CLOSED;

@@ -333,6 +333,27 @@ MESH_API int mesh_network_send_packet_v2(
     mesh_network_t *network, const uint8_t *packet, size_t packet_len,
     uint64_t deadline_after_ms);
 
+typedef enum {
+    MESH_FABRIC_MEMBER_OPENING=1,
+    MESH_FABRIC_MEMBER_READY=2,
+    MESH_FABRIC_MEMBER_EXPIRED=3
+} mesh_fabric_member_state_v1_t;
+
+typedef struct {
+    mesh_network_uid_t network_uid;
+    uint8_t remote_member_id[32];
+    uint64_t network_generation,policy_epoch;
+    uint64_t local_link_id,remote_link_id;
+    uint64_t generation; /* nonzero only for current READY lifetime */
+    mesh_fabric_member_state_v1_t state;
+} mesh_fabric_member_link_v1_t;
+
+/* Copy current adjacent link facts, not a retained peer/Network handle.
+ * OPENING cannot admit DATA or service grants; READY requires both ACCEPTs.
+ * Local generation changes when a link is replaced, even at same epochs. */
+MESH_API int mesh_network_get_member_link_v1(mesh_network_t *network,
+    const uint8_t remote[32],mesh_fabric_member_link_v1_t *out);
+
 /* Register one upper protocol per Network; exact version, no wildcard.
  * These are local owner registrations, not peer-provisioned service grants. */
 MESH_API int mesh_network_register_protocol_v1(mesh_network_t *network,
