@@ -1,9 +1,9 @@
 # Authenticated production Mesh data plane and MMP runtime over CNet/P2P.
 # Unported control services are not part of the active target graph.
-find_package(Chttp 0.1.6 EXACT CONFIG REQUIRED
+find_package(Chttp 0.1.8 EXACT CONFIG REQUIRED
   PATHS "$ENV{CHTTP_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-# Release 0.3.1 has Config/Targets but no ConfigVersion file. The CI archive
-# lock pins the exact producer bytes; no legacy runtime or fallback target.
+# TurboWasm 0.4.0: the CI archive lock pins the exact producer bytes and
+# its matching dependency family. Only Runtime is used here, not DatabaseNative.
 set(ENV{SALTSCORE_ROOT} "$ENV{SALTS_CNET_ROOT}")
 find_package(TurboWasm CONFIG REQUIRED
   PATHS "$ENV{TURBOWASM_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)

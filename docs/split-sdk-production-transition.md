@@ -524,3 +524,33 @@ launches no guest. Separate process test checks missing/tampered object
 before spawn. No guest path/FD, external I/O, remote namespace lookup,
 or actual output artifact publication; meshd YAML object configuration
 and other OS backends remain outside this gate. Exact-head CI pending.
+
+## TurboWasm 0.4.0 and matching SDK checkpoint
+
+CI #175 qualified OBJECT_READ against 0.3.1. Upgrade the Linux x64
+release lock as one coherent family, following the producer's
+cmake/ci/sdk-lock.json at 0d844f611bf37cffc03cf6e14f4f302dee553817:
+Base 0.1.11 and cache 0.1.9 unchanged; CMeta 0.1.12,
+SaltsCNet 0.1.22, SaltsUtils 0.1.11, CHttp 0.1.8, TurboWasm 0.4.0.
+Original published archive names, sizes and SHA-256 digests are pinned.
+Keep existing Runtime-only linkage and all real native, process, CNet,
+M3 object, signed RESULT/ACK and focused sanitizer regression tests.
+The public Runtime/module/link/instance/value/execution/status headers
+used by the isolated worker are unchanged from 0.3.1. No compatibility
+shim, new probing workflow, installer or consumer test. Native producer
+CI 46322196231 passed all seven platform jobs and aggregate; Android is
+cross-build/install qualification only. TurboP2P's exact-head Linux x64
+CI is still required.
+
+0.4.0 exposes database lifecycle/bridge/worker/native provider SDK and
+application WIT, not a WASI database standard. Keep DatabaseNative
+(TurboDB 0.1.9 plus matching drivers) out of the isolated child and the
+Runtime-only dependency graph. A future database capability must use
+parent-side authority, explicit per-guest alias/statement templates,
+bounded authenticated IPC, generation-checked pending host waits,
+native worker terminal receipts and checked teardown. Do not grant
+ambient SQL, paths, endpoints, credentials, direct sockets or automatic
+write retry. SQLite read-only is the first intended gate; MySQL/Redis
+and transactions need their own authorization and indeterminate-effect
+qualification. No database integration or OBJECT_WRITE claim in this
+dependency-only checkpoint.
