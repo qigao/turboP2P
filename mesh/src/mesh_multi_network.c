@@ -43,7 +43,9 @@ typedef struct mesh_network_binding_v2_s {
     uint32_t ipv4_address;
     uint64_t membership_generation;
     uint64_t node_key_epoch;
+    uint64_t not_before_unix_s;
     uint64_t not_after_unix_s;
+    uint64_t service_member_generation;
     uint32_t roles;
     uint64_t last_rx_sequence;
     uint64_t next_tx_sequence;
@@ -93,6 +95,7 @@ struct mesh_fabric_s {
     mesh_network_binding_v2_t *bindings;
     size_t network_count;
     size_t binding_count;
+    uint64_t next_service_member_generation;
     size_t max_networks;
     size_t max_bindings;
     size_t max_packet_size;
@@ -513,6 +516,36 @@ static int mesh_network_peer_authorized(
         }
     }
     return 0;
+}
+
+/* Read the live membership fact, not a second ACL or a cached ticket. The
+ * unique generation is local to this Fabric lifetime, and never reused. */
+uint64_t mesh_fabric_service_member_generation_v1(
+    mesh_fabric_t *fabric,const uint8_t mesh_id[32],const uint8_t network_uid[16],
+    uint64_t network_generation,uint64_t policy_epoch,
+    const uint8_t initiator_node_id[32],const uint8_t responder_node_id[32]) {
+    if(!fabric || !mesh_id || !network_uid || !initiator_node_id || !responder_node_id ||
+       fabric->lifecycle!=MESH_FABRIC_RUNNING ||
+       !mesh_mgmt_crypto_equal_32(fabric->mesh_id,mesh_id)) return 0u;
+    const uint8_t *remote;
+    if(mesh_mgmt_crypto_equal_32(fabric->local_node_id,initiator_node_id))
+        remote=responder_node_id;
+    else if(mesh_mgmt_crypto_equal_32(fabric->local_node_id,responder_node_id))
+        remote=initiator_node_id;
+    else return 0u;
+    mesh_network_uid_t uid;
+    memcpy(uid.bytes,network_uid,sizeof(uid.bytes));
+    mesh_network_state_v2_t *network=mesh_network_find(fabric,&uid);
+    const uint64_t now=mesh_network_now_unix_s();
+    if(!network || network->lifecycle!=MESH_NETWORK_ACTIVE ||
+       network->generation!=network_generation || network->policy_epoch!=policy_epoch ||
+       !mesh_network_ticket_is_current(&network->local_membership,now) ||
+       !(network->local_membership.roles & MESH_NETWORK_ROLE_MEMBER) ||
+       !mesh_network_peer_authorized(network,remote)) return 0u;
+    mesh_network_binding_v2_t *binding=mesh_network_find_binding(fabric,network,remote,0u);
+    if(!binding || !binding->active || !(binding->roles & MESH_NETWORK_ROLE_MEMBER) ||
+       now<binding->not_before_unix_s || now>binding->not_after_unix_s) return 0u;
+    return binding->service_member_generation;
 }
 
 static int mesh_network_prefix_contains(uint32_t network_address,
@@ -1683,6 +1716,12 @@ static int mesh_network_accept_open(
         result = MESH_ERR_CONFLICT;
         goto cleanup;
     }
+    if ((!binding || ticket.membership_generation > binding->membership_generation ||
+         ticket.node_key_epoch > binding->node_key_epoch) &&
+        fabric->next_service_member_generation==UINT64_MAX) {
+        result=MESH_ERR_RESOURCE_EXHAUSTED;
+        goto cleanup;
+    }
     if (!binding) {
         if (fabric->binding_count >= fabric->max_bindings) {
             fabric->capacity_rejections++;
@@ -1707,9 +1746,11 @@ static int mesh_network_accept_open(
     binding->ipv4_address = ticket.ipv4_address;
     binding->membership_generation = ticket.membership_generation;
     binding->node_key_epoch = ticket.node_key_epoch;
+    binding->not_before_unix_s = ticket.not_before_unix_s;
     binding->not_after_unix_s = ticket.not_after_unix_s;
     binding->roles = ticket.roles;
     if (new_binding || epoch_advanced) {
+        binding->service_member_generation=++fabric->next_service_member_generation;
         binding->last_rx_sequence = 0u;
         binding->next_tx_sequence = 0u;
     }

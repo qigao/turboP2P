@@ -179,6 +179,33 @@ static mesh_stream_bind_result_t validate_live_entry(mesh_stream_bind_store_entr
   return MESH_STREAM_BIND_OK;
 }
 
+uint64_t mesh_stream_bind_authorization_v1(
+    const mesh_service_authorizer_v1_t *authority,const mesh_stream_bind_claims_v1_t *claims) {
+  if(!authority || !authority->authorize || !claims_are_valid(claims)) return 0u;
+  mesh_service_claim_v1_t claim={0};
+  memcpy(claim.mesh_id_hash,claims->mesh_id_hash,32u);
+  memcpy(claim.initiator_node_id,claims->initiator_node_id,32u);
+  memcpy(claim.initiator_principal_key,claims->initiator_principal_key,32u);
+  memcpy(claim.responder_node_id,claims->responder_node_id,32u);
+  memcpy(claim.responder_principal_key,claims->responder_principal_key,32u);
+  claim.service=claims->service;
+  return authority->authorize(authority->context,&claim);
+}
+static int entry_authorized(const mesh_stream_bind_store_v1_t *store,
+                            const mesh_stream_bind_store_entry_v1_t *entry) {
+  return entry->authorization_generation &&
+      mesh_stream_bind_authorization_v1(&store->authority,&entry->ticket.claims)==
+          entry->authorization_generation;
+}
+int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
+                                       const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
+  if(!ticket) return 0;
+  mesh_stream_bind_store_entry_v1_t *entry=find_ticket(store,ticket->ticket_id);
+  return entry && entry->state==MESH_STREAM_BIND_TICKET_CONSUMED &&
+      now_ms>=entry->ticket.issued_at_ms && now_ms<entry->ticket.expires_at_ms &&
+      entry_authorized(store,entry);
+}
+
 static int ticket_matches_init(const mesh_stream_bind_ticket_v1_t *ticket, const uint8_t *input) {
   const mesh_stream_bind_claims_v1_t *claims = &ticket->claims;
   mesh_service_scope_v1_t requested;
@@ -206,7 +233,7 @@ mesh_stream_bind_store_init_v1(mesh_stream_bind_store_v1_t *store,
 
   if (!store || !config || store->entries || store->capacity != 0 || config->capacity == 0 ||
       config->capacity > MESH_STREAM_BIND_MAX_TICKETS || config->max_ttl_ms == 0 ||
-      config->max_ttl_ms > MESH_STREAM_BIND_MAX_TTL_MS) {
+      config->max_ttl_ms > MESH_STREAM_BIND_MAX_TTL_MS || !config->authority.authorize) {
     return MESH_STREAM_BIND_INVALID_ARG;
   }
   entries = (mesh_stream_bind_store_entry_v1_t *)calloc(config->capacity, sizeof(*entries));
@@ -215,6 +242,7 @@ mesh_stream_bind_store_init_v1(mesh_stream_bind_store_v1_t *store,
   store->entries = entries;
   store->capacity = config->capacity;
   store->max_ttl_ms = config->max_ttl_ms;
+  store->authority=config->authority;
   return MESH_STREAM_BIND_OK;
 }
 
@@ -256,6 +284,8 @@ mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
       ttl_ms > store->max_ttl_ms || UINT64_MAX - now_ms < ttl_ms) {
     return MESH_STREAM_BIND_INVALID_ARG;
   }
+  const uint64_t authorization=mesh_stream_bind_authorization_v1(&store->authority,claims);
+  if(!authorization) return MESH_STREAM_BIND_AUTH_FAILED;
   mesh_stream_bind_ticket_sweep_v1(store, now_ms);
   for (index = 0; index < store->capacity; index++) {
     if (store->entries[index].state == MESH_STREAM_BIND_TICKET_FREE) {
@@ -283,6 +313,7 @@ mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
     return MESH_STREAM_BIND_RANDOM_FAILURE;
   }
   free_entry->ticket = ticket;
+  free_entry->authorization_generation=authorization;
   free_entry->state = MESH_STREAM_BIND_TICKET_ISSUED;
   *out_ticket = ticket;
   return MESH_STREAM_BIND_OK;
@@ -408,7 +439,7 @@ mesh_stream_bind_result_t mesh_stream_bind_responder_accept_v1(
     return result;
   if (entry->state != MESH_STREAM_BIND_TICKET_ISSUED)
     return MESH_STREAM_BIND_REPLAY;
-  if (!ticket_matches_init(&entry->ticket, input))
+  if (!ticket_matches_init(&entry->ticket, input) || !entry_authorized(store,entry))
     return MESH_STREAM_BIND_AUTH_FAILED;
   if (!mesh_mgmt_crypto_equal_32(channel_binding, input + INIT_CHANNEL_OFFSET)) {
     return MESH_STREAM_BIND_CHANNEL_MISMATCH;
@@ -558,6 +589,7 @@ mesh_stream_bind_responder_finish_v1(mesh_stream_bind_store_v1_t *store, const u
                         CONFIRM_SIGNATURE_OFFSET, input + CONFIRM_SIGNATURE_OFFSET);
   if (result != MESH_STREAM_BIND_OK)
     return result;
+  if(!entry_authorized(store,entry)) return MESH_STREAM_BIND_AUTH_FAILED;
   *out_ticket = entry->ticket;
   entry->state = MESH_STREAM_BIND_TICKET_CONSUMED;
   memset(entry->init_hash, 0, sizeof(entry->init_hash));

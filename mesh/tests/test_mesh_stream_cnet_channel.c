@@ -130,6 +130,24 @@ spec("authenticated CNet receiver channel") {
     close_stream(&pair);
   }
 
+  it("revokes an idle or pending channel after its service grant changes") {
+    mesh_stream_channel_v1_t *channel=&pair.receiver.channel.channel;
+    start_stream(&pair);
+    const uint64_t generation=channel->admission.generation;
+    pair.receiver_authorization_generation++;
+    check_equal(mesh_stream_cnet_channel_revalidate_v1(&pair.receiver.channel,
+        pair.receiver.connection,generation,pair.now),MESH_STREAM_CHANNEL_AUTH_REQUIRED);
+    check_equal(channel->state,MESH_STREAM_CHANNEL_REVOKED);
+    check_equal(channel->sent_control_frames,0u);
+    check_equal(pair.receiver.data_bytes,0u);
+    size_t frames=99u;
+    check_equal(mesh_stream_cnet_channel_complete_send_v1(&pair.receiver.channel,
+        pair.receiver.connection,generation,pair.receiver.held_token,SALTS_OK,
+        pair.receiver.held_bytes,pair.now,&frames),MESH_STREAM_CHANNEL_INVALID_STATE);
+    check_equal(frames,0u);
+    close_stream(&pair);
+  }
+
   it("cancels pending ACCEPT, clears identity proof, and rejects its late success") {
     mesh_stream_channel_v1_t *channel = &pair.receiver.channel.channel;
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);

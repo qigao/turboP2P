@@ -9,6 +9,7 @@
 
 #include "mesh_stream_cnet_adapter.h"
 #include "mesh_test_service_scope.h"
+#include "mesh_test_service_authority.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -63,6 +64,7 @@ typedef struct {
   mesh_stream_registry_v1_t registry;
   uint64_t now;
   test_peer_kind_t peer_kind;
+  uint64_t sender_authorization_generation,receiver_authorization_generation;
 } test_pair_t;
 
 /* A test-only TLS 1.2 client over public plaintext CNet. OpenSSL owns the TLS
@@ -391,7 +393,10 @@ static const uint8_t RESPONDER_KEY[32] = {2u};
 #define TEST_TICKET_TTL_MS 30000u
 
 static void init_bind_generation(test_pair_t *pair, uint64_t generation) {
-  mesh_stream_bind_store_config_v1_t config = {2u, TEST_TICKET_TTL_MS};
+  pair->sender_authorization_generation=generation;
+  pair->receiver_authorization_generation=generation;
+  mesh_service_authorizer_v1_t initiator_authority={test_authorize_service,&pair->sender_authorization_generation};
+  mesh_stream_bind_store_config_v1_t config = {2u, TEST_TICKET_TTL_MS,{test_authorize_service,&pair->receiver_authorization_generation}};
   mesh_stream_bind_claims_v1_t claims = {0};
   pair->now = monotonic_ms();
   claims.mesh_id_hash[0] = 1u;
@@ -409,9 +414,9 @@ static void init_bind_generation(test_pair_t *pair, uint64_t generation) {
   check_equal(mesh_stream_bind_ticket_issue_v1(&pair->store, &claims, pair->now,
                   TEST_TICKET_TTL_MS, &pair->ticket), MESH_STREAM_BIND_OK);
   check_equal(mesh_stream_cnet_bind_init_v1(&pair->sender.bind, &pair->sender.client,
-                  pair->sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL), MESH_STREAM_BIND_OK);
+                  pair->sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,&initiator_authority), MESH_STREAM_BIND_OK);
   check_equal(mesh_stream_cnet_bind_init_v1(&pair->receiver.bind, &pair->receiver.client,
-                  pair->receiver.connection, MESH_STREAM_CNET_ROLE_RESPONDER, &pair->store), MESH_STREAM_BIND_OK);
+                  pair->receiver.connection, MESH_STREAM_CNET_ROLE_RESPONDER, &pair->store,NULL), MESH_STREAM_BIND_OK);
 }
 
 static void init_bind(test_pair_t *pair) { init_bind_generation(pair, 1u); }

@@ -147,7 +147,8 @@ spec("mesh stream CNet TLS gate") {
     check_equal(length, sizeof("TLSv1.2") - 1u);
     check_equal(SSL_version(pair.sender.tls12_peer), TLS1_2_VERSION);
     check_equal(mesh_stream_cnet_bind_init_v1(&pair.receiver.bind, &pair.receiver.client,
-                    pair.receiver.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL),
+                    pair.receiver.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,
+                    &(mesh_service_authorizer_v1_t){test_authorize_service,&pair.sender_authorization_generation}),
                 MESH_STREAM_BIND_TLS_REQUIRED);
     check_equal(pair.receiver.bind.state, MESH_STREAM_CNET_UNINITIALIZED);
     check_equal(pair.receiver.sent, 0u);
@@ -159,12 +160,14 @@ spec("mesh stream CNet TLS gate") {
     uint64_t deadline;
     init_pair(&pair, TEST_PLAINTEXT);
     check_equal(mesh_stream_cnet_bind_init_v1(&pair.sender.bind, &pair.sender.client,
-                    pair.sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL),
+                    pair.sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,
+                    &(mesh_service_authorizer_v1_t){test_authorize_service,&pair.sender_authorization_generation}),
                 MESH_STREAM_BIND_TLS_REQUIRED);
     stale = pair.sender.connection;
     stale.generation++;
     check_equal(mesh_stream_cnet_bind_init_v1(&pair.sender.bind, &pair.sender.client,
-                    stale, MESH_STREAM_CNET_ROLE_INITIATOR, NULL),
+                    stale, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,
+                    &(mesh_service_authorizer_v1_t){test_authorize_service,&pair.sender_authorization_generation}),
                 MESH_STREAM_BIND_CHANNEL_EXPORT_FAILED);
     check_equal(cnet_close(&pair.sender.client, pair.sender.connection), SALTS_OK);
     deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
@@ -172,7 +175,8 @@ spec("mesh stream CNet TLS gate") {
       drive_pair(&pair);
     check_true(pair.sender.terminal);
     check_equal(mesh_stream_cnet_bind_init_v1(&pair.sender.bind, &pair.sender.client,
-                    pair.sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL),
+                    pair.sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,
+                    &(mesh_service_authorizer_v1_t){test_authorize_service,&pair.sender_authorization_generation}),
                 MESH_STREAM_BIND_CHANNEL_EXPORT_FAILED);
     check_equal(&pair.sender.bind, &(mesh_stream_cnet_bind_v1_t){0}, sizeof(pair.sender.bind));
   }

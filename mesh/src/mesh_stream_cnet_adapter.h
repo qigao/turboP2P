@@ -35,11 +35,15 @@ typedef enum {
  * bound). These functions do not consume application stream bytes.
  * Zero-initialize before init. Quiesce callbacks, abort, then zero the object
  * before reuse; a client wrapper must not be destroyed/reinitialized while
- * bound. The borrowed responder store must outlive abort/finish. */
+ * bound. The responder store or initiator authority context must outlive
+ * the binding and all channels. The initiator needs its own live authorization;
+ * the responder uses the store's mandatory authority. */
 typedef struct {
   cnet_client *client;
   cnet_connection connection;
   mesh_stream_bind_store_v1_t *store;
+  mesh_service_authorizer_v1_t initiator_authority;
+  uint64_t authorization_generation;
   mesh_stream_bind_initiator_v1_t initiator;
   mesh_stream_bind_ticket_v1_t ticket;
   uint8_t channel_binding[MESH_STREAM_BIND_CHANNEL_BINDING_SIZE];
@@ -53,7 +57,8 @@ typedef struct {
 
 mesh_stream_bind_result_t mesh_stream_cnet_bind_init_v1(
     mesh_stream_cnet_bind_v1_t *bind, cnet_client *client, cnet_connection connection,
-    mesh_stream_cnet_role_v1_t role, mesh_stream_bind_store_v1_t *responder_store);
+    mesh_stream_cnet_role_v1_t role, mesh_stream_bind_store_v1_t *responder_store,
+    const mesh_service_authorizer_v1_t *initiator_authority);
 mesh_stream_bind_result_t mesh_stream_cnet_bind_start_v1(
     mesh_stream_cnet_bind_v1_t *bind, const mesh_stream_bind_ticket_v1_t *ticket,
     const uint8_t private_key[MESH_MGMT_ED25519_PRIVATE_KEY_SIZE], uint64_t now_ms);
@@ -149,6 +154,12 @@ mesh_stream_registry_result_t mesh_stream_cnet_channel_register_v1(
  * and was released or the registry storage was destroyed. Do not retain it. */
 mesh_stream_channel_v1_t *mesh_stream_cnet_channel_borrow_v1(
     const mesh_stream_cnet_channel_v1_t *adapter);
+
+/* Owner poll for idle channels; loss of the exact authorization generation
+ * revokes the channel before further IO. Caller closes/drains the native handle. */
+mesh_stream_channel_result_t mesh_stream_cnet_channel_revalidate_v1(
+    mesh_stream_cnet_channel_v1_t *adapter,cnet_connection connection,
+    uint64_t admission_generation,uint64_t now_ms);
 
 mesh_stream_channel_result_t mesh_stream_cnet_channel_feed_v1(
     mesh_stream_cnet_channel_v1_t *adapter, cnet_connection connection,

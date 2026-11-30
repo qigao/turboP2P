@@ -25,6 +25,14 @@ int mesh_internal_visit_v2_peers(
 CXX_C_API mesh_network_t *mesh_internal_fabric_underlay_v2(
     mesh_fabric_t *fabric);
 
+/* Exact live, owner-local membership lifetime for an authorized service.
+ * Returns zero on no current binding. Neither a feature bit nor a cached
+ * member ID is sufficient. Both endpoint IDs are cryptographic node IDs. */
+uint64_t mesh_fabric_service_member_generation_v1(
+    mesh_fabric_t *fabric,const uint8_t mesh_id[32],const uint8_t network_uid[16],
+    uint64_t network_generation,uint64_t policy_epoch,
+    const uint8_t initiator_node_id[32],const uint8_t responder_node_id[32]);
+
 /* Called by the legacy underlay callback boundary. */
 int mesh_multi_network_offer_message_v2(
     mesh_fabric_t *fabric,

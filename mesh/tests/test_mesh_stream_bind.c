@@ -2,6 +2,7 @@
 
 #include "mesh_stream_bind.h"
 #include "mesh_test_service_scope.h"
+#include "mesh_test_service_authority.h"
 
 #include <string.h>
 
@@ -23,6 +24,7 @@ typedef struct {
   mesh_stream_bind_store_v1_t store;
   mesh_stream_bind_ticket_v1_t ticket;
   uint8_t channel_binding[32];
+  uint64_t authorization_generation;
 } bind_fixture_t;
 
 static void fill_bytes(uint8_t *bytes, size_t length, uint8_t first) {
@@ -58,6 +60,8 @@ static void fixture_init(bind_fixture_t *fixture, size_t capacity) {
   memset(fixture, 0, sizeof(*fixture));
   config.capacity = capacity;
   config.max_ttl_ms = TEST_TTL_MS;
+  fixture->authorization_generation=1u;
+  config.authority=(mesh_service_authorizer_v1_t){test_authorize_service,&fixture->authorization_generation};
   fill_bytes(fixture->channel_binding, sizeof(fixture->channel_binding), 0xe0);
   check_equal(mesh_stream_bind_store_init_v1(&fixture->store, &config), MESH_STREAM_BIND_OK);
   check_equal(mesh_stream_bind_ticket_issue_v1(&fixture->store, &claims, TEST_NOW_MS, TEST_TTL_MS,
@@ -235,7 +239,8 @@ static void test_expiry_and_capacity_are_bounded(void) {
 
 static void test_role_reflection_and_wrong_private_key_are_rejected(void) {
   mesh_stream_bind_store_v1_t store;
-  mesh_stream_bind_store_config_v1_t config = {1u, TEST_TTL_MS};
+  uint64_t authorization_generation=1u;
+  mesh_stream_bind_store_config_v1_t config = {1u, TEST_TTL_MS,{test_authorize_service,&authorization_generation}};
   mesh_stream_bind_claims_v1_t claims = test_claims();
   mesh_stream_bind_ticket_v1_t ticket;
   mesh_stream_bind_initiator_v1_t initiator;
@@ -347,6 +352,30 @@ spec("mesh stream secure bind") {
       check_equal(mesh_stream_bind_responder_finish_v1(&fixture.store,confirm,sizeof(confirm),
           fixture.channel_binding,TEST_NOW_MS,&admitted),MESH_STREAM_BIND_OK);
       check_true(mesh_service_scope_equal_v1(&admitted.claims.service,&fixture.ticket.claims.service));
+      mesh_stream_bind_store_destroy_v1(&fixture.store);
+    }
+    it("denies issuance without a live grant and fences old tickets after regrant") {
+      bind_fixture_t fixture;
+      fixture_init(&fixture,2u);
+      mesh_stream_bind_ticket_v1_t other={0},admitted={0};
+      mesh_stream_bind_initiator_v1_t initiator={0};
+      uint8_t init[MESH_STREAM_BIND_INIT_SIZE],accept[MESH_STREAM_BIND_ACCEPT_SIZE],
+              confirm[MESH_STREAM_BIND_CONFIRM_SIZE];
+      run_to_confirm(&fixture,&initiator,init,accept,confirm);
+      fixture.authorization_generation=0u;
+      check_equal(mesh_stream_bind_ticket_issue_v1(&fixture.store,&fixture.ticket.claims,
+          TEST_NOW_MS,TEST_TTL_MS,&other),MESH_STREAM_BIND_AUTH_FAILED);
+      check_equal(mesh_stream_bind_responder_finish_v1(&fixture.store,confirm,sizeof(confirm),
+          fixture.channel_binding,TEST_NOW_MS,&admitted),MESH_STREAM_BIND_AUTH_FAILED);
+      fixture.authorization_generation=2u;
+      check_equal(mesh_stream_bind_responder_finish_v1(&fixture.store,confirm,sizeof(confirm),
+          fixture.channel_binding,TEST_NOW_MS,&admitted),MESH_STREAM_BIND_AUTH_FAILED);
+      check_equal(mesh_stream_bind_ticket_issue_v1(&fixture.store,&fixture.ticket.claims,
+          TEST_NOW_MS,TEST_TTL_MS,&other),MESH_STREAM_BIND_OK);
+      fixture.ticket=other;
+      run_to_confirm(&fixture,&initiator,init,accept,confirm);
+      check_equal(mesh_stream_bind_responder_finish_v1(&fixture.store,confirm,sizeof(confirm),
+          fixture.channel_binding,TEST_NOW_MS,&admitted),MESH_STREAM_BIND_OK);
       mesh_stream_bind_store_destroy_v1(&fixture.store);
     }
     it("bounds capacity and reclaims only expired tickets") {

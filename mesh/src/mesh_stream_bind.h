@@ -3,7 +3,7 @@
 
 #include "mesh_mgmt_crypto.h"
 #include "mesh_stream_codec.h"
-#include "mesh_service_scope.h"
+#include "mesh_service_authority.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -70,6 +70,7 @@ typedef struct {
 typedef struct {
   size_t capacity;
   uint64_t max_ttl_ms;
+  mesh_service_authorizer_v1_t authority;
 } mesh_stream_bind_store_config_v1_t;
 
 typedef enum {
@@ -81,6 +82,7 @@ typedef enum {
 
 typedef struct {
   mesh_stream_bind_ticket_v1_t ticket;
+  uint64_t authorization_generation;
   uint8_t init_hash[32];
   uint8_t accept_hash[32];
   uint8_t channel_binding[MESH_STREAM_BIND_CHANNEL_BINDING_SIZE];
@@ -92,6 +94,7 @@ typedef struct {
   mesh_stream_bind_store_entry_v1_t *entries;
   size_t capacity;
   uint64_t max_ttl_ms;
+  mesh_service_authorizer_v1_t authority;
 } mesh_stream_bind_store_v1_t;
 
 typedef enum {
@@ -117,6 +120,14 @@ mesh_stream_bind_result_t
 mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
                                  const mesh_stream_bind_claims_v1_t *claims, uint64_t now_ms,
                                  uint64_t ttl_ms, mesh_stream_bind_ticket_v1_t *out_ticket);
+
+/* Authority callback is mandatory, returns one stable local grant generation.
+ * The responder's consumed ticket remains a tombstone until expiry; verify its
+ * original grant before any subsequent TLS channel data operation. */
+uint64_t mesh_stream_bind_authorization_v1(
+    const mesh_service_authorizer_v1_t *authority,const mesh_stream_bind_claims_v1_t *claims);
+int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
+                                       const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms);
 
 size_t mesh_stream_bind_ticket_sweep_v1(mesh_stream_bind_store_v1_t *store, uint64_t now_ms);
 

@@ -7,6 +7,8 @@ add_library(mesh SHARED
   src/mesh_flow_ruleset.c
   src/mesh_flow_runtime.c
   src/mesh_mgmt_crypto.c
+  src/mesh_service_scope.c
+  src/mesh_service_authority.c
 )
 add_library(TurboP2P::Mesh ALIAS mesh)
 target_compile_definitions(mesh PRIVATE MESH_BUILDING_LIBRARY)
@@ -67,7 +69,6 @@ endfunction()
 
 if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
   turbop2p_add_mesh_data_library(mesh_stream MeshStream
-    src/mesh_service_scope.c
     src/mesh_stream_bind.c
     src/mesh_stream_cnet_adapter.c
     src/mesh_stream_codec.c
