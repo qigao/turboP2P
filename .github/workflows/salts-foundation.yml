@@ -22,16 +22,35 @@ jobs:
         with:
           profile: linux-foundation-release-sanitize
 
-      - name: Build and test native P2P Mesh and Tunnel libraries
+      - name: Build and test independent native Mesh core
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Qualify actual Mesh/P2P behavior with no application SDK roots.
+          unset CHTTP_ROOT TURBOWASM_ROOT
+          export LD_LIBRARY_PATH="$SALTS_BASE_ROOT/lib:$CMETA_ROOT/lib:$SALTS_CNET_ROOT/lib:$SALTS_UTILS_ROOT/lib"
+          cmake -S . -B build/native-mesh-core -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
+            -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON \
+            -DTURBOP2P_BUILD_MESH_SERVICES=OFF
+          cmake --build build/native-mesh-core --parallel 2
+          ctest --test-dir build/native-mesh-core --output-on-failure
+      - name: Build and test native Mesh management and application services
         shell: bash
         run: |
           set -euo pipefail
           cmake -S . -B build/native-product -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
-            -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON
+            -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON \
+            -DTURBOP2P_BUILD_MESH_SERVICES=ON
           cmake --build build/native-product --parallel 2
-          ctest --test-dir build/native-product --output-on-failure
+          # The independent core configuration already runs the native P2P,
+          # Tunnel and Mesh path/multi-network tests. Run the other existing
+          # production tests here against the actual optional shared target.
+          ctest --test-dir build/native-product --output-on-failure \
+            -R '^test_(m3_|mesh_control_|mesh_mgmt_)'
       - name: Configure against installed SDKs
         shell: bash
         run: |

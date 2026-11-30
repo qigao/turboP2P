@@ -34,6 +34,8 @@ option(ENABLE_ZLIB "Use zlib" ON)
 option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
 option(BUILD_EXAMPLES "Build migrated Tunnel example programs" OFF)
 option(TURBOP2P_BUILD_MESH "Build the authenticated Mesh data plane" ON)
+option(TURBOP2P_BUILD_MESH_SERVICES
+       "Build the optional Mesh management and application services" OFF)
 option(BUILD_TESTS "Build test suite" ON)
 option(TURBOP2P_BUILD_TURBORAFT_M3
        "Build the TurboRaft-backed M3 namespace adapter" OFF)
