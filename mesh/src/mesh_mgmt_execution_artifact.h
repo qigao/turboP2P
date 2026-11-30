@@ -49,6 +49,7 @@ mesh_mgmt_execution_wire_result_t mesh_mgmt_execution_artifact_response_decode_v
 /* Owner-local sequential download. The durable Inbox supplies the exact
  * signed RESULT, requester identity and trusted executor key. Scratch is
  * caller-owned, exclusive, and remains live until completion or abandonment.
+ * Accept only verified envelopes from the current authenticated session.
  * A complete wire download is NOT a verified object: use the existing CAS
  * import API to verify the full SHA-256 and manifest before publishing.
  *

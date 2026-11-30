@@ -450,7 +450,11 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(accepted.result.usage.copied_guest_bytes,TEST_ARTIFACT_BYTES+4u);
     uint8_t expected_bytes[TEST_ARTIFACT_BYTES];
     const uint8_t pattern[]={0x56,0x78,0x12,0x34};
-    for (size_t i=0;i<sizeof(expected_bytes);++i) expected_bytes[i]=pattern[i%sizeof(pattern)];
+    for (size_t i=0;i<4096u;++i) {
+      expected_bytes[i]=pattern[i%sizeof(pattern)];
+      expected_bytes[4096u+i]=(uint8_t)(expected_bytes[i]^0xa5u);
+    }
+    expected_bytes[8192u]=0xe1u;
     m3_chunk_cid_v1_t expected_cid={0};
     check_equal(m3_chunk_cid_calculate_v1(expected_bytes,sizeof(expected_bytes),&expected_cid),M3_CHUNK_STORE_OK);
     check_equal(accepted.result.stdout_bytes,sizeof(expected_bytes));
@@ -677,15 +681,15 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
       size_t artifact_payload_size=0u;
       /* Wrong recipient principal must fail outbound preflight. */
       if (index==0u) {
-      artifact_response.recipient_principal[0]^=1u;
-      check_equal(mesh_mgmt_execution_artifact_response_encode_v1(&artifact_response,
-          artifact_payload,sizeof(artifact_payload),&artifact_payload_size),MESH_MGMT_EXECUTION_WIRE_OK);
-      check_equal(mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(&executor.runtime,
-          MESH_MGMT_KIND_ARTIFACT_RESPONSE,recipient.node_id,artifact_payload,artifact_payload_size,
-          artifact_terminal,&response_terminal,&response_ticket),MESH_MGMT_AGENT_RUNTIME_SEND_FAILED);
-      check_equal(response_terminal.completed,0u);
-      check_equal(response_ticket,0u);
-      artifact_response.recipient_principal[0]^=1u;
+        artifact_response.recipient_principal[0]^=1u;
+        check_equal(mesh_mgmt_execution_artifact_response_encode_v1(&artifact_response,
+            artifact_payload,sizeof(artifact_payload),&artifact_payload_size),MESH_MGMT_EXECUTION_WIRE_OK);
+        check_equal(mesh_mgmt_agent_runtime_send_execution_response_terminal_v5(&executor.runtime,
+            MESH_MGMT_KIND_ARTIFACT_RESPONSE,recipient.node_id,artifact_payload,artifact_payload_size,
+            artifact_terminal,&response_terminal,&response_ticket),MESH_MGMT_AGENT_RUNTIME_SEND_FAILED);
+        check_equal(response_terminal.completed,0u);
+        check_equal(response_ticket,0u);
+        artifact_response.recipient_principal[0]^=1u;
       }
       check_equal(mesh_mgmt_execution_artifact_response_encode_v1(&artifact_response,
           artifact_payload,sizeof(artifact_payload),&artifact_payload_size),MESH_MGMT_EXECUTION_WIRE_OK);

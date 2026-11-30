@@ -13,7 +13,9 @@ int turbo_main(void) {
     return 3;
   for (unsigned i=0;i<sizeof(chunk);++i) chunk[i]=bytes[(i+2u)%4u];
   if (mesh_output_write(chunk,sizeof(chunk))!=(int)sizeof(chunk)) return 4;
+  for (unsigned i=0;i<sizeof(chunk);++i) chunk[i]^=0xa5u;
   if (mesh_output_write(chunk,sizeof(chunk))!=(int)sizeof(chunk)) return 5;
+  chunk[0]=0xe1u;
   if (mesh_output_write(chunk,1u)!=1) return 6;
   return 0;
 }
