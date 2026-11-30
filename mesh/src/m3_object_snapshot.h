@@ -43,19 +43,18 @@ m3_object_snapshot_result_t m3_object_snapshot_load_v1(
     size_t max_bytes,m3_object_snapshot_v1_t *out);
 
 /* Prepare a local object from an already-authorized, immutable byte buffer.
- * Verify the full expected SHA-256/size and all capacity limits before any
- * CAS write. chunk_bytes specifies the canonical split, bounded by the
- * store's maximum. Publish each chunk through the exclusive store owner. Return an
- * owned V2 manifest with no replica placements only after all puts succeed.
- * The caller supplies a zero-initialized output, persists/authorizes metadata
- * separately, and destroys it with m3_object_manifest_owned_destroy_v2().
- * Failure leaves the output unchanged; already-published chunks are orphans.
- * In particular, propagate COMMIT_UNKNOWN without retrying or claiming success.
+ * Verify full expected SHA-256/size, all capacity limits and, for imports,
+ * expected_manifest_digest (SHA-256 of canonical V2 manifest) before any CAS
+ * write. NULL expected_manifest_digest is for new local output only.
+ * Publish each chunk and the placement-free manifest itself through the
+ * exclusive store owner. Return its exact CID only after all puts succeed.
+ * Failure leaves out_manifest unchanged; already-published chunks are orphans.
+ * Propagate COMMIT_UNKNOWN without retrying or claiming success.
  * No filesystem authority or namespace is granted by this operation. */
 m3_chunk_store_result_t m3_object_prepare_local_v1(
     m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *expected,
     const uint8_t *bytes,size_t size,size_t max_bytes,size_t chunk_bytes,
-    m3_object_manifest_owned_v2_t *out);
+    const uint8_t expected_manifest_digest[32],m3_chunk_cid_v1_t *out_manifest);
 
 m3_object_snapshot_result_t m3_object_snapshot_read_v1(
     const m3_object_snapshot_v1_t *snapshot,uint64_t offset,

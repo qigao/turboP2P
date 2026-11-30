@@ -210,6 +210,45 @@ static void test_atomically_persists_terminal_result(void) {
       result.signer_public_key,sizeof(payload),&snapshot),M3_CHUNK_STORE_OK);
   check_equal(snapshot.size,sizeof(payload));
   check_equal(snapshot.bytes,payload,sizeof(payload));
+
+  /* A separate requester CAS imports only the exact signed artifact.
+   * Rejection must happen before any write, including a validly signed
+   * result with an inconsistent manifest commitment. */
+  char *receiver_root=tt_make_temp_dir("mesh-execution-receiver-cas");
+  check_not_null(receiver_root);
+  if (receiver_root) {
+    m3_chunk_store_v1_t receiver={0};
+    m3_object_snapshot_v1_t received={0};
+    check_equal(m3_chunk_store_open_v1(&receiver,receiver_root,4096u),M3_CHUNK_STORE_OK);
+    uint8_t corrupted[sizeof(payload)];
+    memcpy(corrupted,snapshot.bytes,sizeof(corrupted));
+    corrupted[0]^=1u;
+    check_equal(mesh_mgmt_execution_object_import_output_v1(&receiver,&restored,
+        result.signer_public_key,corrupted,sizeof(corrupted),sizeof(payload)),
+        M3_CHUNK_STORE_DIGEST_MISMATCH);
+    mesh_mgmt_execution_result_v1_t inconsistent=restored;
+    inconsistent.output_artifact_digest[0]^=1u;
+    check_equal(mesh_mgmt_execution_result_sign_v1(&inconsistent,result_private_key),
+        MESH_MGMT_EXECUTION_RESULT_OK);
+    check_equal(mesh_mgmt_execution_object_import_output_v1(&receiver,&inconsistent,
+        result.signer_public_key,snapshot.bytes,snapshot.size,sizeof(payload)),
+        M3_CHUNK_STORE_DIGEST_MISMATCH);
+    check_equal(mesh_mgmt_execution_object_restore_output_v1(&receiver,&restored,
+        result.signer_public_key,sizeof(payload),&received),M3_CHUNK_STORE_NOT_FOUND);
+    check_equal(mesh_mgmt_execution_object_import_output_v1(&receiver,&restored,
+        result.signer_public_key,snapshot.bytes,snapshot.size,sizeof(payload)),
+        M3_CHUNK_STORE_OK);
+    m3_chunk_store_close_v1(&receiver);
+    check_equal(m3_chunk_store_open_v1(&receiver,receiver_root,8192u),M3_CHUNK_STORE_OK);
+    check_equal(mesh_mgmt_execution_object_restore_output_v1(&receiver,&restored,
+        result.signer_public_key,sizeof(payload),&received),M3_CHUNK_STORE_OK);
+    check_equal(received.size,sizeof(payload));
+    check_equal(received.bytes,payload,sizeof(payload));
+    m3_object_snapshot_destroy_v1(&received);
+    m3_chunk_store_close_v1(&receiver);
+    (void)tt_remove_tree(receiver_root);
+    free(receiver_root);
+  }
   m3_object_snapshot_destroy_v1(&snapshot);
   restored.output_artifact_digest[0]^=1u;
   check_equal(mesh_mgmt_execution_object_restore_output_v1(&cas,&restored,

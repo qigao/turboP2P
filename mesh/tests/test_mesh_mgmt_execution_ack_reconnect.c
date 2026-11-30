@@ -507,6 +507,33 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(mesh_mgmt_execution_store_get_ack_v1(&node.store,binding.command_id,persisted),
         MESH_MGMT_EXECUTION_STORE_OK);
     check_equal(persisted,recovered.ack,sizeof(persisted));
+    /* The Store owner is stopped: bind artifact export to the original
+     * authenticated requester, not to possession of a public signed RESULT. */
+    check_equal(mesh_mgmt_execution_store_authorize_artifact_v1(&node.store,
+        &ic.requester,&recovered.result,binding.result_signer_public_key),
+        MESH_MGMT_EXECUTION_STORE_OK);
+    mesh_mgmt_execution_requester_v1_t unauthorized=ic.requester;
+    unauthorized.node_id[0]^=1u;
+    check_equal(mesh_mgmt_execution_store_authorize_artifact_v1(&node.store,
+        &unauthorized,&recovered.result,binding.result_signer_public_key),
+        MESH_MGMT_EXECUTION_STORE_CONFLICT);
+    unauthorized=ic.requester;
+    unauthorized.mesh_id[0]^=1u;
+    check_equal(mesh_mgmt_execution_store_authorize_artifact_v1(&node.store,
+        &unauthorized,&recovered.result,binding.result_signer_public_key),
+        MESH_MGMT_EXECUTION_STORE_CONFLICT);
+    unauthorized=ic.requester;
+    unauthorized.principal_key[0]^=1u;
+    check_equal(mesh_mgmt_execution_store_authorize_artifact_v1(&node.store,
+        &unauthorized,&recovered.result,binding.result_signer_public_key),
+        MESH_MGMT_EXECUTION_STORE_CONFLICT);
+    mesh_mgmt_execution_result_v1_t substituted=recovered.result;
+    ++substituted.finished_at_ms;
+    check_equal(mesh_mgmt_execution_result_sign_v1(&substituted,nc.result_private_key),
+        MESH_MGMT_EXECUTION_RESULT_OK);
+    check_equal(mesh_mgmt_execution_store_authorize_artifact_v1(&node.store,
+        &ic.requester,&substituted,binding.result_signer_public_key),
+        MESH_MGMT_EXECUTION_STORE_CONFLICT);
     check_equal(node.store.journal.generation,result_generation+1u);
     mesh_mgmt_execution_worker_stats_v1_t stats={0};
     check_equal(mesh_mgmt_execution_worker_get_stats_v1(&node.worker,&stats),
@@ -592,6 +619,16 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(mesh_mgmt_execution_store_get_ack_v1(&reopened,binding.command_id,persisted),
         MESH_MGMT_EXECUTION_STORE_OK);
     check_equal(persisted,recovered.ack,sizeof(persisted));
+    check_equal(reopened.journal.generation,result_generation+2u);
+    check_equal(mesh_mgmt_execution_store_authorize_artifact_v1(&reopened,
+        &ic.requester,&recovered.result,binding.result_signer_public_key),
+        MESH_MGMT_EXECUTION_STORE_OK);
+    check_equal(mesh_mgmt_execution_store_authorize_artifact_v1(&reopened,
+        &unauthorized,&recovered.result,binding.result_signer_public_key),
+        MESH_MGMT_EXECUTION_STORE_CONFLICT);
+    check_equal(mesh_mgmt_execution_store_authorize_artifact_v1(&reopened,
+        &ic.requester,&substituted,binding.result_signer_public_key),
+        MESH_MGMT_EXECUTION_STORE_CONFLICT);
     check_equal(reopened.journal.generation,result_generation+2u);
     check_equal(mesh_mgmt_execution_store_get_result_v1(&reopened,binding.command_id,&accepted.result),
         MESH_MGMT_EXECUTION_STORE_RETIRED);

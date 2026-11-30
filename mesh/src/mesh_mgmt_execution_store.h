@@ -118,6 +118,19 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_get_result_v1(
     const uint8_t command_id[MESH_MGMT_EXECUTION_ID_SIZE],
     mesh_mgmt_execution_result_v1_t *out_result);
 
+/* Read-only artifact export authorization on the serialized Store owner.
+ * requester MUST come from the authenticated current session, not a payload.
+ * result is the exact signed RESULT supplied by that requester. The executor
+ * key is trusted local configuration. Match the original durable identity
+ * and exact result (live record or its permanent ACK tombstone). No journal
+ * mutation, new grant, or execution. Network callers must not expose
+ * record existence to unauthorized peers. */
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_authorize_artifact_v1(
+    const mesh_mgmt_execution_store_v1_t *store,
+    const mesh_mgmt_execution_requester_v1_t *requester,
+    const mesh_mgmt_execution_result_v1_t *result,
+    const uint8_t expected_executor_key[32]);
+
 /**
  * Explicit single-owner/offline maintenance. A terminal network command may
  * shed its full RESULT only after the exact signed ACK is durably committed.

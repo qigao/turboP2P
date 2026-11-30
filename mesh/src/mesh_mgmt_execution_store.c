@@ -790,6 +790,36 @@ static int result_is_equal(const mesh_mgmt_execution_result_v1_t *lhs,
                 MESH_MGMT_EXECUTION_SIGNATURE_SIZE) == 0;
 }
 
+mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_authorize_artifact_v1(
+    const mesh_mgmt_execution_store_v1_t *store,
+    const mesh_mgmt_execution_requester_v1_t *requester,
+    const mesh_mgmt_execution_result_v1_t *result,
+    const uint8_t expected_executor_key[32]) {
+  if (!store || !store->open || !requester || !result || !expected_executor_key ||
+      !mesh_mgmt_execution_requester_valid_v1(requester))
+    return MESH_MGMT_EXECUTION_STORE_INVALID_ARG;
+  if (store->faulted) return MESH_MGMT_EXECUTION_STORE_COMMIT_UNKNOWN;
+  if (!result->has_output_artifact ||
+      mesh_mgmt_execution_result_verify_v1(result,expected_executor_key)!=
+          MESH_MGMT_EXECUTION_RESULT_OK)
+    return MESH_MGMT_EXECUTION_STORE_CONFLICT;
+  const mesh_mgmt_execution_tombstone_v1_t *t=find_tombstone(store,result->command_id);
+  if (t)
+    return memcmp(t->executor_key,expected_executor_key,32u)==0 &&
+           mesh_mgmt_execution_ack_verify_v1(requester,result,expected_executor_key,
+               t->receipt,sizeof(t->receipt))==MESH_MGMT_EXECUTION_RESULT_OK
+        ?MESH_MGMT_EXECUTION_STORE_OK:MESH_MGMT_EXECUTION_STORE_CONFLICT;
+  const size_t index=find_entry_index(store,result->command_id);
+  if (index==store->journal.capacity) return MESH_MGMT_EXECUTION_STORE_NOT_FOUND;
+  const mesh_mgmt_execution_stored_result_v1_t *meta=&store->results[index];
+  return meta->requester_bound && meta->occupied &&
+         memcmp(meta->requester.mesh_id,requester->mesh_id,32u)==0 &&
+         memcmp(meta->requester.node_id,requester->node_id,32u)==0 &&
+         memcmp(meta->requester.principal_key,requester->principal_key,32u)==0 &&
+         result_is_equal(&meta->result,result)
+      ?MESH_MGMT_EXECUTION_STORE_OK:MESH_MGMT_EXECUTION_STORE_CONFLICT;
+}
+
 mesh_mgmt_execution_store_result_t
 mesh_mgmt_execution_store_commit_result_v1(
     mesh_mgmt_execution_store_v1_t *store,
