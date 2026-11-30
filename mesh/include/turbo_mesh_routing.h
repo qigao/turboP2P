@@ -19,15 +19,20 @@ extern "C" {
 #define MESH_ROUTING_MEMBER_LIMIT 64u
 #define MESH_ROUTING_EDGE_LIMIT 256u
 #define MESH_ROUTING_TOPOLOGY_MAX_LIFETIME_S 3600u
-#define MESH_ROUTING_TOPOLOGY_MAX_WIRE (128u + 97u*MESH_ROUTING_MEMBER_LIMIT + 8u*MESH_ROUTING_EDGE_LIMIT + 64u)
+#define MESH_ROUTING_TOPOLOGY_MAX_WIRE (128u + 129u*MESH_ROUTING_MEMBER_LIMIT + 8u*MESH_ROUTING_EDGE_LIMIT + 64u)
 
 typedef struct mesh_routing_s mesh_routing_t;
+#define MESH_ROUTING_PROTOCOL_ID 2u
+#define MESH_ROUTING_PROTOCOL_MAJOR 1u
+#define MESH_ROUTING_FORWARD_LIMIT 16u
+#define MESH_ROUTING_ENDPOINT_LIMIT 8u
 typedef struct {
     uint8_t member_id[32];
     uint8_t membership_id[16];
     uint64_t membership_generation,node_key_epoch;
     uint8_t transit; /* 0 or 1: explicit authority grant, never a feature advertisement */
     uint8_t signing_public_key[32]; /* separate RFC 8032 key, authority-bound to this member */
+    uint8_t incarnation[32]; /* fresh router nonce, signed by the topology authority */
 } mesh_routing_member_v1_t;
 
 typedef struct {
@@ -56,12 +61,31 @@ MESH_ROUTING_API int mesh_routing_topology_sign_v1(
     const mesh_routing_topology_v1_t *topology,const uint8_t issuer_seed[32],
     uint8_t *wire,size_t capacity,size_t *length);
 
-/* Serialized on the Fabric owner; router borrows the Network until destroy.
- * Destroy before detach/destroy. A Network snapshot replacement retires the
- * router; create another for the new Network generation. No protocol
- * registration, sockets, transport retries or management runtime. */
-MESH_ROUTING_API int mesh_routing_create_v1(mesh_network_t *network,mesh_routing_t **out);
-MESH_ROUTING_API void mesh_routing_destroy_v1(mesh_routing_t *router);
+/* Routed endpoint receives verified original source, not adjacent peer.
+ * Exact protocol/version, borrowed view only during callback, no reentrant
+ * owner/router operations. Upper service authorization remains mandatory
+ * for any protected application; this callback alone grants no service. */
+struct mesh_routing_data_view_v1_s;
+typedef void (*mesh_routing_receive_fn)(const struct mesh_routing_data_view_v1_s *view,void *context);
+typedef struct {
+    uint32_t protocol_id;
+    uint16_t major,minor;
+    mesh_routing_receive_fn receive;
+    void *context;
+} mesh_routing_endpoint_v1_t;
+
+/* Register one MRP protocol on an active Network. Copy the bounded endpoint
+ * descriptors; NULL/0 creates a transit-only router. Generate a new CSPRNG
+ * incarnation on each creation. Authority must learn it through an
+ * authenticated management/enrollment channel and sign a matching roster.
+ * No I/O or independent event loop here. Destroy unregisters and drops
+ * unsent work, but returns BUSY while original native forward terminals
+ * still own the router. Fabric retirement clears the borrowed handle;
+ * caller still destroys the router after outstanding terminals settle. */
+MESH_ROUTING_API int mesh_routing_create_v1(mesh_network_t *network,
+    const mesh_routing_endpoint_v1_t *endpoints,size_t endpoint_count,mesh_routing_t **out);
+MESH_ROUTING_API int mesh_routing_destroy_v1(mesh_routing_t *router);
+MESH_ROUTING_API int mesh_routing_get_incarnation_v1(const mesh_routing_t *router,uint8_t out[32]);
 
 /* Verify exact local issuer/scope, signature, canonical form, time window
  * and strictly increasing sequence. Failed replacement preserves old state.
@@ -102,7 +126,7 @@ MESH_ROUTING_API int mesh_routing_encode_data_v1(mesh_routing_t *router,
     const uint8_t *payload,size_t payload_length,const uint8_t signing_seed[32],
     uint8_t *wire,size_t capacity,size_t *wire_length);
 
-typedef struct {
+typedef struct mesh_routing_data_view_v1_s {
     uint8_t source[32],destination[32];
     uint64_t topology_sequence,packet_sequence;
     uint32_t protocol_id;
@@ -117,13 +141,27 @@ typedef struct {
  * predecessor. Validate the entire signed path and, at a transit member,
  * current authorized next hop. Successful admission consumes the per-source
  * 64-sequence replay window even if later forwarding fails. No retries.
- * Not a protocol registration or delivery/forwarding API. Serialized owner.
- * For network activation, replay high-water must survive recreation OR the
- * authority must advance the topology epoch before any restarted member
- * sends/receives. This slice does not yet provide that production fence. */
+ * Serialized owner. Fresh signed incarnation prevents old topology and DATA
+ * from being accepted by a recreated router. This is the same admission
+ * function used by the registered MRP receive path. */
 MESH_ROUTING_API int mesh_routing_admit_data_v1(mesh_routing_t *router,
     const uint8_t incoming_member[32],const uint8_t *wire,size_t wire_length,
     mesh_routing_data_view_v1_t *out);
+
+/* Explicit source-routed send via the current MRP Fabric registration.
+ * Encode reserves a source sequence; failed native admission never retries.
+ * MESH_OK means one first-hop native terminal will follow, NOT receipt.
+ * Transit forwarding uses the identical signed wire bytes. */
+MESH_ROUTING_API int mesh_routing_send_v1(mesh_routing_t *router,
+    const mesh_routing_route_v1_t *route,uint32_t protocol_id,uint16_t major,uint16_t minor,
+    const uint8_t *payload,size_t payload_length,const uint8_t signing_seed[32],
+    mesh_fabric_send_terminal_fn complete,void *context);
+
+typedef struct {
+    size_t queued_forwards,pending_forwards;
+    uint64_t rejected_frames,delivered_frames,forward_admitted,forward_written,forward_failed;
+} mesh_routing_status_v1_t;
+MESH_ROUTING_API int mesh_routing_get_status_v1(const mesh_routing_t *router,mesh_routing_status_v1_t *out);
 
 #ifdef __cplusplus
 }

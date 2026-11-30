@@ -3204,7 +3204,9 @@ static mesh_routing_t *test_routing_topology(mesh_network_t *ln,mesh_network_t *
     check_equal(MESH_OK,mesh_network_get_local_proof_v1(ln,&l));
     check_equal(MESH_OK,mesh_network_get_member_proof_v1(ln,rk,link->generation,&b));
     mesh_routing_t *r=NULL;
-    check_equal(MESH_OK,mesh_routing_create_v1(ln,&r));
+    check_equal(MESH_OK,mesh_routing_create_v1(ln,NULL,0u,&r));
+    mesh_routing_t *receiver=NULL;
+    check_equal(MESH_OK,mesh_routing_create_v1(rn,NULL,0u,&receiver));
     mesh_routing_topology_v1_t t={0};
     memcpy(t.mesh_id,l.member.mesh_id,32u); t.network_uid=l.member.network_uid;
     t.network_generation=l.member.network_generation; t.policy_epoch=l.member.policy_epoch;
@@ -3215,12 +3217,15 @@ static mesh_routing_t *test_routing_topology(mesh_network_t *ln,mesh_network_t *
     uint8_t a_sign[32],b_sign[32]; memset(a_sign,0x81,32u); memset(b_sign,0x82,32u);
     routing_record(&t.members[0],&l.member,0u,a_sign);
     routing_record(&t.members[1],&b.member,1u,b_sign);
+    check_equal(MESH_OK,mesh_routing_get_incarnation_v1(r,t.members[0].incarnation));
+    check_equal(MESH_OK,mesh_routing_get_incarnation_v1(receiver,t.members[1].incarnation));
     uint8_t c[32],d[32],e[32]; memset(c,0xc1,32u); memset(d,0xd2,32u); memset(e,0xe3,32u);
     for(size_t i=2u;i<5u;++i) {
         mesh_routing_member_v1_t *m=&t.members[i];
         memcpy(m->member_id,i==2u?c:(i==3u?d:e),32u);
         memcpy(m->membership_id,m->member_id,16u); m->membership_generation=1u;
         m->node_key_epoch=1u; m->transit=(uint8_t)(i!=4u);
+        memset(m->incarnation,(int)(0xb1u+i),32u);
         uint8_t key[32]; memset(key,(int)(0x81u+i),32u);
         check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(key,m->signing_public_key));
     }
@@ -3245,8 +3250,6 @@ static mesh_routing_t *test_routing_topology(mesh_network_t *ln,mesh_network_t *
     /* Same authenticated topology on B, with real A-B adjacency. No
      * synthetic link or network send is substituted for the later MRP wire
      * integration; here qualify production DATA authentication/admission. */
-    mesh_routing_t *receiver=NULL;
-    check_equal(MESH_OK,mesh_routing_create_v1(rn,&receiver));
     check_equal(MESH_OK,routing_apply(receiver,&t,seed));
     uint8_t data[512],saved[512]; size_t data_len=0,saved_len=0;
     const uint8_t opaque[]={0x00,0x92,0x80,0xff};
@@ -3306,7 +3309,7 @@ static mesh_routing_t *test_routing_topology(mesh_network_t *ln,mesh_network_t *
     check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_admit_data_v1(receiver,lk,saved,saved_len,&view));
     check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_encode_data_v1(r,&direct_route,31u,1u,0u,opaque,sizeof(opaque),
         a_sign,data,sizeof(data),&data_len));
-    mesh_routing_destroy_v1(receiver);
+    check_equal(MESH_OK,mesh_routing_destroy_v1(receiver));
     check_equal(MESH_OK,mesh_routing_lookup_v1(r,e,&route));
     check_equal(d,route.members[2],32u);
     check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_check_transit_v1(r,1u,rk));
@@ -3461,7 +3464,7 @@ static void test_core_protocol_factory_transaction(void) {
 #ifdef MESH_TEST_ROUTING
     mesh_routing_route_v1_t stale_route={0};
     check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_lookup_v1(routing,rk,&stale_route));
-    mesh_routing_destroy_v1(routing);
+    check_equal(MESH_OK,mesh_routing_destroy_v1(routing));
 #endif
     check_equal(MESH_ERR_STALE_EPOCH,direct->send(ln,&original,core_payload,sizeof(core_payload),core_terminal,&terminal));
     mesh_delivery_path_v1_t fresh={0};
@@ -3481,7 +3484,189 @@ static void test_core_protocol_factory_transaction(void) {
     check_equal(a.prepared,a.retired); check_equal(b.prepared,b.retired);
 }
 
+
+#ifdef MESH_TEST_ROUTING
+typedef struct {
+    unsigned calls;
+    uint8_t source[32],destination[32],payload[16];
+    size_t length;
+    uint32_t protocol;
+} routed_receiver_t;
+static void routed_received(const mesh_routing_data_view_v1_t *view,void *context) {
+    routed_receiver_t *r=context;
+    ++r->calls;
+    check_equal(0u,view->hops_remaining);
+    memcpy(r->source,view->source,32u); memcpy(r->destination,view->destination,32u);
+    r->protocol=view->protocol_id; r->length=view->payload_length;
+    check_true(view->payload_length<=sizeof(r->payload));
+    if(view->payload_length<=sizeof(r->payload)) memcpy(r->payload,view->payload,view->payload_length);
+}
+static int routing_ready(mesh_network_t *n,const uint8_t peer[32]) {
+    mesh_fabric_member_link_v1_t link;
+    return mesh_network_get_member_link_v1(n,peer,&link)==MESH_OK && link.state==MESH_FABRIC_MEMBER_READY;
+}
+static void routing_poll_three(mesh_fabric_t *f[3]) {
+    for(size_t i=0;i<3u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(f[i],0));
+    sleep_ms(2);
+}
+static void test_routing_real_three(void) {
+    uint8_t keys[3][32],ids[3][32],signing[3][32],authority[32],mesh_id[32];
+    memset(authority,0x65,32u);
+    char hex[3][65];
+    for(size_t i=0;i<3u;++i) {
+        memset(keys[i],(int)(0x41u+i),32u); memset(signing[i],(int)(0x51u+i),32u);
+        check_equal(P2P_OK,p2p_public_key_from_private_key(keys[i],ids[i]));
+        mesh_test_bytes_to_hex(ids[i],32u,hex[i],sizeof(hex[i]));
+    }
+    const char *endpoint_acl[]={hex[1]},*middle_acl[]={hex[0],hex[2]};
+    const char *bootstrap[]={"127.0.0.1:23996"};
+    uint8_t middle_neighbors[64]; memcpy(middle_neighbors,ids[0],32u); memcpy(middle_neighbors+32u,ids[2],32u);
+    mesh_network_issuer_v1_t issuer={0};
+    memset(issuer.key_id,0x66,32u);
+    check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(authority,issuer.public_key));
+    check_equal(SALTS_CRYPTO_OK,salts_crypto_sha256("routing-three",13u,mesh_id));
+    mesh_fabric_t *f[3]={0};
+    mesh_network_t *n[3]={0};
+    mesh_routing_t *r[3]={0};
+    mesh_routing_topology_v1_t top={0};
+    memcpy(top.mesh_id,mesh_id,32u); memset(top.network_uid.bytes,0x45,16u);
+    memcpy(top.issuer_key_id,issuer.key_id,32u);
+    top.network_generation=1u; top.policy_epoch=1u; top.sequence=1u;
+    top.not_before_unix_s=(uint64_t)time(NULL)-1u; top.not_after_unix_s=top.not_before_unix_s+300u;
+    top.member_count=3u;
+    routed_receiver_t receiver={0};
+    mesh_routing_endpoint_v1_t endpoint={.protocol_id=41u,.major=1u,.receive=routed_received,.context=&receiver};
+    for(size_t i=0;i<3u;++i) {
+        mesh_fabric_config_v2_t cfg;
+        mesh_fabric_config_init_v2(&cfg);
+        cfg.underlay.listen_port=23995+(int)i; cfg.underlay.network_id="routing-three";
+        cfg.underlay.identity_private_key=keys[i]; cfg.underlay.identity_private_key_size=32u;
+        cfg.underlay.peer_allow_node_ids=i==1u?middle_acl:endpoint_acl;
+        cfg.underlay.peer_allow_node_id_count=i==1u?2:1;
+        if(i!=1u) { cfg.underlay.bootstrap_peers=bootstrap; cfg.underlay.bootstrap_count=1; }
+        cfg.trusted_issuers=&issuer; cfg.trusted_issuer_count=1u;
+        check_equal(MESH_OK,mesh_fabric_create_v2(&cfg,&f[i]));
+        mesh_network_spec_v2_t spec={0};
+        spec.struct_size=sizeof(spec); spec.network_uid=top.network_uid; spec.name="routed";
+        spec.generation=1u; spec.policy_epoch=1u; spec.mtu=1024u;
+        spec.lifecycle=MESH_NETWORK_ACTIVE; spec.attach_mode=MESH_NETWORK_ATTACH_USERSPACE;
+        spec.authorized_peer_count=i==1u?2u:1u;
+        spec.authorized_peer_node_ids=i==1u?middle_neighbors:ids[1];
+        core_sign_member(&spec,ids[i],mesh_id,&issuer,authority);
+        check_equal(MESH_OK,mesh_fabric_attach_network_v2(f[i],&spec,&n[i]));
+        check_equal(MESH_OK,mesh_routing_create_v1(n[i],i==2u?&endpoint:NULL,i==2u?1u:0u,&r[i]));
+        routing_record(&top.members[i],&spec.local_membership,(uint8_t)(i==1u),signing[i]);
+        check_equal(MESH_OK,mesh_routing_get_incarnation_v1(r[i],top.members[i].incarnation));
+    }
+    qsort(top.members,top.member_count,sizeof(top.members[0]),routing_member_order);
+    routing_edge(&top,ids[0],ids[1],1u); routing_edge(&top,ids[1],ids[2],2u);
+    routing_sort_edges(&top);
+    for(size_t i=0;i<3u;++i) check_equal(MESH_OK,routing_apply(r[i],&top,authority));
+    check_equal(MESH_OK,mesh_fabric_start_v2(f[1]));
+    check_equal(MESH_OK,mesh_fabric_start_v2(f[0]));
+    check_equal(MESH_OK,mesh_fabric_start_v2(f[2]));
+    for(size_t j=0;j<1000u;++j) {
+        routing_poll_three(f);
+        if(routing_ready(n[0],ids[1]) && routing_ready(n[1],ids[0]) &&
+           routing_ready(n[1],ids[2]) && routing_ready(n[2],ids[1])) break;
+    }
+    check_true(routing_ready(n[0],ids[1])); check_true(routing_ready(n[1],ids[0]));
+    check_true(routing_ready(n[1],ids[2])); check_true(routing_ready(n[2],ids[1]));
+    check_true(!routing_ready(n[0],ids[2])); check_true(!routing_ready(n[2],ids[0]));
+    mesh_routing_route_v1_t route={0};
+    check_equal(MESH_OK,mesh_routing_lookup_v1(r[0],ids[2],&route));
+    check_equal(3u,route.member_count); check_equal(ids[1],route.first_hop.remote_member_id,32u);
+    const uint8_t payload[]={0x89,0,0x27,0x10,0xff};
+    fabric_core_terminal_t sent={0};
+    /* A valid signed record still cannot bypass the MRP owner through the raw Fabric API. */
+    uint8_t raw[512]; size_t raw_len=0;
+    check_equal(MESH_OK,mesh_routing_encode_data_v1(r[0],&route,41u,1u,0u,payload,sizeof(payload),
+        signing[0],raw,sizeof(raw),&raw_len));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_send_frame_v1(n[0],ids[1],route.first_hop.generation,
+        MESH_ROUTING_PROTOCOL_ID,MESH_ROUTING_PROTOCOL_MAJOR,0u,raw,raw_len,core_terminal,&sent));
+    check_equal(0u,sent.calls);
+    check_equal(MESH_OK,mesh_routing_send_v1(r[0],&route,41u,1u,0u,payload,sizeof(payload),
+        signing[0],core_terminal,&sent));
+    mesh_routing_status_v1_t middle={0};
+    for(size_t j=0;j<1000u;++j) {
+        routing_poll_three(f);
+        check_equal(MESH_OK,mesh_routing_get_status_v1(r[1],&middle));
+        if(sent.calls==1u && receiver.calls==1u && middle.forward_written==1u) break;
+    }
+    check_equal(1u,sent.calls); check_equal(P2P_OK,sent.status); check_true(sent.current);
+    check_equal(1u,middle.forward_admitted); check_equal(1u,middle.forward_written);
+    check_equal(0u,middle.forward_failed); check_equal(1u,receiver.calls);
+    check_equal(ids[0],receiver.source,32u); check_equal(ids[2],receiver.destination,32u);
+    check_equal(41u,receiver.protocol); check_equal(sizeof(payload),receiver.length);
+    check_equal(payload,receiver.payload,sizeof(payload));
+
+    /* Restart routing C without resetting Fabric or its authenticated link.
+     * A previously signed topology cannot reactivate the new incarnation. */
+    uint8_t old_nonce[32],new_nonce[32];
+    check_equal(MESH_OK,mesh_routing_get_incarnation_v1(r[2],old_nonce));
+    check_equal(MESH_OK,mesh_routing_destroy_v1(r[2])); r[2]=NULL;
+    check_equal(MESH_OK,mesh_routing_create_v1(n[2],&endpoint,1u,&r[2]));
+    check_equal(MESH_OK,mesh_routing_get_incarnation_v1(r[2],new_nonce));
+    check_true(memcmp(old_nonce,new_nonce,32u)!=0);
+    check_equal(MESH_ERR_UNAUTHORIZED,routing_apply(r[2],&top,authority));
+    fabric_core_terminal_t old_send={0};
+    check_equal(MESH_OK,mesh_routing_send_v1(r[0],&route,41u,1u,0u,payload,sizeof(payload),
+        signing[0],core_terminal,&old_send));
+    mesh_routing_status_v1_t c_status={0};
+    for(size_t j=0;j<1000u;++j) {
+        routing_poll_three(f);
+        check_equal(MESH_OK,mesh_routing_get_status_v1(r[2],&c_status));
+        check_equal(MESH_OK,mesh_routing_get_status_v1(r[1],&middle));
+        if(c_status.rejected_frames && old_send.calls && middle.forward_written==2u) break;
+    }
+    check_equal(1u,receiver.calls); check_equal(1u,c_status.rejected_frames);
+    check_equal(2u,middle.forward_written); check_equal(0u,middle.pending_forwards);
+    check_equal(1u,old_send.calls); check_equal(P2P_OK,old_send.status);
+    top.sequence=2u;
+    memcpy(top.members[routing_index(&top,ids[2])].incarnation,new_nonce,32u);
+    for(size_t i=0;i<3u;++i) check_equal(MESH_OK,routing_apply(r[i],&top,authority));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_send_v1(r[0],&route,41u,1u,0u,payload,
+        sizeof(payload),signing[0],core_terminal,&old_send));
+    check_equal(MESH_OK,mesh_routing_lookup_v1(r[0],ids[2],&route));
+    fabric_core_terminal_t fresh={0};
+    check_equal(MESH_OK,mesh_routing_send_v1(r[0],&route,41u,1u,0u,payload,sizeof(payload),
+        signing[0],core_terminal,&fresh));
+    for(size_t j=0;j<1000u;++j) {
+        routing_poll_three(f);
+        check_equal(MESH_OK,mesh_routing_get_status_v1(r[1],&middle));
+        if(fresh.calls && receiver.calls==2u && middle.forward_written==3u) break;
+    }
+    check_equal(2u,receiver.calls); check_equal(1u,fresh.calls);
+    check_equal(3u,middle.forward_written); check_equal(0u,middle.pending_forwards);
+    top.sequence=3u; top.members[routing_index(&top,ids[1])].transit=0u;
+    /* Revoked middle rejects old signed DATA even if the source has not yet
+     * received the new topology. No reroute or implicit retry. */
+    check_equal(MESH_OK,routing_apply(r[1],&top,authority));
+    fabric_core_terminal_t revoked={0};
+    check_equal(MESH_OK,mesh_routing_send_v1(r[0],&route,41u,1u,0u,payload,sizeof(payload),
+        signing[0],core_terminal,&revoked));
+    for(size_t j=0;j<1000u;++j) {
+        routing_poll_three(f);
+        check_equal(MESH_OK,mesh_routing_get_status_v1(r[1],&middle));
+        if(revoked.calls && middle.rejected_frames) break;
+    }
+    check_equal(2u,receiver.calls); check_equal(1u,middle.rejected_frames);
+    check_equal(3u,middle.forward_admitted);
+    check_equal(MESH_OK,routing_apply(r[0],&top,authority));
+    check_equal(MESH_ERR_NOT_FOUND,mesh_routing_lookup_v1(r[0],ids[2],&route));
+    for(size_t i=0;i<3u;++i) {
+        check_equal(MESH_OK,mesh_fabric_destroy_v2(f[i]));
+        check_equal(MESH_OK,mesh_routing_destroy_v1(r[i]));
+    }
+}
+#endif
+
 spec("mesh path regressions") {
+#ifdef MESH_TEST_ROUTING
+    it("forwards real signed opaque DATA A-B-C and fences a restarted router and revoked transit") {
+        test_routing_real_three();
+    }
+#endif
     it("composes independent protocols and atomically replaces Fabric snapshots without VPN") {
         test_core_protocol_factory_transaction();
     }

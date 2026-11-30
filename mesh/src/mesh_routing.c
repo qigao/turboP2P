@@ -1,23 +1,44 @@
 #include "turbo_mesh_routing.h"
 #include "mesh_mgmt_crypto.h"
 
+#include <core/platform.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #define HEADER_SIZE 128u
-#define MEMBER_SIZE 97u
+#define MEMBER_SIZE 129u
 #define EDGE_SIZE 8u
 #define SIGNATURE_SIZE 64u
 
+typedef struct {
+    uint8_t *wire;
+    size_t length;
+    mesh_fabric_member_link_v1_t ingress,next;
+} forward_item_t;
 struct mesh_routing_s {
     mesh_network_t *network;
     mesh_fabric_membership_proof_v1_t local;
     mesh_routing_topology_v1_t topology;
-    uint8_t topology_digest[32];
+    uint8_t topology_digest[32],incarnation[32];
+    mesh_routing_endpoint_v1_t endpoints[MESH_ROUTING_ENDPOINT_LIMIT];
+    size_t endpoint_count;
+    forward_item_t queue[MESH_ROUTING_FORWARD_LIMIT];
+    size_t queue_head;
+    mesh_routing_status_v1_t status;
+    mesh_routing_data_view_v1_t received;
+    const uint8_t *outgoing_wire;
+    size_t outgoing_length;
+    uint8_t outgoing_peer[32];
     uint64_t tx_sequence;
     struct { uint64_t high,bitmap; } replay[MESH_ROUTING_MEMBER_LIMIT];
 };
+
+static int routing_authorize(mesh_network_t *,mesh_network_packet_direction_v2_t,
+    const uint8_t [32],const uint8_t *,size_t,void *);
+static void routing_receive(mesh_network_t *,const uint8_t [32],const uint8_t *,size_t,void *);
+static void routing_progress(mesh_network_t *,void *);
+static void routing_retire(mesh_network_t *,void *);
 
 static void put16(uint8_t *p,uint16_t v) {
     p[0]=(uint8_t)(v>>8); p[1]=(uint8_t)v;
@@ -49,7 +70,7 @@ static int canonical(const mesh_routing_topology_v1_t *t) {
     const uint8_t zero[32]={0};
     for(size_t i=0;i<t->member_count;++i) {
         const mesh_routing_member_v1_t *m=&t->members[i];
-        if(!memcmp(m->signing_public_key,zero,32u) ||
+        if(!memcmp(m->signing_public_key,zero,32u) || !memcmp(m->incarnation,zero,32u) ||
            !m->membership_generation || !m->node_key_epoch || m->transit>1u ||
            (i && memcmp(t->members[i-1u].member_id,m->member_id,32u)>=0))
             return MESH_ERR_INVALID_ARG;
@@ -101,6 +122,7 @@ int mesh_routing_topology_sign_v1(const mesh_routing_topology_v1_t *t,
         memcpy(p,m->member_id,32u); memcpy(p+32u,m->membership_id,16u);
         put64(p+48u,m->membership_generation); put64(p+56u,m->node_key_epoch); p[64]=m->transit;
         memcpy(p+65u,m->signing_public_key,32u);
+        memcpy(p+97u,m->incarnation,32u);
     }
     for(size_t i=0;i<t->edge_count;++i,p+=EDGE_SIZE) {
         put16(p,t->edges[i].from); put16(p+2u,t->edges[i].to); put32(p+4u,t->edges[i].metric);
@@ -130,6 +152,7 @@ static int decode(const uint8_t *wire,size_t length,mesh_routing_topology_v1_t *
         memcpy(m->member_id,p,32u); memcpy(m->membership_id,p+32u,16u);
         m->membership_generation=get64(p+48u); m->node_key_epoch=get64(p+56u); m->transit=p[64];
         memcpy(m->signing_public_key,p+65u,32u);
+        memcpy(m->incarnation,p+97u,32u);
     }
     for(size_t i=0;i<t->edge_count;++i,p+=EDGE_SIZE) {
         t->edges[i].from=get16(p); t->edges[i].to=get16(p+2u); t->edges[i].metric=get32(p+4u);
@@ -137,6 +160,7 @@ static int decode(const uint8_t *wire,size_t length,mesh_routing_topology_v1_t *
     return canonical(t);
 }
 static int current_local(mesh_routing_t *r) {
+    if(!r->network) return MESH_ERR_CLOSED;
     mesh_fabric_membership_proof_v1_t proof;
     int rc=mesh_network_get_local_proof_v1(r->network,&proof);
     if(rc!=MESH_OK) return rc;
@@ -159,18 +183,49 @@ static int current_topology(mesh_routing_t *r) {
     if(!r->topology.sequence) return MESH_ERR_NOT_FOUND;
     return current_time(&r->topology);
 }
-int mesh_routing_create_v1(mesh_network_t *network,mesh_routing_t **out) {
+int mesh_routing_create_v1(mesh_network_t *network,const mesh_routing_endpoint_v1_t *endpoints,
+    size_t endpoint_count,mesh_routing_t **out) {
     if(!out) return MESH_ERR_INVALID_ARG;
     *out=NULL;
-    if(!network) return MESH_ERR_INVALID_ARG;
+    if(!network || endpoint_count>MESH_ROUTING_ENDPOINT_LIMIT || (endpoint_count && !endpoints))
+        return MESH_ERR_INVALID_ARG;
+    for(size_t i=0;i<endpoint_count;++i) {
+        if(!endpoints[i].protocol_id || endpoints[i].protocol_id==MESH_ROUTING_PROTOCOL_ID ||
+           !endpoints[i].major || !endpoints[i].receive) return MESH_ERR_INVALID_ARG;
+        for(size_t j=0;j<i;++j)
+            if(endpoints[j].protocol_id==endpoints[i].protocol_id) return MESH_ERR_INVALID_ARG;
+    }
     mesh_routing_t *r=calloc(1u,sizeof(*r));
     if(!r) return MESH_ERR_NO_MEMORY;
     int rc=mesh_network_get_local_proof_v1(network,&r->local);
     if(rc!=MESH_OK) { free(r); return rc; }
-    r->network=network; *out=r;
+    if(secure_random(r->incarnation,sizeof(r->incarnation))!=0) { free(r); return MESH_ERR_NETWORK; }
+    r->network=network;
+    r->endpoint_count=endpoint_count;
+    if(endpoint_count) memcpy(r->endpoints,endpoints,endpoint_count*sizeof(*endpoints));
+    mesh_fabric_protocol_v1_t descriptor={.protocol_id=MESH_ROUTING_PROTOCOL_ID,
+        .major=MESH_ROUTING_PROTOCOL_MAJOR,.authorize=routing_authorize,.receive=routing_receive,
+        .context=r,.progress=routing_progress,.retire=routing_retire};
+    rc=mesh_network_register_protocol_v1(network,&descriptor);
+    if(rc!=MESH_OK) { free(r); return rc; }
+    *out=r;
     return MESH_OK;
 }
-void mesh_routing_destroy_v1(mesh_routing_t *r) { free(r); }
+int mesh_routing_get_incarnation_v1(const mesh_routing_t *r,uint8_t out[32]) {
+    if(!r || !out) return MESH_ERR_INVALID_ARG;
+    memcpy(out,r->incarnation,32u);
+    return MESH_OK;
+}
+int mesh_routing_destroy_v1(mesh_routing_t *r) {
+    if(!r) return MESH_OK;
+    if(r->network) {
+        int rc=mesh_network_unregister_protocol_v1(r->network,MESH_ROUTING_PROTOCOL_ID);
+        if(rc!=MESH_OK) return rc;
+    }
+    if(r->status.pending_forwards) return MESH_ERR_BUSY;
+    free(r);
+    return MESH_OK;
+}
 
 int mesh_routing_apply_topology_v1(mesh_routing_t *r,const uint8_t *wire,size_t length) {
     if(!r) return MESH_ERR_INVALID_ARG;
@@ -191,7 +246,8 @@ int mesh_routing_apply_topology_v1(mesh_routing_t *r,const uint8_t *wire,size_t 
     if(candidate.sequence<=r->topology.sequence) return MESH_ERR_STALE_EPOCH;
     rc=current_time(&candidate); if(rc!=MESH_OK) return rc;
     size_t i=find_member(&candidate,local->managed_node_id);
-    if(i==candidate.member_count || !same_member(&candidate.members[i],local))
+    if(i==candidate.member_count || !same_member(&candidate.members[i],local) ||
+       !mesh_mgmt_crypto_equal_32(candidate.members[i].incarnation,r->incarnation))
         return MESH_ERR_UNAUTHORIZED;
     uint8_t digest[32];
     if(mesh_mgmt_blake2b_256(wire,length,digest)!=MESH_MGMT_CRYPTO_OK) return MESH_ERR_NETWORK;
@@ -296,7 +352,7 @@ int mesh_routing_encode_data_v1(mesh_routing_t *r,const mesh_routing_route_v1_t 
     const uint8_t seed[32],uint8_t *wire,size_t capacity,size_t *wire_length) {
     if(!wire_length) return MESH_ERR_INVALID_ARG;
     *wire_length=0;
-    if(!r || !route || !protocol_id || !major || !payload || !payload_length || !seed || !wire ||
+    if(!r || !route || !protocol_id || protocol_id==MESH_ROUTING_PROTOCOL_ID || !major || !payload || !payload_length || !seed || !wire ||
        route->member_count<2u || route->member_count>MESH_ROUTING_MEMBER_LIMIT)
         return MESH_ERR_INVALID_ARG;
     int rc=current_topology(r); if(rc!=MESH_OK) return rc;
@@ -371,7 +427,7 @@ int mesh_routing_admit_data_v1(mesh_routing_t *r,const uint8_t incoming[32],cons
     const uint32_t protocol_id=get32(wire+44u);
     const uint16_t major=get16(wire+48u),minor=get16(wire+50u);
     const size_t payload_length=get32(wire+52u),count=get16(wire+56u);
-    if(!sequence || !protocol_id || !major || get16(wire+58u)!=0u ||
+    if(!sequence || !protocol_id || protocol_id==MESH_ROUTING_PROTOCOL_ID || !major || get16(wire+58u)!=0u ||
        count<2u || count>r->topology.member_count || !payload_length)
         return MESH_ERR_INVALID_ARG;
     const size_t offset=MESH_ROUTING_DATA_HEADER_SIZE+2u*count;
@@ -410,5 +466,146 @@ int mesh_routing_admit_data_v1(mesh_routing_t *r,const uint8_t incoming[32],cons
     out->protocol_id=protocol_id; out->major=major; out->minor=minor;
     out->hops_remaining=count-position-1u; out->ingress=ingress; out->next_hop=next;
     out->payload=wire+offset; out->payload_length=payload_length;
+    return MESH_OK;
+}
+
+static const mesh_routing_endpoint_v1_t *find_endpoint(const mesh_routing_t *r,
+    const mesh_routing_data_view_v1_t *view) {
+    for(size_t i=0;i<r->endpoint_count;++i) {
+        const mesh_routing_endpoint_v1_t *p=&r->endpoints[i];
+        if(p->protocol_id==view->protocol_id && p->major==view->major && p->minor==view->minor) return p;
+    }
+    return NULL;
+}
+
+static int routing_authorize(mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
+    const uint8_t remote[32],const uint8_t *wire,size_t length,void *context) {
+    mesh_routing_t *r=context;
+    if(network!=r->network) return 0;
+    /* Only this protocol owner may emit a frame. A raw Fabric send cannot
+     * bypass source signing or the admitted immutable forwarding path. */
+    if(direction==MESH_NETWORK_PACKET_OUT)
+        return wire==r->outgoing_wire && length==r->outgoing_length &&
+            mesh_mgmt_crypto_equal_32(remote,r->outgoing_peer);
+    int rc=mesh_routing_admit_data_v1(r,remote,wire,length,&r->received);
+    if(rc!=MESH_OK) { ++r->status.rejected_frames; return 0; }
+    if(!r->received.hops_remaining) {
+        if(!find_endpoint(r,&r->received)) {
+            memset(&r->received,0,sizeof(r->received));
+            ++r->status.rejected_frames; return 0;
+        }
+        return 1;
+    }
+    if(r->status.queued_forwards==MESH_ROUTING_FORWARD_LIMIT) {
+        memset(&r->received,0,sizeof(r->received));
+        ++r->status.rejected_frames;
+        return 0;
+    }
+    size_t tail=(r->queue_head+r->status.queued_forwards)%MESH_ROUTING_FORWARD_LIMIT;
+    forward_item_t *item=&r->queue[tail];
+    item->wire=malloc(length);
+    if(!item->wire) {
+        memset(&r->received,0,sizeof(r->received));
+        ++r->status.rejected_frames; return 0;
+    }
+    memcpy(item->wire,wire,length);
+    item->length=length;
+    item->ingress=r->received.ingress; item->next=r->received.next_hop;
+    ++r->status.queued_forwards;
+    return 1;
+}
+static void routing_receive(mesh_network_t *network,const uint8_t remote[32],const uint8_t *wire,
+    size_t length,void *context) {
+    (void)network; (void)remote; (void)wire; (void)length;
+    mesh_routing_t *r=context;
+    if(!r->received.hops_remaining) {
+        const mesh_routing_endpoint_v1_t *p=find_endpoint(r,&r->received);
+        ++r->status.delivered_frames;
+        p->receive(&r->received,p->context);
+    }
+    /* Fabric calls receive synchronously after authorize. Do not retain
+     * any borrowed frame pointers beyond this callback. */
+    memset(&r->received,0,sizeof(r->received));
+}
+
+static int send_wire(mesh_routing_t *r,const mesh_fabric_member_link_v1_t *link,
+    const uint8_t *wire,size_t length,mesh_fabric_send_terminal_fn complete,void *context) {
+    r->outgoing_wire=wire; r->outgoing_length=length;
+    memcpy(r->outgoing_peer,link->remote_member_id,32u);
+    const int rc=mesh_network_send_frame_v1(r->network,link->remote_member_id,link->generation,
+        MESH_ROUTING_PROTOCOL_ID,MESH_ROUTING_PROTOCOL_MAJOR,0u,wire,length,complete,context);
+    r->outgoing_wire=NULL; r->outgoing_length=0;
+    return rc;
+}
+int mesh_routing_send_v1(mesh_routing_t *r,const mesh_routing_route_v1_t *route,
+    uint32_t protocol_id,uint16_t major,uint16_t minor,const uint8_t *payload,size_t length,
+    const uint8_t seed[32],mesh_fabric_send_terminal_fn complete,void *context) {
+    if(!r || !route || !complete || !length || length>MESH_ROUTING_DATA_MAX_WIRE ||
+       route->member_count<2u || route->member_count>MESH_ROUTING_MEMBER_LIMIT) return MESH_ERR_INVALID_ARG;
+    size_t overhead=MESH_ROUTING_DATA_HEADER_SIZE+2u*route->member_count+SIGNATURE_SIZE;
+    if(length>MESH_ROUTING_DATA_MAX_WIRE-overhead) return MESH_ERR_INVALID_ARG;
+    uint8_t *wire=malloc(overhead+length);
+    if(!wire) return MESH_ERR_NO_MEMORY;
+    size_t n=0;
+    int rc=mesh_routing_encode_data_v1(r,route,protocol_id,major,minor,payload,length,seed,
+        wire,overhead+length,&n);
+    if(rc==MESH_OK) rc=send_wire(r,&route->first_hop,wire,n,complete,context);
+    free(wire);
+    return rc;
+}
+
+typedef struct { mesh_routing_t *router; uint8_t digest[32]; } forward_terminal_t;
+static void forward_terminal(void *context,const mesh_fabric_send_terminal_v1_t *terminal) {
+    forward_terminal_t *p=context;
+    mesh_routing_t *r=p->router;
+    --r->status.pending_forwards;
+    if(terminal->native_status==P2P_OK && terminal->admission_current &&
+       current_topology(r)==MESH_OK && mesh_mgmt_crypto_equal_32(p->digest,r->topology_digest))
+        ++r->status.forward_written;
+    else ++r->status.forward_failed;
+    free(p);
+}
+static void pop_forward(mesh_routing_t *r) {
+    forward_item_t *item=&r->queue[r->queue_head];
+    free(item->wire); memset(item,0,sizeof(*item));
+    r->queue_head=(r->queue_head+1u)%MESH_ROUTING_FORWARD_LIMIT;
+    --r->status.queued_forwards;
+}
+static int link_still_current(mesh_routing_t *r,const mesh_fabric_member_link_v1_t *expected) {
+    size_t i=find_member(&r->topology,expected->remote_member_id);
+    mesh_fabric_member_link_v1_t link;
+    return i<r->topology.member_count && live_hop(r,&r->topology.members[i],&link) &&
+           same_link(expected,&link);
+}
+static void routing_progress(mesh_network_t *network,void *context) {
+    mesh_routing_t *r=context;
+    if(!r->status.queued_forwards) return;
+    forward_item_t *item=&r->queue[r->queue_head];
+    if(current_topology(r)!=MESH_OK || !mesh_mgmt_crypto_equal_32(item->wire+4u,r->topology_digest) ||
+       !link_still_current(r,&item->ingress) || !link_still_current(r,&item->next)) {
+        ++r->status.forward_failed; pop_forward(r); return;
+    }
+    size_t available=0;
+    if(r->status.pending_forwards>=MESH_ROUTING_FORWARD_LIMIT ||
+       mesh_network_get_send_budget_v1(network,&available)!=MESH_OK || !available) return;
+    forward_terminal_t *p=malloc(sizeof(*p));
+    if(!p) { ++r->status.forward_failed; pop_forward(r); return; }
+    p->router=r; memcpy(p->digest,r->topology_digest,32u);
+    int rc=send_wire(r,&item->next,item->wire,item->length,forward_terminal,p);
+    if(rc==MESH_OK) { ++r->status.pending_forwards; ++r->status.forward_admitted; }
+    else { ++r->status.forward_failed; free(p); }
+    /* Exactly one attempt per admitted packet. Fabric borrows bytes only
+     * during send; terminal continuation contains no wire or link pointer. */
+    pop_forward(r);
+}
+static void routing_retire(mesh_network_t *network,void *context) {
+    (void)network;
+    mesh_routing_t *r=context;
+    r->network=NULL;
+    while(r->status.queued_forwards) { ++r->status.forward_failed; pop_forward(r); }
+}
+int mesh_routing_get_status_v1(const mesh_routing_t *r,mesh_routing_status_v1_t *out) {
+    if(!r || !out) return MESH_ERR_INVALID_ARG;
+    *out=r->status;
     return MESH_OK;
 }
