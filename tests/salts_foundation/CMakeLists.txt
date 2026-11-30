@@ -22,6 +22,7 @@ add_library(foundation STATIC
   "${mesh_src}/mesh_mgmt_replay.c"
   "${mesh_src}/mesh_mgmt_execution_wire.c"
   "${mesh_src}/mesh_mgmt_execution_ack.c"
+  "${mesh_src}/mesh_mgmt_execution_artifact.c"
   "${mesh_src}/mesh_mgmt_execution.c"
   "${mesh_src}/mesh_mgmt_execution_result.c"
   "${mesh_src}/mesh_mgmt_dispatch.c"
