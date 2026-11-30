@@ -168,3 +168,17 @@ record and relabelled replay rejection. Existing registered Stream and MMP
 fixtures verify the original application flow and drain. CI is required;
 this checkpoint does not qualify signed multi-hop routing, route-wide
 congestion control, dynamic RTO or non-adjacent service grants.
+
+### T1b.3b regression repair
+
+CI #224 failed exact `9c0805d` after compiling Mesh Core/Data: 24/25
+CTest targets passed; the certified Fabric/TLS registry case received zero
+of 480 expected TLS INIT bytes. The shared before_each opened TLS before
+unrelated Fabric fault/retry and two-second ACK drain work; that now
+outlives its three-second CNet read deadline. Initialize the TLS pair only
+when its actual test is ready to use it, after the Fabric sequence in the
+combined case. Stop the TLS message wait on a native terminal instead of
+spinning until the unrelated test deadline. Preserve all original cases,
+actual receive assertions, production timeout settings and CI stages.
+The timing diagnosis is based on source and the failing log; exact-head
+native CI must confirm the repair.

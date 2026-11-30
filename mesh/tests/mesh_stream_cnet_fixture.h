@@ -440,8 +440,10 @@ static void expect_message(test_owner_t *owner, size_t len) {
 static void await_message(test_pair_t *pair, test_owner_t *writer, test_owner_t *reader) {
   uint64_t deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
   while ((writer->bind.pending_bytes || reader->received_size < reader->expected) &&
-         monotonic_ms() < deadline)
+         !writer->terminal && !reader->terminal && monotonic_ms() < deadline)
     drive_pair(pair);
+  check_false(writer->terminal);
+  check_false(reader->terminal);
   check_equal(writer->bind.pending_bytes, 0u);
   check_equal(reader->received_size, reader->expected);
 }

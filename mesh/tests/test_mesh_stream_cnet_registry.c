@@ -7,6 +7,12 @@
 
 #define REGISTRY_OWNER_GENERATION 71u
 
+static void init_registry_pair(test_pair_t *pair) {
+  mesh_stream_registry_config_v1_t config = {1u, 1u, REGISTRY_OWNER_GENERATION};
+  init_pair(pair, TEST_CNET_TLS);
+  check_equal(mesh_stream_registry_init_v1(&pair->registry, &config), MESH_STREAM_REGISTRY_OK);
+}
+
 static mesh_stream_registry_result_t register_receiver(test_pair_t *pair,
     mesh_stream_cnet_channel_v1_t *route, const mesh_stream_channel_admission_v1_t *proof,
     const mesh_stream_transport_config_v1_t *config, mesh_stream_channel_handle_v1_t *handle) {
@@ -153,6 +159,10 @@ static void live_service_setup(live_service_t *live,test_pair_t *pair) {
   check_equal(MESH_STREAM_BIND_AUTH_FAILED,mesh_stream_bind_ticket_issue_v1(&denied_store,&denied,
       monotonic_ms(),TEST_TICKET_TTL_MS,&no_ticket));
   mesh_stream_bind_store_destroy_v1(&denied_store);
+  /* MTS1 loss/retry and ACK drain are deliberately driven to completion
+   * before opening a separate TLS connection. Otherwise the idle CNet
+   * read deadline can expire while no TLS owner is being progressed. */
+  init_registry_pair(pair);
   init_bind_claims(pair,&claims,&a,&b,live->grant[0]);
 }
 
@@ -512,11 +522,6 @@ static void qualify_registered_secure_stream(live_service_t *live,const mesh_str
 
 spec("authenticated CNet registry routes") {
   static test_pair_t pair;
-  before_each() {
-    mesh_stream_registry_config_v1_t config = {1u, 1u, REGISTRY_OWNER_GENERATION};
-    init_pair(&pair, TEST_CNET_TLS);
-    check_equal(mesh_stream_registry_init_v1(&pair.registry, &config), MESH_STREAM_REGISTRY_OK);
-  }
   after_each() { destroy_pair(&pair); }
 
   it("binds real TLS stream data and native credit to certified Fabric grants") {
@@ -554,6 +559,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("rejects unauthenticated and invalid policy registration without consuming storage") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);
     mesh_stream_transport_config_v1_t config = channel_config(&pair);
@@ -585,6 +591,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("preserves the live identity when capacity or per-peer quota refuses admission") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     finish_bind(&pair);
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);
@@ -610,6 +617,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("uses one registry-owned channel for real TLS OPEN/DATA and ordered control terminals") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     mesh_stream_channel_v1_t *channel = NULL;
@@ -661,6 +669,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("retires binding immediately on registry close before a held ACCEPT terminal") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     check_equal(mesh_stream_registry_close_v1(&pair.registry, handle), MESH_STREAM_REGISTRY_OK);
@@ -675,6 +684,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("revokes only the matching peer generation and keeps terminal quota until release") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);
@@ -698,6 +708,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("preserves failure diagnostics and retires binding on a matching short terminal") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     check_equal(settle_held(&pair, SALTS_OK, pair.receiver.held_bytes - 1u, pair.now),
@@ -712,6 +723,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("rejects an expired grant at terminal") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     check_equal(settle_held(&pair, SALTS_OK, pair.receiver.held_bytes,
@@ -723,6 +735,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("rejects real TLS DATA when binding authorization is aborted") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     check_equal(settle_held(&pair, SALTS_OK, pair.receiver.held_bytes, pair.now),
@@ -742,6 +755,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("retires binding when the quiescent registry is destroyed") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     finish_bind(&pair);
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);
@@ -758,6 +772,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("protects reused slots after the same CNet clients reconnect and rebind") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_handle_v1_t old_handle = start_registered_stream(&pair);
     cnet_connection old_connection = pair.receiver.connection;
@@ -780,6 +795,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("protects a reincarnated registry even when its slot generation and token are reused") {
+    init_registry_pair(&pair);
     init_bind(&pair);
     mesh_stream_channel_handle_v1_t old_handle = start_registered_stream(&pair);
     cnet_connection old_connection = pair.receiver.connection;
