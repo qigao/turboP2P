@@ -209,3 +209,24 @@ fragmented 600-byte DATA frames, WINDOW_UPDATE, CLOSE and ACK drain transfer
 early sender commit before remote receipt, and topology withdrawal retires
 both grants. No new workflow. This uses trusted explicit ticket provisioning,
 not a claim that MMP itself can reach nonadjacent peers. Exact-head CI required.
+
+## T1b.3d.1 — shared Record carrier (Issue #87)
+
+CI #227 passed exact `eac94ad`. Extract the actual ordered Record carrier
+from MTS1 into independent MeshRecord, depending on Mesh Delivery and Core
+only. One owner retains the copied original path, exact association
+magic/prefix, per-kind bounded body sizes, one TX/four RX slots, native
+fragment and ACK terminals, receipt digest, retransmission and duplicate
+handling, ACK-only drain and closure. Upper policy is an explicit callback
+checked on original owner progress/admission and native terminal. Upper
+failure notification seals crypto/Ticket state after carrier closure;
+original callback storage stays alive until checked destroy.
+MTS1 uses the carrier TX buffer for the original Noise bytes, and borrows
+only complete ordered RX bodies before consuming them. It alone owns Noise,
+Ticket, keys, authenticated handshake phase and Stream admission. The same
+3/1.2 wire layout and timers remain; no second ARQ, legacy aliases, extra
+poll owner, or application-specific logic in MeshRecord. This checkpoint
+qualifies extraction through the existing loss/duplicate/replay, Direct
+MMP-to-Stream and signed three-node routed Stream native fixtures. A future
+management association will compose this same carrier, not a new one.
+Exact-head CI required.

@@ -89,6 +89,9 @@ if(TURBOP2P_BUILD_MESH_VPN OR TURBOP2P_BUILD_MESH_MANAGEMENT OR TURBOP2P_BUILD_M
 endif()
 
 if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
+  # Shared reliable Record owner; no Stream or Management dependency.
+  turbop2p_add_mesh_data_library(mesh_record MeshRecord src/mesh_record_carrier.c)
+  target_link_libraries(mesh_record PUBLIC TurboP2P::Mesh PRIVATE Salts::Core)
   turbop2p_add_mesh_data_library(mesh_stream MeshStream
     src/mesh_stream_bind.c
     src/mesh_transport_secure.c
@@ -103,7 +106,7 @@ if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
     src/mesh_stream_multisource.c
     src/mesh_stream_source_selector.c)
   target_link_libraries(mesh_stream PUBLIC TurboP2P::Mesh
-    PRIVATE Salts::Core Salts::CNet Salts::Crypto)
+    PRIVATE TurboP2P::MeshRecord Salts::Core Salts::CNet Salts::Crypto)
   if(BUILD_TESTS)
     if(TARGET mesh_routing)
       target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshStream)

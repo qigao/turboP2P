@@ -3,7 +3,7 @@
 
 #include "mesh_stream_bind.h"
 #include "mesh_stream_channel.h"
-#include "turbo_mesh_delivery.h"
+#include "mesh_record_carrier.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -12,13 +12,6 @@ extern "C" {
 #define MESH_TRANSPORT_SECURE_PROTOCOL_ID 3u
 #define MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR 1u
 #define MESH_TRANSPORT_SECURE_PROTOCOL_MINOR 2u
-#define MESH_TRANSPORT_SECURE_HEADER 40u
-#define MESH_TRANSPORT_SECURE_ACK_KIND 5u
-#define MESH_TRANSPORT_SECURE_ACK_SIZE 32u
-#define MESH_TRANSPORT_SECURE_MIN_FRAGMENT (MESH_TRANSPORT_SECURE_HEADER+MESH_TRANSPORT_SECURE_ACK_SIZE)
-#define MESH_TRANSPORT_SECURE_ACK_TIMEOUT_MS 250u
-#define MESH_TRANSPORT_SECURE_MAX_ATTEMPTS 4u
-#define MESH_TRANSPORT_SECURE_DRAIN_MS 2000u
 #define MESH_TRANSPORT_SECURE_TAG 16u
 
 typedef struct mesh_transport_secure_s mesh_transport_secure_t;

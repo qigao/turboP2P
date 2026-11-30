@@ -201,7 +201,7 @@ static void secure_ack(live_service_t *live,mesh_transport_secure_t *session[2],
     secure_inbox_t box[2],size_t sender,int drop) {
     size_t receiver=1u-sender;
     secure_wait_packet(live,session[receiver],&box[sender]);
-    check_equal(MESH_TRANSPORT_SECURE_ACK_KIND,box[sender].wire[20]);
+    check_equal(MESH_RECORD_ACK_KIND,box[sender].wire[20]);
     if(drop) box[sender].length=0u;
     else secure_ingest(live,session[sender],sender,&box[sender]);
     uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
@@ -310,8 +310,8 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
     check_null(rejected);
     check_equal(MESH_OK,mesh_transport_secure_send_record_v1(session[0],payload,sizeof(payload)));
     secure_wait_packet(live,session[0],&box[1]);
-    check_equal(MESH_TRANSPORT_SECURE_HEADER+sizeof(payload)+MESH_TRANSPORT_SECURE_TAG,box[1].length);
-    check_true(memcmp(payload,box[1].wire+MESH_TRANSPORT_SECURE_HEADER,sizeof(payload))!=0);
+    check_equal(MESH_RECORD_HEADER_SIZE+sizeof(payload)+MESH_TRANSPORT_SECURE_TAG,box[1].length);
+    check_true(memcmp(payload,box[1].wire+MESH_RECORD_HEADER_SIZE,sizeof(payload))!=0);
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_ingress_v1(session[1],live->network[0],
         box[1].source,box[1].wire,box[1].length));
     secure_inbox_t original=box[1];
