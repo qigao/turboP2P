@@ -268,6 +268,7 @@ typedef struct {
     p2p_peer_t *peer;
     unsigned started, stopped, messages;
     uint8_t value;
+    int retain_on_stop;
 } protocol_probe_t;
 
 static int protocol_probe_start(void *context) {
@@ -277,6 +278,7 @@ static int protocol_probe_start(void *context) {
 }
 static int protocol_probe_stop(void *context) {
     protocol_probe_t *p=context;
+    if (p->retain_on_stop) return MESH_ERR_BUSY;
     ++p->stopped;
     p->peer=NULL;
     return MESH_OK;
@@ -313,18 +315,18 @@ static mesh_protocol_attachment_v1_t protocol_probe_config(protocol_probe_t *p,
 }
 
 static void test_protocol_attachment_real_path(void) {
-    const char *bootstrap[]={"127.0.0.1:20891"};
+    const char *bootstrap[]={"127.0.0.1:20991"};
     mesh_config_t c1,c2;
     mesh_packet_counter_t received={0};
     mesh_config_init(&c1);
     c1.virtual_ip="10.42.9.11";
-    c1.listen_port=20891;
+    c1.listen_port=20991;
     check(mesh_test_security_configure(&c1,0));
     c1.on_packet_received=on_packet_received_counting;
     c1.user_data=&received;
     mesh_config_init(&c2);
     c2.virtual_ip="10.42.9.12";
-    c2.listen_port=20892;
+    c2.listen_port=20992;
     c2.bootstrap_peers=bootstrap;
     c2.bootstrap_count=1;
     check(mesh_test_security_configure(&c2,1));
@@ -369,6 +371,14 @@ static void test_protocol_attachment_real_path(void) {
     check_equal(17u,first.value);
     check_equal(29u,second.value);
     check_equal(0,received.packet_received_count);
+    first.retain_on_stop=1;
+    check_equal(MESH_ERR_BUSY,mesh_protocol_detach_v1(nodes[0],&first));
+    check_equal(0u,first.stopped);
+    check_equal(P2P_OK,p2p_send_message(underlay,sender.peer,P2P_MSG_CUSTOM,one,sizeof(one)));
+    for (int i=0;i<80 && first.messages<3u;++i)
+        mesh_test_poll_many(nodes,2,1,100,20);
+    check_equal(3u,first.messages);
+    first.retain_on_stop=0;
     check_equal(MESH_OK,mesh_protocol_detach_v1(nodes[0],&first));
     check_equal(1u,first.stopped);
     check_equal(P2P_OK,p2p_send_message(underlay,sender.peer,P2P_MSG_CUSTOM,malformed,sizeof(malformed)));
@@ -378,7 +388,7 @@ static void test_protocol_attachment_real_path(void) {
     check_equal(MESH_OK,mesh_send_packet(nodes[1],packet,sizeof(packet)));
     for (int i=0;i<80 && (second.messages<2u || received.packet_received_count<1);++i)
         mesh_test_poll_many(nodes,2,1,100,20);
-    check_equal(2u,first.messages);
+    check_equal(3u,first.messages);
     check_equal(2u,second.messages);
     check_equal(1,received.packet_received_count);
 cleanup:
@@ -3069,13 +3079,18 @@ spec("mesh path regressions") {
         }
     }
 
+    describe("protocol attachment") {
+        it("dispatches distinct protocol prefixes on one real P2P owner and detaches independently") {
+            test_protocol_attachment_real_path();
+        }
+    }
+
     describe("ice signaling") {
         it("rejects activation and leaves ICE disabled") {
             test_ice_runtime_lifecycle();
         }
 
         it("rejects ICE on two nodes while preserving the existing P2P path") { test_ice_rejected_two_nodes_keep_p2p(); }
-        it("dispatches distinct protocol prefixes on one real P2P owner and detaches independently") { test_protocol_attachment_real_path(); }
 
         it("rejects routed ice until origin identity is authenticated end to end") {
             test_routed_ice_fails_closed_without_end_to_end_identity();
