@@ -310,7 +310,7 @@ void mesh_fabric_config_init_v2(mesh_fabric_config_v2_t *config) {
     }
     memset(config, 0, sizeof(*config));
     config->struct_size = sizeof(*config);
-    mesh_config_init(&config->underlay);
+    config->underlay.listen_port=MESH_DEFAULT_PORT;
     config->max_networks = MESH_NETWORK_DEFAULT_LIMIT;
     config->max_peer_network_bindings = MESH_NETWORK_BINDING_DEFAULT_LIMIT;
     config->max_packet_size = MESH_NETWORK_PACKET_DEFAULT_MAX;
@@ -1054,7 +1054,8 @@ int mesh_fabric_create_v2(const mesh_fabric_config_v2_t *config,
     const char *network_id;
     size_t index;
     if (!config || !out_fabric || config->struct_size != sizeof(*config) ||
-        !config->underlay.virtual_ip ||
+        (config->underlay.network_id &&
+         (!config->underlay.network_id[0] || strlen(config->underlay.network_id)>=64u)) ||
         !config->trusted_issuers || config->trusted_issuer_count == 0u ||
         config->trusted_issuer_count > MESH_NETWORK_ISSUER_HARD_LIMIT ||
         config->max_networks == 0u ||
@@ -1091,7 +1092,7 @@ int mesh_fabric_create_v2(const mesh_fabric_config_v2_t *config,
     fabric->max_bindings = config->max_peer_network_bindings;
     fabric->max_packet_size = config->max_packet_size;
     fabric->lifecycle = MESH_FABRIC_CREATED;
-    fabric->underlay = mesh_create(&config->underlay);
+    fabric->underlay=mesh_internal_create_fabric_underlay_v1(&config->underlay,fabric);
     if (!fabric->underlay) {
         mesh_fabric_destroy_v2(fabric);
         return MESH_ERR_NETWORK;
@@ -1114,8 +1115,7 @@ int mesh_fabric_create_v2(const mesh_fabric_config_v2_t *config,
                      ? config->underlay.network_id
                      : "default";
     if (salts_crypto_sha256(network_id, strlen(network_id), fabric->mesh_id) !=
-            SALTS_CRYPTO_OK ||
-        mesh_internal_bind_fabric_v2(fabric->underlay, fabric) != MESH_OK) {
+            SALTS_CRYPTO_OK) {
         mesh_fabric_destroy_v2(fabric);
         return MESH_ERR_NETWORK;
     }
@@ -1136,10 +1136,9 @@ int mesh_fabric_start_v2(mesh_fabric_t *fabric) {
         return fabric->lifecycle == MESH_FABRIC_CLOSED ? MESH_ERR_CLOSED
                                                        : MESH_ERR_BUSY;
     }
-    result = mesh_start(fabric->underlay);
-    if (result == MESH_OK) {
-        fabric->lifecycle = MESH_FABRIC_RUNNING;
-    }
+    fabric->lifecycle=MESH_FABRIC_RUNNING;
+    result=mesh_start(fabric->underlay);
+    if(result!=MESH_OK) fabric->lifecycle=MESH_FABRIC_CREATED;
     return result;
 }
 
@@ -1150,6 +1149,7 @@ int mesh_fabric_poll_v2(mesh_fabric_t *fabric, int timeout_ms) {
     if (fabric->lifecycle != MESH_FABRIC_RUNNING) {
         return MESH_ERR_CLOSED;
     }
+    if(fabric->dispatch_depth) return MESH_ERR_BUSY;
     return mesh_poll(fabric->underlay, timeout_ms);
 }
 
@@ -1226,7 +1226,6 @@ int mesh_fabric_destroy_v2(mesh_fabric_t *fabric) {
     if (fabric->underlay) {
         result = mesh_fabric_stop_v2(fabric);
         if (result != MESH_OK) return result;
-        mesh_internal_unbind_fabric_v2(fabric->underlay, fabric);
         result = mesh_destroy(fabric->underlay);
         if (result != MESH_OK) return result;
         fabric->underlay = NULL;

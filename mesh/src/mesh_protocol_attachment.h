@@ -11,7 +11,7 @@ extern "C" {
 
 /* Internal host-side protocol registration, not service authorization.
  * One Mesh/P2P owner dispatches complete CUSTOM payloads by a four-byte
- * prefix. Prefixes must be disjoint from built-in TMN2/MESH and IP payloads.
+ * prefix. Prefixes must be disjoint from TMF1, retired TMN2, MESH and IP payloads.
  * The descriptor is copied; context remains borrowed until successful detach.
  * All callbacks run on the Mesh owner, never retain a peer/message borrow
  * beyond its lifecycle, and may not mutate the attachment registry or

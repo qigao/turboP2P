@@ -69,11 +69,8 @@ extern "C" {
 #define MESH_CAP_SIGNED_ROUTES      (1u << 2) /* Reserved */
 #define MESH_CAP_POLICY_EPOCH       (1u << 3) /* Reserved */
 #define MESH_CAP_STREAM_V1          (1u << 4)
-#define MESH_CAP_MULTI_NETWORK_V2   (1u << 5)
-#define MESH_CAP_NETWORK_FRAME_V2   (1u << 6) /* retired TMN2 */
-#define MESH_CAP_FABRIC_FRAME_V1    (1u << 11)
-#define MESH_CAP_NETWORK_MEMBERSHIP_V1 (1u << 7) /* retired MTK1 */
-#define MESH_CAP_FABRIC_MEMBERSHIP_V1 (1u << 12)
+/* Bits 5, 6, 7, 11, 12 are retired from the virtual-IP HELLO.
+ * Fabric negotiates no IP HELLO capabilities: TMF1/MFM1 validate on receipt. */
 #define MESH_CAP_NETWORK_OVERLAP_OS (1u << 8)
 #define MESH_CAP_NETWORK_IPV6       (1u << 9) /* Reserved until IPv6 gate passes */
 #define MESH_CAP_SECURE_RELAY_ENVELOPE (1u << 10) /* Reserved */

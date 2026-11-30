@@ -154,8 +154,8 @@ typedef struct {
 } mesh_packet_policy_entry_t;
 
 typedef struct mesh_network_s {
-    /* Multi-network V2: non-NULL fabric only on the shared legacy underlay;
-     * non-NULL state only on lightweight logical Network handles. */
+    /* Fabric physical owner is selected at creation; logical Network
+     * handles instead hold only multi_network_state. */
     mesh_fabric_t *multi_network_fabric;
     void *multi_network_state;
 
@@ -468,11 +468,6 @@ static uint32_t mesh_local_capabilities(const mesh_network_t *mesh) {
      * Reserve its wire value until a protected datagram path is implemented. */
     if (mesh && mesh->stream_enabled) {
         capabilities |= MESH_CAP_STREAM_V1;
-    }
-    if (mesh && mesh->multi_network_fabric) {
-        capabilities |= MESH_CAP_MULTI_NETWORK_V2 |
-                        MESH_CAP_FABRIC_FRAME_V1 |
-                        MESH_CAP_FABRIC_MEMBERSHIP_V1;
     }
     return capabilities;
 }
@@ -1315,7 +1310,7 @@ static mesh_peer_t *mesh_peer_create(mesh_network_t *mesh, p2p_peer_t *p2p_peer)
         return peer;
     }
 
-    peer = mesh_find_peer_by_real(mesh, real_ip);
+    peer=mesh->multi_network_fabric ? NULL : mesh_find_peer_by_real(mesh,real_ip);
     if (peer) {
         TLOG_INFOF("Reusing mesh peer for real endpoint: {}", real_ip);
         peer->p2p_peer = p2p_peer;
@@ -1332,11 +1327,11 @@ static mesh_peer_t *mesh_peer_create(mesh_network_t *mesh, p2p_peer_t *p2p_peer)
     TLOG_INFOF("Creating mesh peer: {}:{}", peer_ip, peer_port);
     peer->mesh = mesh;
 
-    /* Use P2P IP as placeholder - will be updated when HELLO message arrives */
-    fmt(peer->virtual_ip, sizeof(peer->virtual_ip), "{}", peer_ip);
+    /* Only the standalone VPN profile has virtual addresses. */
+    if(!mesh->multi_network_fabric)
+        fmt(peer->virtual_ip,sizeof(peer->virtual_ip),"{}",peer_ip);
     strncpy(peer->real_ip, real_ip, sizeof(peer->real_ip) - 1);
     peer->real_ip[sizeof(peer->real_ip) - 1] = '\0';
-    TLOG_DEBUGF("Temporary virtual IP: {} (will be updated by HELLO)", peer->virtual_ip);
 
     peer->is_connected = 1;
     peer->transport_authenticated = 1;
@@ -1362,7 +1357,7 @@ static void mesh_peer_remove(mesh_network_t *mesh, mesh_peer_t *peer) {
         return;
     }
 
-    mesh_route_delete_via_peer(mesh, peer);
+    if(!mesh->multi_network_fabric) mesh_route_delete_via_peer(mesh,peer);
 
     prev = &mesh->peers;
     while (*prev) {
@@ -2523,9 +2518,7 @@ static void mesh_discover_routes(mesh_network_t *mesh) {
 static void mesh_send_hello(mesh_network_t *mesh, p2p_peer_t *p2p_peer) {
     char hello_msg[256];
 
-    if (!mesh || !mesh->p2p_node || !p2p_peer) {
-        return;
-    }
+    if (!mesh || !mesh->p2p_node || !p2p_peer || mesh->multi_network_fabric) return;
 
     if (!mesh_ip_is_unspecified(mesh->advertise_ip)) {
         fmt(hello_msg, sizeof(hello_msg),
@@ -2566,6 +2559,39 @@ static void mesh_on_p2p_peer_connected(p2p_peer_t *p2p_peer, void *user_data) {
         return;
     }
 
+    /* No Fabric HELLO: the cryptographic identity is already established
+     * by P2P/Noise. The signed MFM1 OPEN admits each logical Network. */
+    uint8_t fabric_member_id[32]={0};
+    if(mesh->multi_network_fabric) {
+        if(mesh_peer->announced) return;
+        p2p_peer_security_info_v2_t security={0};
+        security.struct_size=sizeof(security);
+        if(p2p_peer_get_security_info_v2(p2p_peer,&security)!=P2P_OK ||
+           !security.authenticated) {
+            mesh_peer_remove(mesh,mesh_peer);
+            p2p_disconnect_peer(p2p_peer);
+            return;
+        }
+        memcpy(fabric_member_id,security.remote_noise_static,sizeof(fabric_member_id));
+        mesh_bytes_to_hex(fabric_member_id,sizeof(fabric_member_id),
+                          mesh_peer->peer_id,sizeof(mesh_peer->peer_id));
+        if(!mesh_peer_acl_allows_node_id(mesh,mesh_peer->peer_id)) {
+            mesh_peer_remove(mesh,mesh_peer);
+            p2p_disconnect_peer(p2p_peer);
+            return;
+        }
+        /* A distinct physical connection cannot overwrite a live member
+         * link or remove its Network bindings when the duplicate closes. */
+        for(mesh_peer_t *other=mesh->peers;other;other=other->next) {
+            if(other!=mesh_peer && other->announced && other->is_connected &&
+               strcmp(other->peer_id,mesh_peer->peer_id)==0) {
+                mesh_peer_remove(mesh,mesh_peer);
+                p2p_disconnect_peer(p2p_peer);
+                return;
+            }
+        }
+    }
+
     for (size_t i = 0; i < MESH_PROTOCOL_ATTACHMENT_MAX; ++i) {
         mesh_protocol_attachment_v1_t *protocol = &mesh->protocols[i];
         if (!protocol->context) continue;
@@ -2578,8 +2604,13 @@ static void mesh_on_p2p_peer_connected(p2p_peer_t *p2p_peer, void *user_data) {
         }
     }
 
-    mesh_send_hello(mesh, p2p_peer);
-
+    if(mesh->multi_network_fabric) {
+        if(mesh_peer->p2p_peer!=p2p_peer || !mesh_peer->is_connected) return;
+        mesh_peer->announced=1;
+        mesh_multi_network_peer_ready_v2(mesh->multi_network_fabric,fabric_member_id);
+    } else {
+        mesh_send_hello(mesh,p2p_peer);
+    }
 }
 
 static void mesh_on_p2p_peer_disconnected(p2p_peer_t *p2p_peer, void *user_data) {
@@ -2607,7 +2638,7 @@ static void mesh_on_p2p_peer_disconnected(p2p_peer_t *p2p_peer, void *user_data)
         mesh_peer_t *next = peer->next;
 
         if (peer->p2p_peer == p2p_peer) {
-            if (mesh->multi_network_fabric && peer->peer_id[0] != '\0') {
+            if (mesh->multi_network_fabric && peer->announced && peer->peer_id[0] != '\0') {
                 uint8_t authenticated_node_id[MESH_NETWORK_IDENTITY_SIZE];
                 if (mesh_hex_to_bytes(peer->peer_id, authenticated_node_id,
                                       sizeof(authenticated_node_id))) {
@@ -2798,27 +2829,23 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
         }
     }
 
-    /* The binary V2 discriminant is never eligible for legacy raw-IPv4
-     * fallback. This keeps malformed or capability-mismatched frames from
-     * being interpreted as packets in the default Network. */
-    if (len >= 4u && memcmp(data, "TMN2", 4u) == 0) return;
-    if (len >= 4u && memcmp(data, "TMF1", 4u) == 0) {
-        uint8_t authenticated_node_id[MESH_NETWORK_IDENTITY_SIZE];
-        peer = mesh_find_peer_by_p2p(mesh, p2p_peer);
-        if (!mesh->multi_network_fabric || !peer || !peer->announced ||
-            !mesh_peer_has_capability(
-                peer, MESH_CAP_MULTI_NETWORK_V2 |
-                          MESH_CAP_FABRIC_FRAME_V1 |
-                          MESH_CAP_FABRIC_MEMBERSHIP_V1) ||
-            !mesh_hex_to_bytes(peer->peer_id, authenticated_node_id,
-                               sizeof(authenticated_node_id))) {
-            return;
+    /* The two compositions never interpret one another's wire format.
+     * The Fabric physical owner accepts only explicit registered protocols
+     * (above) and TMF1. No virtual-IP HELLO, route or raw-IP fallback. */
+    if(mesh->multi_network_fabric) {
+        if(len>=4u && memcmp(data,"TMF1",4u)==0) {
+            uint8_t member_id[32];
+            peer=mesh_find_peer_by_p2p(mesh,p2p_peer);
+            if(peer && peer->announced && peer->transport_authenticated &&
+               peer->is_connected &&
+               mesh_hex_to_bytes(peer->peer_id,member_id,sizeof(member_id)))
+                (void)mesh_multi_network_offer_message_v2(
+                    mesh->multi_network_fabric,member_id,(const uint8_t *)data,len);
         }
-        (void)mesh_multi_network_offer_message_v2(
-            mesh->multi_network_fabric, authenticated_node_id,
-            (const uint8_t *)data, len);
         return;
     }
+    if(len>=4u && (memcmp(data,"TMN2",4u)==0 || memcmp(data,"TMF1",4u)==0))
+        return;
 
     const char *msg = (const char *)data;
 
@@ -2926,18 +2953,6 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
             notify_connected = 1;
         }
         mesh_peer_refresh_negotiated_capabilities(peer);
-        if (mesh->multi_network_fabric &&
-            mesh_peer_has_capability(
-                peer, MESH_CAP_MULTI_NETWORK_V2 |
-                          MESH_CAP_FABRIC_FRAME_V1 |
-                          MESH_CAP_FABRIC_MEMBERSHIP_V1)) {
-            uint8_t authenticated_node_id[MESH_NETWORK_IDENTITY_SIZE];
-            if (mesh_hex_to_bytes(peer->peer_id, authenticated_node_id,
-                                  sizeof(authenticated_node_id))) {
-                mesh_multi_network_peer_ready_v2(
-                    mesh->multi_network_fabric, authenticated_node_id);
-            }
-        }
         if (notify_connected && mesh->on_peer_connected) {
             mesh->on_peer_connected(peer, mesh->user_data);
         }
@@ -3038,6 +3053,7 @@ int mesh_stream_admission_enable(mesh_network_t *mesh) {
     if (!mesh) {
         return MESH_ERR_INVALID_ARG;
     }
+    if(mesh->multi_network_fabric || mesh->multi_network_state) return MESH_ERR_UNSUPPORTED;
     if (mesh->stream_enabled) {
         return MESH_OK;
     }
@@ -3090,7 +3106,7 @@ void mesh_config_init(mesh_config_t *config) {
     config->listen_port = MESH_DEFAULT_PORT;
 }
 
-mesh_network_t *mesh_create(const mesh_config_t *config) {
+static mesh_network_t *mesh_create_owned(const mesh_config_t *config,mesh_fabric_t *fabric) {
     int identity_source_count;
 
     if (!config || config->enable_ice || config->ice_stun_count != 0) {
@@ -3102,7 +3118,7 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
                              NULL) +
                             (config->identity_secret_hex != NULL);
 
-    if (!config->virtual_ip ||
+    if ((!fabric && !config->virtual_ip) ||
         ((config->identity_private_key == NULL) !=
          (config->identity_private_key_size == 0u)) ||
         (config->identity_private_key != NULL &&
@@ -3126,9 +3142,13 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
     mesh_network_t *mesh = (mesh_network_t *)calloc(1, sizeof(mesh_network_t));
     if (!mesh) return NULL;
 
-    /* Copy configuration */
-    strncpy(mesh->virtual_ip, config->virtual_ip, sizeof(mesh->virtual_ip) - 1);
-    mesh->virtual_prefix = config->virtual_prefix;
+    /* One physical P2P owner and common security setup. The Fabric mode
+     * has no implicit default virtual network. */
+    mesh->multi_network_fabric=fabric;
+    if(!fabric) {
+        strncpy(mesh->virtual_ip,config->virtual_ip,sizeof(mesh->virtual_ip)-1);
+        mesh->virtual_prefix=config->virtual_prefix;
+    }
     if (config->advertise_ip) {
         strncpy(mesh->advertise_ip, config->advertise_ip, sizeof(mesh->advertise_ip) - 1);
     }
@@ -3450,6 +3470,29 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
     return mesh;
 }
 
+mesh_network_t *mesh_create(const mesh_config_t *config) {
+    return mesh_create_owned(config,NULL);
+}
+
+mesh_network_t *mesh_internal_create_fabric_underlay_v1(
+    const mesh_fabric_underlay_config_v1_t *config,mesh_fabric_t *fabric) {
+    if(!config || !fabric) return NULL;
+    /* The shared constructor handles physical transport/security only;
+     * all standalone VPN fields remain absent in this composition. */
+    mesh_config_t physical={0};
+    physical.listen_port=config->listen_port;
+    physical.network_id=config->network_id;
+    physical.bootstrap_peers=config->bootstrap_peers;
+    physical.bootstrap_count=config->bootstrap_count;
+    physical.identity_private_key=config->identity_private_key;
+    physical.identity_private_key_size=config->identity_private_key_size;
+    physical.identity_private_key_provider=config->identity_private_key_provider;
+    physical.identity_blocking_private_key_provider=config->identity_blocking_private_key_provider;
+    physical.peer_allow_node_ids=config->peer_allow_node_ids;
+    physical.peer_allow_node_id_count=config->peer_allow_node_id_count;
+    return mesh_create_owned(&physical,fabric);
+}
+
 int mesh_destroy(mesh_network_t *mesh) {
     int result;
     if (!mesh) return MESH_OK;
@@ -3595,10 +3638,12 @@ int mesh_start(mesh_network_t *mesh) {
     /* NOTE: P2P event loop will be pumped by mesh_poll() in the MAIN thread */
     mesh->p2p_running = 1;
 
-    if (mesh->bootstrap_count <= 0) {
-        mesh_register_virtual_ip(mesh);
-    } else {
-        TLOG_INFO("Deferring virtual IP registration until mesh bootstrap completes");
+    if(!mesh->multi_network_fabric) {
+        if (mesh->bootstrap_count <= 0) {
+            mesh_register_virtual_ip(mesh);
+        } else {
+            TLOG_INFO("Deferring virtual IP registration until mesh bootstrap completes");
+        }
     }
 
     mesh_connect_bootstrap_peers(mesh, 0);
@@ -3644,6 +3689,7 @@ int mesh_stop(mesh_network_t *mesh) {
 
 int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len) {
     if (!mesh || !data || len == 0) return MESH_ERR_INVALID_ARG;
+    if(mesh->multi_network_fabric || mesh->multi_network_state) return MESH_ERR_UNSUPPORTED;
 
     /* Extract destination IP */
     uint32_t dst_ip = extract_dst_ip(data, len);
@@ -3763,10 +3809,10 @@ int mesh_poll(mesh_network_t *mesh, int timeout_ms) {
         return MESH_ERR_NETWORK;
     }
     mesh_cleanup_retired_peers(mesh);
-    if (mesh_refresh_stream_metrics(mesh)) {
-        mesh_path_observer_evaluate(mesh);
+    if(!mesh->multi_network_fabric) {
+        if(mesh_refresh_stream_metrics(mesh)) mesh_path_observer_evaluate(mesh);
+        mesh_route_expire_stale(mesh);
     }
-    mesh_route_expire_stale(mesh);
 
     /* Periodic route discovery every 100 poll cycles (~10 seconds if polled every 100ms) */
     mesh->poll_count++;
@@ -3792,24 +3838,24 @@ int mesh_poll(mesh_network_t *mesh, int timeout_ms) {
         mesh_connect_bootstrap_peers(mesh, 1);
     }
 
-    if (mesh->control_plane_dirty) {
-        mesh->control_plane_dirty = 0;
-        mesh->control_plane_refreshes++;
-        mesh_publish_routes(mesh);
-        mesh_discover_routes(mesh);
-        mesh_broadcast_routes(mesh);
-    }
-
-    if (mesh->poll_count >= 100) {
-        mesh->poll_count = 0;
-        mesh->control_plane_refreshes++;
-
-        /* Publish our routes to DHT */
-        mesh_publish_routes(mesh);
-
-        /* Discover routes from neighbors */
-        mesh_discover_routes(mesh);
-        mesh_broadcast_routes(mesh);
+    if(!mesh->multi_network_fabric) {
+        if (mesh->control_plane_dirty) {
+            mesh->control_plane_dirty = 0;
+            mesh->control_plane_refreshes++;
+            mesh_publish_routes(mesh);
+            mesh_discover_routes(mesh);
+            mesh_broadcast_routes(mesh);
+        }
+        if (mesh->poll_count >= 100) {
+            mesh->poll_count = 0;
+            mesh->control_plane_refreshes++;
+            mesh_publish_routes(mesh);
+            mesh_discover_routes(mesh);
+            mesh_broadcast_routes(mesh);
+        }
+    } else {
+        mesh->control_plane_dirty=0;
+        if(mesh->poll_count>=100) mesh->poll_count=0;
     }
 
     (void)timeout_ms;
@@ -4236,6 +4282,7 @@ mesh_peer_t *mesh_find_peer(mesh_network_t *mesh, const char *virtual_ip) {
 int mesh_connect_peer(mesh_network_t *mesh, const char *virtual_ip) {
     mesh_route_t *route = NULL;
     if (!mesh || !virtual_ip) return MESH_ERR_INVALID_ARG;
+    if(mesh->multi_network_fabric || mesh->multi_network_state) return MESH_ERR_UNSUPPORTED;
     if (!mesh_policy_allows_virtual_ip(mesh, MESH_POLICY_DIRECT_CONNECT, virtual_ip)) return MESH_ERR_NOT_FOUND;
 
     /* Check if already connected */
@@ -4560,35 +4607,6 @@ void mesh_reset_stats(mesh_network_t *mesh) {
  * Multi-network V2 underlay adapter
  * ============================================================================= */
 
-int mesh_internal_bind_fabric_v2(mesh_network_t *underlay,
-                                 mesh_fabric_t *fabric) {
-    mesh_peer_t *peer;
-    if (!underlay || !fabric || underlay->multi_network_state ||
-        underlay->multi_network_fabric) {
-        return MESH_ERR_INVALID_ARG;
-    }
-    underlay->multi_network_fabric = fabric;
-    for (peer = underlay->peers; peer; peer = peer->next) {
-        mesh_peer_refresh_negotiated_capabilities(peer);
-        if (peer->p2p_peer) {
-            mesh_send_hello(underlay, peer->p2p_peer);
-        }
-    }
-    return MESH_OK;
-}
-
-void mesh_internal_unbind_fabric_v2(mesh_network_t *underlay,
-                                    mesh_fabric_t *fabric) {
-    mesh_peer_t *peer;
-    if (!underlay || underlay->multi_network_fabric != fabric) {
-        return;
-    }
-    underlay->multi_network_fabric = NULL;
-    for (peer = underlay->peers; peer; peer = peer->next) {
-        mesh_peer_refresh_negotiated_capabilities(peer);
-    }
-}
-
 mesh_network_t *mesh_internal_network_handle_create_v2(void *state) {
     mesh_network_t *network;
     if (!state) {
@@ -4619,26 +4637,20 @@ int mesh_internal_send_to_node_v2(
     const uint8_t *frame, size_t frame_len) {
     mesh_peer_t *peer;
     char node_id_hex[65];
-    if (!underlay || !node_id || !frame || frame_len == 0u ||
-        frame_len > MESH_NETWORK_FRAME_MAX) {
+    if (!underlay || !underlay->multi_network_fabric || !node_id ||
+        !frame || !frame_len || frame_len>MESH_NETWORK_FRAME_MAX) {
         return MESH_ERR_INVALID_ARG;
     }
     mesh_bytes_to_hex(node_id, MESH_NETWORK_IDENTITY_SIZE, node_id_hex,
                       sizeof(node_id_hex));
     for (peer = underlay->peers; peer; peer = peer->next) {
-        if (!peer->announced || !peer->is_connected || !peer->p2p_peer ||
+        if (!peer->announced || !peer->transport_authenticated ||
+            !peer->is_connected || !peer->p2p_peer ||
             strcmp(peer->peer_id, node_id_hex) != 0) {
             continue;
         }
-        if (!mesh_peer_has_capability(
-                peer, MESH_CAP_MULTI_NETWORK_V2 |
-                          MESH_CAP_FABRIC_FRAME_V1 |
-                          MESH_CAP_FABRIC_MEMBERSHIP_V1)) {
-            return MESH_ERR_UNSUPPORTED;
-        }
-        /* V2 Network framing is carried only by the authenticated P2P/Noise
-         * channel. The legacy ICE datagram fast path has no equivalent
-         * Network/identity channel binding and is therefore not eligible. */
+        /* Identity is the actual authenticated Noise static key, not
+         * the VPN HELLO capability or a virtual IP lookup. */
         return p2p_send_message(underlay->p2p_node, peer->p2p_peer,
                                 P2P_MSG_CUSTOM, frame, frame_len) == P2P_OK
                    ? MESH_OK
@@ -4652,17 +4664,14 @@ int mesh_internal_visit_v2_peers(
     void *user_data) {
     mesh_peer_t *peer;
     int visited = 0;
-    if (!underlay || !visitor) {
+    if (!underlay || !underlay->multi_network_fabric || !visitor) {
         return MESH_ERR_INVALID_ARG;
     }
     for (peer = underlay->peers; peer; peer = peer->next) {
         uint8_t node_id[MESH_NETWORK_IDENTITY_SIZE];
-        if (!peer->announced || !peer->is_connected ||
-            !mesh_peer_has_capability(
-                peer, MESH_CAP_MULTI_NETWORK_V2 |
-                          MESH_CAP_FABRIC_FRAME_V1 |
-                          MESH_CAP_FABRIC_MEMBERSHIP_V1) ||
-            !mesh_hex_to_bytes(peer->peer_id, node_id, sizeof(node_id))) {
+        if (!peer->announced || !peer->transport_authenticated ||
+            !peer->is_connected || !peer->p2p_peer ||
+            !mesh_hex_to_bytes(peer->peer_id,node_id,sizeof(node_id))) {
             continue;
         }
         visited++;

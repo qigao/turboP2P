@@ -228,3 +228,7 @@ Replace TMN2 with TMF1, 128-byte header, explicit upper protocol registration an
 ## F1b.1 — separate member identity from VPN permission
 
 After CI #199, generic signed MFM1 contains no IP or VPN role. Independent optional signed MVP1 binds the exact generic signature to IPv4 and VPN role bits. Management's typed VPN-aware document uses the same codecs and carries the two credentials; no raw old MTK1 offsets or decoding fallback. Generic-only Networks use no VPN credential. Physical underlay and VPN profile lifecycle extraction remain next. Exact-head CI pending.
+
+## F1b.2 — physical Fabric no longer requires VPN HELLO
+
+After #200 success, addressless typed physical configuration and actual Noise-authenticated member adjacency replace the old Fabric-through-VPN HELLO path. Same physical P2P owner, no virtual-IP/DHT publication or VPN control-plane scheduling in Fabric; no old capability gate. MFM1 OPEN and TMF1 are the explicit wire contracts. Standalone VPN composition stays separate until F2. Existing native multi-network test now uses no physical virtual IP and tests identity and DHT/route isolation. New CI pending.

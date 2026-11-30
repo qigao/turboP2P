@@ -2,6 +2,7 @@
 
 #include <turbo_mesh_multi_network.h>
 #include "mesh_service_authority.h"
+#include "mesh_multi_network_internal.h"
 #include <p2p.h>
 #include <crypto/sha256.h>
 
@@ -298,8 +299,6 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
            sizeof(gateway_routes[1].next_hop_node_id));
 
     mesh_fabric_config_init_v2(&left_config);
-    left_config.underlay.virtual_ip = "10.90.0.1";
-    left_config.underlay.virtual_prefix = 24u;
     left_config.underlay.listen_port = 23991;
     left_config.underlay.network_id = "multi-test";
     left_config.underlay.identity_private_key = left_private;
@@ -312,8 +311,6 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     left_config.trusted_issuer_count = 1u;
 
     mesh_fabric_config_init_v2(&right_config);
-    right_config.underlay.virtual_ip = "10.90.0.2";
-    right_config.underlay.virtual_prefix = 24u;
     right_config.underlay.listen_port = 23992;
     right_config.underlay.network_id = "multi-test";
     right_config.underlay.identity_private_key = right_private;
@@ -433,6 +430,43 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     all_networks[2] = left_b;
     all_networks[3] = right_b;
     check(mesh_multi_test_wait_bindings(left, right, all_networks, 4u));
+
+    /* The same actual native P2P owners admit both logical VPN profiles
+     * without any physical virtual IP, VPN HELLO or VPN route publication. */
+    mesh_network_t *left_owner=mesh_internal_fabric_underlay_v2(left);
+    mesh_network_t *right_owner=mesh_internal_fabric_underlay_v2(right);
+    mesh_peer_info_t peer_info={0};
+    check_equal(1,mesh_get_peer_count(left_owner));
+    check_equal(1,mesh_get_peer_count(right_owner));
+    check_equal(MESH_OK,mesh_get_peer_info(left_owner,0,&peer_info));
+    check_equal(right_public_hex,peer_info.node_id);
+    check_equal(0,peer_info.virtual_ip[0]);
+    check_equal(MESH_OK,mesh_get_peer_info(right_owner,0,&peer_info));
+    check_equal(left_public_hex,peer_info.node_id);
+    check_equal(0,peer_info.virtual_ip[0]);
+    mesh_multi_test_make_packet(packet,0x0a640001u,0x0a640002u);
+    check_equal(MESH_ERR_UNSUPPORTED,mesh_send_packet(left_owner,packet,sizeof(packet)));
+    check_equal(MESH_ERR_UNSUPPORTED,mesh_connect_peer(left_owner,"10.90.0.2"));
+    check_equal(MESH_ERR_UNSUPPORTED,mesh_stream_admission_enable(left_owner));
+    /* Cross the former 100-poll route refresh boundary, then examine the
+     * actual DHT cache. Neither a synthetic empty virtual address nor the
+     * previous VPN underlay address may be published. */
+    for(size_t round=0;round<105u;++round) {
+        check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
+        check_equal(MESH_OK,mesh_fabric_poll_v2(right,0));
+    }
+    const char *old_keys[]={"mesh:multi-test:ip:","mesh:multi-test:routes:",
+        "mesh:multi-test:ip:10.90.0.1","mesh:multi-test:ip:10.90.0.2",
+        "mesh:multi-test:routes:10.90.0.1","mesh:multi-test:routes:10.90.0.2"};
+    for(size_t j=0;j<sizeof(old_keys)/sizeof(old_keys[0]);++j) {
+        uint8_t value[64];
+        size_t value_len=sizeof(value);
+        check_equal(MESH_ERR_NOT_FOUND,mesh_get_cached_dht_value(left_owner,old_keys[j],value,&value_len));
+        value_len=sizeof(value);
+        check_equal(MESH_ERR_NOT_FOUND,mesh_get_cached_dht_value(right_owner,old_keys[j],value,&value_len));
+    }
+    check_equal(0,mesh_get_route_count(left_owner));
+    check_equal(0,mesh_get_route_count(right_owner));
 
     mesh_service_authority_v1_t authority={0};
     mesh_service_claim_v1_t grant_a={0},grant_b={0};

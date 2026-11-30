@@ -159,9 +159,24 @@ typedef struct {
     void *context;
 } mesh_fabric_protocol_v1_t;
 
+/* Physical P2P configuration only. No virtual address, DNS, IP policy or
+ * route configuration belongs to the shared Fabric underlay. */
+typedef struct {
+    int listen_port;
+    const char *network_id;
+    const char **bootstrap_peers;
+    int bootstrap_count;
+    const uint8_t *identity_private_key;
+    size_t identity_private_key_size;
+    const p2p_private_key_provider_v3_t *identity_private_key_provider;
+    const p2p_blocking_private_key_provider_v4_t *identity_blocking_private_key_provider;
+    const char **peer_allow_node_ids;
+    int peer_allow_node_id_count;
+} mesh_fabric_underlay_config_v1_t;
+
 typedef struct {
     size_t struct_size;
-    mesh_config_t underlay;
+    mesh_fabric_underlay_config_v1_t underlay;
     const mesh_network_issuer_v1_t *trusted_issuers;
     size_t trusted_issuer_count;
     size_t max_networks;
@@ -269,7 +284,7 @@ MESH_API int mesh_vpn_membership_verify_v1(const mesh_vpn_membership_v1_t *profi
     const mesh_network_membership_ticket_v1_t *member,const mesh_network_issuer_v1_t *issuer);
 
 /**
- * Create one shared authenticated underlay. Config and nested arrays are
+ * Create one shared authenticated addressless underlay. Config and nested arrays are
  * borrowed only for the call; issuer keys are copied. The returned fabric is
  * caller-owned and starts in CREATED state.
  */
