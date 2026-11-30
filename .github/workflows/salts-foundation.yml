@@ -48,11 +48,11 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
             -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON \
             -DTURBOP2P_BUILD_MESH_SERVICES=ON \
-            -DTURBOP2P_BUILD_MESH_STREAM=OFF \
+            -DTURBOP2P_BUILD_MESH_STREAM=ON \
             -DTURBOP2P_BUILD_MESH_MEDIA=OFF
           cmake --build build/native-product --parallel 2
           # The first configuration already ran the native core/data tests.
-          # Only the existing management/compute tests remain in this pass.
+          # Run management/compute tests, including the cross-library TLS policy case.
           ctest --test-dir build/native-product --output-on-failure \
             -R '^test_mesh_(control_|mgmt_)'
       - name: Configure against installed SDKs

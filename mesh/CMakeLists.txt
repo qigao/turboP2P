@@ -292,6 +292,19 @@ if(BUILD_TESTS)
   foreach(test_name IN LISTS mesh_native_tests)
     turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshServices)
   endforeach()
+  # This existing integration test combines a real Management CNet peer
+  # with the Stream TLS fixture. Link both actual production libraries;
+  # neither production library acquires a dependency on the other.
+  if(TARGET mesh_stream)
+    turbop2p_add_mesh_native_test(test_mesh_mgmt_cnet_tls_policy TurboP2P::MeshServices)
+    target_link_libraries(test_mesh_mgmt_cnet_tls_policy PRIVATE
+      TurboP2P::MeshStream Salts::CNet OpenSSL::SSL)
+    target_compile_definitions(test_mesh_mgmt_cnet_tls_policy PRIVATE
+      MESH_TEST_TLS_CERT_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cnet-server-cert.pem"
+      MESH_TEST_TLS_CA_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cnet-ca-cert.pem"
+      MESH_TEST_TLS_KEY_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cnet-server-key.pem")
+    set_tests_properties(test_mesh_mgmt_cnet_tls_policy PROPERTIES TIMEOUT 60)
+  endif()
   include(MeshPrestagedWasmGuest)
   set(mesh_execution_guest "${CMAKE_CURRENT_BINARY_DIR}/execution_guest.wasm")
   set(mesh_execution_success_guest "${CMAKE_CURRENT_BINARY_DIR}/execution_success_guest.wasm")

@@ -66,7 +66,7 @@ set_property(TARGET test_salts_sha256 PROPERTY LINKER_LANGUAGE CXX)
 target_link_libraries(test_salts_sha256 PRIVATE Salts::Crypto Salts::TinyTest)
 add_test(NAME test_salts_sha256 COMMAND test_salts_sha256)
 
-foreach(test_name IN ITEMS test_mesh_mgmt_cnet_tls_policy test_mesh_mgmt_cnet_peer)
+foreach(test_name IN ITEMS test_mesh_mgmt_cnet_peer)
   add_executable(${test_name} "${mesh_tests}/${test_name}.c")
   set_property(TARGET ${test_name} PROPERTY LINKER_LANGUAGE CXX)
   target_link_libraries(${test_name} PRIVATE foundation Salts::TinyTest Salts::CNet)
