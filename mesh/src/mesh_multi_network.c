@@ -1716,9 +1716,15 @@ static int mesh_network_accept_open(
         result = MESH_ERR_CONFLICT;
         goto cleanup;
     }
-    if ((!binding || ticket.membership_generation > binding->membership_generation ||
-         ticket.node_key_epoch > binding->node_key_epoch) &&
-        fabric->next_service_member_generation==UINT64_MAX) {
+    /* A renewed ticket after an expired membership is a new authorization
+     * lifetime even when the signed membership/key epochs are unchanged.
+     * Do not reset packet replay counters for that renewal alone. */
+    const uint64_t now=mesh_network_now_unix_s();
+    const int new_service_lifetime=!binding ||
+        ticket.membership_generation>binding->membership_generation ||
+        ticket.node_key_epoch>binding->node_key_epoch ||
+        now<binding->not_before_unix_s || now>binding->not_after_unix_s;
+    if (new_service_lifetime && fabric->next_service_member_generation==UINT64_MAX) {
         result=MESH_ERR_RESOURCE_EXHAUSTED;
         goto cleanup;
     }
@@ -1749,8 +1755,9 @@ static int mesh_network_accept_open(
     binding->not_before_unix_s = ticket.not_before_unix_s;
     binding->not_after_unix_s = ticket.not_after_unix_s;
     binding->roles = ticket.roles;
-    if (new_binding || epoch_advanced) {
+    if (new_service_lifetime)
         binding->service_member_generation=++fabric->next_service_member_generation;
+    if (new_binding || epoch_advanced) {
         binding->last_rx_sequence = 0u;
         binding->next_tx_sequence = 0u;
     }

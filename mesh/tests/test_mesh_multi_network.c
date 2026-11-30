@@ -620,6 +620,28 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(1u, fabric_status.attached_networks);
     check_equal(1u, fabric_status.active_bindings);
 
+    /* Reattach the same logical UID and epochs. A fresh verified binding must
+     * not restore the previous grant, even though the peer keys did not change. */
+    spec.network_uid=network_a_uid;
+    spec.name="production";
+    spec.generation=1u;
+    spec.policy_epoch=1u;
+    spec.route_epoch=1u;
+    spec.authorized_peer_node_ids=right_public;
+    spec.user_data=&left_a_rx;
+    mesh_multi_test_fill_ticket(&spec.local_membership,mesh_id,&network_a_uid,
+                                left_public,0x0a640001u,0x11u,&issuer);
+    check_equal(MESH_OK,mesh_fabric_attach_network_v2(left,&spec,&left_a));
+    {
+        mesh_network_t *reattached[2]={left_a,right_a};
+        check(mesh_multi_test_wait_bindings(left,right,reattached,2u));
+    }
+    check_equal(0u,mesh_service_authority_authorize_v1(&authority,&grant_a));
+    check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority,grant_a_generation));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_a,&new_grant));
+    check_true(new_grant!=grant_a_generation);
+    check_equal(new_grant,mesh_service_authority_authorize_v1(&authority,&grant_a));
+    check_equal(grant_b_generation,mesh_service_authority_authorize_v1(&authority,&grant_b));
     mesh_service_authority_destroy_v1(&authority);
     check_equal(MESH_OK, mesh_fabric_destroy_v2(left));
     check_equal(MESH_OK, mesh_fabric_destroy_v2(right));
