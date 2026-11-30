@@ -85,7 +85,13 @@ typedef struct {
 
 /* Exact local upper protocol registration. Authorization applies in both
  * directions; callbacks return nonzero to permit and must not reenter.
- * Context is borrowed until unregister/detach, bytes only during callback.
+ * Receive/authorize borrow bytes only during the call. The registration
+ * context stays valid until retirement. Optional progress runs once after
+ * native poll on the same owner, may send DATA and query snapshots, but
+ * cannot mutate registries/snapshots or start/stop/poll/destroy. Optional
+ * retire runs exactly once on unregister, replacement, detach or destroy;
+ * no reentrant owner operations. Pending native-terminal contexts remain
+ * independently owned until their callbacks, even after retirement.
  * Composed owner profiles reserve their own protocol IDs. */
 typedef int (*mesh_fabric_frame_authorize_fn)(
     mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
@@ -99,6 +105,8 @@ typedef struct {
     mesh_fabric_frame_authorize_fn authorize;
     mesh_fabric_frame_receive_fn receive;
     void *context;
+    void (*progress)(mesh_network_t *network,void *context);
+    void (*retire)(mesh_network_t *network,void *context);
 } mesh_fabric_protocol_v1_t;
 
 /* Physical P2P configuration only. No virtual address, DNS, IP policy or
@@ -264,6 +272,30 @@ typedef struct {
  * Local generation changes when a link is replaced, even at same epochs. */
 MESH_API int mesh_network_get_member_link_v1(mesh_network_t *network,
     const uint8_t remote[32],mesh_fabric_member_link_v1_t *out);
+
+/* Copy all current adjacent link records (including OPENING/EXPIRED).
+ * On insufficient capacity return RESOURCE_EXHAUSTED and required count,
+ * without a partial array. Capacity zero with NULL is a size query.
+ * Link order is unspecified; no retained iterator or peer pointer. */
+MESH_API int mesh_network_copy_member_links_v1(mesh_network_t *network,
+    mesh_fabric_member_link_v1_t *links,size_t capacity,size_t *count);
+
+/* Exact verified MFM1 assertion and its trusted issuer, both copied.
+ * A proof is a snapshot, not an authorization lease. A consumer must
+ * bind any service credential to the current link generation and recheck
+ * that lifetime at admission. No VPN or management-specific fields. */
+typedef struct {
+    mesh_network_membership_ticket_v1_t member;
+    mesh_network_issuer_v1_t issuer;
+} mesh_fabric_membership_proof_v1_t;
+MESH_API int mesh_network_get_local_proof_v1(mesh_network_t *network,
+    mesh_fabric_membership_proof_v1_t *out);
+MESH_API int mesh_network_get_member_proof_v1(mesh_network_t *network,
+    const uint8_t remote[32],uint64_t expected_link_generation,
+    mesh_fabric_membership_proof_v1_t *out);
+/* Desired peer policy, not a live member or application grant. */
+MESH_API int mesh_network_check_peer_policy_v1(mesh_network_t *network,
+    const uint8_t remote[32]);
 
 /* Register one upper protocol per Network; exact version, no wildcard.
  * These are local owner registrations, not peer-provisioned service grants. */

@@ -16,10 +16,7 @@ typedef struct mesh_network_binding_v2_s {
     mesh_network_state_v2_t *network;
     uint8_t node_id[MESH_NETWORK_IDENTITY_SIZE];
     mesh_vpn_peer_state_t vpn;
-    uint64_t membership_generation;
-    uint64_t node_key_epoch;
-    uint64_t not_before_unix_s;
-    uint64_t not_after_unix_s;
+    mesh_network_membership_ticket_v1_t remote_membership;
     uint64_t service_member_generation;
     uint64_t last_rx_sequence;
     uint64_t next_tx_sequence;
@@ -73,7 +70,7 @@ struct mesh_fabric_s {
     size_t max_bindings;
     size_t max_packet_size;
     mesh_fabric_lifecycle_v2_t lifecycle;
-    unsigned int dispatch_depth;
+    unsigned int dispatch_depth,progress_depth;
     uint64_t rejected_frames;
     uint64_t unauthorized_opens;
     uint64_t capacity_rejections;

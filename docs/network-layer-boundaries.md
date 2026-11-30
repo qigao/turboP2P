@@ -244,3 +244,7 @@ Generic Fabric DATA send now requires exact READY generation and completion call
 ## F2a — VPN protocol consumer extraction
 
 After #203 success, mesh_vpn_profile.c owns IPv4 parsing, MVP1, address/route policy, snapshot state and counters. turbo_mesh_vpn.h defines the separate public VPN profile and terminal send/query APIs. The owned VPN descriptor uses the ordinary protocol registration and all DATA uses the existing exact-generation native-terminal path; no IP-special-case DATA branch. Management and native tests migrate directly. Shared private state, MVP1 OPEN extension and source target still remain F2b work. Exact-head CI pending.
+
+## F2b.1 — protocol owner contract and copied membership proof
+
+After #204 success, add bounded copied member link enumeration and exact-generation authenticated MFM1 proof with issuer. No private state borrow needed for future VPN/Routing admission. Original Fabric poll drives optional upper protocol progress and owner retirement callbacks with reentry guards. Existing real multi-network test qualifies these contracts with actual encrypted native send. VPN implementation and MVP1 OPEN extension still reside in Mesh until F2b.2; no separate target claimed yet. Exact-head CI pending.

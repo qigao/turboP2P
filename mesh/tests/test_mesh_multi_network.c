@@ -100,6 +100,35 @@ static void fabric_probe_receive(mesh_network_t *network,const uint8_t remote[32
     }
 }
 
+typedef struct {
+    fabric_probe_t receiver; /* Same callback context prefix as fabric_probe_t. */
+    terminal_probe_t terminal;
+    uint8_t peer[32];
+    unsigned armed,retired,progress_calls;
+    int send_result;
+} protocol_owner_probe_t;
+static void protocol_progress(mesh_network_t *network,void *context) {
+    protocol_owner_probe_t *p=context;
+    ++p->progress_calls;
+    if(!p->armed) return;
+    p->armed=0u;
+    mesh_fabric_member_link_v1_t link={0};
+    check_equal(MESH_OK,mesh_network_get_member_link_v1(network,p->peer,&link));
+    check_equal(MESH_FABRIC_MEMBER_READY,link.state);
+    check_equal(MESH_ERR_BUSY,mesh_network_unregister_protocol_v1(network,19u));
+    check_equal(MESH_ERR_BUSY,mesh_fabric_poll_v2(p->terminal.owner,0));
+    check_equal(MESH_ERR_BUSY,mesh_fabric_stop_v2(p->terminal.owner));
+    static const uint8_t bytes[]={0x91u,0x00u,0x92u};
+    p->send_result=mesh_network_send_frame_v1(network,p->peer,link.generation,19u,1u,0u,
+        bytes,sizeof(bytes),fabric_terminal,&p->terminal);
+}
+static void protocol_retire(mesh_network_t *network,void *context) {
+    protocol_owner_probe_t *p=context;
+    ++p->retired;
+    check_equal(MESH_ERR_BUSY,mesh_network_unregister_protocol_v1(network,19u));
+    check_equal(MESH_ERR_BUSY,mesh_fabric_destroy_v2(p->terminal.owner));
+}
+
 /* Deliberate stale wire injection over the real encrypted physical owner,
  * not a mocked ingress. These offsets are the normative TMF2 header. */
 static void test_put_u64(uint8_t *out,uint64_t value) {
@@ -778,8 +807,16 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(MESH_OK,mesh_network_get_member_link_v1(lg,right_public,&opening));
     check_equal(MESH_FABRIC_MEMBER_OPENING,opening.state);
     check_equal(0u,opening.generation);
+    mesh_fabric_membership_proof_v1_t local_proof={0},remote_proof={0};
+    check_equal(MESH_OK,mesh_network_get_local_proof_v1(lg,&local_proof));
+    check_equal(left_public,local_proof.member.managed_node_id,32u);
+    check_equal(spec.local_membership.signature,local_proof.member.signature,64u);
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_get_member_proof_v1(lg,right_public,1u,&remote_proof));
+    check_equal(MESH_OK,mesh_network_check_peer_policy_v1(lg,right_public));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_check_peer_policy_v1(lg,left_public));
     fabric_probe_t tx={.allow=1},rx1={.allow=1},rx2={.allow=1};
-    mesh_fabric_protocol_v1_t p={17u,1u,0u,fabric_probe_authorize,fabric_probe_receive,&tx};
+    mesh_fabric_protocol_v1_t p={.protocol_id=17u,.major=1u,.authorize=fabric_probe_authorize,
+        .receive=fabric_probe_receive,.context=&tx};
     check_equal(MESH_OK,mesh_network_register_protocol_v1(lg,&p));
     check_equal(MESH_ERR_ALREADY_EXISTS,mesh_network_register_protocol_v1(lg,&p));
     p.context=&rx1;
@@ -801,6 +838,19 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(opening.local_link_id,first_link.local_link_id);
     check_equal(first_link.local_link_id,peer_link.remote_link_id);
     check_equal(first_link.remote_link_id,peer_link.local_link_id);
+    size_t member_count=0u;
+    mesh_fabric_member_link_v1_t member_links[1]={{0}};
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_network_copy_member_links_v1(lg,NULL,0u,&member_count));
+    check_equal(1u,member_count);
+    check_equal(MESH_OK,mesh_network_copy_member_links_v1(lg,member_links,1u,&member_count));
+    check_equal(1u,member_count);
+    check_equal(first_link.generation,member_links[0].generation);
+    check_equal(right_public,member_links[0].remote_member_id,32u);
+    check_equal(MESH_OK,mesh_network_get_member_proof_v1(lg,right_public,first_link.generation,&remote_proof));
+    check_equal(right_public,remote_proof.member.managed_node_id,32u);
+    check_equal(issuer.key_id,remote_proof.issuer.key_id,32u);
+    check_equal(issuer.public_key,remote_proof.issuer.public_key,32u);
+    check_equal(MESH_OK,mesh_network_membership_ticket_verify_v1(&remote_proof.member,&remote_proof.issuer,(uint64_t)time(NULL)));
     check_equal(MESH_ERR_UNSUPPORTED,mesh_vpn_send_packet_v1(lg,packet,sizeof(packet),fabric_terminal,&vpn_terminal));
     check_equal(MESH_ERR_UNSUPPORTED,mesh_network_send_frame_v1(lg,right_public,first_link.generation,17u,2u,0u,opaque,sizeof(opaque),fabric_terminal,&terminal));
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_send_frame_v1(lg,left_public,first_link.generation,17u,1u,0u,opaque,sizeof(opaque),fabric_terminal,&terminal));
@@ -888,6 +938,9 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(MESH_FABRIC_MEMBER_READY,second_link.state);
     check_true(first_link.local_link_id!=second_link.local_link_id);
     check_true(first_link.generation!=second_link.generation);
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_network_get_member_proof_v1(lg,right_public,first_link.generation,&remote_proof));
+    check_equal(MESH_OK,mesh_network_get_member_proof_v1(lg,right_public,second_link.generation,&remote_proof));
+    check_equal(right_public,remote_proof.member.managed_node_id,32u);
     for(size_t round=0;detached.calls<1u && round<500u;++round) {
         (void)mesh_fabric_poll_v2(left,0); (void)mesh_fabric_poll_v2(right,0); mesh_test_sleep_ms(2);
     }
@@ -924,6 +977,42 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(7u,terminal.calls);
     check_equal(6u,terminal.current);
     check_equal(second_link.generation,terminal.last.link.generation);
+    /* An independent upper-layer owner can progress and admit a real frame
+     * without borrowing private Fabric objects or creating a second poller. */
+    protocol_owner_probe_t upper={0},upper_remote={0};
+    upper.receiver.allow=1; upper.terminal.owner=left; upper.armed=1u;
+    upper_remote.receiver.allow=1; upper_remote.terminal.owner=right;
+    memcpy(upper.peer,right_public,32u);
+    mesh_fabric_protocol_v1_t owned={.protocol_id=19u,.major=1u,
+        .authorize=fabric_probe_authorize,.receive=fabric_probe_receive,
+        .context=&upper,.progress=protocol_progress,.retire=protocol_retire};
+    mesh_fabric_protocol_v1_t receiving=owned;
+    receiving.context=&upper_remote; receiving.progress=NULL;
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(rg,&receiving));
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(lg,&owned));
+    check_equal(0u,upper.progress_calls);
+    check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
+    check_equal(1u,upper.progress_calls);
+    check_equal(MESH_OK,upper.send_result);
+    check_equal(0u,upper.terminal.calls);
+    for(size_t round=0;(upper.terminal.calls<1u || upper_remote.receiver.received<1u) && round<500u;++round) {
+        check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
+        check_equal(MESH_OK,mesh_fabric_poll_v2(right,0));
+        mesh_test_sleep_ms(2);
+    }
+    check_equal(1u,upper.terminal.calls);
+    check_equal(1u,upper.terminal.current);
+    check_equal(1u,upper.terminal.successful);
+    check_equal(1u,upper_remote.receiver.received);
+    const uint8_t progress_payload[]={0x91u,0x00u,0x92u};
+    check_equal(sizeof(progress_payload),upper_remote.receiver.length);
+    check_equal(progress_payload,upper_remote.receiver.bytes,sizeof(progress_payload));
+    check_equal(MESH_OK,mesh_network_unregister_protocol_v1(lg,19u));
+    check_equal(1u,upper.retired);
+    const unsigned retired_progress=upper.progress_calls;
+    check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
+    check_equal(retired_progress,upper.progress_calls);
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(lg,&owned));
     terminal_probe_t stopping={.owner=left};
     check_equal(MESH_OK,mesh_network_send_frame_v1(lg,right_public,second_link.generation,
         18u,1u,0u,opaque,sizeof(opaque),fabric_terminal,&stopping));
@@ -936,6 +1025,9 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(MESH_OK,mesh_fabric_get_status_v2(left,&fabric_status));
     check_equal(0u,fabric_status.pending_sends);
     check_equal(MESH_OK, mesh_fabric_destroy_v2(left));
+    check_equal(2u,upper.retired);
+    check_equal(MESH_OK,mesh_fabric_detach_network_v2(right,&uid,100u));
+    check_equal(1u,upper_remote.retired);
     check_equal(MESH_OK, mesh_fabric_destroy_v2(right));
 }
 

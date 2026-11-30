@@ -474,7 +474,8 @@ static void vpn_receive(mesh_network_t *handle,const uint8_t remote[32],const ui
     if(vpn->on_packet_received) vpn->on_packet_received(handle,remote,packet,len,vpn->user_data);
 }
 mesh_fabric_protocol_v1_t mesh_vpn_profile_protocol(mesh_network_state_v2_t *network) {
-    mesh_fabric_protocol_v1_t p={MESH_VPN_PROTOCOL_ID,1u,0u,vpn_authorize,vpn_receive,network};
+    mesh_fabric_protocol_v1_t p={.protocol_id=MESH_VPN_PROTOCOL_ID,.major=1u,
+        .authorize=vpn_authorize,.receive=vpn_receive,.context=network};
     return p;
 }
 int mesh_vpn_send_packet_v1(mesh_network_t *handle,const uint8_t *packet,size_t len,
