@@ -36,6 +36,22 @@ spec("mesh stream CNet identity bind") {
     check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind, &sender, pair.now));
     sender = admission(&pair, 0); sender.stream_id[0] ^= 1u;
     check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind, &sender, pair.now));
+    sender = admission(&pair, 0); sender.mesh_id_hash[0]^=1u;
+    check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind,&sender,pair.now));
+    sender = admission(&pair, 0); sender.service.network_uid[0]^=1u;
+    check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind,&sender,pair.now));
+    sender = admission(&pair, 0); sender.service.service_id[0]^=1u;
+    check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind,&sender,pair.now));
+    sender = admission(&pair, 0); sender.service.protocol_major++;
+    check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind,&sender,pair.now));
+    sender = admission(&pair, 0); sender.service.network_generation++;
+    check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind,&sender,pair.now));
+    sender = admission(&pair, 0); sender.service.policy_epoch++;
+    check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind,&sender,pair.now));
+    sender = admission(&pair, 0); sender.service.capabilities|=1u;
+    check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind,&sender,pair.now));
+    sender = admission(&pair, 0); sender.service.resource_digest[0]^=1u;
+    check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind,&sender,pair.now));
     sender = admission(&pair, 0);
     check_false(mesh_stream_cnet_bind_authorizes_v1(&pair.sender.bind, &sender, pair.ticket.expires_at_ms));
     {

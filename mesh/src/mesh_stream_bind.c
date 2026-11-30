@@ -12,7 +12,7 @@
 #define BIND_FRAME_VERSION_OFFSET 5u
 #define BIND_FRAME_RESERVED_OFFSET 6u
 
-#define BIND_FRAME_VERSION_V1 1u
+#define BIND_FRAME_VERSION_V2 2u
 #define BIND_FRAME_INIT 1u
 #define BIND_FRAME_ACCEPT 2u
 #define BIND_FRAME_CONFIRM 3u
@@ -30,7 +30,8 @@
 #define INIT_NONCE_OFFSET 208u
 #define INIT_INITIATOR_KEY_OFFSET 240u
 #define INIT_RESPONDER_KEY_OFFSET 272u
-#define INIT_SIGNATURE_OFFSET 304u
+#define INIT_SERVICE_OFFSET 304u
+#define INIT_SIGNATURE_OFFSET (INIT_SERVICE_OFFSET + MESH_SERVICE_SCOPE_WIRE_SIZE)
 
 #define ACCEPT_TICKET_OFFSET 8u
 #define ACCEPT_INIT_HASH_OFFSET 40u
@@ -45,9 +46,9 @@
 #define CONFIRM_INITIATOR_KEY_OFFSET 104u
 #define CONFIRM_SIGNATURE_OFFSET 136u
 
-static const uint8_t INIT_DOMAIN[] = "TurboNet-Mesh-Stream-Bind-v1/init";
-static const uint8_t ACCEPT_DOMAIN[] = "TurboNet-Mesh-Stream-Bind-v1/accept";
-static const uint8_t CONFIRM_DOMAIN[] = "TurboNet-Mesh-Stream-Bind-v1/confirm";
+static const uint8_t INIT_DOMAIN[] = "TurboP2P-Mesh-Service-Bind-v2/init";
+static const uint8_t ACCEPT_DOMAIN[] = "TurboP2P-Mesh-Service-Bind-v2/accept";
+static const uint8_t CONFIRM_DOMAIN[] = "TurboP2P-Mesh-Service-Bind-v2/confirm";
 
 #define BIND_SIGNING_INPUT_MAX (sizeof(INIT_DOMAIN) - 1u + INIT_SIGNATURE_OFFSET)
 
@@ -71,7 +72,8 @@ static int bytes_are_nonzero(const uint8_t *bytes, size_t length) {
 }
 
 static int claims_are_valid(const mesh_stream_bind_claims_v1_t *claims) {
-  if (!claims || claims->stream_epoch == 0 || claims->admission_generation == 0) {
+  if (!claims || claims->stream_epoch == 0 || claims->admission_generation == 0 ||
+      !mesh_service_scope_valid_v1(&claims->service)) {
     return 0;
   }
   if (!bytes_are_nonzero(claims->mesh_id_hash, sizeof(claims->mesh_id_hash)) ||
@@ -96,7 +98,7 @@ static void frame_prefix(uint8_t *output, size_t total_size, uint8_t type) {
   mesh_mgmt_wire_write_u32(output + BIND_FRAME_LENGTH_OFFSET,
                            (uint32_t)(total_size - sizeof(uint32_t)));
   output[BIND_FRAME_TYPE_OFFSET] = type;
-  output[BIND_FRAME_VERSION_OFFSET] = BIND_FRAME_VERSION_V1;
+  output[BIND_FRAME_VERSION_OFFSET] = BIND_FRAME_VERSION_V2;
 }
 
 static int frame_prefix_is_valid(const uint8_t *input, size_t input_len, size_t expected_size,
@@ -105,7 +107,7 @@ static int frame_prefix_is_valid(const uint8_t *input, size_t input_len, size_t 
          mesh_mgmt_wire_read_u32(input + BIND_FRAME_LENGTH_OFFSET) ==
              expected_size - sizeof(uint32_t) &&
          input[BIND_FRAME_TYPE_OFFSET] == expected_type &&
-         input[BIND_FRAME_VERSION_OFFSET] == BIND_FRAME_VERSION_V1 &&
+         input[BIND_FRAME_VERSION_OFFSET] == BIND_FRAME_VERSION_V2 &&
          input[BIND_FRAME_RESERVED_OFFSET] == 0 && input[BIND_FRAME_RESERVED_OFFSET + 1u] == 0;
 }
 
@@ -179,8 +181,11 @@ static mesh_stream_bind_result_t validate_live_entry(mesh_stream_bind_store_entr
 
 static int ticket_matches_init(const mesh_stream_bind_ticket_v1_t *ticket, const uint8_t *input) {
   const mesh_stream_bind_claims_v1_t *claims = &ticket->claims;
+  mesh_service_scope_v1_t requested;
 
-  return mesh_mgmt_crypto_equal_32(ticket->ticket_id, input + INIT_TICKET_OFFSET) &&
+  return mesh_service_scope_decode_v1(input + INIT_SERVICE_OFFSET,
+              MESH_SERVICE_SCOPE_WIRE_SIZE,&requested) &&
+         mesh_service_scope_equal_v1(&claims->service,&requested) && mesh_mgmt_crypto_equal_32(ticket->ticket_id, input + INIT_TICKET_OFFSET) &&
          mesh_mgmt_crypto_equal_32(claims->mesh_id_hash, input + INIT_MESH_OFFSET) &&
          mesh_mgmt_crypto_equal_32(claims->initiator_node_id, input + INIT_INITIATOR_NODE_OFFSET) &&
          mesh_mgmt_crypto_equal_32(claims->responder_node_id, input + INIT_RESPONDER_NODE_OFFSET) &&
@@ -354,6 +359,10 @@ mesh_stream_bind_result_t mesh_stream_bind_initiator_start_v1(
   }
   memcpy(output + INIT_INITIATOR_KEY_OFFSET, ticket->claims.initiator_principal_key, 32);
   memcpy(output + INIT_RESPONDER_KEY_OFFSET, ticket->claims.responder_principal_key, 32);
+  if (!mesh_service_scope_encode_v1(&ticket->claims.service,output + INIT_SERVICE_OFFSET)) {
+    memset(output,0,MESH_STREAM_BIND_INIT_SIZE);
+    return MESH_STREAM_BIND_INVALID_ARG;
+  }
   result = sign_frame(INIT_DOMAIN, sizeof(INIT_DOMAIN) - 1u, private_key, output,
                       INIT_SIGNATURE_OFFSET, output + INIT_SIGNATURE_OFFSET);
   if (result != MESH_STREAM_BIND_OK) {

@@ -1,6 +1,7 @@
 #include <tinytest.h>
 
 #include "mesh_stream_registry.h"
+#include "mesh_test_service_scope.h"
 
 #include <string.h>
 
@@ -76,6 +77,8 @@ static void prepare_open(mesh_stream_registry_open_v1_t *request, fake_io_t *fak
   request->admission.generation = admission_generation;
   memset(request->admission.stream_id, stream_byte, sizeof(request->admission.stream_id));
   request->admission.stream_epoch = stream_epoch;
+  request->admission.mesh_id_hash[0]=1u;
+  request->admission.service=test_service_scope();
   memcpy(request->transport.receiver.stream_id, request->admission.stream_id,
          sizeof(request->admission.stream_id));
   request->transport.receiver.stream_epoch = stream_epoch;

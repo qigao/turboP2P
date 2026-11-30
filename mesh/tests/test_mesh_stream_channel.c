@@ -1,6 +1,7 @@
 #include <tinytest.h>
 
 #include "mesh_stream_channel.h"
+#include "mesh_test_service_scope.h"
 
 #include <string.h>
 
@@ -53,6 +54,8 @@ static mesh_stream_channel_admission_v1_t test_admission(void) {
   admission.generation = TEST_ADMISSION_GENERATION;
   fill_stream_id(admission.stream_id);
   admission.stream_epoch = TEST_STREAM_EPOCH;
+  admission.mesh_id_hash[0]=1u;
+  admission.service=test_service_scope();
   return admission;
 }
 

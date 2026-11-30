@@ -3,6 +3,7 @@
 
 #include "mesh_mgmt_crypto.h"
 #include "mesh_stream_codec.h"
+#include "mesh_service_scope.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -18,7 +19,7 @@ extern "C" {
 #define MESH_STREAM_BIND_MAX_TICKETS 4096u
 #define MESH_STREAM_BIND_MAX_TTL_MS 60000u
 
-#define MESH_STREAM_BIND_INIT_SIZE 368u
+#define MESH_STREAM_BIND_INIT_SIZE (368u + MESH_SERVICE_SCOPE_WIRE_SIZE)
 #define MESH_STREAM_BIND_ACCEPT_SIZE 232u
 #define MESH_STREAM_BIND_CONFIRM_SIZE 200u
 
@@ -49,12 +50,15 @@ typedef struct {
   uint8_t stream_id[MESH_STREAM_ID_SIZE];
   uint64_t stream_epoch;
   uint64_t admission_generation;
+  mesh_service_scope_v1_t service;
 } mesh_stream_bind_claims_v1_t;
 
 /**
  * One-time authorization created by the responder and delivered through the
  * authenticated management channel. The random ID is not a bearer secret:
- * use also requires the expected initiator signature.
+ * use also requires the expected initiator signature. The ticket issuer
+ * must supply a service scope already authorized by local policy; neither
+ * negotiated transport features nor caller-requested capabilities grant it.
  */
 typedef struct {
   uint8_t ticket_id[MESH_STREAM_BIND_ID_SIZE];

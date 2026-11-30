@@ -1,6 +1,7 @@
 #include <tinytest.h>
 
 #include "mesh_stream_bind.h"
+#include "mesh_test_service_scope.h"
 
 #include <string.h>
 
@@ -40,6 +41,7 @@ static mesh_stream_bind_claims_v1_t test_claims(void) {
   fill_bytes(claims.stream_id, sizeof(claims.stream_id), 0xc0);
   claims.stream_epoch = 17u;
   claims.admission_generation = 23u;
+  claims.service = test_service_scope();
   check_equal(
       mesh_mgmt_ed25519_public_from_private(INITIATOR_PRIVATE_KEY, claims.initiator_principal_key),
       MESH_MGMT_CRYPTO_OK);
@@ -295,6 +297,57 @@ spec("mesh stream secure bind") {
     }
     it("rejects tampering at every handshake stage without hidden progress") {
       test_tampering_fails_without_advancing_state();
+    }
+    it("binds exact canonical Network, service, protocol and resource claims without v1 fallback") {
+      bind_fixture_t fixture;
+      fixture_init(&fixture,1u);
+      mesh_stream_bind_claims_v1_t claims=fixture.ticket.claims;
+      mesh_stream_bind_ticket_v1_t invalid;
+      memset(&claims.service,0,sizeof(claims.service));
+      check_equal(mesh_stream_bind_ticket_issue_v1(&fixture.store,&claims,
+          TEST_NOW_MS,TEST_TTL_MS,&invalid),MESH_STREAM_BIND_INVALID_ARG);
+      uint8_t encoded[MESH_SERVICE_SCOPE_WIRE_SIZE];
+      mesh_service_scope_v1_t decoded={0};
+      check_true(mesh_service_scope_encode_v1(&fixture.ticket.claims.service,encoded));
+      check_equal(encoded[48],0x12u);
+      check_equal(encoded[51],0x78u);
+      check_true(mesh_service_scope_decode_v1(encoded,sizeof(encoded),&decoded));
+      check_true(mesh_service_scope_equal_v1(&decoded,&fixture.ticket.claims.service));
+      check_false(mesh_service_scope_decode_v1(encoded,sizeof(encoded)-1u,&decoded));
+      const size_t service_offsets[]={0u,16u,48u,52u,54u,56u,64u,72u,80u};
+      for (size_t i=0u;i<sizeof(service_offsets)/sizeof(service_offsets[0]);++i) {
+        mesh_stream_bind_ticket_v1_t altered=fixture.ticket;
+        uint8_t wrong[MESH_SERVICE_SCOPE_WIRE_SIZE];
+        memcpy(wrong,encoded,sizeof(wrong));
+        wrong[service_offsets[i]]^=0x80u;
+        check_true(mesh_service_scope_decode_v1(wrong,sizeof(wrong),&altered.claims.service));
+        mesh_stream_bind_initiator_v1_t initiator={0};
+        uint8_t init[MESH_STREAM_BIND_INIT_SIZE],accept[MESH_STREAM_BIND_ACCEPT_SIZE];
+        /* This is correctly signed by the expected initiator, but it is
+         * not the exact scope in the responder-owned authorization ticket. */
+        check_equal(mesh_stream_bind_initiator_start_v1(&initiator,&altered,
+            INITIATOR_PRIVATE_KEY,fixture.channel_binding,init),MESH_STREAM_BIND_OK);
+        check_equal(mesh_stream_bind_responder_accept_v1(&fixture.store,init,sizeof(init),
+            RESPONDER_PRIVATE_KEY,fixture.channel_binding,TEST_NOW_MS,accept),
+            MESH_STREAM_BIND_AUTH_FAILED);
+        check_equal(fixture.store.entries[0].state,MESH_STREAM_BIND_TICKET_ISSUED);
+      }
+      mesh_stream_bind_initiator_v1_t initiator={0};
+      uint8_t init[MESH_STREAM_BIND_INIT_SIZE],accept[MESH_STREAM_BIND_ACCEPT_SIZE],
+              confirm[MESH_STREAM_BIND_CONFIRM_SIZE];
+      check_equal(mesh_stream_bind_initiator_start_v1(&initiator,&fixture.ticket,
+          INITIATOR_PRIVATE_KEY,fixture.channel_binding,init),MESH_STREAM_BIND_OK);
+      check_equal(init[5],2u);
+      init[5]=1u;
+      check_equal(mesh_stream_bind_responder_accept_v1(&fixture.store,init,sizeof(init),
+          RESPONDER_PRIVATE_KEY,fixture.channel_binding,TEST_NOW_MS,accept),
+          MESH_STREAM_BIND_INVALID_FRAME);
+      run_to_confirm(&fixture,&initiator,init,accept,confirm);
+      mesh_stream_bind_ticket_v1_t admitted={0};
+      check_equal(mesh_stream_bind_responder_finish_v1(&fixture.store,confirm,sizeof(confirm),
+          fixture.channel_binding,TEST_NOW_MS,&admitted),MESH_STREAM_BIND_OK);
+      check_true(mesh_service_scope_equal_v1(&admitted.claims.service,&fixture.ticket.claims.service));
+      mesh_stream_bind_store_destroy_v1(&fixture.store);
     }
     it("bounds capacity and reclaims only expired tickets") {
       test_expiry_and_capacity_are_bounded();

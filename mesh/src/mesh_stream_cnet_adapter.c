@@ -3,7 +3,7 @@
 #include <string.h>
 #include <core/clock.h>
 
-/* The core v1 frames share an 8-byte length/type/version/reserved prefix. */
+/* Bind frames share an 8-byte length/type/version/reserved prefix. */
 #define BIND_TICKET_OFFSET 8u
 
 static int same_connection(cnet_connection a, cnet_connection b) {
@@ -256,6 +256,8 @@ int mesh_stream_cnet_bind_authorizes_v1(
             mesh_mgmt_crypto_equal_32(exporter, bind->channel_binding) &&
             mesh_mgmt_crypto_equal_32(remote, admission->remote_peer_id) &&
             mesh_mgmt_crypto_equal_16(claims->stream_id, admission->stream_id) &&
+            mesh_mgmt_crypto_equal_32(claims->mesh_id_hash,admission->mesh_id_hash) &&
+            mesh_service_scope_equal_v1(&claims->service,&admission->service) &&
             claims->stream_epoch == admission->stream_epoch &&
             claims->admission_generation == admission->generation;
   mesh_mgmt_crypto_wipe(exporter, sizeof(exporter));

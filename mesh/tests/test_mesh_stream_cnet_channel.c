@@ -14,6 +14,14 @@ spec("authenticated CNet receiver channel") {
     proof.generation++;
     check_equal(open_channel(&pair, &proof, &config), MESH_STREAM_CHANNEL_AUTH_REQUIRED);
     proof = admission(&pair, 1);
+    proof.service.service_id[0]^=1u;
+    check_equal(open_channel(&pair,&proof,&config),MESH_STREAM_CHANNEL_AUTH_REQUIRED);
+    check_null(receiver_channel(&pair)->transport.buffer);
+    proof=admission(&pair,1);
+    proof.service.capabilities|=1u;
+    check_equal(open_channel(&pair,&proof,&config),MESH_STREAM_CHANNEL_AUTH_REQUIRED);
+    check_null(receiver_channel(&pair)->transport.buffer);
+    proof=admission(&pair,1);
     config.send_high_watermark++;
     check_equal(open_channel(&pair, &proof, &config), MESH_STREAM_CHANNEL_TRANSPORT_ERROR);
     check_equal(receiver_channel(&pair)->last_io_result, SALTS_EINVAL);

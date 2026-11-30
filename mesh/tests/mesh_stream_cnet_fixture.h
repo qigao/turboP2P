@@ -8,6 +8,7 @@
 #include <openssl/err.h>
 
 #include "mesh_stream_cnet_adapter.h"
+#include "mesh_test_service_scope.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -399,6 +400,7 @@ static void init_bind_generation(test_pair_t *pair, uint64_t generation) {
   claims.stream_id[0] = 4u;
   claims.stream_epoch = TEST_EPOCH;
   claims.admission_generation = generation;
+  claims.service=test_service_scope();
   check_equal(mesh_mgmt_ed25519_public_from_private(INITIATOR_KEY, claims.initiator_principal_key),
               MESH_MGMT_CRYPTO_OK);
   check_equal(mesh_mgmt_ed25519_public_from_private(RESPONDER_KEY, claims.responder_principal_key),
@@ -468,6 +470,8 @@ static mesh_stream_channel_admission_v1_t admission(test_pair_t *pair, int respo
   memcpy(value.stream_id, claims->stream_id, sizeof(value.stream_id));
   value.generation = claims->admission_generation;
   value.stream_epoch = claims->stream_epoch;
+  memcpy(value.mesh_id_hash,claims->mesh_id_hash,sizeof(value.mesh_id_hash));
+  value.service=claims->service;
   return value;
 }
 
