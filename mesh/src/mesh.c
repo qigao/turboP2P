@@ -472,7 +472,7 @@ static uint32_t mesh_local_capabilities(const mesh_network_t *mesh) {
     if (mesh && mesh->multi_network_fabric) {
         capabilities |= MESH_CAP_MULTI_NETWORK_V2 |
                         MESH_CAP_FABRIC_FRAME_V1 |
-                        MESH_CAP_NETWORK_MEMBERSHIP_V1;
+                        MESH_CAP_FABRIC_MEMBERSHIP_V1;
     }
     return capabilities;
 }
@@ -2809,7 +2809,7 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
             !mesh_peer_has_capability(
                 peer, MESH_CAP_MULTI_NETWORK_V2 |
                           MESH_CAP_FABRIC_FRAME_V1 |
-                          MESH_CAP_NETWORK_MEMBERSHIP_V1) ||
+                          MESH_CAP_FABRIC_MEMBERSHIP_V1) ||
             !mesh_hex_to_bytes(peer->peer_id, authenticated_node_id,
                                sizeof(authenticated_node_id))) {
             return;
@@ -2930,7 +2930,7 @@ static void mesh_on_p2p_message(p2p_node_t *node, p2p_peer_t *p2p_peer,
             mesh_peer_has_capability(
                 peer, MESH_CAP_MULTI_NETWORK_V2 |
                           MESH_CAP_FABRIC_FRAME_V1 |
-                          MESH_CAP_NETWORK_MEMBERSHIP_V1)) {
+                          MESH_CAP_FABRIC_MEMBERSHIP_V1)) {
             uint8_t authenticated_node_id[MESH_NETWORK_IDENTITY_SIZE];
             if (mesh_hex_to_bytes(peer->peer_id, authenticated_node_id,
                                   sizeof(authenticated_node_id))) {
@@ -4633,7 +4633,7 @@ int mesh_internal_send_to_node_v2(
         if (!mesh_peer_has_capability(
                 peer, MESH_CAP_MULTI_NETWORK_V2 |
                           MESH_CAP_FABRIC_FRAME_V1 |
-                          MESH_CAP_NETWORK_MEMBERSHIP_V1)) {
+                          MESH_CAP_FABRIC_MEMBERSHIP_V1)) {
             return MESH_ERR_UNSUPPORTED;
         }
         /* V2 Network framing is carried only by the authenticated P2P/Noise
@@ -4661,7 +4661,7 @@ int mesh_internal_visit_v2_peers(
             !mesh_peer_has_capability(
                 peer, MESH_CAP_MULTI_NETWORK_V2 |
                           MESH_CAP_FABRIC_FRAME_V1 |
-                          MESH_CAP_NETWORK_MEMBERSHIP_V1) ||
+                          MESH_CAP_FABRIC_MEMBERSHIP_V1) ||
             !mesh_hex_to_bytes(peer->peer_id, node_id, sizeof(node_id))) {
             continue;
         }

@@ -142,6 +142,7 @@ mesh_control_result_t mesh_network_reconciler_submit_v1(
   {
     mesh_control_network_document_v1_t decoded;
     mesh_network_membership_ticket_v1_t ticket;
+    mesh_vpn_membership_v1_t vpn;
     mesh_network_spec_v2_t spec;
     mesh_network_route_v2_t routes[MESH_CONTROL_NETWORK_MAX_ROUTES_V1];
     mesh_network_t *network = NULL;
@@ -156,7 +157,8 @@ mesh_control_result_t mesh_network_reconciler_submit_v1(
         !resource_id_matches(&decoded, resource_id) ||
         mesh_network_membership_ticket_decode_v1(
             decoded.membership_ticket,
-            MESH_CONTROL_NETWORK_TICKET_SIZE_V1, &ticket) != MESH_OK)
+            MESH_CONTROL_NETWORK_TICKET_SIZE_V1, &ticket) != MESH_OK ||
+        mesh_vpn_membership_decode_v1(decoded.vpn_membership,MESH_CONTROL_NETWORK_VPN_SIZE_V1,&vpn)!=MESH_OK)
       return MESH_CONTROL_INVALID_ARG;
     if (decoded.lifecycle != MESH_CONTROL_NETWORK_ACTIVE_V1)
       return MESH_CONTROL_UNSUPPORTED;
@@ -195,6 +197,7 @@ mesh_control_result_t mesh_network_reconciler_submit_v1(
                   ? MESH_NETWORK_ATTACH_OS_SHARED
                   : MESH_NETWORK_ATTACH_OS_ISOLATED;
     spec.local_membership = ticket;
+    spec.local_vpn = vpn;
     spec.authorized_peer_node_ids = decoded.authorized_peer_node_ids;
     spec.authorized_peer_count = decoded.authorized_peer_count;
     spec.routes = decoded.route_count == 0u ? NULL : routes;

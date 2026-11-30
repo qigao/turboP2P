@@ -1,4 +1,8 @@
 #include "mesh_control_document.h"
+#include "turbo_mesh_multi_network.h"
+
+_Static_assert(MESH_CONTROL_NETWORK_TICKET_SIZE_V1==MESH_MEMBERSHIP_WIRE_SIZE,"membership size");
+_Static_assert(MESH_CONTROL_NETWORK_VPN_SIZE_V1==MESH_VPN_MEMBERSHIP_WIRE_SIZE,"VPN membership size");
 
 #include "mesh_mgmt_crypto.h"
 #include "mesh_mgmt_wire.h"
@@ -7,7 +11,7 @@
 
 static const uint8_t MESH_CONTROL_INTENT_MAGIC_V1[4] = {'T', 'C', 'I', '1'};
 static const uint8_t MESH_CONTROL_FUNCTION_MAGIC_V1[4] = {'T', 'C', 'F', '1'};
-static const uint8_t MESH_CONTROL_NETWORK_MAGIC_V1[4] = {'T', 'C', 'N', '1'};
+static const uint8_t MESH_CONTROL_NETWORK_MAGIC_V1[4] = {'T', 'C', 'N', '2'};
 
 static int mesh_control_bytes_zero(const uint8_t *bytes, size_t size) {
   uint8_t aggregate = 0u;
@@ -48,8 +52,8 @@ static int mesh_control_network_peers_valid(const uint8_t *peers,
 
 static uint32_t mesh_control_network_route_required_role(uint8_t kind) {
   return kind == MESH_CONTROL_NETWORK_ROUTE_SUBNET_V1
-             ? 1u << 1
-             : kind == MESH_CONTROL_NETWORK_ROUTE_EXIT_V1 ? 1u << 2 : 0u;
+             ? MESH_VPN_ROLE_SUBNET_ROUTER
+             : kind == MESH_CONTROL_NETWORK_ROUTE_EXIT_V1 ? MESH_VPN_ROLE_EXIT : 0u;
 }
 
 static int mesh_control_network_route_valid(
@@ -142,12 +146,12 @@ static int mesh_control_network_route_next_hop_allowed(
     const mesh_control_network_route_v1_t *route) {
   uint32_t required_role =
       mesh_control_network_route_required_role(route->kind);
-  uint32_t local_roles;
+  mesh_vpn_membership_v1_t local_vpn;
   size_t peer_index;
   if (memcmp(route->next_hop_node_id, document->managed_node_id,
              MESH_CONTROL_NODE_ID_SIZE) == 0) {
-    local_roles = mesh_mgmt_wire_read_u32(document->membership_ticket + 176u);
-    return (local_roles & required_role) != 0u;
+    return mesh_vpn_membership_decode_v1(document->vpn_membership,sizeof(document->vpn_membership),&local_vpn)==MESH_OK &&
+           (local_vpn.roles & required_role)!=0u;
   }
   for (peer_index = 0u; peer_index < document->authorized_peer_count;
        ++peer_index) {
@@ -197,7 +201,8 @@ static int mesh_control_network_routes_valid(
 
 static int mesh_control_network_document_valid(
     const mesh_control_network_document_v1_t *document, size_t *name_size) {
-  const uint8_t *ticket;
+  mesh_network_membership_ticket_v1_t ticket;
+  mesh_vpn_membership_v1_t vpn;
   if (!document || document->schema_version != MESH_CONTROL_SCHEMA_V1 ||
       document->reserved != 0u || document->flags != 0u ||
       document->lifecycle < MESH_CONTROL_NETWORK_ACTIVE_V1 ||
@@ -221,21 +226,18 @@ static int mesh_control_network_document_valid(
                                         document->authorized_peer_count) ||
       !mesh_control_network_routes_valid(document))
     return 0;
-  ticket = document->membership_ticket;
-  return memcmp(ticket, "MTK1", 4u) == 0 &&
-         mesh_mgmt_wire_read_u16(ticket + 4u) == 1u &&
-         mesh_mgmt_wire_read_u16(ticket + 6u) ==
-             MESH_CONTROL_NETWORK_TICKET_SIZE_V1 &&
-         memcmp(ticket + 8u, document->mesh_id, MESH_CONTROL_DIGEST_SIZE) == 0 &&
-         memcmp(ticket + 40u, document->network_uid, MESH_CONTROL_ID_SIZE) == 0 &&
-         memcmp(ticket + 72u, document->managed_node_id,
-                MESH_CONTROL_NODE_ID_SIZE) == 0 &&
-         mesh_mgmt_wire_read_u64(ticket + 136u) == document->generation &&
-         mesh_mgmt_wire_read_u64(ticket + 152u) == document->key_epoch &&
-         mesh_mgmt_wire_read_u64(ticket + 160u) == document->policy_epoch &&
-         mesh_mgmt_wire_read_u32(ticket + 168u) == document->ipv4_address &&
-         ticket[172u] == document->ipv4_prefix &&
-         !mesh_control_bytes_zero(ticket + 236u, 64u);
+  return mesh_network_membership_ticket_decode_v1(document->membership_ticket,
+             sizeof(document->membership_ticket),&ticket)==MESH_OK &&
+         mesh_vpn_membership_decode_v1(document->vpn_membership,
+             sizeof(document->vpn_membership),&vpn)==MESH_OK &&
+         memcmp(ticket.mesh_id,document->mesh_id,MESH_CONTROL_DIGEST_SIZE)==0 &&
+         memcmp(ticket.network_uid.bytes,document->network_uid,MESH_CONTROL_ID_SIZE)==0 &&
+         memcmp(ticket.managed_node_id,document->managed_node_id,MESH_CONTROL_NODE_ID_SIZE)==0 &&
+         ticket.network_generation==document->generation &&
+         ticket.node_key_epoch==document->key_epoch &&
+         ticket.policy_epoch==document->policy_epoch &&
+         vpn.ipv4_address==document->ipv4_address && vpn.ipv4_prefix==document->ipv4_prefix &&
+         !mesh_control_bytes_zero(ticket.signature,sizeof(ticket.signature));
 }
 
 mesh_control_result_t mesh_control_intent_encode_v1(
@@ -425,7 +427,8 @@ mesh_control_result_t mesh_control_network_document_encode_v1(
   memcpy(output + 236u, document->dns_digest, MESH_CONTROL_DIGEST_SIZE);
   memcpy(output + 268u, document->membership_ticket,
          MESH_CONTROL_NETWORK_TICKET_SIZE_V1);
-  memcpy(output + 568u, document->name, name_size);
+  memcpy(output + 556u, document->vpn_membership,MESH_CONTROL_NETWORK_VPN_SIZE_V1);
+  memcpy(output + 640u, document->name, name_size);
   if (document->authorized_peer_count != 0u)
     memcpy(output + MESH_CONTROL_NETWORK_DOCUMENT_BASE_SIZE_V1,
            document->authorized_peer_node_ids,
@@ -474,7 +477,7 @@ mesh_control_result_t mesh_control_network_document_decode_v1(
   required_size = MESH_CONTROL_NETWORK_DOCUMENT_BASE_SIZE_V1 + peer_bytes +
                   route_bytes;
   if (required_size != input_size) return MESH_CONTROL_INVALID_ARG;
-  for (size_t index = 568u + name_size;
+  for (size_t index = 640u + name_size;
        index < MESH_CONTROL_NETWORK_DOCUMENT_BASE_SIZE_V1; ++index) {
     if (input[index] != 0u) return MESH_CONTROL_INVALID_ARG;
   }
@@ -503,7 +506,8 @@ mesh_control_result_t mesh_control_network_document_decode_v1(
          MESH_CONTROL_DIGEST_SIZE);
   memcpy(out_document->membership_ticket, input + 268u,
          MESH_CONTROL_NETWORK_TICKET_SIZE_V1);
-  memcpy(out_document->name, input + 568u, name_size);
+  memcpy(out_document->vpn_membership,input+556u,MESH_CONTROL_NETWORK_VPN_SIZE_V1);
+  memcpy(out_document->name, input + 640u, name_size);
   out_document->name[name_size] = '\0';
   out_document->authorized_peer_count = peer_count;
   out_document->authorized_peer_node_ids =

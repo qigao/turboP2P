@@ -18,6 +18,8 @@ extern "C" {
 #define MESH_NETWORK_UID_SIZE 16u
 #define MESH_NETWORK_IDENTITY_SIZE 32u
 #define MESH_NETWORK_SIGNATURE_SIZE 64u
+#define MESH_MEMBERSHIP_WIRE_SIZE 288u
+#define MESH_VPN_MEMBERSHIP_WIRE_SIZE 84u
 #define MESH_NETWORK_NAME_MAX 63u
 #define MESH_NETWORK_FRAME_MAX (64u * 1024u)
 #define MESH_NETWORK_DEFAULT_LIMIT 16u
@@ -56,16 +58,16 @@ typedef enum {
     MESH_NETWORK_PACKET_OUT = 2,
 } mesh_network_packet_direction_v2_t;
 
-/** Roles are signed into each membership ticket. */
+/** VPN permissions, not generic Fabric membership roles. */
 typedef enum {
-    MESH_NETWORK_ROLE_MEMBER = 1u << 0,
-    MESH_NETWORK_ROLE_SUBNET_ROUTER = 1u << 1,
-    MESH_NETWORK_ROLE_EXIT = 1u << 2,
-    MESH_NETWORK_ROLE_NETWORK_GATEWAY = 1u << 3,
-    MESH_NETWORK_ROLE_KNOWN_MASK =
-        MESH_NETWORK_ROLE_MEMBER | MESH_NETWORK_ROLE_SUBNET_ROUTER |
-        MESH_NETWORK_ROLE_EXIT | MESH_NETWORK_ROLE_NETWORK_GATEWAY,
-} mesh_network_role_v2_t;
+    MESH_VPN_ROLE_ACCESS = 1u << 0,
+    MESH_VPN_ROLE_SUBNET_ROUTER = 1u << 1,
+    MESH_VPN_ROLE_EXIT = 1u << 2,
+    MESH_VPN_ROLE_NETWORK_GATEWAY = 1u << 3,
+    MESH_VPN_ROLE_KNOWN_MASK =
+        MESH_VPN_ROLE_ACCESS | MESH_VPN_ROLE_SUBNET_ROUTER |
+        MESH_VPN_ROLE_EXIT | MESH_VPN_ROLE_NETWORK_GATEWAY,
+} mesh_vpn_role_v1_t;
 
 typedef enum {
     /** A non-default external prefix terminated by a member router. */
@@ -108,15 +110,21 @@ typedef struct {
     uint64_t membership_generation;
     uint64_t node_key_epoch;
     uint64_t policy_epoch;
-    uint32_t ipv4_address; /* Network byte order as a numeric value. */
-    uint8_t ipv4_prefix;
-    uint32_t roles;
     uint64_t issued_at_unix_s;
     uint64_t not_before_unix_s;
     uint64_t not_after_unix_s;
     uint8_t issuer_key_id[MESH_NETWORK_IDENTITY_SIZE];
     uint8_t signature[MESH_NETWORK_SIGNATURE_SIZE];
 } mesh_network_membership_ticket_v1_t;
+
+/* Optional VPN credential, separately signed with the exact base membership
+ * signature. Zero initialization means no VPN permission. */
+typedef struct {
+    uint32_t ipv4_address;
+    uint8_t ipv4_prefix;
+    uint32_t roles;
+    uint8_t signature[MESH_NETWORK_SIGNATURE_SIZE];
+} mesh_vpn_membership_v1_t;
 
 typedef int (*mesh_network_packet_authorizer_v2_fn)(
     mesh_network_t *network,
@@ -173,6 +181,7 @@ typedef struct {
     mesh_network_lifecycle_v2_t lifecycle;
     mesh_network_attach_mode_v2_t attach_mode;
     mesh_network_membership_ticket_v1_t local_membership;
+    mesh_vpn_membership_v1_t local_vpn;
     /** Contiguous authorized_peer_count * 32-byte managed node IDs; copied. */
     const uint8_t *authorized_peer_node_ids;
     size_t authorized_peer_count;
@@ -248,6 +257,16 @@ MESH_API int mesh_network_membership_ticket_verify_v1(
     const mesh_network_membership_ticket_v1_t *ticket,
     const mesh_network_issuer_v1_t *issuer,
     uint64_t now_unix_s);
+
+/* Verify the base member with the trusted issuer before its VPN credential. */
+MESH_API int mesh_vpn_membership_encode_v1(const mesh_vpn_membership_v1_t *profile,
+    uint8_t *out,size_t capacity,size_t *out_len);
+MESH_API int mesh_vpn_membership_decode_v1(const uint8_t *in,size_t length,
+    mesh_vpn_membership_v1_t *profile);
+MESH_API int mesh_vpn_membership_sign_v1(mesh_vpn_membership_v1_t *profile,
+    const mesh_network_membership_ticket_v1_t *member,const uint8_t private_key[32]);
+MESH_API int mesh_vpn_membership_verify_v1(const mesh_vpn_membership_v1_t *profile,
+    const mesh_network_membership_ticket_v1_t *member,const mesh_network_issuer_v1_t *issuer);
 
 /**
  * Create one shared authenticated underlay. Config and nested arrays are

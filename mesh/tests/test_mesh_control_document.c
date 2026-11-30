@@ -116,10 +116,10 @@ static void make_network_document(
   document->policy_digest[0] = 8u;
   document->address_pool_digest[0] = 9u;
   document->dns_digest[0] = 11u;
-  memcpy(document->membership_ticket, "MTK1", 4u);
+  memcpy(document->membership_ticket, "MFM1", 4u);
   document->membership_ticket[5] = 1u;
   document->membership_ticket[6] = 1u;
-  document->membership_ticket[7] = 44u;
+  document->membership_ticket[7] = 32u;
   memcpy(document->membership_ticket + 8u, document->mesh_id,
          MESH_CONTROL_DIGEST_SIZE);
   memcpy(document->membership_ticket + 40u, document->network_uid,
@@ -129,11 +129,16 @@ static void make_network_document(
   document->membership_ticket[143] = 4u;
   document->membership_ticket[159] = 7u;
   document->membership_ticket[167] = 5u;
-  document->membership_ticket[168] = 10u;
-  document->membership_ticket[169] = 100u;
-  document->membership_ticket[171] = 1u;
-  document->membership_ticket[172] = 24u;
-  document->membership_ticket[236] = 1u;
+  document->membership_ticket[224] = 1u;
+  memcpy(document->vpn_membership,"MVP1",4u);
+  document->vpn_membership[5]=1u;
+  document->vpn_membership[7]=84u;
+  document->vpn_membership[8]=10u;
+  document->vpn_membership[9]=100u;
+  document->vpn_membership[11]=1u;
+  document->vpn_membership[12]=24u;
+  document->vpn_membership[19]=1u; /* VPN ACCESS */
+  document->vpn_membership[20]=1u;
   peers[0] = 0x10u;
   peers[MESH_CONTROL_NODE_ID_SIZE] = 0x20u;
   document->authorized_peer_node_ids = peers;
@@ -183,7 +188,7 @@ static void test_network_document_round_trips_and_rejects_tamper(void) {
   check_equal(peers + MESH_CONTROL_NODE_ID_SIZE,
                decoded_route.next_hop_node_id, MESH_CONTROL_NODE_ID_SIZE);
 
-  wire[632u] = 0x30u; /* break canonical sorted peer order */
+  wire[MESH_CONTROL_NETWORK_DOCUMENT_BASE_SIZE_V1] = 0x30u; /* break canonical sorted peer order */
   check_equal(mesh_control_network_document_decode_v1(
                    wire, wire_size, &decoded),
                MESH_CONTROL_INVALID_ARG);
@@ -207,6 +212,9 @@ static void test_network_document_round_trips_and_rejects_tamper(void) {
   check_equal(mesh_control_network_document_encode_v1(
                    &document, wire, sizeof(wire), &wire_size),
                MESH_CONTROL_OK);
+  wire[556u+11u]^=1u; /* VPN credential no longer binds document address */
+  check_equal(mesh_control_network_document_decode_v1(wire,wire_size,&decoded),MESH_CONTROL_INVALID_ARG);
+  check_equal(mesh_control_network_document_encode_v1(&document,wire,sizeof(wire),&wire_size),MESH_CONTROL_OK);
   wire[MESH_CONTROL_NETWORK_DOCUMENT_BASE_SIZE_V1 + sizeof(peers)] ^= 1u;
   check_equal(mesh_control_network_document_decode_v1(
                    wire, wire_size, &decoded),

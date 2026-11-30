@@ -13,12 +13,13 @@ extern "C" {
 #define MESH_CONTROL_INTENT_MAGIC_SIZE_V1 4u
 #define MESH_CONTROL_INTENT_HEADER_SIZE_V1 8u
 #define MESH_CONTROL_FUNCTION_DOCUMENT_SIZE_V1 232u
-#define MESH_CONTROL_NETWORK_TICKET_SIZE_V1 300u
+#define MESH_CONTROL_NETWORK_TICKET_SIZE_V1 288u
+#define MESH_CONTROL_NETWORK_VPN_SIZE_V1 84u
 #define MESH_CONTROL_NETWORK_NAME_CAPACITY_V1 64u
 #define MESH_CONTROL_NETWORK_MAX_PEERS_V1 256u
 #define MESH_CONTROL_NETWORK_MAX_ROUTES_V1 256u
 #define MESH_CONTROL_NETWORK_ROUTE_SIZE_V1 40u
-#define MESH_CONTROL_NETWORK_DOCUMENT_BASE_SIZE_V1 632u
+#define MESH_CONTROL_NETWORK_DOCUMENT_BASE_SIZE_V1 704u
 #define MESH_CONTROL_NETWORK_DOCUMENT_MAX_SIZE_V1                         \
   (MESH_CONTROL_NETWORK_DOCUMENT_BASE_SIZE_V1 +                           \
    MESH_CONTROL_NETWORK_MAX_PEERS_V1 * MESH_CONTROL_NODE_ID_SIZE +        \
@@ -72,6 +73,7 @@ typedef struct {
   uint8_t route_digest[MESH_CONTROL_DIGEST_SIZE];
   uint8_t dns_digest[MESH_CONTROL_DIGEST_SIZE];
   uint8_t membership_ticket[MESH_CONTROL_NETWORK_TICKET_SIZE_V1];
+  uint8_t vpn_membership[MESH_CONTROL_NETWORK_VPN_SIZE_V1];
   const uint8_t *authorized_peer_node_ids;
   size_t authorized_peer_count;
   /** Canonical 40-byte route records; borrowed by encode and decode. */

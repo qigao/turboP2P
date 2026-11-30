@@ -224,3 +224,7 @@ CI #197 ([46383422002](https://github.com/qigao/turboP2P/actions/runs/4638342200
 ## F1a — first protocol-neutral Fabric DATA path
 
 Replace TMN2 with TMF1, 128-byte header, explicit upper protocol registration and direct adjacent opaque frame send. IPv4 is a reserved profile using the same framing and per-link sequence. Logical Network admission supports signed addressless members; signed IP extension and legacy underlay setup remain until F1b/F2. Existing multi-network native test extends to an addressless Network and two protocol receivers. No new routing/transport implementation; see mesh-fabric-v1.md. Exact-head CI pending.
+
+## F1b.1 — separate member identity from VPN permission
+
+After CI #199, generic signed MFM1 contains no IP or VPN role. Independent optional signed MVP1 binds the exact generic signature to IPv4 and VPN role bits. Management's typed VPN-aware document uses the same codecs and carries the two credentials; no raw old MTK1 offsets or decoding fallback. Generic-only Networks use no VPN credential. Physical underlay and VPN profile lifecycle extraction remain next. Exact-head CI pending.

@@ -10,10 +10,12 @@
 #include <string.h>
 #include <time.h>
 
-#define MESH_NETWORK_TICKET_MAGIC "MTK1"
+#define MESH_NETWORK_TICKET_MAGIC "MFM1"
 #define MESH_NETWORK_TICKET_VERSION 1u
-#define MESH_NETWORK_TICKET_BODY_SIZE 236u
-#define MESH_NETWORK_TICKET_WIRE_SIZE 300u
+#define MESH_NETWORK_TICKET_BODY_SIZE 224u
+#define MESH_NETWORK_TICKET_WIRE_SIZE MESH_MEMBERSHIP_WIRE_SIZE
+#define MESH_VPN_MEMBERSHIP_BODY_SIZE 20u
+#define MESH_VPN_MEMBERSHIP_MAGIC "MVP1"
 
 #define MESH_NETWORK_FRAME_MAGIC "TMF1"
 #define MESH_NETWORK_FRAME_VERSION 1u
@@ -34,6 +36,7 @@ typedef struct mesh_network_binding_v2_s {
     mesh_network_state_v2_t *network;
     uint8_t node_id[MESH_NETWORK_IDENTITY_SIZE];
     uint32_t ipv4_address;
+    uint8_t ipv4_prefix;
     uint64_t membership_generation;
     uint64_t node_key_epoch;
     uint64_t not_before_unix_s;
@@ -58,6 +61,7 @@ struct mesh_network_state_v2_s {
     mesh_network_lifecycle_v2_t lifecycle;
     mesh_network_attach_mode_v2_t attach_mode;
     mesh_network_membership_ticket_v1_t local_membership;
+    mesh_vpn_membership_v1_t local_vpn;
     uint8_t *authorized_peer_node_ids;
     size_t authorized_peer_count;
     uint64_t route_epoch;
@@ -234,13 +238,6 @@ static int mesh_network_ticket_encode_body(
     offset += 8u;
     mesh_network_write_u64(out + offset, ticket->policy_epoch);
     offset += 8u;
-    mesh_network_write_u32(out + offset, ticket->ipv4_address);
-    offset += 4u;
-    out[offset++] = ticket->ipv4_prefix;
-    memset(out + offset, 0, 3u);
-    offset += 3u;
-    mesh_network_write_u32(out + offset, ticket->roles);
-    offset += 4u;
     mesh_network_write_u64(out + offset, ticket->issued_at_unix_s);
     offset += 8u;
     mesh_network_write_u64(out + offset, ticket->not_before_unix_s);
@@ -287,16 +284,6 @@ static int mesh_network_ticket_decode(
     offset += 8u;
     ticket->policy_epoch = mesh_network_read_u64(wire + offset);
     offset += 8u;
-    ticket->ipv4_address = mesh_network_read_u32(wire + offset);
-    offset += 4u;
-    ticket->ipv4_prefix = wire[offset++];
-    if (wire[offset] != 0u || wire[offset + 1u] != 0u ||
-        wire[offset + 2u] != 0u) {
-        return MESH_ERR_INVALID_ARG;
-    }
-    offset += 3u;
-    ticket->roles = mesh_network_read_u32(wire + offset);
-    offset += 4u;
     ticket->issued_at_unix_s = mesh_network_read_u64(wire + offset);
     offset += 8u;
     ticket->not_before_unix_s = mesh_network_read_u64(wire + offset);
@@ -415,18 +402,13 @@ int mesh_network_membership_ticket_verify_v1(
     uint64_t now_unix_s) {
     uint8_t body[MESH_NETWORK_TICKET_BODY_SIZE];
     int result = MESH_ERR_UNAUTHORIZED;
-    if (!ticket || !issuer ||
-        (ticket->ipv4_address == 0u &&
-         (ticket->ipv4_prefix != 0u || ticket->roles != MESH_NETWORK_ROLE_MEMBER)) ||
-        ticket->ipv4_prefix > 32u || ticket->network_generation == 0u ||
+    if (!ticket || !issuer || ticket->network_generation == 0u ||
         ticket->membership_generation == 0u || ticket->node_key_epoch == 0u ||
         ticket->policy_epoch == 0u || ticket->issued_at_unix_s == 0u ||
         ticket->not_before_unix_s < ticket->issued_at_unix_s ||
         ticket->not_after_unix_s < ticket->not_before_unix_s ||
         now_unix_s < ticket->not_before_unix_s ||
         now_unix_s > ticket->not_after_unix_s ||
-        (ticket->roles & MESH_NETWORK_ROLE_MEMBER) == 0u ||
-        (ticket->roles & ~((uint32_t)MESH_NETWORK_ROLE_KNOWN_MASK)) != 0u ||
         mesh_network_bytes_are_zero(ticket->network_uid.bytes,
                                     sizeof(ticket->network_uid.bytes)) ||
         mesh_network_bytes_are_zero(ticket->membership_id,
@@ -443,6 +425,80 @@ int mesh_network_membership_ticket_verify_v1(
     }
     mesh_mgmt_crypto_wipe(body, sizeof(body));
     return result;
+}
+
+static int vpn_profile_valid(const mesh_vpn_membership_v1_t *p) {
+    return p && p->ipv4_address && p->ipv4_prefix<=32u &&
+        (p->roles & MESH_VPN_ROLE_ACCESS) &&
+        !(p->roles & ~((uint32_t)MESH_VPN_ROLE_KNOWN_MASK));
+}
+static int vpn_profile_absent(const mesh_vpn_membership_v1_t *p) {
+    return !p->ipv4_address && !p->ipv4_prefix && !p->roles &&
+        mesh_network_bytes_are_zero(p->signature,sizeof(p->signature));
+}
+static void vpn_profile_body(const mesh_vpn_membership_v1_t *p,uint8_t out[20]) {
+    memset(out,0,20u);
+    memcpy(out,MESH_VPN_MEMBERSHIP_MAGIC,4u);
+    mesh_network_write_u16(out+4u,1u);
+    mesh_network_write_u16(out+6u,MESH_VPN_MEMBERSHIP_WIRE_SIZE);
+    mesh_network_write_u32(out+8u,p->ipv4_address);
+    out[12]=p->ipv4_prefix;
+    mesh_network_write_u32(out+16u,p->roles);
+}
+int mesh_vpn_membership_encode_v1(const mesh_vpn_membership_v1_t *p,uint8_t *out,
+                                  size_t capacity,size_t *out_len) {
+    if(!out_len) return MESH_ERR_INVALID_ARG;
+    *out_len=0u;
+    if(!vpn_profile_valid(p) || mesh_network_bytes_are_zero(p->signature,sizeof(p->signature)))
+        return MESH_ERR_INVALID_ARG;
+    if(!out || capacity<MESH_VPN_MEMBERSHIP_WIRE_SIZE) return MESH_ERR_RESOURCE_EXHAUSTED;
+    vpn_profile_body(p,out);
+    memcpy(out+MESH_VPN_MEMBERSHIP_BODY_SIZE,p->signature,sizeof(p->signature));
+    *out_len=MESH_VPN_MEMBERSHIP_WIRE_SIZE;
+    return MESH_OK;
+}
+int mesh_vpn_membership_decode_v1(const uint8_t *in,size_t length,mesh_vpn_membership_v1_t *p) {
+    if(!p) return MESH_ERR_INVALID_ARG;
+    memset(p,0,sizeof(*p));
+    if(!in || length!=MESH_VPN_MEMBERSHIP_WIRE_SIZE ||
+       memcmp(in,MESH_VPN_MEMBERSHIP_MAGIC,4u)!=0 ||
+       mesh_network_read_u16(in+4u)!=1u ||
+       mesh_network_read_u16(in+6u)!=MESH_VPN_MEMBERSHIP_WIRE_SIZE ||
+       in[13] || in[14] || in[15]) return MESH_ERR_INVALID_ARG;
+    p->ipv4_address=mesh_network_read_u32(in+8u);
+    p->ipv4_prefix=in[12];
+    p->roles=mesh_network_read_u32(in+16u);
+    memcpy(p->signature,in+MESH_VPN_MEMBERSHIP_BODY_SIZE,sizeof(p->signature));
+    if(!vpn_profile_valid(p) || mesh_network_bytes_are_zero(p->signature,sizeof(p->signature))) {
+        memset(p,0,sizeof(*p));
+        return MESH_ERR_INVALID_ARG;
+    }
+    return MESH_OK;
+}
+int mesh_vpn_membership_sign_v1(mesh_vpn_membership_v1_t *p,
+    const mesh_network_membership_ticket_v1_t *member,const uint8_t private_key[32]) {
+    uint8_t bytes[MESH_VPN_MEMBERSHIP_BODY_SIZE+MESH_NETWORK_SIGNATURE_SIZE];
+    if(!vpn_profile_valid(p) || !member || !private_key ||
+       mesh_network_bytes_are_zero(member->signature,sizeof(member->signature))) return MESH_ERR_INVALID_ARG;
+    vpn_profile_body(p,bytes);
+    memcpy(bytes+MESH_VPN_MEMBERSHIP_BODY_SIZE,member->signature,sizeof(member->signature));
+    int rc=mesh_mgmt_ed25519_sign(private_key,bytes,sizeof(bytes),p->signature)
+           ==MESH_MGMT_CRYPTO_OK ? MESH_OK : MESH_ERR_NETWORK;
+    mesh_mgmt_crypto_wipe(bytes,sizeof(bytes));
+    return rc;
+}
+int mesh_vpn_membership_verify_v1(const mesh_vpn_membership_v1_t *p,
+    const mesh_network_membership_ticket_v1_t *member,const mesh_network_issuer_v1_t *issuer) {
+    uint8_t bytes[MESH_VPN_MEMBERSHIP_BODY_SIZE+MESH_NETWORK_SIGNATURE_SIZE];
+    if(!vpn_profile_valid(p) || !member || !issuer ||
+       !mesh_mgmt_crypto_equal_32(member->issuer_key_id,issuer->key_id))
+        return MESH_ERR_UNAUTHORIZED;
+    vpn_profile_body(p,bytes);
+    memcpy(bytes+MESH_VPN_MEMBERSHIP_BODY_SIZE,member->signature,sizeof(member->signature));
+    int rc=mesh_mgmt_ed25519_verify(issuer->public_key,bytes,sizeof(bytes),p->signature)
+           ==MESH_MGMT_CRYPTO_OK ? MESH_OK : MESH_ERR_UNAUTHORIZED;
+    mesh_mgmt_crypto_wipe(bytes,sizeof(bytes));
+    return rc;
 }
 
 static mesh_network_state_v2_t *mesh_network_find(
@@ -534,10 +590,9 @@ uint64_t mesh_fabric_service_member_generation_v1(
     if(!network || network->lifecycle!=MESH_NETWORK_ACTIVE ||
        network->generation!=network_generation || network->policy_epoch!=policy_epoch ||
        !mesh_network_ticket_is_current(&network->local_membership,now) ||
-       !(network->local_membership.roles & MESH_NETWORK_ROLE_MEMBER) ||
        !mesh_network_peer_authorized(network,remote)) return 0u;
     mesh_network_binding_v2_t *binding=mesh_network_find_binding(fabric,network,remote,0u);
-    if(!binding || !binding->active || !(binding->roles & MESH_NETWORK_ROLE_MEMBER) ||
+    if(!binding || !binding->active ||
        now<binding->not_before_unix_s || now>binding->not_after_unix_s) return 0u;
     return binding->service_member_generation;
 }
@@ -559,9 +614,9 @@ static uint32_t mesh_network_route_required_role(
         return 0u;
     }
     return route->kind == MESH_NETWORK_ROUTE_SUBNET
-               ? MESH_NETWORK_ROLE_SUBNET_ROUTER
+               ? MESH_VPN_ROLE_SUBNET_ROUTER
                : route->kind == MESH_NETWORK_ROUTE_EXIT
-                     ? MESH_NETWORK_ROLE_EXIT
+                     ? MESH_VPN_ROLE_EXIT
                      : 0u;
 }
 
@@ -627,7 +682,7 @@ static int mesh_network_routes_validate(
     const mesh_fabric_t *fabric, const mesh_network_spec_v2_t *spec) {
     size_t index;
     if (!fabric || !spec) return MESH_ERR_INVALID_ARG;
-    if (!spec->local_membership.ipv4_address)
+    if (!spec->local_vpn.ipv4_address)
         return !spec->route_epoch && !spec->route_count && !spec->routes &&
             !spec->authorize_packet && !spec->on_packet_received ? MESH_OK : MESH_ERR_INVALID_ARG;
     if (spec->route_epoch == 0u ||
@@ -659,7 +714,7 @@ static int mesh_network_routes_validate(
         }
         if (mesh_mgmt_crypto_equal_32(route->next_hop_node_id,
                                       fabric->local_node_id)) {
-            if ((spec->local_membership.roles & required_role) == 0u) {
+            if ((spec->local_vpn.roles & required_role) == 0u) {
                 return MESH_ERR_UNAUTHORIZED;
             }
         } else if (!mesh_network_spec_peer_authorized(
@@ -767,7 +822,7 @@ static int mesh_network_accepts_gateway_destination(
         uint32_t required_role = mesh_network_route_required_role(route);
         if (mesh_mgmt_crypto_equal_32(route->next_hop_node_id,
                                       network->fabric->local_node_id) &&
-            (network->local_membership.roles & required_role) != 0u &&
+            (network->local_vpn.roles & required_role) != 0u &&
             mesh_network_prefix_contains(route->destination_network,
                                          route->prefix_length,
                                          destination)) {
@@ -913,7 +968,7 @@ static int mesh_network_send_open_to_peer(
     mesh_network_state_v2_t *network,
     const uint8_t destination_node_id[MESH_NETWORK_IDENTITY_SIZE]) {
     mesh_network_frame_view_v2_t frame;
-    uint8_t ticket[MESH_NETWORK_TICKET_WIRE_SIZE];
+    uint8_t ticket[MESH_NETWORK_TICKET_WIRE_SIZE+MESH_VPN_MEMBERSHIP_WIRE_SIZE];
     size_t ticket_len = 0;
     int result;
     if (!network || !destination_node_id ||
@@ -927,8 +982,13 @@ static int mesh_network_send_open_to_peer(
     }
     result = mesh_network_membership_ticket_encode_v1(
         &network->local_membership, ticket, sizeof(ticket), &ticket_len);
-    if (result != MESH_OK) {
-        return result;
+    if (result != MESH_OK) return result;
+    if(!vpn_profile_absent(&network->local_vpn)) {
+        size_t profile_len=0u;
+        result=mesh_vpn_membership_encode_v1(&network->local_vpn,ticket+ticket_len,
+            sizeof(ticket)-ticket_len,&profile_len);
+        if(result!=MESH_OK) return result;
+        ticket_len+=profile_len;
     }
     memset(&frame, 0, sizeof(frame));
     frame.kind = MESH_NETWORK_FRAME_KIND_OPEN;
@@ -976,7 +1036,9 @@ static int mesh_network_validate_local_ticket(
                                    fabric->local_node_id) ||
         mesh_network_public_key_digest_v1(fabric->local_node_id, digest) !=
             MESH_OK ||
-        !mesh_mgmt_crypto_equal_32(ticket->node_public_key_digest, digest)) {
+        !mesh_mgmt_crypto_equal_32(ticket->node_public_key_digest, digest) ||
+        (!vpn_profile_absent(&spec->local_vpn) &&
+         mesh_vpn_membership_verify_v1(&spec->local_vpn,ticket,issuer)!=MESH_OK)) {
         goto cleanup;
     }
     result = MESH_OK;
@@ -1214,7 +1276,7 @@ int mesh_fabric_attach_network_v2(mesh_fabric_t *fabric,
         spec->struct_size != sizeof(*spec) ||
         !mesh_network_name_valid(spec->name) || spec->generation == 0u ||
         spec->policy_epoch == 0u || spec->mtu == 0u ||
-        (spec->local_membership.ipv4_address &&
+        (spec->local_vpn.ipv4_address &&
          (spec->mtu < MESH_NETWORK_MTU_MIN || spec->mtu > MESH_NETWORK_MTU_MAX)) ||
         spec->lifecycle != MESH_NETWORK_ACTIVE ||
         spec->authorized_peer_count > MESH_NETWORK_PEER_HARD_LIMIT ||
@@ -1294,6 +1356,7 @@ int mesh_fabric_attach_network_v2(mesh_fabric_t *fabric,
     network->lifecycle = spec->lifecycle;
     network->attach_mode = spec->attach_mode;
     network->local_membership = spec->local_membership;
+    network->local_vpn = spec->local_vpn;
     if (spec->authorized_peer_count != 0u) {
         network->authorized_peer_node_ids = (uint8_t *)malloc(
             spec->authorized_peer_count * MESH_NETWORK_IDENTITY_SIZE);
@@ -1362,7 +1425,7 @@ int mesh_network_apply_snapshot_v2(mesh_network_t *network_handle,
         spec->lifecycle != MESH_NETWORK_ACTIVE ||
         spec->generation == 0u || spec->policy_epoch == 0u ||
         spec->mtu == 0u ||
-        (spec->local_membership.ipv4_address &&
+        (spec->local_vpn.ipv4_address &&
          (spec->mtu < MESH_NETWORK_MTU_MIN || spec->mtu > MESH_NETWORK_MTU_MAX)) ||
         spec->authorized_peer_count > MESH_NETWORK_PEER_HARD_LIMIT ||
         (spec->authorized_peer_count != 0u &&
@@ -1465,6 +1528,7 @@ int mesh_network_apply_snapshot_v2(mesh_network_t *network_handle,
     network->route_count = spec->route_count;
     network->route_epoch = spec->route_epoch;
     network->local_membership = spec->local_membership;
+    network->local_vpn = spec->local_vpn;
     network->generation = spec->generation;
     network->policy_epoch = spec->policy_epoch;
     network->mtu = spec->mtu;
@@ -1617,13 +1681,13 @@ int mesh_network_send_packet_v2(mesh_network_t *handle,const uint8_t *packet,
     mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
     if(!network || !packet) return MESH_ERR_INVALID_ARG;
     if(!deadline_after_ms) return MESH_ERR_TIMEOUT;
-    if(!network->local_membership.ipv4_address) return MESH_ERR_UNSUPPORTED;
+    if(!network->local_vpn.ipv4_address) return MESH_ERR_UNSUPPORTED;
     uint64_t now=mesh_network_now_unix_s();
     int rc=data_admission(network,packet_len,now);
     if(rc!=MESH_OK) return rc;
     if(packet_len<20u) return MESH_ERR_INVALID_ARG;
     uint32_t destination=mesh_network_read_u32(packet+16u);
-    if(!mesh_network_ipv4_packet_valid(packet,packet_len,network->local_membership.ipv4_address,destination))
+    if(!mesh_network_ipv4_packet_valid(packet,packet_len,network->local_vpn.ipv4_address,destination))
         return MESH_ERR_INVALID_ARG;
     mesh_network_binding_v2_t *b=mesh_network_find_binding(network->fabric,network,NULL,destination);
     const mesh_network_route_v2_t *route=NULL;
@@ -1652,6 +1716,7 @@ static int mesh_network_accept_open(
     const mesh_network_frame_view_v2_t *frame) {
     mesh_network_state_v2_t *network;
     mesh_network_membership_ticket_v1_t ticket;
+    mesh_vpn_membership_v1_t vpn={0};
     const mesh_network_issuer_v1_t *issuer;
     mesh_network_binding_v2_t *binding;
     mesh_network_binding_v2_t *address_owner;
@@ -1664,7 +1729,8 @@ static int mesh_network_accept_open(
     network = mesh_network_find(fabric, &frame->network_uid);
     if (!network || network->lifecycle != MESH_NETWORK_ACTIVE ||
         !mesh_network_peer_authorized(network, authenticated_node_id) ||
-        frame->payload_len != MESH_NETWORK_TICKET_WIRE_SIZE ||
+        (frame->payload_len != MESH_NETWORK_TICKET_WIRE_SIZE &&
+         frame->payload_len != MESH_NETWORK_TICKET_WIRE_SIZE+MESH_VPN_MEMBERSHIP_WIRE_SIZE) ||
         frame->generation != network->generation ||
         frame->policy_epoch != network->policy_epoch ||
         frame->sequence != 0u ||
@@ -1672,7 +1738,7 @@ static int mesh_network_accept_open(
                                    authenticated_node_id) ||
         !mesh_mgmt_crypto_equal_32(frame->destination_node_id,
                                    fabric->local_node_id) ||
-        mesh_network_ticket_decode(frame->payload, frame->payload_len,
+        mesh_network_ticket_decode(frame->payload,MESH_NETWORK_TICKET_WIRE_SIZE,
                                    &ticket) != MESH_OK) {
         goto cleanup;
     }
@@ -1688,14 +1754,19 @@ static int mesh_network_accept_open(
                                    authenticated_node_id) ||
         mesh_network_public_key_digest_v1(authenticated_node_id, digest) !=
             MESH_OK ||
-        !mesh_mgmt_crypto_equal_32(ticket.node_public_key_digest, digest) ||
-        (network->local_membership.ipv4_address && ticket.ipv4_address &&
-         !mesh_network_prefix_contains(network->local_membership.ipv4_address,
-             network->local_membership.ipv4_prefix,ticket.ipv4_address))) {
+        !mesh_mgmt_crypto_equal_32(ticket.node_public_key_digest, digest)) {
         goto cleanup;
     }
+    if(frame->payload_len>MESH_NETWORK_TICKET_WIRE_SIZE &&
+       (mesh_vpn_membership_decode_v1(frame->payload+MESH_NETWORK_TICKET_WIRE_SIZE,
+            MESH_VPN_MEMBERSHIP_WIRE_SIZE,&vpn)!=MESH_OK ||
+        mesh_vpn_membership_verify_v1(&vpn,&ticket,issuer)!=MESH_OK))
+        goto cleanup;
+    if(network->local_vpn.ipv4_address && vpn.ipv4_address &&
+       !mesh_network_prefix_contains(network->local_vpn.ipv4_address,
+           network->local_vpn.ipv4_prefix,vpn.ipv4_address)) goto cleanup;
     address_owner = mesh_network_find_binding(fabric, network, NULL,
-                                              ticket.ipv4_address);
+                                              vpn.ipv4_address);
     if (address_owner &&
         !mesh_mgmt_crypto_equal_32(address_owner->node_id,
                                    authenticated_node_id)) {
@@ -1713,8 +1784,8 @@ static int mesh_network_accept_open(
     if (binding &&
         ticket.membership_generation == binding->membership_generation &&
         ticket.node_key_epoch == binding->node_key_epoch &&
-        (binding->ipv4_address != ticket.ipv4_address ||
-         binding->roles != ticket.roles)) {
+        (binding->ipv4_address != vpn.ipv4_address ||
+         binding->ipv4_prefix != vpn.ipv4_prefix || binding->roles != vpn.roles)) {
         result = MESH_ERR_CONFLICT;
         goto cleanup;
     }
@@ -1751,12 +1822,13 @@ static int mesh_network_accept_open(
                ticket.node_key_epoch > binding->node_key_epoch) {
         epoch_advanced = 1;
     }
-    binding->ipv4_address = ticket.ipv4_address;
+    binding->ipv4_address = vpn.ipv4_address;
+    binding->ipv4_prefix = vpn.ipv4_prefix;
     binding->membership_generation = ticket.membership_generation;
     binding->node_key_epoch = ticket.node_key_epoch;
     binding->not_before_unix_s = ticket.not_before_unix_s;
     binding->not_after_unix_s = ticket.not_after_unix_s;
-    binding->roles = ticket.roles;
+    binding->roles = vpn.roles;
     if (new_service_lifetime)
         binding->service_member_generation=++fabric->next_service_member_generation;
     if (new_binding || epoch_advanced) {
@@ -1772,6 +1844,7 @@ static int mesh_network_accept_open(
 
 cleanup:
     mesh_mgmt_crypto_wipe(&ticket, sizeof(ticket));
+    mesh_mgmt_crypto_wipe(&vpn,sizeof(vpn));
     mesh_mgmt_crypto_wipe(digest, sizeof(digest));
     return result;
 }
@@ -1779,10 +1852,10 @@ cleanup:
 /* Only the explicit IPv4 profile interprets addresses and gateway routes. */
 static int accept_ipv4(mesh_network_state_v2_t *network,mesh_network_binding_v2_t *b,
     const mesh_network_frame_view_v2_t *frame) {
-    if(frame->protocol_major!=1u || frame->protocol_minor || !network->local_membership.ipv4_address ||
+    if(frame->protocol_major!=1u || frame->protocol_minor || !network->local_vpn.ipv4_address ||
        !b->ipv4_address || frame->payload_len<20u) return MESH_ERR_UNAUTHORIZED;
     uint32_t dest=mesh_network_read_u32(frame->payload+16u);
-    int routed=dest!=network->local_membership.ipv4_address;
+    int routed=dest!=network->local_vpn.ipv4_address;
     if((routed && !mesh_network_accepts_gateway_destination(network,dest)) ||
        !mesh_network_ipv4_packet_valid(frame->payload,frame->payload_len,b->ipv4_address,dest))
         return MESH_ERR_UNAUTHORIZED;
@@ -1933,8 +2006,8 @@ int mesh_network_get_status_v2(mesh_network_t *network_handle,
     out_status->generation = network->generation;
     out_status->policy_epoch = network->policy_epoch;
     out_status->lifecycle = network->lifecycle;
-    out_status->ipv4_address = network->local_membership.ipv4_address;
-    out_status->ipv4_prefix = network->local_membership.ipv4_prefix;
+    out_status->ipv4_address = network->local_vpn.ipv4_address;
+    out_status->ipv4_prefix = network->local_vpn.ipv4_prefix;
     out_status->mtu = network->mtu;
     for (binding = network->fabric->bindings; binding; binding = binding->next) {
         if (binding->network == network && binding->active) {
