@@ -108,6 +108,29 @@ spec("mesh stream CNet identity bind") {
     await_closed(&pair, &pair.sender);
   }
 
+  it("uses the original requester's shorter deadline rather than issuer clock") {
+    /* Simulate elapsed request/response transit on the local clock while
+     * retaining the issuer's full independent ticket lifetime. */
+    const uint64_t started=pair.now-500u;
+    mesh_service_authorizer_v1_t authority={test_authorize_service,&pair.sender_authorization_generation};
+    check_equal(mesh_stream_bind_requester_ticket_accept_v1(&pair.ticket,&authority,
+        pair.sender_authorization_generation,started,pair.now,&pair.delivery),MESH_STREAM_BIND_OK);
+    check_true(pair.delivery.deadline_ms<pair.ticket.expires_at_ms);
+    send_init(&pair); send_accept(&pair); queue_confirm(&pair);
+    check_equal(mesh_stream_cnet_bind_complete_send_v1(&pair.sender.bind,pair.sender.connection,
+        SALTS_OK,MESH_STREAM_BIND_CONFIRM_SIZE,pair.delivery.deadline_ms),MESH_STREAM_BIND_EXPIRED);
+    check_equal(pair.sender.bind.state,MESH_STREAM_CNET_FAILED);
+    await_closed(&pair,&pair.sender);
+  }
+
+  it("rejects a ticket delivered under an earlier local grant before INIT") {
+    pair.sender_authorization_generation++;
+    check_equal(mesh_stream_cnet_bind_start_v1(&pair.sender.bind,&pair.delivery,
+        INITIATOR_KEY,pair.now),MESH_STREAM_BIND_AUTH_FAILED);
+    check_equal(pair.sender.bind.state,MESH_STREAM_CNET_FAILED);
+    check_equal(pair.sender.sent,0u);
+  }
+
   it("rejects tampered ACCEPT and wipes the initiator transcript") {
     send_init(&pair); send_accept(&pair);
     pair.sender.received[pair.sender.received_size - 1u] ^= 1u;

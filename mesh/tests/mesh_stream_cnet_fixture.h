@@ -61,6 +61,7 @@ typedef struct {
   int accepted;
   mesh_stream_bind_store_v1_t store;
   mesh_stream_bind_ticket_v1_t ticket;
+  mesh_stream_bind_requester_ticket_v1_t delivery;
   mesh_stream_registry_v1_t registry;
   uint64_t now;
   test_peer_kind_t peer_kind;
@@ -413,6 +414,8 @@ static void init_bind_generation(test_pair_t *pair, uint64_t generation) {
   check_equal(mesh_stream_bind_store_init_v1(&pair->store, &config), MESH_STREAM_BIND_OK);
   check_equal(mesh_stream_bind_ticket_issue_v1(&pair->store, &claims, pair->now,
                   TEST_TICKET_TTL_MS, &pair->ticket), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_bind_requester_ticket_accept_v1(&pair->ticket,&initiator_authority,
+      generation,pair->now,pair->now,&pair->delivery),MESH_STREAM_BIND_OK);
   check_equal(mesh_stream_cnet_bind_init_v1(&pair->sender.bind, &pair->sender.client,
                   pair->sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,&initiator_authority), MESH_STREAM_BIND_OK);
   check_equal(mesh_stream_cnet_bind_init_v1(&pair->receiver.bind, &pair->receiver.client,
@@ -439,7 +442,7 @@ static void await_message(test_pair_t *pair, test_owner_t *writer, test_owner_t 
 
 static void send_init(test_pair_t *pair) {
   expect_message(&pair->receiver, MESH_STREAM_BIND_INIT_SIZE);
-  check_equal(mesh_stream_cnet_bind_start_v1(&pair->sender.bind, &pair->ticket,
+  check_equal(mesh_stream_cnet_bind_start_v1(&pair->sender.bind, &pair->delivery,
                   INITIATOR_KEY, pair->now), MESH_STREAM_BIND_OK);
   check_equal(pair->sender.bind.state, MESH_STREAM_CNET_INIT_PENDING);
   await_message(pair, &pair->sender, &pair->receiver);

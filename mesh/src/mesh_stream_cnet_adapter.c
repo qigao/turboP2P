@@ -43,6 +43,8 @@ static mesh_stream_bind_result_t fail_bind(mesh_stream_cnet_bind_v1_t *bind,
   mesh_mgmt_crypto_wipe(bind->accepted_init, sizeof(bind->accepted_init));
   bind->pending_bytes = 0u;
   bind->authorization_generation=0u;
+  bind->request_started_ms=0u;
+  bind->local_deadline_ms=0u;
   bind->state = MESH_STREAM_CNET_FAILED;
   bind->last_result = result;
   return result;
@@ -109,25 +111,30 @@ mesh_stream_bind_result_t mesh_stream_cnet_bind_init_v1(
 }
 
 mesh_stream_bind_result_t mesh_stream_cnet_bind_start_v1(
-    mesh_stream_cnet_bind_v1_t *bind, const mesh_stream_bind_ticket_v1_t *ticket,
+    mesh_stream_cnet_bind_v1_t *bind, const mesh_stream_bind_requester_ticket_v1_t *delivery,
     const uint8_t private_key[32], uint64_t now_ms) {
   uint8_t wire[MESH_STREAM_BIND_INIT_SIZE] = {0};
   mesh_stream_bind_result_t result;
-  if (!bind || !ticket || !private_key)
+  if (!bind || !delivery || !private_key)
     return MESH_STREAM_BIND_INVALID_ARG;
   if (bind->state != MESH_STREAM_CNET_READY || bind->role != MESH_STREAM_CNET_ROLE_INITIATOR)
     return MESH_STREAM_BIND_INVALID_STATE;
   result = validate_binding(bind, now_ms);
-  if (result == MESH_STREAM_BIND_OK &&
-      (now_ms < ticket->issued_at_ms || now_ms >= ticket->expires_at_ms))
-    result = MESH_STREAM_BIND_EXPIRED;
   if(result==MESH_STREAM_BIND_OK) {
-    bind->authorization_generation=mesh_stream_bind_authorization_v1(
-        &bind->initiator_authority,&ticket->claims);
-    if(!bind->authorization_generation) result=MESH_STREAM_BIND_AUTH_FAILED;
+    if(now_ms<delivery->request_started_ms || now_ms>=delivery->deadline_ms)
+      result=MESH_STREAM_BIND_EXPIRED;
+    else if(!delivery->authorization_generation ||
+        mesh_stream_bind_authorization_v1(&bind->initiator_authority,&delivery->ticket.claims)!=
+            delivery->authorization_generation)
+      result=MESH_STREAM_BIND_AUTH_FAILED;
+    else {
+      bind->authorization_generation=delivery->authorization_generation;
+      bind->request_started_ms=delivery->request_started_ms;
+      bind->local_deadline_ms=delivery->deadline_ms;
+    }
   }
   if (result == MESH_STREAM_BIND_OK)
-    result = mesh_stream_bind_initiator_start_v1(&bind->initiator, ticket, private_key,
+    result = mesh_stream_bind_initiator_start_v1(&bind->initiator, &delivery->ticket, private_key,
                                                    bind->channel_binding, wire);
   if (result == MESH_STREAM_BIND_OK)
     result = submit(bind, wire, sizeof(wire), MESH_STREAM_CNET_INIT_PENDING, now_ms);
@@ -171,7 +178,8 @@ mesh_stream_bind_result_t mesh_stream_cnet_bind_confirm_v1(
   if (bind->state != MESH_STREAM_CNET_WAIT_ACCEPT)
     return MESH_STREAM_BIND_INVALID_STATE;
   result = validate_binding(bind, now_ms);
-  if (result == MESH_STREAM_BIND_OK && now_ms >= bind->initiator.ticket.expires_at_ms)
+  if (result == MESH_STREAM_BIND_OK &&
+      (now_ms<bind->request_started_ms || now_ms>=bind->local_deadline_ms))
     result = MESH_STREAM_BIND_EXPIRED;
   if(result==MESH_STREAM_BIND_OK &&
      mesh_stream_bind_authorization_v1(&bind->initiator_authority,&bind->initiator.ticket.claims)!=
@@ -229,7 +237,7 @@ mesh_stream_bind_result_t mesh_stream_cnet_bind_complete_send_v1(
   } else if (bind->state == MESH_STREAM_CNET_ACCEPT_PENDING) {
     bind->state = MESH_STREAM_CNET_WAIT_CONFIRM;
   } else if (bind->state == MESH_STREAM_CNET_CONFIRM_PENDING) {
-    if (now_ms >= bind->initiator.ticket.expires_at_ms)
+    if (now_ms<bind->request_started_ms || now_ms>=bind->local_deadline_ms)
       return fail_bind(bind, MESH_STREAM_BIND_EXPIRED, now_ms);
     if(mesh_stream_bind_authorization_v1(&bind->initiator_authority,&bind->initiator.ticket.claims)!=
        bind->authorization_generation) return fail_bind(bind,MESH_STREAM_BIND_AUTH_FAILED,now_ms);
@@ -259,13 +267,13 @@ int mesh_stream_cnet_bind_authorizes_v1(
   const mesh_stream_bind_claims_v1_t *claims;
   const uint8_t *remote;
   int matches;
-  if (!bind || !admission || bind->state != MESH_STREAM_CNET_AUTHENTICATED || now_ms == 0u ||
-      now_ms < bind->ticket.issued_at_ms || now_ms >= bind->ticket.expires_at_ms)
+  if (!bind || !admission || bind->state != MESH_STREAM_CNET_AUTHENTICATED || now_ms == 0u)
     return 0;
   claims = &bind->ticket.claims;
   if(bind->role==MESH_STREAM_CNET_ROLE_RESPONDER) {
     if(!mesh_stream_bind_ticket_current_v1(bind->store,&bind->ticket,now_ms)) return 0;
-  } else if(!bind->authorization_generation ||
+  } else if(now_ms<bind->request_started_ms || now_ms>=bind->local_deadline_ms ||
+            !bind->authorization_generation ||
             mesh_stream_bind_authorization_v1(&bind->initiator_authority,claims)!=
               bind->authorization_generation) return 0;
   remote = bind->role == MESH_STREAM_CNET_ROLE_INITIATOR ? claims->responder_node_id

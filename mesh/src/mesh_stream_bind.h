@@ -63,9 +63,21 @@ typedef struct {
 typedef struct {
   uint8_t ticket_id[MESH_STREAM_BIND_ID_SIZE];
   mesh_stream_bind_claims_v1_t claims;
+  /* Responder monotonic clock; initiator treats both values as opaque
+   * except for their difference (bounded ticket lifetime). */
   uint64_t issued_at_ms;
   uint64_t expires_at_ms;
 } mesh_stream_bind_ticket_v1_t;
+
+/* Owner-local accepted delivery, never serialized. The original request
+ * start and authorization generation must be captured before sending it;
+ * receiving/replaying a response never extends the request's lifetime. */
+typedef struct {
+  mesh_stream_bind_ticket_v1_t ticket;
+  uint64_t request_started_ms;
+  uint64_t deadline_ms;
+  uint64_t authorization_generation;
+} mesh_stream_bind_requester_ticket_v1_t;
 
 typedef struct {
   size_t capacity;
@@ -126,6 +138,14 @@ mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
  * original grant before any subsequent TLS channel data operation. */
 uint64_t mesh_stream_bind_authorization_v1(
     const mesh_service_authorizer_v1_t *authority,const mesh_stream_bind_claims_v1_t *claims);
+/* Called only after matching the authenticated ticket delivery to the exact
+ * original request. Uses the requester's local monotonic clock exclusively.
+ * The caller supplies the original (not newly observed) grant generation. */
+mesh_stream_bind_result_t mesh_stream_bind_requester_ticket_accept_v1(
+    const mesh_stream_bind_ticket_v1_t *ticket,
+    const mesh_service_authorizer_v1_t *authority,uint64_t original_authorization_generation,
+    uint64_t request_started_ms,uint64_t now_ms,
+    mesh_stream_bind_requester_ticket_v1_t *out);
 int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
                                        const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms);
 

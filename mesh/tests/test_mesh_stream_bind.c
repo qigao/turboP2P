@@ -378,6 +378,26 @@ spec("mesh stream secure bind") {
           fixture.channel_binding,TEST_NOW_MS,&admitted),MESH_STREAM_BIND_OK);
       mesh_stream_bind_store_destroy_v1(&fixture.store);
     }
+    it("converts issuer monotonic lifetime once using original requester start and grant") {
+      bind_fixture_t fixture;
+      fixture_init(&fixture,1u);
+      mesh_service_authorizer_v1_t authority={test_authorize_service,&fixture.authorization_generation};
+      mesh_stream_bind_requester_ticket_v1_t delivery={0};
+      const uint64_t started=9000000u,now=9000123u;
+      check_true(now>fixture.ticket.expires_at_ms);
+      check_equal(mesh_stream_bind_requester_ticket_accept_v1(&fixture.ticket,&authority,
+          fixture.authorization_generation,started,now,&delivery),MESH_STREAM_BIND_OK);
+      check_equal(started+TEST_TTL_MS,delivery.deadline_ms);
+      check_equal(fixture.ticket.expires_at_ms,delivery.ticket.expires_at_ms);
+      check_equal(mesh_stream_bind_requester_ticket_accept_v1(&fixture.ticket,&authority,
+          fixture.authorization_generation,started,started+TEST_TTL_MS,&delivery),MESH_STREAM_BIND_EXPIRED);
+      check_equal(0u,delivery.deadline_ms);
+      fixture.authorization_generation++;
+      check_equal(mesh_stream_bind_requester_ticket_accept_v1(&fixture.ticket,&authority,1u,
+          started,now,&delivery),MESH_STREAM_BIND_AUTH_FAILED);
+      check_equal(0u,delivery.authorization_generation);
+      mesh_stream_bind_store_destroy_v1(&fixture.store);
+    }
     it("bounds capacity and reclaims only expired tickets") {
       test_expiry_and_capacity_are_bounded();
     }

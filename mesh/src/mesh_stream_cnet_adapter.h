@@ -44,6 +44,8 @@ typedef struct {
   mesh_stream_bind_store_v1_t *store;
   mesh_service_authorizer_v1_t initiator_authority;
   uint64_t authorization_generation;
+  uint64_t request_started_ms;
+  uint64_t local_deadline_ms;
   mesh_stream_bind_initiator_v1_t initiator;
   mesh_stream_bind_ticket_v1_t ticket;
   uint8_t channel_binding[MESH_STREAM_BIND_CHANNEL_BINDING_SIZE];
@@ -60,7 +62,7 @@ mesh_stream_bind_result_t mesh_stream_cnet_bind_init_v1(
     mesh_stream_cnet_role_v1_t role, mesh_stream_bind_store_v1_t *responder_store,
     const mesh_service_authorizer_v1_t *initiator_authority);
 mesh_stream_bind_result_t mesh_stream_cnet_bind_start_v1(
-    mesh_stream_cnet_bind_v1_t *bind, const mesh_stream_bind_ticket_v1_t *ticket,
+    mesh_stream_cnet_bind_v1_t *bind, const mesh_stream_bind_requester_ticket_v1_t *delivery,
     const uint8_t private_key[MESH_MGMT_ED25519_PRIVATE_KEY_SIZE], uint64_t now_ms);
 mesh_stream_bind_result_t mesh_stream_cnet_bind_accept_v1(
     mesh_stream_cnet_bind_v1_t *bind, const uint8_t *init, size_t len,

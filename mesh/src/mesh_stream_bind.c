@@ -172,7 +172,7 @@ static mesh_stream_bind_result_t validate_live_entry(mesh_stream_bind_store_entr
                                                      uint64_t now_ms) {
   if (!entry)
     return MESH_STREAM_BIND_NOT_FOUND;
-  if (now_ms >= entry->ticket.expires_at_ms)
+  if (now_ms < entry->ticket.issued_at_ms || now_ms >= entry->ticket.expires_at_ms)
     return MESH_STREAM_BIND_EXPIRED;
   if (entry->state == MESH_STREAM_BIND_TICKET_CONSUMED)
     return MESH_STREAM_BIND_REPLAY;
@@ -191,6 +191,31 @@ uint64_t mesh_stream_bind_authorization_v1(
   claim.service=claims->service;
   return authority->authorize(authority->context,&claim);
 }
+mesh_stream_bind_result_t mesh_stream_bind_requester_ticket_accept_v1(
+    const mesh_stream_bind_ticket_v1_t *ticket,
+    const mesh_service_authorizer_v1_t *authority,uint64_t original_authorization_generation,
+    uint64_t request_started_ms,uint64_t now_ms,
+    mesh_stream_bind_requester_ticket_v1_t *out) {
+  if(!out) return MESH_STREAM_BIND_INVALID_ARG;
+  memset(out,0,sizeof(*out));
+  if(!ticket || !authority || !authority->authorize || !original_authorization_generation ||
+     !claims_are_valid(&ticket->claims) || !bytes_are_nonzero(ticket->ticket_id,sizeof(ticket->ticket_id)) ||
+     ticket->issued_at_ms>=ticket->expires_at_ms || !request_started_ms)
+    return MESH_STREAM_BIND_INVALID_ARG;
+  const uint64_t ttl=ticket->expires_at_ms-ticket->issued_at_ms;
+  if(ttl>MESH_STREAM_BIND_MAX_TTL_MS || UINT64_MAX-request_started_ms<ttl)
+    return MESH_STREAM_BIND_INVALID_ARG;
+  const uint64_t deadline=request_started_ms+ttl;
+  if(now_ms<request_started_ms || now_ms>=deadline) return MESH_STREAM_BIND_EXPIRED;
+  if(mesh_stream_bind_authorization_v1(authority,&ticket->claims)!=original_authorization_generation)
+    return MESH_STREAM_BIND_AUTH_FAILED;
+  out->ticket=*ticket;
+  out->request_started_ms=request_started_ms;
+  out->deadline_ms=deadline;
+  out->authorization_generation=original_authorization_generation;
+  return MESH_STREAM_BIND_OK;
+}
+
 static int entry_authorized(const mesh_stream_bind_store_v1_t *store,
                             const mesh_stream_bind_store_entry_v1_t *entry) {
   return entry->authorization_generation &&
