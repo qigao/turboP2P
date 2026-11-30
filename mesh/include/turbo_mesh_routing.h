@@ -1,6 +1,6 @@
 #ifndef TURBO_MESH_ROUTING_H
 #define TURBO_MESH_ROUTING_H
-#include "turbo_mesh_multi_network.h"
+#include "turbo_mesh_delivery.h"
 
 #if defined(_WIN32)
 # if defined(MESH_ROUTING_BUILDING_LIBRARY)
@@ -75,14 +75,15 @@ typedef struct {
 } mesh_routing_endpoint_v1_t;
 
 /* Register one MRP protocol on an active Network. Copy the bounded endpoint
- * descriptors; NULL/0 creates a transit-only router. Generate a new CSPRNG
+ * descriptors; NULL/0 creates a transit-only receiver. Copy the local 32-byte
+ * RFC 8032 signing seed for source DATA; erase it on retirement. Generate a new CSPRNG
  * incarnation on each creation. Authority must learn it through an
  * authenticated management/enrollment channel and sign a matching roster.
  * No I/O or independent event loop here. Destroy unregisters and drops
  * unsent work, but returns BUSY while original native forward terminals
  * still own the router. Fabric retirement clears the borrowed handle;
  * caller still destroys the router after outstanding terminals settle. */
-MESH_ROUTING_API int mesh_routing_create_v1(mesh_network_t *network,
+MESH_ROUTING_API int mesh_routing_create_v1(mesh_network_t *network,const uint8_t signing_seed[32],
     const mesh_routing_endpoint_v1_t *endpoints,size_t endpoint_count,mesh_routing_t **out);
 MESH_ROUTING_API int mesh_routing_destroy_v1(mesh_routing_t *router);
 MESH_ROUTING_API int mesh_routing_get_incarnation_v1(const mesh_routing_t *router,uint8_t out[32]);
@@ -123,10 +124,13 @@ MESH_ROUTING_API int mesh_routing_check_transit_v1(
 #define MESH_ROUTING_DATA_MAX_WIRE MESH_NETWORK_FRAME_MAX
 MESH_ROUTING_API int mesh_routing_encode_data_v1(mesh_routing_t *router,
     const mesh_routing_route_v1_t *route,uint32_t protocol_id,uint16_t major,uint16_t minor,
-    const uint8_t *payload,size_t payload_length,const uint8_t signing_seed[32],
+    const uint8_t *payload,size_t payload_length,
     uint8_t *wire,size_t capacity,size_t *wire_length);
 
 typedef struct mesh_routing_data_view_v1_s {
+    uint8_t mesh_id[32];
+    mesh_network_uid_t network_uid;
+    uint8_t topology_digest[32];
     uint8_t source[32],destination[32];
     uint64_t topology_sequence,packet_sequence;
     uint32_t protocol_id;
@@ -148,14 +152,11 @@ MESH_ROUTING_API int mesh_routing_admit_data_v1(mesh_routing_t *router,
     const uint8_t incoming_member[32],const uint8_t *wire,size_t wire_length,
     mesh_routing_data_view_v1_t *out);
 
-/* Explicit source-routed send via the current MRP Fabric registration.
- * Encode reserves a source sequence; failed native admission never retries.
- * MESH_OK means one first-hop native terminal will follow, NOT receipt.
- * Transit forwarding uses the identical signed wire bytes. */
-MESH_ROUTING_API int mesh_routing_send_v1(mesh_routing_t *router,
-    const mesh_routing_route_v1_t *route,uint32_t protocol_id,uint16_t major,uint16_t minor,
-    const uint8_t *payload,size_t payload_length,const uint8_t signing_seed[32],
-    mesh_fabric_send_terminal_fn complete,void *context);
+/* Sole production routed send API is the R1 member-delivery backend.
+ * Resolve binds final target, exact signed path, first-hop registration and
+ * payload bound. Send revalidates the original plan; never substitutes a
+ * different path. Completion is first-hop local write only. */
+MESH_ROUTING_API const mesh_delivery_backend_v1_t *mesh_routing_delivery_backend_v1(void);
 
 typedef struct {
     size_t queued_forwards,pending_forwards;

@@ -28,7 +28,8 @@ typedef enum {
  * For direct delivery first_hop is the final member. A routing provider
  * must bind the final target and a nonzero route generation separately
  * from the first-hop link and egress protocol. Payload limit is the maximum
- * upper payload for this path, NOT available native or transport credit. */
+ * upper payload admitted locally on the first hop, NOT remote path MTU,
+ * available native or transport credit. */
 typedef struct {
     mesh_delivery_target_v1_t target;
     uint8_t source_member_id[32];
@@ -37,6 +38,7 @@ typedef struct {
     uint16_t egress_major,egress_minor;
     uint64_t egress_registration_generation;
     uint64_t route_generation;
+    uint8_t route_digest[32]; /* zero for direct, exact signed path identity for routed */
     size_t payload_limit;
     mesh_delivery_mode_v1_t mode;
 } mesh_delivery_path_v1_t;
@@ -49,8 +51,8 @@ typedef struct {
  * registration/link lifetime, not a remote receipt or current full route.
  * Retain the original path in higher-layer operation state and check its
  * own route/session/grant lifetime before advancing that operation.
- * The routed backend will be supplied by the optional routing module;
- * there is no default routed implementation or unsupported stub. */
+ * The optional MeshRouting module supplies a separate routed backend;
+ * there is no implicit selection, default routed implementation or stub. */
 typedef struct {
     mesh_delivery_mode_v1_t mode;
     int (*resolve)(mesh_network_t *network,const mesh_delivery_target_v1_t *target,

@@ -1887,7 +1887,8 @@ static int direct_delivery_resolve(mesh_network_t *handle,
 static int direct_delivery_send(mesh_network_t *handle,const mesh_delivery_path_v1_t *path,
     const uint8_t *payload,size_t length,mesh_fabric_send_terminal_fn complete,void *context) {
     if(!path || !payload || !length || !complete || path->mode!=MESH_DELIVERY_DIRECT ||
-       path->route_generation || path->first_hop.state!=MESH_FABRIC_MEMBER_READY)
+       path->route_generation || !mesh_network_bytes_are_zero(path->route_digest,32u) ||
+       path->first_hop.state!=MESH_FABRIC_MEMBER_READY)
         return MESH_ERR_INVALID_ARG;
     mesh_delivery_path_v1_t current;
     const int rc=direct_delivery_resolve(handle,&path->target,&current);
