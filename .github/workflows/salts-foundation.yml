@@ -57,7 +57,7 @@ jobs:
             -DTURBOP2P_BUILD_MESH_MEDIA=OFF
           cmake --build build/native-product --parallel 2
           ctest --test-dir build/native-product --output-on-failure \
-            -R '^test_mesh_(control_|mgmt_cnet_tls_policy$)'
+            -R '^test_mesh_(control_|mgmt_cnet_tls_policy$|stream_mgmt_ticket$)'
       - name: Build and test native Compute service
         shell: bash
         run: |

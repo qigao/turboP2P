@@ -223,6 +223,15 @@ if(WIN32)
   target_link_libraries(mesh_management PRIVATE ws2_32)
 endif()
 
+# Service ticket control metadata composes two independent modules. Stream
+# remains usable without Management, and Management never links Stream.
+if(TARGET mesh_stream)
+  turbop2p_add_mesh_data_library(mesh_service_control MeshServiceControl
+    src/mesh_stream_mgmt_ticket.c)
+  target_link_libraries(mesh_service_control PUBLIC
+    TurboP2P::MeshManagement TurboP2P::MeshStream)
+endif()
+
 if(BUILD_TESTS)
   set(mesh_native_tests
       test_mesh_control_agent_sync test_mesh_control_durable_outbox
@@ -247,6 +256,7 @@ if(BUILD_TESTS)
   # with the Stream TLS fixture. Link both actual production libraries;
   # neither production library acquires a dependency on the other.
   if(TARGET mesh_stream)
+    turbop2p_add_mesh_native_test(test_mesh_stream_mgmt_ticket TurboP2P::MeshServiceControl)
     turbop2p_add_mesh_native_test(test_mesh_mgmt_cnet_tls_policy TurboP2P::MeshManagement)
     target_link_libraries(test_mesh_mgmt_cnet_tls_policy PRIVATE
       TurboP2P::MeshStream Salts::CNet OpenSSL::SSL)
