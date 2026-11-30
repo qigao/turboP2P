@@ -19,7 +19,7 @@ extern "C" {
 #define MESH_ROUTING_MEMBER_LIMIT 64u
 #define MESH_ROUTING_EDGE_LIMIT 256u
 #define MESH_ROUTING_TOPOLOGY_MAX_LIFETIME_S 3600u
-#define MESH_ROUTING_TOPOLOGY_MAX_WIRE (128u + 65u*MESH_ROUTING_MEMBER_LIMIT + 8u*MESH_ROUTING_EDGE_LIMIT + 64u)
+#define MESH_ROUTING_TOPOLOGY_MAX_WIRE (128u + 97u*MESH_ROUTING_MEMBER_LIMIT + 8u*MESH_ROUTING_EDGE_LIMIT + 64u)
 
 typedef struct mesh_routing_s mesh_routing_t;
 typedef struct {
@@ -27,6 +27,7 @@ typedef struct {
     uint8_t membership_id[16];
     uint64_t membership_generation,node_key_epoch;
     uint8_t transit; /* 0 or 1: explicit authority grant, never a feature advertisement */
+    uint8_t signing_public_key[32]; /* separate RFC 8032 key, authority-bound to this member */
 } mesh_routing_member_v1_t;
 
 typedef struct {
@@ -70,6 +71,7 @@ MESH_ROUTING_API int mesh_routing_apply_topology_v1(
 
 typedef struct {
     uint64_t topology_sequence,total_metric,not_after_unix_s;
+    uint8_t topology_digest[32];
     mesh_fabric_member_link_v1_t first_hop;
     size_t member_count; /* source followed by each selected member, destination last */
     uint8_t members[MESH_ROUTING_MEMBER_LIMIT][32];
@@ -86,6 +88,42 @@ MESH_ROUTING_API int mesh_routing_lookup_v1(
 /* Exact current topology grant query, NOT forwarding packet admission. */
 MESH_ROUTING_API int mesh_routing_check_transit_v1(
     mesh_routing_t *router,uint64_t sequence,const uint8_t member[32]);
+
+/* Immutable signed DATA record. The exact topology digest plus ordered
+ * member indices binds Fabric, Network, epoch, roster, source, destination,
+ * path and forwarding grants. No mutable cursor or caller-supplied hop count.
+ * Each path is simple, at most 63 edges. The source key is NOT the Noise key.
+ * The caller owns wire bytes; encode does not send or admit a native write.
+ * Sequence is reserved on successful encode, never reused in this lifetime. */
+#define MESH_ROUTING_DATA_HEADER_SIZE 60u
+#define MESH_ROUTING_DATA_MAX_WIRE MESH_NETWORK_FRAME_MAX
+MESH_ROUTING_API int mesh_routing_encode_data_v1(mesh_routing_t *router,
+    const mesh_routing_route_v1_t *route,uint32_t protocol_id,uint16_t major,uint16_t minor,
+    const uint8_t *payload,size_t payload_length,const uint8_t signing_seed[32],
+    uint8_t *wire,size_t capacity,size_t *wire_length);
+
+typedef struct {
+    uint8_t source[32],destination[32];
+    uint64_t topology_sequence,packet_sequence;
+    uint32_t protocol_id;
+    uint16_t major,minor;
+    size_t hops_remaining; /* 0 at the destination; derived from signed path */
+    mesh_fabric_member_link_v1_t ingress,next_hop;
+    const uint8_t *payload; /* borrows the caller's wire */
+    size_t payload_length;
+} mesh_routing_data_view_v1_t;
+
+/* Authenticate and consume one packet from an actual current adjacent
+ * predecessor. Validate the entire signed path and, at a transit member,
+ * current authorized next hop. Successful admission consumes the per-source
+ * 64-sequence replay window even if later forwarding fails. No retries.
+ * Not a protocol registration or delivery/forwarding API. Serialized owner.
+ * For network activation, replay high-water must survive recreation OR the
+ * authority must advance the topology epoch before any restarted member
+ * sends/receives. This slice does not yet provide that production fence. */
+MESH_ROUTING_API int mesh_routing_admit_data_v1(mesh_routing_t *router,
+    const uint8_t incoming_member[32],const uint8_t *wire,size_t wire_length,
+    mesh_routing_data_view_v1_t *out);
 
 #ifdef __cplusplus
 }

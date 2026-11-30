@@ -3177,7 +3177,8 @@ static uint16_t routing_index(const mesh_routing_topology_v1_t *t,const uint8_t 
     abort();
 }
 static void routing_record(mesh_routing_member_v1_t *out,const mesh_network_membership_ticket_v1_t *m,
-    uint8_t transit) {
+    uint8_t transit,const uint8_t signing_seed[32]) {
+    check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(signing_seed,out->signing_public_key));
     memcpy(out->member_id,m->managed_node_id,32u);
     memcpy(out->membership_id,m->membership_id,16u);
     out->membership_generation=m->membership_generation;
@@ -3197,7 +3198,7 @@ static int routing_apply(mesh_routing_t *r,const mesh_routing_topology_v1_t *t,c
 }
 /* Real READY A-B Fabric link; C/D/E are authority-signed remote topology
  * records, not fabricated Fabric links. This qualifies calculation, not DATA. */
-static mesh_routing_t *test_routing_topology(mesh_network_t *ln,const uint8_t lk[32],
+static mesh_routing_t *test_routing_topology(mesh_network_t *ln,mesh_network_t *rn,const uint8_t lk[32],
     const uint8_t rk[32],const mesh_fabric_member_link_v1_t *link,const uint8_t seed[32]) {
     mesh_fabric_membership_proof_v1_t l={0},b={0};
     check_equal(MESH_OK,mesh_network_get_local_proof_v1(ln,&l));
@@ -3211,14 +3212,17 @@ static mesh_routing_t *test_routing_topology(mesh_network_t *ln,const uint8_t lk
     t.sequence=1u; t.not_before_unix_s=(uint64_t)time(NULL)-1u;
     t.not_after_unix_s=t.not_before_unix_s+300u;
     t.member_count=5u;
-    routing_record(&t.members[0],&l.member,0u);
-    routing_record(&t.members[1],&b.member,1u);
+    uint8_t a_sign[32],b_sign[32]; memset(a_sign,0x81,32u); memset(b_sign,0x82,32u);
+    routing_record(&t.members[0],&l.member,0u,a_sign);
+    routing_record(&t.members[1],&b.member,1u,b_sign);
     uint8_t c[32],d[32],e[32]; memset(c,0xc1,32u); memset(d,0xd2,32u); memset(e,0xe3,32u);
     for(size_t i=2u;i<5u;++i) {
         mesh_routing_member_v1_t *m=&t.members[i];
         memcpy(m->member_id,i==2u?c:(i==3u?d:e),32u);
         memcpy(m->membership_id,m->member_id,16u); m->membership_generation=1u;
         m->node_key_epoch=1u; m->transit=(uint8_t)(i!=4u);
+        uint8_t key[32]; memset(key,(int)(0x81u+i),32u);
+        check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(key,m->signing_public_key));
     }
     qsort(t.members,t.member_count,sizeof(t.members[0]),routing_member_order);
     routing_edge(&t,lk,rk,2u); routing_edge(&t,rk,c,3u); routing_edge(&t,rk,d,3u);
@@ -3238,6 +3242,43 @@ static mesh_routing_t *test_routing_topology(mesh_network_t *ln,const uint8_t lk
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_routing_check_transit_v1(r,1u,lk));
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_routing_check_transit_v1(r,1u,e));
     check_equal(MESH_ERR_STALE_EPOCH,routing_apply(r,&t,seed));
+    /* Same authenticated topology on B, with real A-B adjacency. No
+     * synthetic link or network send is substituted for the later MRP wire
+     * integration; here qualify production DATA authentication/admission. */
+    mesh_routing_t *receiver=NULL;
+    check_equal(MESH_OK,mesh_routing_create_v1(rn,&receiver));
+    check_equal(MESH_OK,routing_apply(receiver,&t,seed));
+    uint8_t data[512],saved[512]; size_t data_len=0,saved_len=0;
+    const uint8_t opaque[]={0x00,0x92,0x80,0xff};
+    mesh_routing_data_view_v1_t view={0};
+    check_equal(MESH_OK,mesh_routing_encode_data_v1(r,&route,31u,1u,0u,opaque,sizeof(opaque),
+        a_sign,data,sizeof(data),&data_len));
+    check_equal(MESH_ERR_NOT_FOUND,mesh_routing_admit_data_v1(receiver,lk,data,data_len,&view));
+    mesh_routing_route_v1_t direct_route={0};
+    check_equal(MESH_OK,mesh_routing_lookup_v1(r,rk,&direct_route));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_routing_encode_data_v1(r,&direct_route,31u,1u,0u,
+        opaque,sizeof(opaque),b_sign,data,sizeof(data),&data_len));
+    check_equal(MESH_OK,mesh_routing_encode_data_v1(r,&direct_route,31u,1u,0u,opaque,sizeof(opaque),
+        a_sign,data,sizeof(data),&data_len));
+    memcpy(saved,data,data_len); saved_len=data_len;
+    data[data_len-65u]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_routing_admit_data_v1(receiver,lk,data,data_len,&view));
+    check_equal(MESH_ERR_INVALID_ARG,mesh_routing_admit_data_v1(receiver,lk,saved,saved_len-1u,&view));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_routing_admit_data_v1(receiver,rk,saved,saved_len,&view));
+    check_equal(MESH_OK,mesh_routing_admit_data_v1(receiver,lk,saved,saved_len,&view));
+    check_equal(lk,view.source,32u); check_equal(rk,view.destination,32u);
+    check_equal(31u,view.protocol_id); check_equal(1u,view.major);
+    check_equal(0u,view.hops_remaining); check_equal(sizeof(opaque),view.payload_length);
+    check_equal(opaque,view.payload,sizeof(opaque));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_admit_data_v1(receiver,lk,saved,saved_len,&view));
+    /* Same origin and topology: a newer packet can precede an older one. */
+    check_equal(MESH_OK,mesh_routing_encode_data_v1(r,&direct_route,31u,1u,0u,opaque,sizeof(opaque),
+        a_sign,saved,sizeof(saved),&saved_len));
+    check_equal(MESH_OK,mesh_routing_encode_data_v1(r,&direct_route,31u,1u,0u,opaque,sizeof(opaque),
+        a_sign,data,sizeof(data),&data_len));
+    check_equal(MESH_OK,mesh_routing_admit_data_v1(receiver,lk,data,data_len,&view));
+    check_equal(MESH_OK,mesh_routing_admit_data_v1(receiver,lk,saved,saved_len,&view));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_admit_data_v1(receiver,lk,saved,saved_len,&view));
 
     t.sequence=2u;
     uint8_t wire[MESH_ROUTING_TOPOLOGY_MAX_WIRE],wrong_seed[32]={0}; size_t n=0;
@@ -3261,6 +3302,11 @@ static mesh_routing_t *test_routing_topology(mesh_network_t *ln,const uint8_t lk
 
     t.members[routing_index(&t,c)].transit=0u;
     check_equal(MESH_OK,routing_apply(r,&t,seed));
+    check_equal(MESH_OK,routing_apply(receiver,&t,seed));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_admit_data_v1(receiver,lk,saved,saved_len,&view));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_encode_data_v1(r,&direct_route,31u,1u,0u,opaque,sizeof(opaque),
+        a_sign,data,sizeof(data),&data_len));
+    mesh_routing_destroy_v1(receiver);
     check_equal(MESH_OK,mesh_routing_lookup_v1(r,e,&route));
     check_equal(d,route.members[2],32u);
     check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_check_transit_v1(r,1u,rk));
@@ -3328,7 +3374,7 @@ static void test_core_protocol_factory_transaction(void) {
     mesh_fabric_member_link_v1_t old_link={0},new_link={0};
     check(core_wait_links(left,right,ln,rn,lk,rk,&old_link));
 #ifdef MESH_TEST_ROUTING
-    mesh_routing_t *routing=test_routing_topology(ln,lk,rk,&old_link,seed);
+    mesh_routing_t *routing=test_routing_topology(ln,rn,lk,rk,&old_link,seed);
 #endif
     mesh_fabric_protocol_v1_t old_desc={0},actual={0};
     check_equal(MESH_OK,mesh_network_get_protocol_v1(ln,31u,&old_desc));

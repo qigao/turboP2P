@@ -6,7 +6,7 @@
 #include <time.h>
 
 #define HEADER_SIZE 128u
-#define MEMBER_SIZE 65u
+#define MEMBER_SIZE 97u
 #define EDGE_SIZE 8u
 #define SIGNATURE_SIZE 64u
 
@@ -14,6 +14,9 @@ struct mesh_routing_s {
     mesh_network_t *network;
     mesh_fabric_membership_proof_v1_t local;
     mesh_routing_topology_v1_t topology;
+    uint8_t topology_digest[32];
+    uint64_t tx_sequence;
+    struct { uint64_t high,bitmap; } replay[MESH_ROUTING_MEMBER_LIMIT];
 };
 
 static void put16(uint8_t *p,uint16_t v) {
@@ -43,11 +46,16 @@ static int canonical(const mesh_routing_topology_v1_t *t) {
        t->not_after_unix_s-t->not_before_unix_s>MESH_ROUTING_TOPOLOGY_MAX_LIFETIME_S ||
        !t->member_count || t->member_count>MESH_ROUTING_MEMBER_LIMIT ||
        t->edge_count>MESH_ROUTING_EDGE_LIMIT) return MESH_ERR_INVALID_ARG;
+    const uint8_t zero[32]={0};
     for(size_t i=0;i<t->member_count;++i) {
         const mesh_routing_member_v1_t *m=&t->members[i];
-        if(!m->membership_generation || !m->node_key_epoch || m->transit>1u ||
+        if(!memcmp(m->signing_public_key,zero,32u) ||
+           !m->membership_generation || !m->node_key_epoch || m->transit>1u ||
            (i && memcmp(t->members[i-1u].member_id,m->member_id,32u)>=0))
             return MESH_ERR_INVALID_ARG;
+        for(size_t j=0;j<i;++j)
+            if(!memcmp(t->members[j].signing_public_key,m->signing_public_key,32u))
+                return MESH_ERR_INVALID_ARG;
     }
     for(size_t i=0;i<t->edge_count;++i) {
         const mesh_routing_edge_v1_t *e=&t->edges[i];
@@ -92,6 +100,7 @@ int mesh_routing_topology_sign_v1(const mesh_routing_topology_v1_t *t,
         const mesh_routing_member_v1_t *m=&t->members[i];
         memcpy(p,m->member_id,32u); memcpy(p+32u,m->membership_id,16u);
         put64(p+48u,m->membership_generation); put64(p+56u,m->node_key_epoch); p[64]=m->transit;
+        memcpy(p+65u,m->signing_public_key,32u);
     }
     for(size_t i=0;i<t->edge_count;++i,p+=EDGE_SIZE) {
         put16(p,t->edges[i].from); put16(p+2u,t->edges[i].to); put32(p+4u,t->edges[i].metric);
@@ -120,6 +129,7 @@ static int decode(const uint8_t *wire,size_t length,mesh_routing_topology_v1_t *
         mesh_routing_member_v1_t *m=&t->members[i];
         memcpy(m->member_id,p,32u); memcpy(m->membership_id,p+32u,16u);
         m->membership_generation=get64(p+48u); m->node_key_epoch=get64(p+56u); m->transit=p[64];
+        memcpy(m->signing_public_key,p+65u,32u);
     }
     for(size_t i=0;i<t->edge_count;++i,p+=EDGE_SIZE) {
         t->edges[i].from=get16(p); t->edges[i].to=get16(p+2u); t->edges[i].metric=get32(p+4u);
@@ -183,7 +193,12 @@ int mesh_routing_apply_topology_v1(mesh_routing_t *r,const uint8_t *wire,size_t 
     size_t i=find_member(&candidate,local->managed_node_id);
     if(i==candidate.member_count || !same_member(&candidate.members[i],local))
         return MESH_ERR_UNAUTHORIZED;
+    uint8_t digest[32];
+    if(mesh_mgmt_blake2b_256(wire,length,digest)!=MESH_MGMT_CRYPTO_OK) return MESH_ERR_NETWORK;
     r->topology=candidate;
+    memcpy(r->topology_digest,digest,32u);
+    r->tx_sequence=0;
+    memset(r->replay,0,sizeof(r->replay));
     return MESH_OK;
 }
 
@@ -256,6 +271,7 @@ int mesh_routing_lookup_v1(mesh_routing_t *r,const uint8_t dest[32],mesh_routing
     mesh_fabric_member_link_v1_t link;
     if(!live_hop(r,&t->members[paths[dst].first],&link)) return MESH_ERR_STALE_EPOCH;
     out->topology_sequence=t->sequence; out->total_metric=paths[dst].metric;
+    memcpy(out->topology_digest,r->topology_digest,32u);
     out->not_after_unix_s=t->not_after_unix_s; out->first_hop=link;
     out->member_count=paths[dst].hops+1u;
     size_t v=dst;
@@ -263,5 +279,136 @@ int mesh_routing_lookup_v1(mesh_routing_t *r,const uint8_t dest[32],mesh_routing
         memcpy(out->members[i-1u],t->members[v].member_id,32u);
         v=paths[v].prev;
     }
+    return MESH_OK;
+}
+
+static int same_link(const mesh_fabric_member_link_v1_t *a,const mesh_fabric_member_link_v1_t *b) {
+    return a->state==MESH_FABRIC_MEMBER_READY && b->state==a->state &&
+        a->generation==b->generation && a->network_generation==b->network_generation &&
+        a->policy_epoch==b->policy_epoch && a->local_link_id==b->local_link_id &&
+        a->remote_link_id==b->remote_link_id &&
+        !memcmp(a->network_uid.bytes,b->network_uid.bytes,16u) &&
+        !memcmp(a->remote_member_id,b->remote_member_id,32u);
+}
+
+int mesh_routing_encode_data_v1(mesh_routing_t *r,const mesh_routing_route_v1_t *route,
+    uint32_t protocol_id,uint16_t major,uint16_t minor,const uint8_t *payload,size_t payload_length,
+    const uint8_t seed[32],uint8_t *wire,size_t capacity,size_t *wire_length) {
+    if(!wire_length) return MESH_ERR_INVALID_ARG;
+    *wire_length=0;
+    if(!r || !route || !protocol_id || !major || !payload || !payload_length || !seed || !wire ||
+       route->member_count<2u || route->member_count>MESH_ROUTING_MEMBER_LIMIT)
+        return MESH_ERR_INVALID_ARG;
+    int rc=current_topology(r); if(rc!=MESH_OK) return rc;
+    if(route->topology_sequence!=r->topology.sequence ||
+       memcmp(route->topology_digest,r->topology_digest,32u)) return MESH_ERR_STALE_EPOCH;
+    mesh_routing_route_v1_t current;
+    rc=mesh_routing_lookup_v1(r,route->members[route->member_count-1u],&current);
+    if(rc!=MESH_OK) return rc;
+    if(route->member_count!=current.member_count || route->total_metric!=current.total_metric ||
+       route->not_after_unix_s!=current.not_after_unix_s || !same_link(&route->first_hop,&current.first_hop) ||
+       memcmp(route->members,current.members,current.member_count*32u)) return MESH_ERR_STALE_EPOCH;
+
+    const size_t overhead=MESH_ROUTING_DATA_HEADER_SIZE+2u*current.member_count+SIGNATURE_SIZE;
+    if(payload_length>MESH_ROUTING_DATA_MAX_WIRE-overhead) return MESH_ERR_INVALID_ARG;
+    const size_t body=overhead-SIGNATURE_SIZE+payload_length;
+    if(capacity<body+SIGNATURE_SIZE) return MESH_ERR_RESOURCE_EXHAUSTED;
+    if(r->tx_sequence==UINT64_MAX) return MESH_ERR_RESOURCE_EXHAUSTED;
+    const size_t source=find_member(&r->topology,current.members[0]);
+    uint8_t public_key[32];
+    if(mesh_mgmt_ed25519_public_from_private(seed,public_key)!=MESH_MGMT_CRYPTO_OK)
+        return MESH_ERR_NETWORK;
+    if(!mesh_mgmt_crypto_equal_32(public_key,r->topology.members[source].signing_public_key))
+        return MESH_ERR_UNAUTHORIZED;
+
+    memcpy(wire,"MRD1",4u); memcpy(wire+4u,r->topology_digest,32u);
+    put64(wire+36u,r->tx_sequence+1u); put32(wire+44u,protocol_id);
+    put16(wire+48u,major); put16(wire+50u,minor);
+    put32(wire+52u,(uint32_t)payload_length); put16(wire+56u,(uint16_t)current.member_count);
+    put16(wire+58u,0u);
+    for(size_t i=0;i<current.member_count;++i)
+        put16(wire+MESH_ROUTING_DATA_HEADER_SIZE+2u*i,
+              (uint16_t)find_member(&r->topology,current.members[i]));
+    memcpy(wire+MESH_ROUTING_DATA_HEADER_SIZE+2u*current.member_count,payload,payload_length);
+    if(mesh_mgmt_ed25519_sign(seed,wire,body,wire+body)!=MESH_MGMT_CRYPTO_OK) return MESH_ERR_NETWORK;
+    ++r->tx_sequence;
+    *wire_length=body+SIGNATURE_SIZE;
+    return MESH_OK;
+}
+
+static int has_edge(const mesh_routing_topology_v1_t *t,size_t from,size_t to) {
+    for(size_t i=0;i<t->edge_count;++i)
+        if(t->edges[i].from==from && t->edges[i].to==to) return 1;
+    return 0;
+}
+
+/* A source can send out of order on independent paths. Never let a large
+ * sequence shift by >=64 or revive an evicted packet. */
+static int consume_sequence(mesh_routing_t *r,size_t source,uint64_t sequence) {
+    const uint64_t high=r->replay[source].high;
+    uint64_t bits=r->replay[source].bitmap;
+    if(sequence>high) {
+        uint64_t delta=sequence-high;
+        r->replay[source].bitmap=delta>=64u ? UINT64_C(1) : (bits<<delta)|UINT64_C(1);
+        r->replay[source].high=sequence;
+        return MESH_OK;
+    }
+    uint64_t delta=high-sequence;
+    if(delta>=64u || (bits&(UINT64_C(1)<<delta))) return MESH_ERR_STALE_EPOCH;
+    r->replay[source].bitmap=bits|(UINT64_C(1)<<delta);
+    return MESH_OK;
+}
+
+int mesh_routing_admit_data_v1(mesh_routing_t *r,const uint8_t incoming[32],const uint8_t *wire,
+    size_t length,mesh_routing_data_view_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    if(!r || !incoming || !wire || length<MESH_ROUTING_DATA_HEADER_SIZE+4u+1u+SIGNATURE_SIZE ||
+       length>MESH_ROUTING_DATA_MAX_WIRE || memcmp(wire,"MRD1",4u)) return MESH_ERR_INVALID_ARG;
+    int rc=current_topology(r); if(rc!=MESH_OK) return rc;
+    if(!mesh_mgmt_crypto_equal_32(wire+4u,r->topology_digest)) return MESH_ERR_STALE_EPOCH;
+    const uint64_t sequence=get64(wire+36u);
+    const uint32_t protocol_id=get32(wire+44u);
+    const uint16_t major=get16(wire+48u),minor=get16(wire+50u);
+    const size_t payload_length=get32(wire+52u),count=get16(wire+56u);
+    if(!sequence || !protocol_id || !major || get16(wire+58u)!=0u ||
+       count<2u || count>r->topology.member_count || !payload_length)
+        return MESH_ERR_INVALID_ARG;
+    const size_t offset=MESH_ROUTING_DATA_HEADER_SIZE+2u*count;
+    if(offset+SIGNATURE_SIZE>=length || payload_length!=length-offset-SIGNATURE_SIZE)
+        return MESH_ERR_INVALID_ARG;
+
+    const mesh_routing_topology_v1_t *t=&r->topology;
+    const size_t local=find_member(t,r->local.member.managed_node_id);
+    size_t path[MESH_ROUTING_MEMBER_LIMIT],position=count;
+    uint64_t seen=0;
+    for(size_t i=0;i<count;++i) {
+        size_t v=get16(wire+MESH_ROUTING_DATA_HEADER_SIZE+2u*i);
+        if(v>=t->member_count || (seen&(UINT64_C(1)<<v))) return MESH_ERR_INVALID_ARG;
+        seen|=UINT64_C(1)<<v;
+        if(i && !has_edge(t,path[i-1u],v)) return MESH_ERR_UNAUTHORIZED;
+        if(i && i+1u<count && !t->members[v].transit) return MESH_ERR_UNAUTHORIZED;
+        path[i]=v;
+        if(v==local) position=i;
+    }
+    if(!position || position==count ||
+       memcmp(incoming,t->members[path[position-1u]].member_id,32u)) return MESH_ERR_UNAUTHORIZED;
+    mesh_fabric_member_link_v1_t ingress,next={0};
+    if(!live_hop(r,&t->members[path[position-1u]],&ingress)) return MESH_ERR_UNAUTHORIZED;
+
+    const size_t body=length-SIGNATURE_SIZE;
+    mesh_mgmt_crypto_result_t auth=mesh_mgmt_ed25519_verify(t->members[path[0]].signing_public_key,
+        wire,body,wire+body);
+    if(auth!=MESH_MGMT_CRYPTO_OK)
+        return auth==MESH_MGMT_CRYPTO_AUTH_FAILED ? MESH_ERR_UNAUTHORIZED : MESH_ERR_NETWORK;
+    if(position+1u<count && !live_hop(r,&t->members[path[position+1u]],&next))
+        return MESH_ERR_NOT_FOUND;
+    rc=consume_sequence(r,path[0],sequence); if(rc!=MESH_OK) return rc;
+    memcpy(out->source,t->members[path[0]].member_id,32u);
+    memcpy(out->destination,t->members[path[count-1u]].member_id,32u);
+    out->topology_sequence=t->sequence; out->packet_sequence=sequence;
+    out->protocol_id=protocol_id; out->major=major; out->minor=minor;
+    out->hops_remaining=count-position-1u; out->ingress=ingress; out->next_hop=next;
+    out->payload=wire+offset; out->payload_length=payload_length;
     return MESH_OK;
 }
