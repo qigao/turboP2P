@@ -233,20 +233,31 @@ static void fault_child(const char *path,mesh_mgmt_execution_runner_result_t exp
   mesh_mgmt_execution_runner_output_v1_t out={0};
   setup(&f,MESH_TEST_EXECUTION_SUCCESS_WASM,path);
   check_equal(mesh_mgmt_execution_process_init_v1(&f.process,&f.config),MESH_MGMT_EXECUTION_RUNNER_OK);
-  /* Request budget is shorter than policy wall limit. */
-  f.request.deadline_ms=1250u;
+  /* The hang case alone qualifies the short request deadline.
+   * Crash and capture-limit fixtures qualify their own distinct terminal
+   * causes; do not race a 250 ms deadline against runner scheduling. */
+  const uint64_t budget=expected==MESH_MGMT_EXECUTION_RUNNER_TIMEOUT ? 250u : 2000u;
+  f.request.deadline_ms=1000u+budget;
   const uint64_t started=monotonic_ms();
-  check_equal(run(&f,&out),expected);
-  check_true(monotonic_ms()-started<3000u);
+  const mesh_mgmt_execution_runner_result_t actual=run(&f,&out);
+  const uint64_t elapsed=monotonic_ms()-started;
+  if (actual!=expected)
+    fprintf(stderr,"fault worker=%s expected=%d actual=%d elapsed=%llu ms "
+      "crashed=%llu timed_out=%llu output_exhausted=%llu\n",path,
+      (int)expected,(int)actual,(unsigned long long)elapsed,
+      (unsigned long long)f.process.crashed,(unsigned long long)f.process.timed_out,
+      (unsigned long long)f.process.output_exhausted);
+  check_equal(actual,expected);
+  check_true(elapsed<3000u);
   check_equal(f.process.started,1u);
   check_equal(f.process.succeeded,0u);
   check_equal(out.invocations,0u);
-  if (expected==MESH_MGMT_EXECUTION_RUNNER_TIMEOUT)
-    check_equal(f.process.timed_out,1u);
-  else if (expected==MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED)
-    check_equal(f.process.crashed,1u);
-  else
-    check_equal(f.process.output_exhausted,1u);
+  check_equal(f.process.timed_out,
+      expected==MESH_MGMT_EXECUTION_RUNNER_TIMEOUT ? 1u : 0u);
+  check_equal(f.process.crashed,
+      expected==MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED ? 1u : 0u);
+  check_equal(f.process.output_exhausted,
+      expected==MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED ? 1u : 0u);
   destroy(&f);
 }
 static void kernel_probe(void) {
