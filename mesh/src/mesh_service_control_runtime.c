@@ -6,9 +6,17 @@ static int request_prepare(void *context,const mesh_mgmt_dispatcher_v1_t *dispat
                            const uint8_t *frame,size_t length) {
   mesh_service_control_request_v1_t *r=context;
   const mesh_mgmt_peer_signer_config_v1_t *signer=r->runtime->router.signer_template;
+  /* The signer may cross a clock tick while building the actual envelope.
+   * Validate at the post-build signer clock, while preserving the original
+   * monotonic request start for ticket lifetime. */
+  uint64_t wall=signer->now_ms?signer->now_ms(signer->callback_context):realtime_ms();
+  if(!wall || wall<r->realtime_ms) {
+    r->last_ticket_result=MESH_STREAM_MGMT_TICKET_EXPIRED;
+    return -1;
+  }
   r->last_ticket_result=mesh_stream_mgmt_ticket_prepare_pending_v1(
       dispatcher,frame,length,signer->hello.managed_node_id,signer->hello.management_key,
-      &r->authority,r->realtime_ms,r->monotonic_ms,&r->pending);
+      &r->authority,wall,r->monotonic_ms,&r->pending);
   return r->last_ticket_result==MESH_STREAM_MGMT_TICKET_OK ? 0 : -1;
 }
 

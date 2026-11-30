@@ -74,6 +74,32 @@ int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *c,
     }
     return MESH_OK;
 }
+/* The MMP peer certificate must be the same current enrolled identity as the
+ * data-plane grant, including epoch/serial and certified member. Merely
+ * reusing a principal key across a certificate renewal is insufficient. */
+static int control_binding_current(mesh_service_stream_control_v1_t *c,p2p_peer_t *peer,
+    const mesh_mgmt_dispatch_event_v1_t *event,const mesh_stream_bind_claims_v1_t *claims,
+    int initiator,uint64_t wall) {
+    const mesh_mgmt_dispatcher_v1_t *dispatcher=mesh_mgmt_agent_router_event_dispatcher_v1(
+        &c->config.runtime->router,peer,event);
+    if(!dispatcher) return 0;
+    mesh_service_claim_v1_t claim;
+    mesh_service_endpoint_binding_v1_t binding;
+    if(!mesh_stream_bind_service_claim_v1(claims,&claim) ||
+       mesh_service_authority_get_binding_v1(c->config.authority,&claim,&binding)!=MESH_OK) return 0;
+    const mesh_mgmt_peer_signer_config_v1_t *signer=c->config.runtime->router.signer_template;
+    mesh_mgmt_certificate_v1_t local;
+    if(mesh_mgmt_certificate_verify_v1(signer->hello.certificate,sizeof(signer->hello.certificate),
+        c->config.authority->trusted_issuer_key,claim.mesh_id_hash,wall,&local)!=MESH_MGMT_IDENTITY_OK)
+        return 0;
+    const mesh_mgmt_certificate_v1_t *remote=&dispatcher->session.remote_certificate;
+    return local.principal_epoch==(initiator?binding.initiator_epoch:binding.responder_epoch) &&
+        local.serial==(initiator?binding.initiator_serial:binding.responder_serial) &&
+        !memcmp(local.transport_peer_id,initiator?binding.initiator_member:binding.responder_member,32u) &&
+        remote->principal_epoch==(initiator?binding.responder_epoch:binding.initiator_epoch) &&
+        remote->serial==(initiator?binding.responder_serial:binding.initiator_serial) &&
+        !memcmp(remote->transport_peer_id,initiator?binding.responder_member:binding.initiator_member,32u);
+}
 mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
     mesh_service_stream_control_v1_t *c,p2p_peer_t *peer,const mesh_mgmt_dispatch_event_v1_t *event) {
     if(!c || !c->initialized || !peer || !event) return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
@@ -84,12 +110,24 @@ mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
         if(c->incoming.state!=MESH_SERVICE_STREAM_EMPTY) return MESH_STREAM_MGMT_TICKET_RESOURCE_EXHAUSTED;
         mesh_stream_mgmt_ticket_result_t rc=mesh_service_control_reply_prepare_v1(&c->reply,
             c->config.runtime,c->config.store,peer,event,wall,mono);
-        if(rc==MESH_STREAM_MGMT_TICKET_OK) c->incoming.state=MESH_SERVICE_STREAM_WAITING;
-        return rc;
+        if(rc!=MESH_STREAM_MGMT_TICKET_OK) return rc;
+        if(!control_binding_current(c,peer,event,&c->reply.ticket.claims,0,wall)) {
+            (void)mesh_service_control_reply_reset_v1(&c->reply,mono);
+            return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
+        }
+        c->incoming.state=MESH_SERVICE_STREAM_WAITING;
+        return MESH_STREAM_MGMT_TICKET_OK;
     }
     if(event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_ISSUED) {
         if(c->outgoing.state!=MESH_SERVICE_STREAM_WAITING) return MESH_STREAM_MGMT_TICKET_INVALID_STATE;
-        return mesh_service_control_request_receive_v1(&c->request,peer,event,wall,mono);
+        mesh_stream_mgmt_ticket_result_t rc=mesh_service_control_request_receive_v1(
+            &c->request,peer,event,wall,mono);
+        if(rc!=MESH_STREAM_MGMT_TICKET_OK) return rc;
+        if(!control_binding_current(c,peer,event,&c->request.delivery.ticket.claims,1,wall)) {
+            fail_slot(&c->outgoing,MESH_ERR_UNAUTHORIZED);
+            return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
+        }
+        return MESH_STREAM_MGMT_TICKET_OK;
     }
     return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
 }

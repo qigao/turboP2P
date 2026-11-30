@@ -91,7 +91,11 @@ Early authenticated Fabric ingress is bounded but cannot advance Noise until
 the original reply native terminal succeeds; failure invalidates the ticket
 and retires the held endpoint. Requester takes its original accepted delivery
 only after its request terminal and signed response, provisions and activates
-the exact endpoint without a replacement deadline. Both sides use the same
+the exact endpoint without a replacement deadline. The verified MMP local and remote certificate
+must match the current enrolled Fabric grant member, serial and epoch, even
+when the same principal key was used for a renewed certificate. The signed
+outbound request is checked against the post-build signer clock without
+changing its original monotonic start. Both sides use the same
 explicit activation API; it is not an authentication or remote receipt.
 One bounded requester and responder transaction per controller, no automatic
 retry or new poll owner. Handed-off endpoint handles are application-owned;
