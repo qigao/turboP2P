@@ -1,0 +1,142 @@
+# TurboP2P architecture boundary audit (B1)
+
+Issue #86 / parent #2 / integration PR #85. Source baseline: `fa808667ac7e13367c9c73f317cbf92e8c794ba3`.
+CI #186 ([run 46335601028](https://github.com/qigao/turboP2P/actions/runs/46335601028)) succeeded at this baseline. This is a source/build-graph audit, not a new runtime qualification. The active production graph and central ingress/egress contracts are classified below; inactive examples, historical migration CMake and all individual transitive call paths have not been exhaustively qualified.
+
+## 1. Normative boundary
+
+The layer numbers are local architectural labels, not OSI layers.
+
+```text
+Applications: VPN | File/Object | Compute | Media | other services
+                      typed authorized service channels
+Logical Network(s): membership, isolation, addresses, route/policy epochs
+Mesh Fabric: generic logical node/service routing and channel admission
+P2P Overlay: authenticated peer identity, discovery, generic bytes/messages
+CNet / NativeIO: connections, I/O, backpressure, actual send terminal
+Physical Underlay: physical endpoints, IP/LAN/Internet
+
+Network control: discovery, route/membership exchange, channel setup
+Management: authorized desired state, configuration, policy, health, audit
+             (MMP and/or CHttp; consumes, never owns a second transport)
+```
+
+P2P is an overlay relative to IP transport and underlay relative to Mesh. A Mesh fabric may itself be the underlay for several isolated logical Networks. Control/management are orthogonal planes, not another mandatory encapsulation around all data. A VPN is an IP-payload service over an authorized Network, not the definition of Mesh. File and Compute may share the same Network with VPN or use separate Networks. A local proxy may explicitly consume CNet without Mesh; it must never be advertised as a Mesh VPN.
+
+Do not infer arbitrary multi-hop delivery or end-to-end origin authentication from a hop-authenticated connection. Distinguish a P2P transport relay (connectivity) from an authorized Mesh forwarding node (logical route), and a VPN subnet/exit router (application role).
+
+## 2. Actual production graph
+
+Evidence: [root CMake](../CMakeLists.txt), [P2P](../p2p/CMakeLists.txt), [Mesh](../mesh/CMakeLists.txt), [Tunnel](../tunnel/CMakeLists.txt), [dependency lock](../cmake/SaltsDependencies.cmake), [package config](../cmake/TurboP2PConfig.cmake.in).
+
+| Active target | Current direct dependencies | Decision |
+| --- | --- | --- |
+| p2p / TurboP2P::P2P | Salts::Core/CNet/Crypto, CMeta, OpenSSL::Crypto, Monocypher, NoiseProtocol, roaring, uthash; OS libs | Generic transport overlay only; extract file protocol and storage semantics |
+| mesh / TurboP2P::Mesh | public P2P; private Salts::Core/CNet/Crypto, CMeta/CSTL, OpenSSL, Monocypher, CHttp::Client/App, TurboWasm::Runtime | Split by ownership; no mandatory CHttp or Wasm in generic fabric |
+| tunnel_objs / tunnel / TurboP2P::Tunnel | Salts::Core/CNet; platform libs | Independent local TUN/proxy/NAT stack; reusable OS adapter, not a qualified Mesh VPN |
+| mesh-execution-worker (Linux) | Salts::Core, OpenSSL, Monocypher, TurboWasm::Runtime | Keep process sandbox separate; no Mesh/P2P handles/keys in guest process |
+| vendor monocypher/croar/uthash and Noise-C | native helper/crypto dependencies | Implementation libraries, not new networking layers |
+
+Root always configures P2P/Tunnel and by default Mesh. Root resolves SaltsBase 0.1.11, CMeta 0.1.12, SaltsCNet 0.1.22, SaltsUtils 0.1.11; Mesh resolves CHttp 0.1.8 and TurboWasm (locked 0.4.0 archive). Mesh option OFF is not an independently qualified generic Fabric build. FlowMQ IPC and TurboRaft M3 options explicitly fail configuration; do not enable them without a service-specific requirement. Package exports are not evidence of application separation. No new install/consumer CI.
+
+### Active source ownership inventory
+
+The lists below classify all 36 explicit P2P, 91 explicit Mesh and 13 explicit Tunnel .c sources in the primary production target lists. Linux adds the two execution process/sandbox sources and the standalone worker; platform TUN files compile under their existing platform conditions. These are proposed ownership groups, not yet distinct targets; do not blindly move files without resolving include and link cycles.
+
+P2P generic candidate (27): `src/api/p2p_api.c`, `src/api/p2p_dht_api.c`, `src/api/p2p_lifecycle_api.c`, `src/api/p2p_loop_api.c`, `src/api/p2p_peer_api.c`, `src/api/p2p_security_api.c`, `src/cache/p2p_cache.c`, `src/core/cnet_sg_ace.c`, `src/core/cnet_transport.c`, `src/core/connection.c`, `src/core/node_cnet.c`, `src/core/node_network.c`, `src/core/node_state.c`, `src/core/peer.c`, `src/core/peer_cnet.c`, `src/core/peer_table.c`, `src/core/vivaldi.c`, `src/crypto/p2p_crypto.c`, `src/dht/kademlia.c`, `src/dht/kademlia_rpc.c`, `src/protocol/handlers.c`, `src/protocol/message.c`, `src/security/p2p_cnet_admission.c`, `src/security/p2p_cookie.c`, `src/security/p2p_key_worker.c`, `src/security/p2p_noise_backend.c`, `src/security/p2p_private_key_executor.c`.
+
+P2P file extraction (9): `src/api/p2p_file_api.c`, `src/core/file.c`, `src/protocol/handlers_transfer.c`, `src/transfer/bitmap.c`, `src/transfer/dirscan.c`, `src/transfer/receiver.c`, `src/transfer/sender.c`, `src/transfer/sha256.c`, `src/transfer/transfer.c`. Also remove the file-specific branches from shared codec/dispatch and public API. Keep generic DHT/cache, topics and transport metrics only where their semantics are genuinely schema-neutral. Pubsub/directory coverage remains incomplete; no claim of a ready application bus.
+
+Mesh primary list:
+
+| Ownership | Count | Files under mesh/src |
+| --- | ---: | --- |
+| Mesh/VPN mixed fabric and IP policy core | 4 | `mesh.c`, `mesh_multi_network.c`, `mesh_flow_ruleset.c`, `mesh_flow_runtime.c` |
+| MMP session/control/discovery (router/adapter need demux separation) | 22 | `mesh_mgmt_codec.c`, `mesh_mgmt_envelope.c`, `mesh_mgmt_identity.c`, `mesh_mgmt_session.c`, `mesh_mgmt_replay.c`, `mesh_mgmt_dispatch.c`, `mesh_mgmt_transport.c`, `mesh_mgmt_connection.c`, `mesh_mgmt_peer.c`, `mesh_mgmt_peer_signer.c`, `mesh_mgmt_cnet_peer.c`, `mesh_mgmt_agent_runtime.c`, `mesh_mgmt_agent_router.c`, `mesh_mgmt_endpoint_pool.c`, `mesh_mgmt_endpoint_record.c`, `mesh_mgmt_endpoint_publisher.c`, `mesh_mgmt_service_record.c`, `mesh_mgmt_service_publisher.c`, `mesh_mgmt_p2p_adapter.c`, `mesh_mgmt_p2p_peer.c`, `mesh_mgmt_p2p_security.c`, `mesh_mgmt_agent_runtime_mesh.c` |
+| Compute protocol/runtime (extract; disabled responder is an explicit rejection seam) | 22 | `mesh_mgmt_execution_wire.c`, `mesh_mgmt_execution.c`, `mesh_mgmt_execution_runner.c`, `mesh_mgmt_execution_store.c`, `mesh_mgmt_execution_ack.c`, `mesh_mgmt_execution_artifact.c`, `mesh_mgmt_execution_artifact_checkpoint.c`, `mesh_mgmt_execution_inbox.c`, `mesh_mgmt_execution_ack_delivery.c`, `mesh_mgmt_execution_orchestrator.c`, `mesh_mgmt_execution_service.c`, `mesh_mgmt_execution_worker.c`, `mesh_mgmt_execution_egress.c`, `mesh_mgmt_execution_sender.c`, `mesh_mgmt_execution_node.c`, `mesh_mgmt_execution_result.c`, `mesh_mgmt_execution_consumer.c`, `mesh_mgmt_execution_response_consumer.c`, `mesh_mgmt_execution_rpc_registry.c`, `mesh_mgmt_execution_rpc_control.c`, `mesh_mgmt_execution_object_broker.c`, `mesh_mgmt_execution_disabled_responder.c` |
+| Shared cryptographic primitive: move ownership below dependent modules | 1 | `mesh_mgmt_crypto.c` |
+| Channel/bind/transport candidate for common Mesh service channels | 7 | `mesh_stream_bind.c`, `mesh_stream_cnet_adapter.c`, `mesh_stream_codec.c`, `mesh_stream_session.c`, `mesh_stream_transport.c`, `mesh_stream_channel.c`, `mesh_stream_registry.c` |
+| Management and persistence (generic durable primitive reusable) | 24 | `mesh_control_primitives.c`, `mesh_control_agent_sync.c`, `mesh_control_agent.c`, `mesh_control_agent_service.c`, `mesh_control_agent_runtime.c`, `mesh_network_reconciler.c`, `mesh_control_channel.c`, `mesh_control_document.c`, `mesh_control_state.c`, `mesh_control_policy.c`, `mesh_control_reconciler.c`, `mesh_control_owner.c`, `mesh_control_checkpoint.c`, `mesh_control_checkpoint_store.c`, `mesh_control_wal.c`, `mesh_control_wal_worker.c`, `mesh_control_durable_outbox.c`, `mesh_control_durable_outbox_worker.c`, `mesh_control_controller_session.c`, `mesh_control_agent_http_client.c`, `mesh_control_controller_chttp.c`, `mesh_control_status.c`, `mesh_control_mmp.c`, `mesh_control_outbox.c` |
+| Data transfer primitives: generic if schema-neutral, otherwise service-owned | 3 | `mesh_stream_data.c`, `mesh_stream_multisource.c`, `mesh_stream_source_selector.c` |
+| Object storage/file service | 3 | `m3_object_manifest.c`, `m3_chunk_store.c`, `m3_object_snapshot.c` |
+| Media/release services (release ownership to be confirmed) | 5 | `mesh_media_index.c`, `mesh_media_playlist.c`, `mesh_release.c`, `mesh_stream_media_pull.c`, `mesh_stream_media_pull_multisource.c` |
+
+Linux process sources: `mesh_mgmt_execution_process.c`, `mesh_mgmt_execution_linux_sandbox.c`; worker composition remains part of Compute. Generic durable outbox is persistence infrastructure, not itself a management authorization fact.
+
+Tunnel sources: `src/core/tunnel.c`, `src/core/tunnel_config.c`, `src/dns/tunnel_fake_dns.c`, `src/nat/tunnel_nat.c`, `src/session/tunnel_session.c`, `src/proxy/tunnel_proxy.c`, `src/proxy/tunnel_http.c`, `src/proxy/tunnel_socks5.c`, `src/stack/tunnel_checksum.c`, `src/stack/tunnel_ip_stack.c`, `src/tun/tunnel_tun_linux.c`, `src/tun/tunnel_tun_macos.c`, `src/tun/tunnel_tun_windows.c`. TUN lifecycle, DNS, IP stack, NAT and HTTP/SOCKS proxy are edge/service concerns; retain a standalone local proxy if explicitly required. Do not attach its current proxy forwarding to a Mesh app without network admission.
+
+## 3. Payload demultiplexing audit
+
+| Existing protocol | Current boundary / payload | Target owner |
+| --- | --- | --- |
+| P2P PING/PONG, DHT_FIND_NODE/PUT/GET/RESPONSE | P2P codec and handlers; endpoint discovery/opaque records | P2P |
+| P2P FILE_GET/PUT, CHUNK_REQUEST/DATA, FILE_ACK | `p2p/src/protocol/message.c` and `handlers_transfer.c`; app-specific data recognized inside P2P | File service; delete lower-layer cases and migrate real callers |
+| P2P CUSTOM | generic authenticated peer payload delivered via `p2p_set_message_handler`; send terminal via `p2p_send_message_terminal_v3` | Explicit protocol admission/demux; no application-specific parsing in P2P |
+| MESH_HELLO / MESH_ROUTES / raw IPv4 | `mesh_on_p2p_message` in `mesh.c`; announced peer, virtual-IP mapping and VPN route learning | Separate generic fabric admission from VPN profile; retire implicit raw-IP demux when migrated |
+| TMN2 | `mesh_multi_network.c`, 136-byte header; OPEN/DATA/CLOSE, network UID, membership and generation; IPv4 only, direct hop limit 1 | Generalize logical Network/channel admission without treating every payload as IP |
+| MMP/1.1 | signed bounded frame (16 KiB), mesh/node/principal, replay/epoch/target, payload hash; P2P CUSTOM | Network control and authorized management; only bounded administrative metadata/receipts |
+| Stream frame | OPEN/ACCEPT/DATA/WINDOW_UPDATE/CANCEL/CLOSE; stream ID/epoch, sequence/offset, TLV metadata; max encoded frame 262144 | Generic service data channel candidate; service-specific schemas stay above it |
+| Artifact range | MMP 0x35/0x36, 4096-byte range, exact signed RESULT/request hash and recipient; total max 60 KiB | File/object channel; existing wire is a temporary migration seam |
+| CHttp H2 management | Controller/Agent HTTP adapters, TLS and signed domain contract | Management northbound; not data-plane forwarding |
+
+Actual ingress sequence in [mesh.c](../mesh/src/mesh.c): `mesh_on_p2p_message` offers CUSTOM to the attached MMP router first; if recognized it returns (also on rejection). Next TMN2 is checked and consumed only with announced, capability-matched peer and active Fabric; malformed TMN2 cannot fall through to IPv4. Then MESH_HELLO, retired MESH_CTRL/MESH_ICE rejection, MESH_ROUTES and finally raw IPv4 for announced peers. This shows protocol discrimination but not an independent general service channel. Unknown protocol must never become VPN IP by guessing after migration.
+
+Dedicated MMP runtime installs its own P2P message callback; shared runtime borrows Mesh's P2P node using `mesh_mgmt_mesh_bridge.h` and `mesh_mgmt_agent_runtime_mesh.c`. Attach before start; borrowed router lifetime covers attachment. On shared stop detach management sessions without disconnecting data peers. The bridge is a real reverse dependency (`mesh.c` calls MMP router), so moving MMP source files alone will not yield a linkable independent Mesh. Replace the mixed ingress with explicit admitted protocol registration/dispatch, one owner, typed callback lifetime, no second polling loop.
+
+The present [multi-network API](../mesh/include/turbo_mesh_multi_network.h) uses `mesh_fabric_create_v2`, attach/snapshot/detach and `mesh_network_send_packet_v2`. It is USERSPACE-only, IPv4, one authenticated underlay hop to direct member or configured SUBNET_ROUTER/EXIT, not a general multi-hop service routing API. Signed member tickets and snapshot generation are reusable admission facts, not app grants.
+
+### MMP discriminants (all declared kinds)
+
+Evidence: [codec](../mesh/src/mesh_mgmt_codec.h), [session gate](../mesh/src/mesh_mgmt_session.c), [dispatcher](../mesh/src/mesh_mgmt_dispatch.c). Declared or feature-negotiated does not establish a qualified production behavior.
+
+| Kinds | Feature / policy | Target |
+| --- | --- | --- |
+| 01 HELLO, 02 HELLO_ACK | session establishment, not regular post-HELLO gate | control handshake |
+| 03 FORWARD | TARGETED_RPC; current dispatcher rejects nonzero forward_budget | control routing; no claim of general forwarding |
+| 10–14 PROBE/ACK/INDIRECT_PROBE/ACK/MEMBERSHIP_DELTA | MEMBERSHIP | network control |
+| 20–22 DIGEST/DELTA_REQUEST/DELTA_BATCH | ANTI_ENTROPY | network control |
+| 30–33 COMMAND_REQUEST/ACCEPTED/RESULT/STATUS | TARGETED_RPC plus command-specific validation and grant | administrative command metadata or typed service-specific Compute control |
+| 34 COMMAND_RESULT_ACK | TARGETED_RPC + NODE_EXECUTION + EXECUTION_ACK | durable business receipt |
+| 35–36 ARTIFACT_REQUEST/RESPONSE | TARGETED_RPC + NODE_EXECUTION + EXECUTION_ARTIFACT; targeted, no forwarding | remove when authorized data-channel replacement is qualified |
+| 40 AUDIT_ANCHOR | AUDIT_ANCHOR | administrative audit |
+| 50–51 STREAM_TICKET_REQUEST/ISSUED | STREAM_TICKET | channel authorization control |
+| 60 CONTROL_FRAME | declared codec kind; no case in generic session authorize_kind switch | do not assume general MMP support; review specialized control ingress separately |
+| 7f ERROR | established session, no additional feature bit | bounded protocol error |
+
+## 4. Distinct identities, capabilities and completion
+
+| Namespace | Source of truth / scope |
+| --- | --- |
+| Real IP/port and CNet handle + generation | current transport owner; neither is identity |
+| P2P peer key/ID | authenticated transport peer; mapping must be verified |
+| Mesh/fabric ID, logical Network UID, logical node ID | membership issuer and current network snapshot/epoch |
+| Management principal key and principal/policy epoch | verified MMP envelope plus trusted principal/command policy |
+| Service ID, protocol/version, channel/stream ID+epoch | admitted service registry, explicit requester/target/Network/role binding |
+| Virtual IP/prefix | VPN service within one logical Network; may overlap across Networks |
+| Command ID, correlation, request digest, RESULT, receipt | exact execution store/inbox durable identity |
+| Content CID/manifest digest | content integrity, NOT access permission |
+
+Three independent capability domains:
+1. Network/protocol feature negotiation (P2P reachability, route/stream, MTU/credit, `MESH_CAP_*`, `MESH_MGMT_FEATURE_*`).
+2. Administrative authority (join/remove members, configure routes/policy, health, audit, deploy/administer services). Grant from trusted principal and scope, not feature bit.
+3. Application/resource authority (VPN access, file/object READ/WRITE, Compute run and host imports). The execution capability enum includes declared CORE/UTILS/HTTP/FILE/APP/MESH_SERVICE/INPUT/OUTPUT/OBJECT capabilities; only actual runner-admitted imports may be advertised. A signed grant is necessary but must still match effective policy, resources and budgets. CMeta describes type contracts, not trust.
+
+[Stream bind](../mesh/src/mesh_stream_bind.h) already binds mesh hash, initiator/responder node and principal, stream ID/epoch, admission generation, TTL and one-time ticket. [CNet adapter](../mesh/src/mesh_stream_cnet_adapter.h) binds the actual TLS 1.3 connection/exporter and tracks original native send completion. Reuse it as a candidate, but current ticket claims lack explicit isolated Network UID and Service ID/protocol/version/resource scope. No assumption that a Mesh-wide stream ticket authorizes any application. If data uses a separately admitted CNet path, it must preserve the same Mesh authorization, not bypass it; do not create a second socket owner.
+
+Native send terminal != remote protocol acceptance != durable application result != signed business ACK. The current executor verifies exact requester mesh/node/principal + signed RESULT or retired tombstone before export. Requester Inbox binds trusted executor key and command; checkpoint binds exact result and requester using authenticated storage. Preserve the checks when moving data. Unverified staged ranges are never published as final CAS object; full object SHA-256 and canonical manifest verification precede publication. Do not widen a private artifact read into arbitrary CID access.
+
+## 5. Implementation order
+
+B2a (first dependency cut): extract a production-neutral protocol ingress/peer lifecycle attachment contract so Mesh no longer calls the MMP router directly. Keep single P2P message-handler owner; explicit protocol discriminator, admission, attach/detach/lifetime. Use real existing Mesh path and SG/MMP tests. Separate shared crypto helpers from MMP-specific ownership. No new compatibility facade or second event loop.
+
+B2b: factor generic Mesh/data channel from VPN-specific virtual IP/DNS/route policy. Use membership/generation mechanisms, not a VPN config with dummy IP. Separate management domain and optional execution/object/media targets; use source/link graph to eliminate mandatory TurboWasm/CHttp for generic Fabric. Do not simply compile the same implementation into multiple targets with independent state.
+
+B3: evolve existing channel/ticket admission with logical Network, service ID and protocol/version, requester/target/principal and policy generation, bounded message/frame/queue limits. Bind revocation and native terminal to original owner. Move private Artifact range bytes to authorized service data path; MMP retains command/result metadata, authorization/ticket and ACK. One canonical wire implementation per operation after migration. Preserve CAS checkpoint and reconnect semantics. Do not silently enable old raw/IP or plaintext fallbacks.
+
+B4: move File transfer protocol out of P2P and compose file/object, VPN, Compute and media at app edges. Existing local proxy remains separately scoped. A VPN app may use OS TUN and IP routing without defining all Fabric membership by IP. FlowMQ/Raft are app choices, not Mesh dependencies.
+
+B5: existing meaningful native tests should prove two logical Networks on one P2P underlay, two independent app channels, cross-network/service rejection, concurrent management and data load, deterministic teardown, actual app byte integrity and preserved native terminal. Linux x64 current baseline; Windows llvm-mingw, native Clang on Linux/macOS, other platform gates still open. No synthetic install/consumer CI, redundant probes, defensive legacy aliases or error-swallowing recovery.
+
+## 6. Limits and gate
+
+This B1 inventory covers the primary production target source lists and inspected central routing/security interfaces. It does not prove all transitive call edges, runtime/provider combinations, examples/daemon, feature flags or platforms; resolve those at each extraction and validate actual native behavior. No production code or wire values changed in this document. Keep PR #85 Draft. CI #186 qualifies the prior exact source HEAD only, including its checkpoint regression; it does not qualify the future application boundaries.
