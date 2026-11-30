@@ -135,3 +135,36 @@ frames, including segmented Ticket INIT and intermediate pending/offset checks.
 Keep the existing direct certificate, replay and grant-retirement test.
 CI required. This does not yet qualify out-of-order/lost fragments, routed
 end-to-end acknowledgments, retransmission or non-adjacent service grants.
+
+## T1b.3b — bounded reliable record delivery (Direct qualification)
+
+CI #223 passed exact `c02a3c8`. MTS1 now uses protocol 3/1.2 only. Kind 5
+is a reassembly receipt: the 40-byte header identifies the original
+per-direction sequence and complete body length, offset zero, followed by
+the 32-byte BLAKE2b digest of that exact Noise body. Minimum payload is 72.
+Receipts rely on Delivery's authenticated final source, exact ticket prefix,
+and record digest; they do not attest Noise/Ticket acceptance, Stream
+consumption or application commit. A routed provider must guarantee the
+same authenticated original source, not an adjacent relay's identity.
+One admitted native write per endpoint, one outstanding logical TX body.
+Retain original ciphertext/handshake bytes through the matching receipt
+and native terminal; missing receipt waits 250 ms after the last fragment
+terminal, then resends the exact record, at most four total attempts.
+Native failure, expired original grant/ticket/path, or exhausted attempts
+closes without counter reuse or path switching. A gap waits for retry;
+exact overlapping prefixes are suppressed, conflicting prefixes close;
+duplicate completed records only schedule the cached receipt, never decrypt
+again. Four bounded receive slots, no packet-driven allocation or new clock
+owner. ACK is prioritized outside dispatch. On successful remote Stream
+CLOSE/CANCEL, retain an ACK-only drain for at most 2 seconds, bounded by
+the original authority/ticket lifetime; no new Stream data during drain.
+The last native data-fragment terminal is separate from record receipt
+and never overwritten by an ACK write.
+
+The existing real Fabric fixture now drops a real receipt, compares retransmitted
+Noise bytes, drops the first of two fragments and delivers the gap, retries
+and suppresses an exact duplicate prefix, and then checks the next encrypted
+record and relabelled replay rejection. Existing registered Stream and MMP
+fixtures verify the original application flow and drain. CI is required;
+this checkpoint does not qualify signed multi-hop routing, route-wide
+congestion control, dynamic RTO or non-adjacent service grants.

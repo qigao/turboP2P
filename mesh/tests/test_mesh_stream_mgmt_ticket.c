@@ -551,6 +551,7 @@ static void test_real_mmp_to_mts_stream(void) {
     check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&f));
     deadline=monotonic_ms()+5000u;
     while((service_info(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
+           service_info(r[1],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
            service_info(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_CLOSED) && monotonic_ms()<deadline)
         pump_certified_stream(&live,ep);
     check_equal(1u,sink.opens); check_equal(1u,sink.closes);

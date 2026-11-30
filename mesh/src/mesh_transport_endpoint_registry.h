@@ -43,8 +43,8 @@ int mesh_transport_endpoint_registry_destroy_v1(mesh_transport_endpoint_registry
  * never from a caller-provided Stream admission. The responder consumes events;
  * the initiator sends frames and observes peer credit through query. One
  * unidirectional stream per ticket. max_frame_size must fit one Noise record;
- * MTS1 fragments that record to the copied Fabric limit. No retransmission
- * or alternate transport. */
+ * MTS1 fragments that record to the copied Fabric limit and retries the
+ * same body on receipt timeout. No alternate transport. */
 int mesh_transport_endpoint_provision_v1(mesh_transport_endpoint_registry_t *registry,
     const mesh_transport_secure_config_v1_t *secure,const uint8_t member_key[32],
     const uint8_t principal_key[32],const mesh_stream_transport_config_v1_t *stream,
@@ -55,7 +55,8 @@ int mesh_transport_endpoint_activate_v1(mesh_transport_endpoint_registry_t *regi
     mesh_transport_endpoint_handle_v1_t handle);
 /* Initiator only: encode and validate with the canonical Stream session rules.
  * Admission is not a logical write terminal. The sender's offset/sequence is committed
- * only on the original native terminal; credit comes only from peer control.
+ * only after original native IO and matching reassembly ACK; credit comes
+ * only from peer control. Successful remote CLOSE enters bounded ACK drain.
  * BUSY means an outstanding operation or handshake; no implicit retry. */
 int mesh_transport_endpoint_send_v1(mesh_transport_endpoint_registry_t *registry,
     mesh_transport_endpoint_handle_v1_t handle,const mesh_stream_frame_input_t *frame);

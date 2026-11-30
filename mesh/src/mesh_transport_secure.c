@@ -8,6 +8,7 @@
 #define HEADER MESH_TRANSPORT_SECURE_HEADER
 #define TAG MESH_TRANSPORT_SECURE_TAG
 #define DATA_KIND 4u
+#define ACK_KIND MESH_TRANSPORT_SECURE_ACK_KIND
 #define HANDSHAKE_MAX 128u
 #define RX_RECORDS 4u
 struct mesh_transport_secure_s {
@@ -38,7 +39,12 @@ struct mesh_transport_secure_s {
     size_t rx_head,rx_count,rx_partial,rx_total;
     size_t rx_sizes[RX_RECORDS];
     unsigned rx_kinds[RX_RECORDS];
-    int native_pending,terminal_seen,terminal_result,rx_error;
+    uint8_t tx_digest[32],rx_ack_digest[32];
+    uint64_t tx_wait_since,rx_ack_sequence,drain_until;
+    size_t rx_ack_size;
+    unsigned tx_attempts;
+    int tx_final_admitted,tx_acked,rx_ack_dirty;
+    int native_pending,native_ack,terminal_seen,terminal_result,rx_error;
     mesh_fabric_send_terminal_v1_t last_terminal;
 };
 static int nonzero(const uint8_t *p,size_t n) {
@@ -76,10 +82,12 @@ void mesh_transport_secure_close_v1(mesh_transport_secure_t *s) {
     if(!s) return;
     s->state=MESH_TRANSPORT_SECURE_CLOSED;
     if(s->tx_size) s->terminal_result=MESH_ERR_CLOSED;
-    s->tx_size=0u; s->rx_count=0u; s->rx_partial=0u;
+    s->tx_size=0u; s->rx_count=0u; s->rx_partial=0u; s->rx_ack_dirty=0;
     if(s->tx) mesh_mgmt_crypto_wipe(s->tx,s->body_limit);
     if(s->rx) mesh_mgmt_crypto_wipe(s->rx,RX_RECORDS*s->body_limit);
     if(s->wire) mesh_mgmt_crypto_wipe(s->wire,s->wire_limit);
+    mesh_mgmt_crypto_wipe(s->tx_digest,sizeof(s->tx_digest));
+    mesh_mgmt_crypto_wipe(s->rx_ack_digest,sizeof(s->rx_ack_digest));
     if(s->owns_ticket) {
         (void)mesh_stream_bind_ticket_invalidate_v1(s->store,s->ticket.ticket_id,monotonic_ms());
         s->owns_ticket=0;
@@ -112,7 +120,7 @@ int mesh_transport_secure_revalidate_v1(mesh_transport_secure_t *s) {
     uint64_t grant=mesh_service_authority_authorize_v1(s->authority,&s->claim);
     if(grant!=s->binding.grant_generation) return fail(s,MESH_ERR_UNAUTHORIZED);
     if(s->store) {
-        int current=s->state==MESH_TRANSPORT_SECURE_READY
+        int current=(s->state==MESH_TRANSPORT_SECURE_READY || s->state==MESH_TRANSPORT_SECURE_DRAINING)
             ? mesh_stream_bind_ticket_current_v1(s->store,&s->ticket,now)
             : s->owns_ticket
               ? mesh_stream_bind_ticket_challenge_current_v1(s->store,&s->ticket,s->transcript,now)
@@ -144,7 +152,7 @@ int mesh_transport_secure_get_terminal_v1(const mesh_transport_secure_t *s,
  * managed principals, certified member IDs and certificate epochs/serials,
  * exact service scope. No owner-local generation or struct padding. */
 static size_t prologue(const mesh_transport_secure_t *s,uint8_t *out) {
-    static const uint8_t domain[]="TurboMesh-MTP-Noise-XX-v1.1";
+    static const uint8_t domain[]="TurboMesh-MTP-Noise-XX-v1.2";
     const mesh_service_claim_v1_t *c=&s->claim;
     const mesh_service_endpoint_binding_v1_t *b=&s->binding;
     size_t n=sizeof(domain)-1u;
@@ -259,51 +267,108 @@ static int split(mesh_transport_secure_t *s) {
     p2p_noise_backend_handshake_destroy(&s->handshake);
     return MESH_OK;
 }
-static void terminal(void *context,const mesh_fabric_send_terminal_v1_t *t) {
-    mesh_transport_secure_t *s=context;
-    s->native_pending=0;
-    s->last_terminal=*t; s->terminal_seen=1;
-    if(s->state==MESH_TRANSPORT_SECURE_CLOSED) return;
-    if(t->native_status!=P2P_OK || t->payload_size!=HEADER+s->tx_fragment) {
-        (void)fail(s,MESH_ERR_NETWORK); return;
-    }
-    if(!t->admission_current) { (void)fail(s,MESH_ERR_STALE_EPOCH); return; }
-    s->terminal_result=mesh_transport_secure_revalidate_v1(s);
-    if(s->terminal_result!=MESH_OK) return;
-    s->tx_offset+=s->tx_fragment;
-    if(s->tx_offset!=s->tx_size) return;
+static void finish_record(mesh_transport_secure_t *s) {
     mesh_mgmt_crypto_wipe(s->tx,s->tx_size);
     s->tx_size=0u; ++s->tx_sequence;
+    s->terminal_result=MESH_OK;
     if(s->step==4u && s->state==MESH_TRANSPORT_SECURE_HANDSHAKE)
         s->state=MESH_TRANSPORT_SECURE_BINDING;
     else if(s->state==MESH_TRANSPORT_SECURE_BINDING && s->initiator && s->bind_step==4u)
         s->state=MESH_TRANSPORT_SECURE_READY;
 }
+static void terminal(void *context,const mesh_fabric_send_terminal_v1_t *t) {
+    mesh_transport_secure_t *s=context;
+    int ack=s->native_ack;
+    s->native_pending=0;
+    if(!ack) { s->last_terminal=*t; s->terminal_seen=1; }
+    if(s->state==MESH_TRANSPORT_SECURE_CLOSED) return;
+    size_t expected=HEADER+(ack?MESH_TRANSPORT_SECURE_ACK_SIZE:s->tx_fragment);
+    if(t->native_status!=P2P_OK || t->payload_size!=expected) {
+        (void)fail(s,MESH_ERR_NETWORK); return;
+    }
+    if(!t->admission_current) { (void)fail(s,MESH_ERR_STALE_EPOCH); return; }
+    if(mesh_transport_secure_revalidate_v1(s)!=MESH_OK) return;
+    if(ack) return;
+    s->tx_offset+=s->tx_fragment;
+    if(s->tx_offset==s->tx_size) s->tx_wait_since=monotonic_ms();
+}
+static void record_header(mesh_transport_secure_t *s,unsigned kind,uint64_t sequence,
+                          size_t total,size_t offset) {
+    uint8_t *wire=s->wire;
+    memcpy(wire,"MTS1",4u); memcpy(wire+4u,s->ticket.ticket_id,16u);
+    wire[20]=(uint8_t)kind; memset(wire+21u,0,3u);
+    put64(wire+24u,sequence);
+    put32(wire+32u,(uint32_t)total);
+    put32(wire+36u,(uint32_t)offset);
+}
 static int send_fragment(mesh_transport_secure_t *s) {
     int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
     size_t n=s->tx_size-s->tx_offset;
     if(n>s->wire_limit-HEADER) n=s->wire_limit-HEADER;
-    uint8_t *wire=s->wire;
-    memcpy(wire,"MTS1",4u); memcpy(wire+4u,s->ticket.ticket_id,16u);
-    wire[20]=(uint8_t)s->tx_kind; memset(wire+21u,0,3u);
-    put64(wire+24u,s->tx_sequence);
-    put32(wire+32u,(uint32_t)s->tx_size);
-    put32(wire+36u,(uint32_t)s->tx_offset);
-    memcpy(wire+HEADER,s->tx+s->tx_offset,n);
-    rc=s->delivery->send(s->network,&s->path,wire,HEADER+n,terminal,s);
+    record_header(s,s->tx_kind,s->tx_sequence,s->tx_size,s->tx_offset);
+    memcpy(s->wire+HEADER,s->tx+s->tx_offset,n);
+    rc=s->delivery->send(s->network,&s->path,s->wire,HEADER+n,terminal,s);
     if(rc!=MESH_OK) return fail(s,rc);
-    s->tx_fragment=n; s->native_pending=1;
+    s->tx_fragment=n; s->native_ack=0; s->native_pending=1;
+    if(s->tx_offset+n==s->tx_size) s->tx_final_admitted=1;
+    return MESH_OK;
+}
+static int send_ack(mesh_transport_secure_t *s) {
+    /* Only owner progress hashes complete reassembly, never Fabric ingress.
+     * A retransmission can elicit the cached digest without invoking Noise. */
+    uint64_t sequence=s->rx_sequence-1u;
+    if(sequence!=s->rx_ack_sequence) {
+        size_t slot=(s->rx_head+s->rx_count-1u)%RX_RECORDS;
+        s->rx_ack_size=s->rx_sizes[slot];
+        if(mesh_mgmt_blake2b_256(s->rx+slot*s->body_limit,s->rx_ack_size,s->rx_ack_digest)
+           !=MESH_MGMT_CRYPTO_OK) return fail(s,MESH_ERR_NETWORK);
+        s->rx_ack_sequence=sequence;
+    }
+    record_header(s,ACK_KIND,s->rx_ack_sequence,s->rx_ack_size,0u);
+    memcpy(s->wire+HEADER,s->rx_ack_digest,MESH_TRANSPORT_SECURE_ACK_SIZE);
+    int rc=s->delivery->send(s->network,&s->path,s->wire,HEADER+MESH_TRANSPORT_SECURE_ACK_SIZE,terminal,s);
+    if(rc!=MESH_OK) return fail(s,rc);
+    s->rx_ack_dirty=0; s->native_ack=1; s->native_pending=1;
     return MESH_OK;
 }
 static int send_record_body(mesh_transport_secure_t *s,unsigned kind,size_t length) {
     if(s->tx_sequence==UINT64_MAX) return fail(s,MESH_ERR_RESOURCE_EXHAUSTED);
     s->tx_kind=kind; s->tx_size=length; s->record_size=length; s->tx_offset=0u;
+    s->tx_attempts=1u; s->tx_wait_since=0u; s->tx_acked=0; s->tx_final_admitted=0;
     s->terminal_seen=0; s->terminal_result=MESH_OK;
+    if(mesh_mgmt_blake2b_256(s->tx,length,s->tx_digest)!=MESH_MGMT_CRYPTO_OK)
+        return fail(s,MESH_ERR_NETWORK);
     return send_fragment(s);
 }
 int mesh_transport_secure_progress_v1(mesh_transport_secure_t *s) {
     int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
-    if(s->tx_size && !s->native_pending) return send_fragment(s);
+    const uint64_t now=monotonic_ms();
+    if(!now) return fail(s,MESH_ERR_NETWORK);
+    if(s->state==MESH_TRANSPORT_SECURE_DRAINING && now>=s->drain_until) {
+        mesh_transport_secure_close_v1(s); return MESH_OK;
+    }
+    if(s->native_pending) return MESH_OK;
+    if(s->tx_size && s->tx_acked) finish_record(s);
+    if(s->rx_ack_dirty) return send_ack(s);
+    if(!s->tx_size) return MESH_OK;
+    if(s->tx_offset==s->tx_size) {
+        if(!s->tx_wait_since || now<s->tx_wait_since) return fail(s,MESH_ERR_NETWORK);
+        if(now-s->tx_wait_since<MESH_TRANSPORT_SECURE_ACK_TIMEOUT_MS) return MESH_OK;
+        if(s->tx_attempts==MESH_TRANSPORT_SECURE_MAX_ATTEMPTS) return fail(s,MESH_ERR_TIMEOUT);
+        ++s->tx_attempts; s->tx_offset=0u; s->tx_wait_since=0u;
+    }
+    return send_fragment(s);
+}
+int mesh_transport_secure_drain_v1(mesh_transport_secure_t *s) {
+    int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
+    if(s->state!=MESH_TRANSPORT_SECURE_READY || s->tx_size || s->rx_count || s->rx_partial)
+        return fail(s,MESH_ERR_UNAUTHORIZED);
+    uint64_t now=monotonic_ms();
+    if(!now || now>UINT64_MAX-MESH_TRANSPORT_SECURE_DRAIN_MS) return fail(s,MESH_ERR_NETWORK);
+    s->state=MESH_TRANSPORT_SECURE_DRAINING;
+    s->drain_until=now+MESH_TRANSPORT_SECURE_DRAIN_MS;
+    p2p_noise_backend_session_destroy(&s->cipher);
+    mesh_mgmt_crypto_wipe(s->transcript,32u);
     return MESH_OK;
 }
 static int write_turn(const mesh_transport_secure_t *s,unsigned step) {
@@ -415,22 +480,49 @@ int mesh_transport_secure_ingress_v1(mesh_transport_secure_t *s,mesh_network_t *
     unsigned kind=wire[20];
     uint64_t sequence=get64(wire+24u);
     size_t total=get32(wire+32u),offset=get32(wire+36u),n=length-HEADER;
-    if(kind<1u || kind>DATA_KIND || !total || total>s->body_limit ||
+    if(!sequence || sequence==UINT64_MAX || !total)
+        return reject_ingress(s,MESH_ERR_UNAUTHORIZED);
+    if(kind==ACK_KIND) {
+        if(n!=MESH_TRANSPORT_SECURE_ACK_SIZE || offset || total>s->body_limit)
+            return reject_ingress(s,MESH_ERR_UNAUTHORIZED);
+        /* Actual source already authenticated by Delivery. A receipt of an
+         * older record is harmless. A wrong current digest cannot complete TX. */
+        if(s->tx_size && sequence==s->tx_sequence && s->tx_final_admitted &&
+           total==s->tx_size && mesh_mgmt_crypto_equal_32(s->tx_digest,wire+HEADER))
+            s->tx_acked=1;
+        return MESH_OK;
+    }
+    if(kind<1u || kind>DATA_KIND || total>s->body_limit ||
        (kind<DATA_KIND && total>HANDSHAKE_MAX) ||
        (kind==DATA_KIND && total<=TAG) || offset>total || n>total-offset)
         return reject_ingress(s,MESH_ERR_UNAUTHORIZED);
-    if(sequence!=s->rx_sequence || sequence==UINT64_MAX || offset!=s->rx_partial)
-        return reject_ingress(s,MESH_ERR_STALE_EPOCH);
-    if(s->rx_count==RX_RECORDS) return reject_ingress(s,MESH_ERR_RESOURCE_EXHAUSTED);
+    if(sequence<s->rx_sequence) {
+        /* Stop-and-wait needs only the most recent complete receipt. Do not
+         * redeliver or consume a Noise counter, even after Stream CLOSE. */
+        if(sequence==s->rx_sequence-1u && offset+n==total) s->rx_ack_dirty=1;
+        return MESH_OK;
+    }
+    if(s->state==MESH_TRANSPORT_SECURE_DRAINING)
+        return reject_ingress(s,MESH_ERR_UNAUTHORIZED);
+    if(sequence!=s->rx_sequence || offset>s->rx_partial || s->rx_count==RX_RECORDS)
+        return MESH_OK; /* gap/pressure: missing receipt causes bounded retry */
     size_t tail=(s->rx_head+s->rx_count)%RX_RECORDS;
-    if(!offset) { s->rx_total=total; s->rx_kinds[tail]=kind; }
+    uint8_t *body=s->rx+tail*s->body_limit;
+    if(!s->rx_partial) { s->rx_total=total; s->rx_kinds[tail]=kind; }
     else if(total!=s->rx_total || kind!=s->rx_kinds[tail])
         return reject_ingress(s,MESH_ERR_UNAUTHORIZED);
-    memcpy(s->rx+tail*s->body_limit+offset,wire+HEADER,n);
+    if(offset<s->rx_partial) {
+        size_t overlap=s->rx_partial-offset;
+        if(overlap>n) overlap=n;
+        if(memcmp(body+offset,wire+HEADER,overlap))
+            return reject_ingress(s,MESH_ERR_UNAUTHORIZED);
+        offset+=overlap; n-=overlap;
+    }
+    if(n) memcpy(body+offset,wire+length-n,n);
     s->rx_partial+=n;
     if(s->rx_partial==total) {
         s->rx_sizes[tail]=total; ++s->rx_count; ++s->rx_sequence;
-        s->rx_partial=0u; s->rx_total=0u;
+        s->rx_partial=0u; s->rx_total=0u; s->rx_ack_dirty=1;
     }
     return MESH_OK;
 }
@@ -447,6 +539,7 @@ int mesh_transport_secure_receive_v1(mesh_transport_secure_t *s,
     int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
     if(mesh_transport_secure_pending_v1(s)) return MESH_ERR_BUSY;
     if(!s->rx_count) return MESH_ERR_NOT_FOUND;
+    if(s->rx_ack_dirty || s->rx_ack_sequence!=s->rx_sequence-1u) return MESH_ERR_BUSY;
     size_t length=s->rx_sizes[s->rx_head];
     unsigned kind=s->rx_kinds[s->rx_head];
     uint8_t *body=s->rx+s->rx_head*s->body_limit;

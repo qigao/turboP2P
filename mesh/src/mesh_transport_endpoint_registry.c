@@ -17,7 +17,7 @@ typedef struct {
     uint8_t *scratch;
     uint64_t generation,last_receive,control_token;
     size_t pending_size;
-    int result,channel_registered,ready,closed,activated;
+    int result,channel_registered,channel_retired,ready,closed,activated;
     int pending_kind; /* 1: receiver control, 2: initiator frame */
 } endpoint_t;
 
@@ -46,9 +46,9 @@ static void close_endpoint(endpoint_t *e,int result) {
 }
 static void stream_retire(void *context) {
     endpoint_t *e=context;
-    e->closed=1;
-    mesh_transport_secure_close_v1(e->secure);
-    if(!mesh_transport_secure_pending_v1(e->secure)) e->pending_kind=0;
+    /* Observe retirement only; the owner distinguishes successful CLOSE from
+     * error after the registry operation returns, never reenter the registry. */
+    e->channel_retired=1;
 }
 static int verify_hwm(void *context,size_t bytes) {
     endpoint_t *e=context;
@@ -135,7 +135,9 @@ static int receive_plain(endpoint_t *e,const uint8_t *bytes,size_t len) {
        !=MESH_STREAM_CODEC_OK || used!=len) return MESH_ERR_UNAUTHORIZED;
     if(e->route.initiator) return receive_control(e,&f);
     size_t frames=0u;
-    return stream_error(mesh_stream_registry_feed_v1(e->streams,e->channel,bytes,len,&frames));
+    int rc=stream_error(mesh_stream_registry_feed_v1(e->streams,e->channel,bytes,len,&frames));
+    if(rc==MESH_OK && e->channel_retired) rc=mesh_transport_secure_drain_v1(e->secure);
+    return rc;
 }
 static int settle(endpoint_t *e) {
     if(!e->pending_kind) return MESH_OK;
@@ -151,8 +153,10 @@ static int settle(endpoint_t *e) {
     e->pending_kind=0;
     if(kind==1) {
         size_t frames=0u;
-        return stream_error(mesh_stream_registry_complete_send_v1(e->streams,e->channel,
+        int rc=stream_error(mesh_stream_registry_complete_send_v1(e->streams,e->channel,
             e->route.admission.generation,e->control_token,0,len,&frames));
+        if(rc==MESH_OK && e->channel_retired) rc=mesh_transport_secure_drain_v1(e->secure);
+        return rc;
     }
     if(mesh_stream_receiver_commit_v1(&e->sender,&e->prepared)!=MESH_STREAM_SESSION_OK)
         return MESH_ERR_NETWORK;
@@ -176,11 +180,15 @@ static void progress_endpoint(endpoint_t *e) {
     int rc=mesh_transport_secure_revalidate_v1(e->secure);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return; }
     if(!e->activated) return;
-    if(e->ready && monotonic_ms()-e->last_receive>=e->config.receive_timeout_ms) {
+    if(e->ready && mesh_transport_secure_state_v1(e->secure)!=MESH_TRANSPORT_SECURE_DRAINING &&
+       monotonic_ms()-e->last_receive>=e->config.receive_timeout_ms) {
         close_endpoint(e,MESH_ERR_TIMEOUT); return;
     }
     rc=mesh_transport_secure_progress_v1(e->secure);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return; }
+    if(mesh_transport_secure_state_v1(e->secure)==MESH_TRANSPORT_SECURE_CLOSED) {
+        close_endpoint(e,MESH_OK); return;
+    }
     if(mesh_transport_secure_pending_v1(e->secure)) return;
     rc=settle(e);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return; }

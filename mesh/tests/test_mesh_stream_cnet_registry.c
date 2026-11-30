@@ -173,11 +173,36 @@ static void secure_receive(mesh_network_t *network,const uint8_t remote[32],
     secure_inbox_t *box=context;
     memcpy(box->wire,wire,length); memcpy(box->source,remote,32u); box->length=length;
 }
-static void secure_wait(live_service_t *live,mesh_transport_secure_t *sender,secure_inbox_t *box) {
+static void secure_wait_packet(live_service_t *live,mesh_transport_secure_t *sender,secure_inbox_t *box) {
     uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
-    while((mesh_transport_secure_pending_v1(sender) || !box->length) && monotonic_ms()<deadline)
+    while(!box->length && monotonic_ms()<deadline) {
+        check_equal(MESH_OK,mesh_transport_secure_progress_v1(sender));
         for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(live->fabric[i],1));
-    check_false(mesh_transport_secure_pending_v1(sender)); check_true(box->length>0u);
+    }
+    check_true(box->length>0u);
+}
+static void secure_ingest(live_service_t *live,mesh_transport_secure_t *session,
+                          size_t index,secure_inbox_t *box) {
+    check_equal(MESH_OK,mesh_transport_secure_ingress_v1(session,live->network[index],
+        box->source,box->wire,box->length));
+    box->length=0u;
+}
+static void secure_ack(live_service_t *live,mesh_transport_secure_t *session[2],
+    secure_inbox_t box[2],size_t sender,int drop) {
+    size_t receiver=1u-sender;
+    secure_wait_packet(live,session[receiver],&box[sender]);
+    check_equal(MESH_TRANSPORT_SECURE_ACK_KIND,box[sender].wire[20]);
+    if(drop) box[sender].length=0u;
+    else secure_ingest(live,session[sender],sender,&box[sender]);
+    uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
+    while((mesh_transport_secure_pending_v1(session[receiver]) ||
+          (!drop && mesh_transport_secure_pending_v1(session[sender]))) && monotonic_ms()<deadline) {
+        for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(live->fabric[i],1));
+        check_equal(MESH_OK,mesh_transport_secure_progress_v1(session[receiver]));
+        if(!drop) check_equal(MESH_OK,mesh_transport_secure_progress_v1(session[sender]));
+    }
+    check_false(mesh_transport_secure_pending_v1(session[receiver]));
+    if(!drop) check_false(mesh_transport_secure_pending_v1(session[sender]));
 }
 static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims) {
     mesh_stream_bind_store_v1_t store={0};
@@ -243,7 +268,10 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
         check_true(mesh_transport_secure_state_v1(session[i])!=MESH_TRANSPORT_SECURE_READY);
         check_equal(MESH_ERR_BUSY,mesh_transport_secure_get_terminal_v1(session[i],&terminal,&endpoint_result,&record_size));
         check_equal(MESH_ERR_BUSY,mesh_transport_secure_send_handshake_v1(session[i]));
-        secure_wait(live,session[i],&box[j]);
+        secure_wait_packet(live,session[i],&box[j]);
+        secure_ingest(live,session[j],j,&box[j]);
+        check_true(mesh_transport_secure_pending_v1(session[i]));
+        secure_ack(live,session,box,i,0);
         check_equal(MESH_OK,mesh_transport_secure_get_terminal_v1(session[i],&terminal,&endpoint_result,&record_size));
         check_equal(P2P_OK,terminal.native_status); check_true(terminal.admission_current);
         check_equal(MESH_OK,endpoint_result);
@@ -252,8 +280,6 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
             check_equal(MESH_TRANSPORT_SECURE_BINDING,mesh_transport_secure_state_v1(session[1]));
             check_false(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
         }
-        check_equal(MESH_OK,mesh_transport_secure_ingress_v1(session[j],live->network[j],
-            box[j].source,box[j].wire,box[j].length));
         check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[j],plain,sizeof(plain),&length));
         check_equal(0u,length); box[j].length=0u;
         if(step<5u) check_true(mesh_transport_secure_state_v1(session[0])!=MESH_TRANSPORT_SECURE_READY);
@@ -273,23 +299,61 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_create_v1(&reused,receiver_key,RESPONDER_KEY,&rejected));
     check_null(rejected);
     check_equal(MESH_OK,mesh_transport_secure_send_record_v1(session[0],payload,sizeof(payload)));
-    secure_wait(live,session[0],&box[1]);
+    secure_wait_packet(live,session[0],&box[1]);
     check_equal(MESH_TRANSPORT_SECURE_HEADER+sizeof(payload)+MESH_TRANSPORT_SECURE_TAG,box[1].length);
     check_true(memcmp(payload,box[1].wire+MESH_TRANSPORT_SECURE_HEADER,sizeof(payload))!=0);
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_ingress_v1(session[1],live->network[0],
         box[1].source,box[1].wire,box[1].length));
+    secure_inbox_t original=box[1];
+    secure_ingest(live,session[1],1u,&box[1]);
+    secure_ack(live,session,box,0u,1); /* drop actual remote ACK, not a native send failure */
+    check_true(mesh_transport_secure_pending_v1(session[0]));
+    check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[1],plain,sizeof(plain),&length));
+    check_equal(sizeof(payload),length); check_equal(payload,plain,length);
+    secure_wait_packet(live,session[0],&box[1]);
+    check_equal(original.length,box[1].length);
+    check_equal(original.wire,box[1].wire,original.length); /* identical Noise bytes */
+    secure_ingest(live,session[1],1u,&box[1]);
+    secure_ack(live,session,box,0u,0);
+    check_false(mesh_transport_secure_receive_ready_v1(session[1]));
+    check_equal(MESH_ERR_NOT_FOUND,mesh_transport_secure_receive_v1(session[1],plain,sizeof(plain),&length));
+
+    /* Drop first of two real Fabric fragments; deliver the second (gap).
+     * Retry the original body, tolerate an exact duplicate prefix, then
+     * deliver it once. The next encrypted record proves counter continuity. */
+    uint8_t large[1000];
+    for(size_t k=0;k<sizeof(large);++k) large[k]=(uint8_t)(k%251u);
+    check_equal(MESH_OK,mesh_transport_secure_send_record_v1(session[0],large,sizeof(large)));
+    secure_wait_packet(live,session[0],&box[1]);
+    secure_inbox_t first=box[1]; box[1].length=0u;
+    secure_wait_packet(live,session[0],&box[1]);
+    secure_ingest(live,session[1],1u,&box[1]);
+    check_false(mesh_transport_secure_receive_ready_v1(session[1]));
+    secure_wait_packet(live,session[0],&box[1]);
+    check_equal(first.length,box[1].length); check_equal(first.wire,box[1].wire,first.length);
     check_equal(MESH_OK,mesh_transport_secure_ingress_v1(session[1],live->network[1],
         box[1].source,box[1].wire,box[1].length));
+    secure_ingest(live,session[1],1u,&box[1]);
+    check_false(mesh_transport_secure_receive_ready_v1(session[1]));
+    secure_wait_packet(live,session[0],&box[1]);
+    secure_ingest(live,session[1],1u,&box[1]);
+    secure_ack(live,session,box,0u,0);
     check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[1],plain,sizeof(plain),&length));
-    check_equal(sizeof(payload)+MESH_TRANSPORT_SECURE_TAG,box[1].length-MESH_TRANSPORT_SECURE_HEADER);
-    check_equal(sizeof(payload),length); check_equal(payload,plain,length);
-    /* Replay the original protected record at the actual endpoint boundary. */
-    check_equal(MESH_ERR_STALE_EPOCH,mesh_transport_secure_ingress_v1(session[1],live->network[1],
-        box[1].source,box[1].wire,box[1].length));
-    check_equal(MESH_ERR_STALE_EPOCH,mesh_transport_secure_progress_v1(session[1]));
+    check_equal(sizeof(large),length); check_equal(large,plain,length);
+    check_equal(MESH_OK,mesh_transport_secure_send_record_v1(session[0],payload,sizeof(payload)));
+    secure_wait_packet(live,session[0],&box[1]);
+    original=box[1]; secure_ingest(live,session[1],1u,&box[1]);
+    secure_ack(live,session,box,0u,0);
+    check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[1],plain,sizeof(plain),&length));
+    check_equal(payload,plain,sizeof(payload));
+    /* Changing an old ciphertext to the next record sequence is not a
+     * valid retransmission: the Noise nonce/tag check must still reject it. */
+    ++original.wire[31];
+    box[1]=original; secure_ingest(live,session[1],1u,&box[1]);
+    secure_ack(live,session,box,0u,1);
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_receive_v1(session[1],plain,sizeof(plain),&length));
     check_equal(MESH_TRANSPORT_SECURE_CLOSED,mesh_transport_secure_state_v1(session[1]));
     check_false(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
-    box[1].length=0u;
     /* Keep the original native write pending while retiring its local grant. */
     check_equal(MESH_OK,mesh_transport_secure_send_record_v1(session[0],payload,sizeof(payload)));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(&live->authority[0],live->grant[0]));
@@ -427,6 +491,7 @@ static void qualify_registered_secure_stream(live_service_t *live,const mesh_str
     check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
     deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
     while(mts_query(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
+          mts_query(r[1],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
           mts_query(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_CLOSED) {
         check_true(monotonic_ms()<deadline); mts_poll(live);
     }
