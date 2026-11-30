@@ -111,7 +111,7 @@ if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
   endif()
 endif()
 
-if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MESH_SERVICES)
+if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MESH_COMPUTE)
   turbop2p_add_mesh_data_library(mesh_object MeshObject
     src/m3_object_manifest.c
     src/m3_chunk_store.c
@@ -144,20 +144,16 @@ if(TURBOP2P_BUILD_MESH_MEDIA)
   endif()
 endif()
 
-if(NOT TURBOP2P_BUILD_MESH_SERVICES)
+if(NOT TURBOP2P_BUILD_MESH_MANAGEMENT AND NOT TURBOP2P_BUILD_MESH_COMPUTE)
   return()
 endif()
 
-# Existing management/application composition. Kept separate from the base
-# Mesh target; later B2b slices split this upper closure by service ownership.
+# Management owns authenticated MMP, policy, discovery and the administrative
+# wire contract, including execution grants/results/explicit unsupported replies.
+# It does not own a guest engine, object store or compute worker.
 find_package(Chttp 0.1.8 EXACT CONFIG REQUIRED
   PATHS "$ENV{CHTTP_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-# TurboWasm 0.4.0: the CI archive lock pins the exact producer bytes and
-# its matching dependency family. Only Runtime is used here, not DatabaseNative.
-set(ENV{SALTSCORE_ROOT} "$ENV{SALTS_CNET_ROOT}")
-find_package(TurboWasm CONFIG REQUIRED
-  PATHS "$ENV{TURBOWASM_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-add_library(mesh_services SHARED
+turbop2p_add_mesh_data_library(mesh_management MeshManagement
   src/mesh_mgmt_codec.c
   src/mesh_mgmt_envelope.c
   src/mesh_mgmt_identity.c
@@ -165,19 +161,8 @@ add_library(mesh_services SHARED
   src/mesh_mgmt_replay.c
   src/mesh_mgmt_execution_wire.c
   src/mesh_mgmt_execution.c
-  src/mesh_mgmt_execution_runner.c
-  src/mesh_mgmt_execution_store.c
   src/mesh_mgmt_execution_ack.c
   src/mesh_mgmt_execution_artifact.c
-  src/mesh_mgmt_execution_artifact_checkpoint.c
-  src/mesh_mgmt_execution_inbox.c
-  src/mesh_mgmt_execution_ack_delivery.c
-  src/mesh_mgmt_execution_orchestrator.c
-  src/mesh_mgmt_execution_service.c
-  src/mesh_mgmt_execution_worker.c
-  src/mesh_mgmt_execution_egress.c
-  src/mesh_mgmt_execution_sender.c
-  src/mesh_mgmt_execution_node.c
   src/mesh_mgmt_execution_result.c
   src/mesh_mgmt_dispatch.c
   src/mesh_mgmt_execution_consumer.c
@@ -213,7 +198,6 @@ add_library(mesh_services SHARED
   src/mesh_control_status.c
   src/mesh_control_mmp.c
   src/mesh_control_outbox.c
-  src/mesh_mgmt_execution_object_broker.c
   src/mesh_mgmt_agent_runtime.c
   src/mesh_mgmt_agent_router.c
   src/mesh_mgmt_endpoint_pool.c
@@ -225,43 +209,17 @@ add_library(mesh_services SHARED
   src/mesh_mgmt_p2p_peer.c
   src/mesh_mgmt_p2p_security.c
   src/mesh_mgmt_execution_disabled_responder.c
-  src/mesh_mgmt_agent_runtime_mesh.c
-)
-add_library(TurboP2P::MeshServices ALIAS mesh_services)
-target_include_directories(mesh_services
-  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-          ${PROJECT_SOURCE_DIR}/p2p/src
-          ${PROJECT_SOURCE_DIR}/vendor/uthash/src
-          ${PROJECT_SOURCE_DIR}/vendor/croar)
-target_link_libraries(mesh_services PUBLIC TurboP2P::Mesh TurboP2P::MeshObject
+  src/mesh_mgmt_agent_runtime_mesh.c)
+target_include_directories(mesh_management PRIVATE
+  ${PROJECT_SOURCE_DIR}/p2p/src
+  ${PROJECT_SOURCE_DIR}/vendor/uthash/src
+  ${PROJECT_SOURCE_DIR}/vendor/croar)
+target_link_libraries(mesh_management PUBLIC TurboP2P::Mesh
   PRIVATE Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
-          OpenSSL::Crypto monocypher CHttp::Client CHttp::App TurboWasm::Runtime)
+          OpenSSL::Crypto monocypher CHttp::Client CHttp::App)
 if(WIN32)
-  target_link_libraries(mesh_services PRIVATE ws2_32)
-  set_target_properties(mesh_services PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+  target_link_libraries(mesh_management PRIVATE ws2_32)
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_link_options(mesh_services PRIVATE "LINKER:--no-undefined")
-  target_compile_definitions(mesh_services PRIVATE MESH_EXECUTION_LINUX_PROCESS=1)
-  target_sources(mesh_services PRIVATE src/mesh_mgmt_execution_process.c
-                              src/mesh_mgmt_execution_linux_sandbox.c)
-  # Standalone trusted helper does not load the P2P/Mesh shared library,
-  # nor retain its keys, journal, sockets or event-loop state.
-  add_executable(mesh-execution-worker examples/mesh_execution_worker_main.c
-    src/mesh_mgmt_execution_process.c src/mesh_mgmt_execution_linux_sandbox.c
-    src/mesh_mgmt_execution_runner.c src/mesh_mgmt_execution.c
-    src/mesh_mgmt_execution_result.c src/mesh_mgmt_execution_wire.c
-    src/mesh_mgmt_codec.c src/mesh_mgmt_crypto.c)
-  target_include_directories(mesh-execution-worker PRIVATE src)
-  target_link_libraries(mesh-execution-worker PRIVATE
-    Salts::Core OpenSSL::Crypto monocypher TurboWasm::Runtime)
-  set_target_properties(mesh-execution-worker PROPERTIES LINKER_LANGUAGE CXX)
-  install(TARGETS mesh-execution-worker RUNTIME DESTINATION bin)
-endif()
-set_target_properties(mesh_services PROPERTIES
-  LINKER_LANGUAGE CXX FOLDER mesh VERSION 1.0.0 SOVERSION 1 EXPORT_NAME MeshServices)
-install(TARGETS mesh_services EXPORT TurboP2PTargets
-  LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
 
 if(BUILD_TESTS)
   set(mesh_native_tests
@@ -279,24 +237,15 @@ if(BUILD_TESTS)
       test_mesh_control_status
       test_mesh_control_wal
       test_mesh_control_wal_worker
-      test_mesh_control_checkpoint_store test_mesh_control_agent_service
-      test_mesh_mgmt_execution_runner
-      test_mesh_mgmt_execution_store test_mesh_mgmt_execution_orchestrator
-      test_mesh_mgmt_sg_multi_runtime)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND mesh_native_tests test_mesh_mgmt_execution_node
-      test_mesh_mgmt_execution_ack_reconnect)
-  else()
-    list(APPEND mesh_native_tests test_mesh_mgmt_execution_node_unsupported)
-  endif()
+      test_mesh_control_checkpoint_store test_mesh_control_agent_service)
   foreach(test_name IN LISTS mesh_native_tests)
-    turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshServices)
+    turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshManagement)
   endforeach()
   # This existing integration test combines a real Management CNet peer
   # with the Stream TLS fixture. Link both actual production libraries;
   # neither production library acquires a dependency on the other.
   if(TARGET mesh_stream)
-    turbop2p_add_mesh_native_test(test_mesh_mgmt_cnet_tls_policy TurboP2P::MeshServices)
+    turbop2p_add_mesh_native_test(test_mesh_mgmt_cnet_tls_policy TurboP2P::MeshManagement)
     target_link_libraries(test_mesh_mgmt_cnet_tls_policy PRIVATE
       TurboP2P::MeshStream Salts::CNet OpenSSL::SSL)
     target_compile_definitions(test_mesh_mgmt_cnet_tls_policy PRIVATE
@@ -305,6 +254,68 @@ if(BUILD_TESTS)
       MESH_TEST_TLS_KEY_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cnet-server-key.pem")
     set_tests_properties(test_mesh_mgmt_cnet_tls_policy PROPERTIES TIMEOUT 60)
   endif()
+  target_link_libraries(test_mesh_control_agent_service PRIVATE CHttp::Client)
+  target_link_libraries(test_mesh_control_controller_session PRIVATE CHttp::Client CHttp::App OpenSSL::Crypto)
+  target_compile_definitions(test_mesh_control_controller_session PRIVATE
+    MESH_TEST_CERTIFICATE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
+endif()
+
+if(NOT TURBOP2P_BUILD_MESH_COMPUTE)
+  return()
+endif()
+
+# Compute consumes the management protocol and object primitives. Only this
+# optional runtime and its isolated worker resolve TurboWasm.
+set(ENV{SALTSCORE_ROOT} "$ENV{SALTS_CNET_ROOT}")
+find_package(TurboWasm CONFIG REQUIRED
+  PATHS "$ENV{TURBOWASM_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+turbop2p_add_mesh_data_library(mesh_compute MeshCompute
+  src/mesh_mgmt_execution_runner.c
+  src/mesh_mgmt_execution_store.c
+  src/mesh_mgmt_execution_artifact_checkpoint.c
+  src/mesh_mgmt_execution_inbox.c
+  src/mesh_mgmt_execution_ack_delivery.c
+  src/mesh_mgmt_execution_orchestrator.c
+  src/mesh_mgmt_execution_service.c
+  src/mesh_mgmt_execution_worker.c
+  src/mesh_mgmt_execution_egress.c
+  src/mesh_mgmt_execution_sender.c
+  src/mesh_mgmt_execution_node.c
+  src/mesh_mgmt_execution_object_broker.c)
+target_link_libraries(mesh_compute PUBLIC TurboP2P::MeshManagement TurboP2P::MeshObject
+  PRIVATE Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
+          OpenSSL::Crypto TurboWasm::Runtime)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(mesh_compute PRIVATE MESH_EXECUTION_LINUX_PROCESS=1)
+  target_sources(mesh_compute PRIVATE src/mesh_mgmt_execution_process.c
+                                      src/mesh_mgmt_execution_linux_sandbox.c)
+  # Standalone trusted helper does not load the P2P/Mesh shared library,
+  # nor retain its keys, journal, sockets or event-loop state.
+  add_executable(mesh-execution-worker examples/mesh_execution_worker_main.c
+    src/mesh_mgmt_execution_process.c src/mesh_mgmt_execution_linux_sandbox.c
+    src/mesh_mgmt_execution_runner.c src/mesh_mgmt_execution.c
+    src/mesh_mgmt_execution_result.c src/mesh_mgmt_execution_wire.c
+    src/mesh_mgmt_codec.c src/mesh_mgmt_crypto.c)
+  target_include_directories(mesh-execution-worker PRIVATE src)
+  target_link_libraries(mesh-execution-worker PRIVATE
+    Salts::Core OpenSSL::Crypto monocypher TurboWasm::Runtime)
+  set_target_properties(mesh-execution-worker PROPERTIES LINKER_LANGUAGE CXX)
+  install(TARGETS mesh-execution-worker RUNTIME DESTINATION bin)
+endif()
+
+if(BUILD_TESTS)
+  set(mesh_compute_tests test_mesh_mgmt_execution_runner
+      test_mesh_mgmt_execution_store test_mesh_mgmt_execution_orchestrator
+      test_mesh_mgmt_sg_multi_runtime)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND mesh_compute_tests test_mesh_mgmt_execution_node
+      test_mesh_mgmt_execution_ack_reconnect)
+  else()
+    list(APPEND mesh_compute_tests test_mesh_mgmt_execution_node_unsupported)
+  endif()
+  foreach(test_name IN LISTS mesh_compute_tests)
+    turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshCompute)
+  endforeach()
   include(MeshPrestagedWasmGuest)
   set(mesh_execution_guest "${CMAKE_CURRENT_BINARY_DIR}/execution_guest.wasm")
   set(mesh_execution_success_guest "${CMAKE_CURRENT_BINARY_DIR}/execution_success_guest.wasm")
@@ -352,7 +363,7 @@ if(BUILD_TESTS)
     CMeta::CSTL CMeta::CMeta Salts::CNet TurboP2P::P2P OpenSSL::Crypto)
     add_executable(test_mesh_mgmt_execution_process tests/test_mesh_mgmt_execution_process.c)
     target_include_directories(test_mesh_mgmt_execution_process PRIVATE src tests)
-    target_link_libraries(test_mesh_mgmt_execution_process PRIVATE TurboP2P::MeshServices Salts::Core Salts::TinyTest OpenSSL::Crypto)
+    target_link_libraries(test_mesh_mgmt_execution_process PRIVATE TurboP2P::MeshCompute Salts::Core Salts::TinyTest OpenSSL::Crypto)
     set_target_properties(test_mesh_mgmt_execution_process PROPERTIES LINKER_LANGUAGE CXX)
     add_executable(mesh-execution-sandbox-probe tests/data/execution_sandbox_probe.c
       src/mesh_mgmt_execution_linux_sandbox.c)
@@ -396,8 +407,4 @@ if(BUILD_TESTS)
     ${PROJECT_SOURCE_DIR}/vendor/croar)
   target_link_libraries(test_mesh_mgmt_sg_multi_runtime PRIVATE
     CMeta::CSTL CMeta::CMeta Salts::CNet TurboP2P::P2P)
-  target_link_libraries(test_mesh_control_agent_service PRIVATE CHttp::Client)
-  target_link_libraries(test_mesh_control_controller_session PRIVATE CHttp::Client CHttp::App OpenSSL::Crypto)
-  target_compile_definitions(test_mesh_control_controller_session PRIVATE
-    MESH_TEST_CERTIFICATE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
 endif()

@@ -33,28 +33,42 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
             -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON \
-            -DTURBOP2P_BUILD_MESH_SERVICES=OFF \
+            -DTURBOP2P_BUILD_MESH_MANAGEMENT=OFF \
+            -DTURBOP2P_BUILD_MESH_COMPUTE=OFF \
             -DTURBOP2P_BUILD_MESH_STREAM=ON \
             -DTURBOP2P_BUILD_MESH_OBJECT=ON \
             -DTURBOP2P_BUILD_MESH_MEDIA=ON
           cmake --build build/native-mesh-core --parallel 2
           ctest --test-dir build/native-mesh-core --output-on-failure
-      - name: Build and test native Mesh management and application services
+      - name: Build and test native Management without Compute
         shell: bash
         run: |
           set -euo pipefail
+          unset TURBOWASM_ROOT
+          export LD_LIBRARY_PATH="$SALTS_BASE_ROOT/lib:$CMETA_ROOT/lib:$SALTS_CNET_ROOT/lib:$SALTS_UTILS_ROOT/lib:$CHTTP_ROOT/lib"
           cmake -S . -B build/native-product -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
             -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON \
-            -DTURBOP2P_BUILD_MESH_SERVICES=ON \
+            -DTURBOP2P_BUILD_MESH_MANAGEMENT=ON \
+            -DTURBOP2P_BUILD_MESH_COMPUTE=OFF \
             -DTURBOP2P_BUILD_MESH_STREAM=ON \
+            -DTURBOP2P_BUILD_MESH_OBJECT=OFF \
             -DTURBOP2P_BUILD_MESH_MEDIA=OFF
           cmake --build build/native-product --parallel 2
-          # The first configuration already ran the native core/data tests.
-          # Run management/compute tests, including the cross-library TLS policy case.
           ctest --test-dir build/native-product --output-on-failure \
-            -R '^test_mesh_(control_|mgmt_)'
+            -R '^test_mesh_(control_|mgmt_cnet_tls_policy$)'
+      - name: Build and test native Compute service
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Incrementally extend the same native build; keep real management
+          # tests in the prior configuration and execute only compute here.
+          cmake -S . -B build/native-product \
+            -DTURBOP2P_BUILD_MESH_COMPUTE=ON
+          cmake --build build/native-product --parallel 2
+          ctest --test-dir build/native-product --output-on-failure \
+            -R '^test_mesh_mgmt_(execution_|sg_multi_runtime$)'
       - name: Configure against installed SDKs
         shell: bash
         run: |
