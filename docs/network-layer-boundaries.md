@@ -232,3 +232,7 @@ After CI #199, generic signed MFM1 contains no IP or VPN role. Independent optio
 ## F1b.2 — physical Fabric no longer requires VPN HELLO
 
 After #200 success, addressless typed physical configuration and actual Noise-authenticated member adjacency replace the old Fabric-through-VPN HELLO path. Same physical P2P owner, no virtual-IP/DHT publication or VPN control-plane scheduling in Fabric; no old capability gate. MFM1 OPEN and TMF1 are the explicit wire contracts. Standalone VPN composition stays separate until F2. Existing native multi-network test now uses no physical virtual IP and tests identity and DHT/route isolation. New CI pending.
+
+## F1c.1 — explicit member link state machine
+
+CI #201 succeeded. TMF2 replaces TMF1 and adds bilateral OPEN/ACCEPT and exact per-link source/destination token fencing. Pending OPEN occupies a bounded slot but cannot authorize DATA or services. READY exposes an owner-local lifetime generation. Existing native test covers pending denial and old DATA/CLOSE/ACCEPT over the actual encrypted link after reattach. See MFP draft for exact offsets. F1c.2 native terminal still pending. New exact-head CI pending.

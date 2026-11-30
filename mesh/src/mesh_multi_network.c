@@ -1709,7 +1709,9 @@ static int data_admission(mesh_network_state_v2_t *network,size_t len,uint64_t n
     return MESH_OK;
 }
 static int binding_current(const mesh_network_binding_v2_t *b,uint64_t now) {
-    return b && b->active && now>=b->not_before_unix_s && now<=b->not_after_unix_s &&
+    return b && b->active && b->network->lifecycle==MESH_NETWORK_ACTIVE &&
+        b->network->fabric->lifecycle==MESH_FABRIC_RUNNING &&
+        now>=b->not_before_unix_s && now<=b->not_after_unix_s &&
         mesh_network_peer_authorized(b->network,b->node_id);
 }
 /* Shared generic DATA path; the IPv4 caller resolves its own destination. */
@@ -2194,7 +2196,11 @@ int mesh_fabric_get_status_v2(mesh_fabric_t *fabric,
     memset(out_status, 0, sizeof(*out_status));
     out_status->struct_size = sizeof(*out_status);
     out_status->attached_networks = fabric->network_count;
-    out_status->active_bindings = fabric->binding_count;
+    const uint64_t now=mesh_network_now_unix_s();
+    for(mesh_network_binding_v2_t *b=fabric->bindings;b;b=b->next) {
+        if(binding_current(b,now) && mesh_network_ticket_is_current(&b->network->local_membership,now))
+            out_status->active_bindings++;
+    }
     out_status->max_networks = fabric->max_networks;
     out_status->max_bindings = fabric->max_bindings;
     out_status->rejected_frames = fabric->rejected_frames;
