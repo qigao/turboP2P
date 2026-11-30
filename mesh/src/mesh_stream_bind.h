@@ -136,6 +136,9 @@ mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
 /* Authority callback is mandatory, returns one stable local grant generation.
  * The responder's consumed ticket remains a tombstone until expiry; verify its
  * original grant before any subsequent TLS channel data operation. */
+/* Project the exact canonical service claim from valid ticket claims. */
+int mesh_stream_bind_service_claim_v1(const mesh_stream_bind_claims_v1_t *claims,
+    mesh_service_claim_v1_t *out);
 uint64_t mesh_stream_bind_authorization_v1(
     const mesh_service_authorizer_v1_t *authority,const mesh_stream_bind_claims_v1_t *claims);
 /* Called only after matching the authenticated ticket delivery to the exact
@@ -152,6 +155,10 @@ int mesh_stream_bind_ticket_issued_v1(mesh_stream_bind_store_v1_t *store,
                                     const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms);
 int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
                                        const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms);
+
+/* An active challenge belongs to exactly one transcript, not just a ticket ID. */
+int mesh_stream_bind_ticket_challenge_current_v1(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,const uint8_t channel_binding[32],uint64_t now_ms);
 
 size_t mesh_stream_bind_ticket_sweep_v1(mesh_stream_bind_store_v1_t *store, uint64_t now_ms);
 

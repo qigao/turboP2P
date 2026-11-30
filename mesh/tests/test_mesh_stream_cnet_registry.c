@@ -104,7 +104,7 @@ typedef struct {
   uint64_t grant[2];
 } live_service_t;
 
-static void qualify_secure_delivery(live_service_t *live);
+static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims);
 
 static void live_service_setup(live_service_t *live,test_pair_t *pair) {
   memset(live,0,sizeof(*live));
@@ -194,8 +194,6 @@ static void live_service_setup(live_service_t *live,test_pair_t *pair) {
     check_equal(MESH_OK,mesh_service_authority_grant_v1(a,claim,&live->grant[i]));
   }
 
-  qualify_secure_delivery(live);
-
   mesh_stream_bind_claims_v1_t claims={0};
   memcpy(claims.mesh_id_hash,claim->mesh_id_hash,32u);
   memcpy(claims.initiator_node_id,claim->initiator_node_id,32u);
@@ -204,6 +202,7 @@ static void live_service_setup(live_service_t *live,test_pair_t *pair) {
   memcpy(claims.responder_principal_key,claim->responder_principal_key,32u);
   claims.service=claim->service; claims.stream_id[0]=4u; claims.stream_epoch=TEST_EPOCH;
   claims.admission_generation=1u;
+  qualify_secure_delivery(live,&claims);
   mesh_service_authorizer_v1_t a={mesh_service_authority_authorize_v1,&live->authority[0]};
   mesh_service_authorizer_v1_t b={mesh_service_authority_authorize_v1,&live->authority[1]};
   /* Reject an ungranted resource before issuing the real ticket. */
@@ -241,7 +240,17 @@ static void secure_wait(live_service_t *live,mesh_transport_secure_t *sender,sec
         for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(live->fabric[i],1));
     check_false(mesh_transport_secure_pending_v1(sender)); check_true(box->length>0u);
 }
-static void qualify_secure_delivery(live_service_t *live) {
+static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims) {
+    mesh_stream_bind_store_v1_t store={0};
+    mesh_stream_bind_store_config_v1_t store_config={2u,TEST_TICKET_TTL_MS,
+        {mesh_service_authority_authorize_v1,&live->authority[1]}};
+    mesh_service_authorizer_v1_t initiator={mesh_service_authority_authorize_v1,&live->authority[0]};
+    mesh_stream_bind_ticket_v1_t ticket={0}; mesh_stream_bind_requester_ticket_v1_t delivery={0};
+    uint64_t now=monotonic_ms();
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&store,&store_config));
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_ticket_issue_v1(&store,claims,now,TEST_TICKET_TTL_MS,&ticket));
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_requester_ticket_accept_v1(&ticket,&initiator,
+        live->grant[0],now,now,&delivery));
     secure_inbox_t box[2]={0};
     mesh_transport_secure_t *session[2]={0};
     for(size_t i=0;i<2u;++i) {
@@ -253,37 +262,75 @@ static void qualify_secure_delivery(live_service_t *live) {
     for(size_t i=0;i<2u;++i) {
         mesh_transport_secure_config_v1_t cfg={0};
         cfg.network=live->network[i]; cfg.delivery=mesh_delivery_direct_backend_v1();
-        cfg.authority=&live->authority[i]; cfg.claim=live->claim;
-        cfg.session_id[0]=0x45; cfg.deadline_ms=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
-        cfg.initiator=i==0u;
+        cfg.authority=&live->authority[i];
+        if(i==0u) cfg.requester=&delivery;
+        else { cfg.responder_store=&store; cfg.responder_ticket=&ticket; }
         uint8_t key[32]; memset(key,(int)((i+1u)*0x11u),32u);
+        const uint8_t *principal=i==0u?INITIATOR_KEY:RESPONDER_KEY;
         uint8_t wrong[32]={0x63};
-        check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_create_v1(&cfg,wrong,&session[i]));
-        check_equal(MESH_OK,mesh_transport_secure_create_v1(&cfg,key,&session[i]));
+        check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_create_v1(&cfg,wrong,principal,&session[i]));
+        check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_create_v1(&cfg,key,wrong,&session[i]));
+        if(i==1u) {
+            mesh_stream_bind_ticket_v1_t altered=ticket; altered.claims.stream_epoch++;
+            cfg.responder_ticket=&altered;
+            check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_create_v1(&cfg,key,principal,&session[i]));
+            cfg.responder_ticket=&ticket;
+        } else {
+            mesh_stream_bind_requester_ticket_v1_t altered=delivery; altered.deadline_ms++;
+            cfg.requester=&altered;
+            check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_create_v1(&cfg,key,principal,&session[i]));
+            cfg.requester=&delivery;
+        }
+        check_equal(MESH_OK,mesh_transport_secure_create_v1(&cfg,key,principal,&session[i]));
     }
     uint8_t plain[1024],transcript[2][32]; size_t length=0;
     mesh_fabric_send_terminal_v1_t terminal={0}; int endpoint_result=0;
     check_equal(MESH_ERR_NOT_FOUND,mesh_transport_secure_get_terminal_v1(session[0],&terminal,&endpoint_result));
-    for(size_t step=0;step<3u;++step) {
-        size_t i=step%2u,j=1u-i;
+    const uint8_t payload[]={0x10,0,0x92,0xff,0x31};
+    for(size_t step=0;step<6u;++step) {
+        if(step==3u) {
+            for(size_t k=0;k<2u;++k) {
+                check_equal(MESH_TRANSPORT_SECURE_BINDING,mesh_transport_secure_state_v1(session[k]));
+                check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_send_record_v1(session[k],payload,sizeof(payload)));
+                check_equal(MESH_ERR_BUSY,mesh_transport_secure_get_binding_v1(session[k],transcript[k]));
+            }
+            check_true(mesh_stream_bind_ticket_issued_v1(&store,&ticket,monotonic_ms()));
+        }
+        /* Both three-flight handshakes start at the initiator. */
+        size_t i=(step%3u)%2u,j=1u-i;
         check_equal(MESH_OK,mesh_transport_secure_send_handshake_v1(session[i]));
         check_true(mesh_transport_secure_pending_v1(session[i]));
+        check_true(mesh_transport_secure_state_v1(session[i])!=MESH_TRANSPORT_SECURE_READY);
         check_equal(MESH_ERR_BUSY,mesh_transport_secure_get_terminal_v1(session[i],&terminal,&endpoint_result));
         check_equal(MESH_ERR_BUSY,mesh_transport_secure_send_handshake_v1(session[i]));
         secure_wait(live,session[i],&box[j]);
         check_equal(MESH_OK,mesh_transport_secure_get_terminal_v1(session[i],&terminal,&endpoint_result));
         check_equal(P2P_OK,terminal.native_status); check_true(terminal.admission_current);
         check_equal(MESH_OK,endpoint_result);
+        if(step==5u) {
+            check_equal(MESH_TRANSPORT_SECURE_READY,mesh_transport_secure_state_v1(session[0]));
+            check_equal(MESH_TRANSPORT_SECURE_BINDING,mesh_transport_secure_state_v1(session[1]));
+            check_false(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
+        }
         check_equal(MESH_OK,mesh_transport_secure_receive_v1(session[j],live->network[j],
             box[j].source,box[j].wire,box[j].length,plain,sizeof(plain),&length));
         check_equal(0u,length); box[j].length=0u;
+        if(step<5u) check_true(mesh_transport_secure_state_v1(session[0])!=MESH_TRANSPORT_SECURE_READY);
+        if(step==4u) check_false(mesh_stream_bind_ticket_issued_v1(&store,&ticket,monotonic_ms()));
     }
     for(size_t i=0;i<2u;++i) {
         check_equal(MESH_TRANSPORT_SECURE_READY,mesh_transport_secure_state_v1(session[i]));
         check_equal(MESH_OK,mesh_transport_secure_get_binding_v1(session[i],transcript[i]));
     }
     check_equal(transcript[0],transcript[1],32u);
-    const uint8_t payload[]={0x10,0,0x92,0xff,0x31};
+    check_true(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
+    mesh_transport_secure_config_v1_t reused={0};
+    reused.network=live->network[1]; reused.delivery=mesh_delivery_direct_backend_v1();
+    reused.authority=&live->authority[1]; reused.responder_store=&store; reused.responder_ticket=&ticket;
+    uint8_t receiver_key[32]; memset(receiver_key,0x22,32u);
+    mesh_transport_secure_t *rejected=NULL;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_create_v1(&reused,receiver_key,RESPONDER_KEY,&rejected));
+    check_null(rejected);
     check_equal(MESH_OK,mesh_transport_secure_send_record_v1(session[0],payload,sizeof(payload)));
     secure_wait(live,session[0],&box[1]);
     check_equal(MESH_TRANSPORT_SECURE_HEADER+sizeof(payload)+MESH_TRANSPORT_SECURE_TAG,box[1].length);
@@ -297,6 +344,7 @@ static void qualify_secure_delivery(live_service_t *live) {
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_secure_receive_v1(session[1],live->network[1],
         box[1].source,box[1].wire,box[1].length,plain,sizeof(plain),&length));
     check_equal(MESH_TRANSPORT_SECURE_CLOSED,mesh_transport_secure_state_v1(session[1]));
+    check_false(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
     box[1].length=0u;
     /* Keep the original native write pending while retiring its local grant. */
     check_equal(MESH_OK,mesh_transport_secure_send_record_v1(session[0],payload,sizeof(payload)));
@@ -315,6 +363,7 @@ static void qualify_secure_delivery(live_service_t *live) {
         check_equal(MESH_OK,mesh_transport_secure_destroy_v1(session[i]));
         check_equal(MESH_OK,mesh_network_unregister_protocol_v1(live->network[i],MESH_TRANSPORT_SECURE_PROTOCOL_ID));
     }
+    mesh_stream_bind_store_destroy_v1(&store);
 }
 
 static void live_service_destroy(live_service_t *live) {

@@ -10,7 +10,18 @@
 #define DATA_KIND 4u
 #define HANDSHAKE_MAX 128u
 struct mesh_transport_secure_s {
-    mesh_transport_secure_config_v1_t config;
+    mesh_network_t *network;
+    const mesh_delivery_backend_v1_t *delivery;
+    mesh_service_authority_v1_t *authority;
+    mesh_service_claim_v1_t claim;
+    mesh_stream_bind_store_v1_t *store;
+    mesh_stream_bind_ticket_v1_t ticket;
+    mesh_stream_bind_initiator_v1_t initiator_bind;
+    uint64_t deadline_ms;
+    int initiator,owns_ticket;
+    uint8_t principal_private[32],prepared[MESH_STREAM_BIND_INIT_SIZE];
+    size_t prepared_length;
+    unsigned bind_step;
     mesh_service_endpoint_binding_v1_t binding;
     mesh_delivery_path_v1_t path;
     p2p_noise_backend_handshake_t handshake;
@@ -46,6 +57,13 @@ static int same_path(const mesh_delivery_path_v1_t *a,const mesh_delivery_path_v
 void mesh_transport_secure_close_v1(mesh_transport_secure_t *s) {
     if(!s) return;
     s->state=MESH_TRANSPORT_SECURE_CLOSED;
+    if(s->owns_ticket) {
+        (void)mesh_stream_bind_ticket_invalidate_v1(s->store,s->ticket.ticket_id,monotonic_ms());
+        s->owns_ticket=0;
+    }
+    mesh_mgmt_crypto_wipe(s->principal_private,32u);
+    mesh_mgmt_crypto_wipe(&s->initiator_bind,sizeof(s->initiator_bind));
+    mesh_mgmt_crypto_wipe(s->prepared,sizeof(s->prepared)); s->prepared_length=0u;
     p2p_noise_backend_handshake_destroy(&s->handshake);
     p2p_noise_backend_session_destroy(&s->cipher);
     mesh_mgmt_crypto_wipe(s->transcript,32u);
@@ -63,11 +81,19 @@ int mesh_transport_secure_revalidate_v1(mesh_transport_secure_t *s) {
     if(!s) return MESH_ERR_INVALID_ARG;
     if(s->state==MESH_TRANSPORT_SECURE_CLOSED) return MESH_ERR_CLOSED;
     uint64_t now=monotonic_ms();
-    if(!now || now>=s->config.deadline_ms) return fail(s,MESH_ERR_TIMEOUT);
-    uint64_t grant=mesh_service_authority_authorize_v1(s->config.authority,&s->config.claim);
+    if(!now || now>=s->deadline_ms) return fail(s,MESH_ERR_TIMEOUT);
+    uint64_t grant=mesh_service_authority_authorize_v1(s->authority,&s->claim);
     if(grant!=s->binding.grant_generation) return fail(s,MESH_ERR_UNAUTHORIZED);
+    if(s->store) {
+        int current=s->state==MESH_TRANSPORT_SECURE_READY
+            ? mesh_stream_bind_ticket_current_v1(s->store,&s->ticket,now)
+            : s->owns_ticket
+              ? mesh_stream_bind_ticket_challenge_current_v1(s->store,&s->ticket,s->transcript,now)
+              : mesh_stream_bind_ticket_issued_v1(s->store,&s->ticket,now);
+        if(!current) return fail(s,MESH_ERR_UNAUTHORIZED);
+    }
     mesh_delivery_path_v1_t current;
-    int rc=s->config.delivery->resolve(s->config.network,&s->path.target,&current);
+    int rc=s->delivery->resolve(s->network,&s->path.target,&current);
     if(rc!=MESH_OK) return fail(s,rc);
     if(!same_path(&s->path,&current)) return fail(s,MESH_ERR_STALE_EPOCH);
     return MESH_OK;
@@ -88,66 +114,98 @@ int mesh_transport_secure_get_terminal_v1(const mesh_transport_secure_t *s,
 /* Fixed canonical prologue: domain, session ID, selected backend, ordered
  * managed principals, certified member IDs and certificate epochs/serials,
  * exact service scope. No owner-local generation or struct padding. */
-static size_t prologue(const mesh_transport_secure_config_v1_t *c,
-    const mesh_service_endpoint_binding_v1_t *b,uint8_t *out) {
+static size_t prologue(const mesh_transport_secure_t *s,uint8_t *out) {
     static const uint8_t domain[]="TurboMesh-MTP-Noise-XX-v1";
+    const mesh_service_claim_v1_t *c=&s->claim;
+    const mesh_service_endpoint_binding_v1_t *b=&s->binding;
     size_t n=sizeof(domain)-1u;
     memcpy(out,domain,n);
-    memcpy(out+n,c->session_id,16u); n+=16u;
-    out[n++]=(uint8_t)c->delivery->mode;
-    memcpy(out+n,c->claim.mesh_id_hash,32u); n+=32u;
-    memcpy(out+n,c->claim.initiator_node_id,32u); n+=32u;
-    memcpy(out+n,c->claim.initiator_principal_key,32u); n+=32u;
-    memcpy(out+n,c->claim.responder_node_id,32u); n+=32u;
-    memcpy(out+n,c->claim.responder_principal_key,32u); n+=32u;
+    memcpy(out+n,s->ticket.ticket_id,32u); n+=32u;
+    out[n++]=(uint8_t)s->delivery->mode;
+    memcpy(out+n,c->mesh_id_hash,32u); n+=32u;
+    memcpy(out+n,c->initiator_node_id,32u); n+=32u;
+    memcpy(out+n,c->initiator_principal_key,32u); n+=32u;
+    memcpy(out+n,c->responder_node_id,32u); n+=32u;
+    memcpy(out+n,c->responder_principal_key,32u); n+=32u;
     memcpy(out+n,b->initiator_member,32u); n+=32u;
     memcpy(out+n,b->responder_member,32u); n+=32u;
     put64(out+n,b->initiator_epoch); n+=8u; put64(out+n,b->initiator_serial); n+=8u;
     put64(out+n,b->responder_epoch); n+=8u; put64(out+n,b->responder_serial); n+=8u;
-    if(!mesh_service_scope_encode_v1(&c->claim.service,out+n)) return 0u;
+    memcpy(out+n,s->ticket.claims.stream_id,16u); n+=16u;
+    put64(out+n,s->ticket.claims.stream_epoch); n+=8u;
+    put64(out+n,s->ticket.claims.admission_generation); n+=8u;
+    put64(out+n,s->ticket.issued_at_ms); n+=8u;
+    put64(out+n,s->ticket.expires_at_ms); n+=8u;
+    if(!mesh_service_scope_encode_v1(&c->service,out+n)) return 0u;
     return n+MESH_SERVICE_SCOPE_WIRE_SIZE;
 }
 int mesh_transport_secure_create_v1(const mesh_transport_secure_config_v1_t *cfg,
-    const uint8_t key[32],mesh_transport_secure_t **out) {
+    const uint8_t key[32],const uint8_t principal[32],mesh_transport_secure_t **out) {
     if(!out) return MESH_ERR_INVALID_ARG;
     *out=NULL;
-    if(!cfg || !key || !cfg->network || !cfg->authority || !cfg->delivery ||
+    if(!cfg || !key || !principal || !cfg->network || !cfg->authority || !cfg->delivery ||
        !cfg->delivery->resolve || !cfg->delivery->send ||
        (cfg->delivery->mode!=MESH_DELIVERY_DIRECT && cfg->delivery->mode!=MESH_DELIVERY_ROUTED) ||
-       (cfg->initiator!=0 && cfg->initiator!=1) || !nonzero(cfg->session_id,16u))
+       (cfg->requester ? (cfg->responder_store || cfg->responder_ticket)
+                       : (!cfg->responder_store || !cfg->responder_ticket)))
         return MESH_ERR_INVALID_ARG;
     uint64_t now=monotonic_ms();
-    if(!now || now>=cfg->deadline_ms) return MESH_ERR_TIMEOUT;
+    if(!now) return MESH_ERR_NETWORK;
     mesh_transport_secure_t *s=calloc(1u,sizeof(*s));
     if(!s) return MESH_ERR_NO_MEMORY;
-    s->config=*cfg;
-    int rc=mesh_service_authority_get_binding_v1(cfg->authority,&cfg->claim,&s->binding);
+    s->network=cfg->network; s->authority=cfg->authority; s->delivery=cfg->delivery;
+    s->initiator=cfg->requester!=NULL; s->store=cfg->responder_store;
+    s->ticket=s->initiator?cfg->requester->ticket:*cfg->responder_ticket;
+    int rc=MESH_ERR_UNAUTHORIZED;
+    if(!mesh_stream_bind_service_claim_v1(&s->ticket.claims,&s->claim) ||
+       !nonzero(s->ticket.ticket_id,16u)) goto bad;
+    rc=mesh_service_authority_get_binding_v1(s->authority,&s->claim,&s->binding);
     if(rc!=MESH_OK) goto bad;
-    const uint8_t *local=cfg->initiator?s->binding.initiator_member:s->binding.responder_member;
-    const uint8_t *remote=cfg->initiator?s->binding.responder_member:s->binding.initiator_member;
-    uint8_t pub[32];
-    if(p2p_public_key_from_private_key(key,pub)!=P2P_OK || !mesh_mgmt_crypto_equal_32(pub,local)) {
-        rc=MESH_ERR_UNAUTHORIZED; goto bad;
+    rc=MESH_ERR_UNAUTHORIZED;
+    if(s->initiator) {
+        mesh_service_authorizer_v1_t a={mesh_service_authority_authorize_v1,s->authority};
+        mesh_stream_bind_requester_ticket_v1_t checked={0};
+        if(cfg->requester->authorization_generation!=s->binding.grant_generation ||
+           mesh_stream_bind_requester_ticket_accept_v1(&s->ticket,&a,
+             cfg->requester->authorization_generation,cfg->requester->request_started_ms,now,&checked)
+             !=MESH_STREAM_BIND_OK ||
+           checked.deadline_ms!=cfg->requester->deadline_ms) goto bad;
+        s->deadline_ms=checked.deadline_ms;
+    } else {
+        if(s->store->authority.authorize!=mesh_service_authority_authorize_v1 ||
+           s->store->authority.context!=s->authority ||
+           !mesh_stream_bind_ticket_issued_v1(s->store,&s->ticket,now)) goto bad;
+        s->deadline_ms=s->ticket.expires_at_ms;
     }
+    const uint8_t *local=s->initiator?s->binding.initiator_member:s->binding.responder_member;
+    const uint8_t *remote=s->initiator?s->binding.responder_member:s->binding.initiator_member;
+    const uint8_t *expected=s->initiator?s->claim.initiator_principal_key:s->claim.responder_principal_key;
+    uint8_t pub[32];
+    if(p2p_public_key_from_private_key(key,pub)!=P2P_OK || !mesh_mgmt_crypto_equal_32(pub,local) ||
+       mesh_mgmt_ed25519_public_from_private(principal,pub)!=MESH_MGMT_CRYPTO_OK ||
+       !mesh_mgmt_crypto_equal_32(pub,expected)) goto bad;
+    memcpy(s->principal_private,principal,32u);
     mesh_delivery_target_v1_t target={0};
-    memcpy(target.mesh_id,cfg->claim.mesh_id_hash,32u);
-    memcpy(target.network_uid.bytes,cfg->claim.service.network_uid,16u);
+    memcpy(target.mesh_id,s->claim.mesh_id_hash,32u);
+    memcpy(target.network_uid.bytes,s->claim.service.network_uid,16u);
     memcpy(target.member_id,remote,32u);
     target.protocol_id=MESH_TRANSPORT_SECURE_PROTOCOL_ID; target.major=MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR;
-    rc=cfg->delivery->resolve(cfg->network,&target,&s->path);
+    rc=s->delivery->resolve(s->network,&target,&s->path);
     if(rc!=MESH_OK) goto bad;
     if(!mesh_mgmt_crypto_equal_32(s->path.source_member_id,local) ||
-       s->path.first_hop.network_generation!=cfg->claim.service.network_generation ||
-       s->path.first_hop.policy_epoch!=cfg->claim.service.policy_epoch) {
+       s->path.first_hop.network_generation!=s->claim.service.network_generation ||
+       s->path.first_hop.policy_epoch!=s->claim.service.policy_epoch) {
         rc=MESH_ERR_UNAUTHORIZED; goto bad;
     }
-    if(s->path.payload_limit<HEADER+HANDSHAKE_MAX) { rc=MESH_ERR_RESOURCE_EXHAUSTED; goto bad; }
-    uint8_t scope[512];
-    size_t n=prologue(cfg,&s->binding,scope);
-    if(!n || p2p_noise_backend_init(&s->handshake,cfg->initiator,key,scope,n)!=P2P_OK) {
+    if(s->path.payload_limit<HEADER+TAG+MESH_STREAM_BIND_INIT_SIZE) {
+        rc=MESH_ERR_RESOURCE_EXHAUSTED; goto bad;
+    }
+    uint8_t scope[640];
+    size_t n=prologue(s,scope);
+    if(!n || p2p_noise_backend_init(&s->handshake,s->initiator,key,scope,n)!=P2P_OK) {
         rc=MESH_ERR_NETWORK; goto bad;
     }
-    s->state=MESH_TRANSPORT_SECURE_HANDSHAKE; s->step=1u;
+    s->state=MESH_TRANSPORT_SECURE_HANDSHAKE; s->step=1u; s->bind_step=1u;
     *out=s; return MESH_OK;
 bad:
     mesh_transport_secure_close_v1(s); free(s); return rc;
@@ -171,47 +229,119 @@ static void terminal(void *context,const mesh_fabric_send_terminal_v1_t *t) {
     s->terminal_result=mesh_transport_secure_revalidate_v1(s);
     if(s->terminal_result!=MESH_OK) return;
     if(s->step==4u && s->state==MESH_TRANSPORT_SECURE_HANDSHAKE)
+        s->state=MESH_TRANSPORT_SECURE_BINDING;
+    else if(s->state==MESH_TRANSPORT_SECURE_BINDING && s->initiator && s->bind_step==4u)
         s->state=MESH_TRANSPORT_SECURE_READY;
 }
 static void prefix(mesh_transport_secure_t *s,uint8_t *wire,unsigned kind) {
-    memcpy(wire,"MTS1",4u); memcpy(wire+4u,s->config.session_id,16u);
+    memcpy(wire,"MTS1",4u); memcpy(wire+4u,s->ticket.ticket_id,16u);
     wire[20]=(uint8_t)kind; memset(wire+21u,0,3u);
 }
 static int send_wire(mesh_transport_secure_t *s,const uint8_t *wire,size_t length) {
-    int rc=s->config.delivery->send(s->config.network,&s->path,wire,length,terminal,s);
+    int rc=s->delivery->send(s->network,&s->path,wire,length,terminal,s);
     if(rc!=MESH_OK) return fail(s,rc);
     s->pending=1;
     return MESH_OK;
 }
-static int write_turn(const mesh_transport_secure_t *s) {
-    return s->config.initiator ? (s->step==1u || s->step==3u) : s->step==2u;
+static int write_turn(const mesh_transport_secure_t *s,unsigned step) {
+    return s->initiator ? (step==1u || step==3u) : step==2u;
 }
-int mesh_transport_secure_send_handshake_v1(mesh_transport_secure_t *s) {
-    int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
-    if(s->pending) return MESH_ERR_BUSY;
-    if(s->state!=MESH_TRANSPORT_SECURE_HANDSHAKE || !write_turn(s)) return MESH_ERR_INVALID_ARG;
-    uint8_t wire[HEADER+HANDSHAKE_MAX];
-    prefix(s,wire,s->step);
-    size_t n=0u;
-    if(p2p_noise_backend_write(&s->handshake,NULL,0u,wire+HEADER,HANDSHAKE_MAX,&n)!=P2P_OK)
+static int bind_failure(mesh_transport_secure_t *s,mesh_stream_bind_result_t rc) {
+    if(rc==MESH_STREAM_BIND_EXPIRED) return fail(s,MESH_ERR_TIMEOUT);
+    if(rc==MESH_STREAM_BIND_RESOURCE_EXHAUSTED) return fail(s,MESH_ERR_RESOURCE_EXHAUSTED);
+    if(rc==MESH_STREAM_BIND_CRYPTO_FAILURE || rc==MESH_STREAM_BIND_RANDOM_FAILURE)
         return fail(s,MESH_ERR_NETWORK);
-    if(++s->step==4u) { rc=split(s); if(rc!=MESH_OK) return rc; }
-    return send_wire(s,wire,HEADER+n);
+    return fail(s,MESH_ERR_UNAUTHORIZED);
 }
-int mesh_transport_secure_send_record_v1(mesh_transport_secure_t *s,const uint8_t *plain,size_t length) {
-    int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
-    if(s->pending) return MESH_ERR_BUSY;
-    if(s->state!=MESH_TRANSPORT_SECURE_READY || !plain || !length ||
-       length>P2P_NOISE_MAX_PLAINTEXT_SIZE || length>s->path.payload_limit-HEADER-TAG)
-        return MESH_ERR_INVALID_ARG;
+static int send_encrypted(mesh_transport_secure_t *s,const uint8_t *plain,size_t length) {
     uint8_t *wire=malloc(HEADER+length+TAG);
     if(!wire) return MESH_ERR_NO_MEMORY;
     prefix(s,wire,DATA_KIND);
     size_t n=0u;
+    int rc;
     if(p2p_noise_backend_encrypt(&s->cipher,plain,length,wire+HEADER,length+TAG,&n)!=P2P_OK)
         rc=fail(s,MESH_ERR_NETWORK);
     else rc=send_wire(s,wire,HEADER+n);
     free(wire); return rc;
+}
+int mesh_transport_secure_send_handshake_v1(mesh_transport_secure_t *s) {
+    int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
+    if(s->pending) return MESH_ERR_BUSY;
+    if(s->state==MESH_TRANSPORT_SECURE_HANDSHAKE) {
+        if(!write_turn(s,s->step)) return MESH_ERR_INVALID_ARG;
+        uint8_t wire[HEADER+HANDSHAKE_MAX];
+        prefix(s,wire,s->step);
+        size_t n=0u;
+        if(p2p_noise_backend_write(&s->handshake,NULL,0u,wire+HEADER,HANDSHAKE_MAX,&n)!=P2P_OK)
+            return fail(s,MESH_ERR_NETWORK);
+        if(++s->step==4u) { rc=split(s); if(rc!=MESH_OK) return rc; }
+        return send_wire(s,wire,HEADER+n);
+    }
+    if(s->state!=MESH_TRANSPORT_SECURE_BINDING || !write_turn(s,s->bind_step))
+        return MESH_ERR_INVALID_ARG;
+    if(s->bind_step==1u) {
+        mesh_stream_bind_result_t br=mesh_stream_bind_initiator_start_v1(&s->initiator_bind,
+            &s->ticket,s->principal_private,s->transcript,s->prepared);
+        if(br!=MESH_STREAM_BIND_OK) return bind_failure(s,br);
+        s->prepared_length=MESH_STREAM_BIND_INIT_SIZE;
+    }
+    if(!s->prepared_length) return fail(s,MESH_ERR_UNAUTHORIZED);
+    ++s->bind_step;
+    rc=send_encrypted(s,s->prepared,s->prepared_length);
+    mesh_mgmt_crypto_wipe(s->prepared,sizeof(s->prepared)); s->prepared_length=0u;
+    if(rc!=MESH_OK) return fail(s,rc);
+    return MESH_OK;
+}
+int mesh_transport_secure_send_record_v1(mesh_transport_secure_t *s,const uint8_t *plain,size_t length) {
+    int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
+    if(s->pending) return MESH_ERR_BUSY;
+    if(s->state!=MESH_TRANSPORT_SECURE_READY) return MESH_ERR_UNAUTHORIZED;
+    if(!plain || !length || length>P2P_NOISE_MAX_PLAINTEXT_SIZE ||
+       length>s->path.payload_limit-HEADER-TAG) return MESH_ERR_INVALID_ARG;
+    return send_encrypted(s,plain,length);
+}
+static int receive_bind(mesh_transport_secure_t *s,const uint8_t *plain,size_t length) {
+    mesh_stream_bind_result_t br;
+    if(write_turn(s,s->bind_step)) return fail(s,MESH_ERR_STALE_EPOCH);
+    switch(s->bind_step) {
+    case 1u:
+        /* Exact preprovisioned ticket, not any ticket with the same principal. */
+        if(length!=MESH_STREAM_BIND_INIT_SIZE ||
+           !mesh_mgmt_crypto_equal_32(plain+8u,s->ticket.ticket_id))
+            return fail(s,MESH_ERR_UNAUTHORIZED);
+        br=mesh_stream_bind_responder_accept_v1(s->store,plain,length,s->principal_private,
+            s->transcript,monotonic_ms(),s->prepared);
+        if(br!=MESH_STREAM_BIND_OK) return bind_failure(s,br);
+        s->owns_ticket=1;
+        s->prepared_length=MESH_STREAM_BIND_ACCEPT_SIZE;
+        mesh_mgmt_crypto_wipe(s->principal_private,32u);
+        break;
+    case 2u:
+        br=mesh_stream_bind_initiator_confirm_v1(&s->initiator_bind,plain,length,
+            s->principal_private,s->transcript,s->prepared);
+        if(br!=MESH_STREAM_BIND_OK) return bind_failure(s,br);
+        s->prepared_length=MESH_STREAM_BIND_CONFIRM_SIZE;
+        mesh_mgmt_crypto_wipe(s->principal_private,32u);
+        mesh_mgmt_crypto_wipe(&s->initiator_bind,sizeof(s->initiator_bind));
+        break;
+    case 3u: {
+        if(length!=MESH_STREAM_BIND_CONFIRM_SIZE ||
+           !mesh_mgmt_crypto_equal_32(plain+8u,s->ticket.ticket_id))
+            return fail(s,MESH_ERR_UNAUTHORIZED);
+        mesh_stream_bind_ticket_v1_t accepted;
+        br=mesh_stream_bind_responder_finish_v1(s->store,plain,length,s->transcript,
+            monotonic_ms(),&accepted);
+        if(br!=MESH_STREAM_BIND_OK) return bind_failure(s,br);
+        if(!mesh_stream_bind_ticket_current_v1(s->store,&s->ticket,monotonic_ms()))
+            return fail(s,MESH_ERR_UNAUTHORIZED);
+        s->state=MESH_TRANSPORT_SECURE_READY;
+        break;
+    }
+    default:
+        return fail(s,MESH_ERR_STALE_EPOCH);
+    }
+    ++s->bind_step;
+    return MESH_OK;
 }
 int mesh_transport_secure_receive_v1(mesh_transport_secure_t *s,mesh_network_t *network,
     const uint8_t source[32],const uint8_t *wire,size_t length,
@@ -220,20 +350,20 @@ int mesh_transport_secure_receive_v1(mesh_transport_secure_t *s,mesh_network_t *
     *plain_length=0u;
     int rc=mesh_transport_secure_revalidate_v1(s); if(rc!=MESH_OK) return rc;
     if(s->pending) return MESH_ERR_BUSY;
-    if(!source || network!=s->config.network || !mesh_mgmt_crypto_equal_32(source,s->path.target.member_id))
+    if(!source || network!=s->network || !mesh_mgmt_crypto_equal_32(source,s->path.target.member_id))
         return MESH_ERR_UNAUTHORIZED;
     if(!wire || length<=HEADER || length>s->path.payload_limit ||
-       memcmp(wire,"MTS1",4u) || memcmp(wire+4u,s->config.session_id,16u) ||
+       memcmp(wire,"MTS1",4u) || memcmp(wire+4u,s->ticket.ticket_id,16u) ||
        nonzero(wire+21u,3u)) return MESH_ERR_UNAUTHORIZED;
     if(s->state==MESH_TRANSPORT_SECURE_HANDSHAKE) {
-        if(write_turn(s) || wire[20]!=s->step || length>HEADER+HANDSHAKE_MAX)
+        if(write_turn(s,s->step) || wire[20]!=s->step || length>HEADER+HANDSHAKE_MAX)
             return fail(s,MESH_ERR_STALE_EPOCH);
         uint8_t empty[1]; size_t n=0u;
         if(p2p_noise_backend_read(&s->handshake,wire+HEADER,length-HEADER,empty,sizeof(empty),&n)!=P2P_OK || n)
             return fail(s,MESH_ERR_UNAUTHORIZED);
         if(++s->step==4u) {
             rc=split(s); if(rc!=MESH_OK) return rc;
-            s->state=MESH_TRANSPORT_SECURE_READY;
+            s->state=MESH_TRANSPORT_SECURE_BINDING;
         }
         return MESH_OK;
     }
@@ -242,6 +372,12 @@ int mesh_transport_secure_receive_v1(mesh_transport_secure_t *s,mesh_network_t *
     if(!plain || capacity<length-HEADER) return MESH_ERR_RESOURCE_EXHAUSTED;
     if(p2p_noise_backend_decrypt(&s->cipher,wire+HEADER,length-HEADER,plain,capacity,plain_length)!=P2P_OK)
         return fail(s,MESH_ERR_UNAUTHORIZED);
+    if(s->state==MESH_TRANSPORT_SECURE_BINDING) {
+        rc=receive_bind(s,plain,*plain_length);
+        mesh_mgmt_crypto_wipe(plain,*plain_length);
+        *plain_length=0u;
+        return rc;
+    }
     return MESH_OK;
 }
 int mesh_transport_secure_get_binding_v1(mesh_transport_secure_t *s,uint8_t out[32]) {

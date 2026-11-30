@@ -1,7 +1,7 @@
 #ifndef TURBO_MESH_TRANSPORT_SECURE_H
 #define TURBO_MESH_TRANSPORT_SECURE_H
 
-#include "mesh_service_authority.h"
+#include "mesh_stream_bind.h"
 #include "turbo_mesh_delivery.h"
 
 #ifdef __cplusplus
@@ -16,31 +16,38 @@ extern "C" {
 typedef struct mesh_transport_secure_s mesh_transport_secure_t;
 typedef enum {
     MESH_TRANSPORT_SECURE_HANDSHAKE=1,
-    MESH_TRANSPORT_SECURE_READY=2,
-    MESH_TRANSPORT_SECURE_CLOSED=3
+    MESH_TRANSPORT_SECURE_BINDING=2,
+    MESH_TRANSPORT_SECURE_READY=3,
+    MESH_TRANSPORT_SECURE_CLOSED=4
 } mesh_transport_secure_state_t;
 
 typedef struct {
     mesh_network_t *network;
     const mesh_delivery_backend_v1_t *delivery;
     mesh_service_authority_v1_t *authority;
-    mesh_service_claim_v1_t claim;
-    uint8_t session_id[16]; /* unique, explicitly provisioned for both endpoints */
-    uint64_t deadline_ms; /* local monotonic, exclusive */
-    int initiator; /* exactly 0 or 1 */
+    /* Exactly one role. The requester supplies the previously accepted
+     * delivery (original deadline/grant generation); responder supplies
+     * the expected issued ticket and its original store. Copied ticket,
+     * borrowed store. The ticket ID supplies the session demux prefix. */
+    const mesh_stream_bind_requester_ticket_v1_t *requester;
+    mesh_stream_bind_store_v1_t *responder_store;
+    const mesh_stream_bind_ticket_v1_t *responder_ticket;
 } mesh_transport_secure_config_v1_t;
 
 /* One explicitly provisioned endpoint Noise XX session, using the existing
  * Noise-C provider. Caller registers protocol 3/1.0 and demultiplexes
  * authenticated ingress to this object outside the Fabric callback.
- * A separate endpoint proof of principal signing-key possession (the
- * existing ticket bind) must run inside this channel before service IO.
+ * The existing signed INIT/ACCEPT/CONFIRM runs inside the Noise channel
+ * before application IO. No raw preauthorization record send. Both private
+ * keys must match their certified identities. The responder store must
+ * outlive the session; only an owned challenge is invalidated on close.
  * This slice requires adjacent grants; no routed reliability claim.
  * Network, authority, backend outlive open session. Close before detach or
  * destroying them. No automatic handshake retry, new socket or poll loop.
  * Only one pending write; early inbound records must be retained by owner. */
 int mesh_transport_secure_create_v1(const mesh_transport_secure_config_v1_t *config,
-    const uint8_t local_member_private[32],mesh_transport_secure_t **out);
+    const uint8_t local_member_private[32],const uint8_t local_principal_private[32],
+    mesh_transport_secure_t **out);
 void mesh_transport_secure_close_v1(mesh_transport_secure_t *session);
 int mesh_transport_secure_destroy_v1(mesh_transport_secure_t *session);
 int mesh_transport_secure_revalidate_v1(mesh_transport_secure_t *session);
@@ -52,7 +59,8 @@ int mesh_transport_secure_pending_v1(const mesh_transport_secure_t *session);
 int mesh_transport_secure_get_terminal_v1(const mesh_transport_secure_t *session,
     mesh_fabric_send_terminal_v1_t *terminal,int *endpoint_result);
 
-/* Success admits exactly one original first-hop native write. The caller
+/* Advance the current outbound Noise or Ticket handshake flight. Success
+ * admits exactly one original first-hop native write. The caller
  * must wait for its terminal (pending becomes zero) before advancing.
  * On failure after encryption/handshake advancement the session closes:
  * a consumed Noise counter cannot be retried on this ordered channel. */
@@ -62,13 +70,13 @@ int mesh_transport_secure_send_record_v1(mesh_transport_secure_t *session,const 
 /* Authenticated origin is supplied by the selected delivery's actual receive
  * boundary, never decoded from attacker-controlled bytes. Output scratch
  * capacity for a record must cover its ciphertext length. Handshake returns
- * zero bytes. Wrong ingress/session scope is rejected without consuming a
+ * zero bytes, including encrypted Ticket handshake flights. Wrong ingress/session scope is rejected without consuming a
  * record; bad ordering/tag/replay in this session closes it. BUSY leaves
  * state unchanged while an admitted write owns its terminal. */
 int mesh_transport_secure_receive_v1(mesh_transport_secure_t *session,mesh_network_t *network,
     const uint8_t authenticated_source[32],const uint8_t *wire,size_t length,
     uint8_t *plain,size_t capacity,size_t *plain_length);
-/* Noise transcript binding for the existing service ticket protocol. */
+/* Noise transcript, available only after the service bind is READY. */
 int mesh_transport_secure_get_binding_v1(mesh_transport_secure_t *session,uint8_t out[32]);
 
 #ifdef __cplusplus

@@ -179,16 +179,23 @@ static mesh_stream_bind_result_t validate_live_entry(mesh_stream_bind_store_entr
   return MESH_STREAM_BIND_OK;
 }
 
+int mesh_stream_bind_service_claim_v1(const mesh_stream_bind_claims_v1_t *claims,
+    mesh_service_claim_v1_t *out) {
+  if(!out) return 0;
+  memset(out,0,sizeof(*out));
+  if(!claims_are_valid(claims)) return 0;
+  memcpy(out->mesh_id_hash,claims->mesh_id_hash,32u);
+  memcpy(out->initiator_node_id,claims->initiator_node_id,32u);
+  memcpy(out->initiator_principal_key,claims->initiator_principal_key,32u);
+  memcpy(out->responder_node_id,claims->responder_node_id,32u);
+  memcpy(out->responder_principal_key,claims->responder_principal_key,32u);
+  out->service=claims->service;
+  return 1;
+}
 uint64_t mesh_stream_bind_authorization_v1(
     const mesh_service_authorizer_v1_t *authority,const mesh_stream_bind_claims_v1_t *claims) {
-  if(!authority || !authority->authorize || !claims_are_valid(claims)) return 0u;
-  mesh_service_claim_v1_t claim={0};
-  memcpy(claim.mesh_id_hash,claims->mesh_id_hash,32u);
-  memcpy(claim.initiator_node_id,claims->initiator_node_id,32u);
-  memcpy(claim.initiator_principal_key,claims->initiator_principal_key,32u);
-  memcpy(claim.responder_node_id,claims->responder_node_id,32u);
-  memcpy(claim.responder_principal_key,claims->responder_principal_key,32u);
-  claim.service=claims->service;
+  mesh_service_claim_v1_t claim;
+  if(!authority || !authority->authorize || !mesh_stream_bind_service_claim_v1(claims,&claim)) return 0u;
   return authority->authorize(authority->context,&claim);
 }
 mesh_stream_bind_result_t mesh_stream_bind_requester_ticket_accept_v1(
@@ -222,21 +229,40 @@ static int entry_authorized(const mesh_stream_bind_store_v1_t *store,
       mesh_stream_bind_authorization_v1(&store->authority,&entry->ticket.claims)==
           entry->authorization_generation;
 }
-int mesh_stream_bind_ticket_issued_v1(mesh_stream_bind_store_v1_t *store,
-                                    const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
+static int same_ticket(const mesh_stream_bind_ticket_v1_t *a,const mesh_stream_bind_ticket_v1_t *b) {
+  const mesh_stream_bind_claims_v1_t *x=&a->claims,*y=&b->claims;
+  return mesh_mgmt_crypto_equal_32(a->ticket_id,b->ticket_id) &&
+      a->issued_at_ms==b->issued_at_ms && a->expires_at_ms==b->expires_at_ms &&
+      mesh_mgmt_crypto_equal_32(x->mesh_id_hash,y->mesh_id_hash) &&
+      mesh_mgmt_crypto_equal_32(x->initiator_node_id,y->initiator_node_id) &&
+      mesh_mgmt_crypto_equal_32(x->initiator_principal_key,y->initiator_principal_key) &&
+      mesh_mgmt_crypto_equal_32(x->responder_node_id,y->responder_node_id) &&
+      mesh_mgmt_crypto_equal_32(x->responder_principal_key,y->responder_principal_key) &&
+      !memcmp(x->stream_id,y->stream_id,sizeof(x->stream_id)) &&
+      x->stream_epoch==y->stream_epoch && x->admission_generation==y->admission_generation &&
+      mesh_service_scope_equal_v1(&x->service,&y->service);
+}
+static int ticket_at_state(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,mesh_stream_bind_ticket_state_t state,
+    const uint8_t *binding,uint64_t now_ms) {
   if(!ticket) return 0;
   mesh_stream_bind_store_entry_v1_t *entry=find_ticket(store,ticket->ticket_id);
-  return entry && entry->state==MESH_STREAM_BIND_TICKET_ISSUED &&
+  return entry && entry->state==state && same_ticket(&entry->ticket,ticket) &&
       now_ms>=entry->ticket.issued_at_ms && now_ms<entry->ticket.expires_at_ms &&
+      (!binding || mesh_mgmt_crypto_equal_32(binding,entry->channel_binding)) &&
       entry_authorized(store,entry);
 }
+int mesh_stream_bind_ticket_issued_v1(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
+  return ticket_at_state(store,ticket,MESH_STREAM_BIND_TICKET_ISSUED,NULL,now_ms);
+}
 int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
-                                       const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
-  if(!ticket) return 0;
-  mesh_stream_bind_store_entry_v1_t *entry=find_ticket(store,ticket->ticket_id);
-  return entry && entry->state==MESH_STREAM_BIND_TICKET_CONSUMED &&
-      now_ms>=entry->ticket.issued_at_ms && now_ms<entry->ticket.expires_at_ms &&
-      entry_authorized(store,entry);
+    const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
+  return ticket_at_state(store,ticket,MESH_STREAM_BIND_TICKET_CONSUMED,NULL,now_ms);
+}
+int mesh_stream_bind_ticket_challenge_current_v1(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,const uint8_t binding[32],uint64_t now_ms) {
+  return binding && ticket_at_state(store,ticket,MESH_STREAM_BIND_TICKET_CHALLENGE,binding,now_ms);
 }
 
 static int ticket_matches_init(const mesh_stream_bind_ticket_v1_t *ticket, const uint8_t *input) {
