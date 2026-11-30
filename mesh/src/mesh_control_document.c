@@ -1,5 +1,5 @@
 #include "mesh_control_document.h"
-#include "turbo_mesh_multi_network.h"
+#include "turbo_mesh_vpn.h"
 
 _Static_assert(MESH_CONTROL_NETWORK_TICKET_SIZE_V1==MESH_MEMBERSHIP_WIRE_SIZE,"membership size");
 _Static_assert(MESH_CONTROL_NETWORK_VPN_SIZE_V1==MESH_VPN_MEMBERSHIP_WIRE_SIZE,"VPN membership size");

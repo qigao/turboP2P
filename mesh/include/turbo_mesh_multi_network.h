@@ -19,7 +19,6 @@ extern "C" {
 #define MESH_NETWORK_IDENTITY_SIZE 32u
 #define MESH_NETWORK_SIGNATURE_SIZE 64u
 #define MESH_MEMBERSHIP_WIRE_SIZE 288u
-#define MESH_VPN_MEMBERSHIP_WIRE_SIZE 84u
 #define MESH_NETWORK_NAME_MAX 63u
 #define MESH_NETWORK_FRAME_MAX (64u * 1024u)
 #define MESH_NETWORK_DEFAULT_LIMIT 16u
@@ -28,16 +27,13 @@ extern "C" {
 #define MESH_NETWORK_BINDING_HARD_LIMIT 4096u
 #define MESH_NETWORK_ISSUER_HARD_LIMIT 64u
 #define MESH_NETWORK_PEER_HARD_LIMIT 256u
-#define MESH_NETWORK_ROUTE_HARD_LIMIT 256u
 #define MESH_FABRIC_PROTOCOL_LIMIT 8u
 #define MESH_FABRIC_SEND_DEFAULT_LIMIT 256u
 #define MESH_FABRIC_SEND_HARD_LIMIT 4096u
-#define MESH_FABRIC_PROTOCOL_IPV4 1u
 #define MESH_NETWORK_PACKET_DEFAULT_MAX 65392u
-#define MESH_NETWORK_MTU_MIN 576u
-#define MESH_NETWORK_MTU_MAX 9000u
 
 typedef struct mesh_fabric_s mesh_fabric_t;
+struct mesh_vpn_profile_spec_v1_s;
 
 typedef struct {
     uint8_t bytes[MESH_NETWORK_UID_SIZE];
@@ -59,38 +55,6 @@ typedef enum {
     MESH_NETWORK_PACKET_IN = 1,
     MESH_NETWORK_PACKET_OUT = 2,
 } mesh_network_packet_direction_v2_t;
-
-/** VPN permissions, not generic Fabric membership roles. */
-typedef enum {
-    MESH_VPN_ROLE_ACCESS = 1u << 0,
-    MESH_VPN_ROLE_SUBNET_ROUTER = 1u << 1,
-    MESH_VPN_ROLE_EXIT = 1u << 2,
-    MESH_VPN_ROLE_NETWORK_GATEWAY = 1u << 3,
-    MESH_VPN_ROLE_KNOWN_MASK =
-        MESH_VPN_ROLE_ACCESS | MESH_VPN_ROLE_SUBNET_ROUTER |
-        MESH_VPN_ROLE_EXIT | MESH_VPN_ROLE_NETWORK_GATEWAY,
-} mesh_vpn_role_v1_t;
-
-typedef enum {
-    /** A non-default external prefix terminated by a member router. */
-    MESH_NETWORK_ROUTE_SUBNET = 1,
-    /** The 0.0.0.0/0 route terminated by a member exit. */
-    MESH_NETWORK_ROUTE_EXIT = 2,
-} mesh_network_route_kind_v2_t;
-
-/**
- * One controller-compiled route. next_hop_node_id identifies the terminal
- * gateway member, not an unauthenticated virtual IP. destination_network is
- * a canonical masked IPv4 value in the same numeric representation used by
- * membership tickets. Lower metric wins after longest-prefix selection.
- */
-typedef struct {
-    uint32_t destination_network;
-    uint8_t prefix_length;
-    uint8_t kind; /* mesh_network_route_kind_v2_t */
-    uint16_t metric;
-    uint8_t next_hop_node_id[MESH_NETWORK_IDENTITY_SIZE];
-} mesh_network_route_v2_t;
 
 /** Controller issuer key copied by mesh_fabric_create_v2(). */
 typedef struct {
@@ -119,34 +83,10 @@ typedef struct {
     uint8_t signature[MESH_NETWORK_SIGNATURE_SIZE];
 } mesh_network_membership_ticket_v1_t;
 
-/* Optional VPN credential, separately signed with the exact base membership
- * signature. Zero initialization means no VPN permission. */
-typedef struct {
-    uint32_t ipv4_address;
-    uint8_t ipv4_prefix;
-    uint32_t roles;
-    uint8_t signature[MESH_NETWORK_SIGNATURE_SIZE];
-} mesh_vpn_membership_v1_t;
-
-typedef int (*mesh_network_packet_authorizer_v2_fn)(
-    mesh_network_t *network,
-    mesh_network_packet_direction_v2_t direction,
-    const uint8_t remote_node_id[MESH_NETWORK_IDENTITY_SIZE],
-    const uint8_t *packet,
-    size_t packet_len,
-    void *user_data);
-
-typedef void (*mesh_network_packet_received_v2_fn)(
-    mesh_network_t *network,
-    const uint8_t remote_node_id[MESH_NETWORK_IDENTITY_SIZE],
-    const uint8_t *packet,
-    size_t packet_len,
-    void *user_data);
-
 /* Exact local upper protocol registration. Authorization applies in both
  * directions; callbacks return nonzero to permit and must not reenter.
  * Context is borrowed until unregister/detach, bytes only during callback.
- * Protocol 1 is reserved for the IPv4 profile. */
+ * Composed owner profiles reserve their own protocol IDs. */
 typedef int (*mesh_fabric_frame_authorize_fn)(
     mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
     const uint8_t remote[32],const uint8_t *payload,size_t length,void *context);
@@ -199,17 +139,11 @@ typedef struct {
     mesh_network_lifecycle_v2_t lifecycle;
     mesh_network_attach_mode_v2_t attach_mode;
     mesh_network_membership_ticket_v1_t local_membership;
-    mesh_vpn_membership_v1_t local_vpn;
+    /* Optional composed VPN profile; copied by the owner. */
+    const struct mesh_vpn_profile_spec_v1_s *vpn;
     /** Contiguous authorized_peer_count * 32-byte managed node IDs; copied. */
     const uint8_t *authorized_peer_node_ids;
     size_t authorized_peer_count;
-    mesh_network_packet_authorizer_v2_fn authorize_packet;
-    mesh_network_packet_received_v2_fn on_packet_received;
-    void *user_data;
-    /** Route data is borrowed for the call and copied into the snapshot. */
-    uint64_t route_epoch;
-    const mesh_network_route_v2_t *routes;
-    size_t route_count;
 } mesh_network_spec_v2_t;
 
 typedef struct {
@@ -218,8 +152,6 @@ typedef struct {
     uint64_t generation;
     uint64_t policy_epoch;
     mesh_network_lifecycle_v2_t lifecycle;
-    uint32_t ipv4_address;
-    uint8_t ipv4_prefix;
     uint16_t mtu;
     size_t active_bindings;
     uint64_t packets_tx;
@@ -228,11 +160,6 @@ typedef struct {
     uint64_t bytes_rx;
     uint64_t rejected_frames;
     uint64_t replay_drops;
-    uint64_t route_epoch;
-    size_t route_count;
-    uint64_t routed_packets_tx;
-    uint64_t routed_packets_rx;
-    uint64_t route_misses;
 } mesh_network_status_v2_t;
 
 typedef struct {
@@ -278,16 +205,6 @@ MESH_API int mesh_network_membership_ticket_verify_v1(
     const mesh_network_issuer_v1_t *issuer,
     uint64_t now_unix_s);
 
-/* Verify the base member with the trusted issuer before its VPN credential. */
-MESH_API int mesh_vpn_membership_encode_v1(const mesh_vpn_membership_v1_t *profile,
-    uint8_t *out,size_t capacity,size_t *out_len);
-MESH_API int mesh_vpn_membership_decode_v1(const uint8_t *in,size_t length,
-    mesh_vpn_membership_v1_t *profile);
-MESH_API int mesh_vpn_membership_sign_v1(mesh_vpn_membership_v1_t *profile,
-    const mesh_network_membership_ticket_v1_t *member,const uint8_t private_key[32]);
-MESH_API int mesh_vpn_membership_verify_v1(const mesh_vpn_membership_v1_t *profile,
-    const mesh_network_membership_ticket_v1_t *member,const mesh_network_issuer_v1_t *issuer);
-
 /**
  * Create one shared authenticated addressless underlay. Config and nested arrays are
  * borrowed only for the call; issuer keys are copied. The returned fabric is
@@ -326,17 +243,6 @@ MESH_API int mesh_network_apply_snapshot_v2(
 MESH_API int mesh_fabric_detach_network_v2(
     mesh_fabric_t *fabric, const mesh_network_uid_t *network_uid,
     uint64_t drain_timeout_ms);
-
-/**
- * Direct-member or explicitly routed IPv4 data path. A route terminates at one
- * authorized SUBNET_ROUTER/EXIT member after one authenticated underlay hop;
- * generic member-to-member relay remains unsupported. deadline_after_ms must
- * be nonzero. V2 performs bounded synchronous admission and does not retain
- * the caller's packet after this function returns.
- */
-MESH_API int mesh_network_send_packet_v2(
-    mesh_network_t *network, const uint8_t *packet, size_t packet_len,
-    uint64_t deadline_after_ms);
 
 typedef enum {
     MESH_FABRIC_MEMBER_OPENING=1,
@@ -393,13 +299,6 @@ MESH_API int mesh_network_send_frame_v1(mesh_network_t *network,
 
 MESH_API int mesh_network_get_status_v2(
     mesh_network_t *network, mesh_network_status_v2_t *out_status);
-/** Return one canonical route snapshot entry by stable sorted index. */
-MESH_API int mesh_network_get_route_v2(
-    mesh_network_t *network, size_t index, mesh_network_route_v2_t *out_route);
-/** Resolve the deterministic configured route without requiring a live peer. */
-MESH_API int mesh_network_lookup_route_v2(
-    mesh_network_t *network, uint32_t destination_ipv4,
-    mesh_network_route_v2_t *out_route);
 MESH_API int mesh_fabric_get_status_v2(
     mesh_fabric_t *fabric, mesh_fabric_status_v2_t *out_status);
 

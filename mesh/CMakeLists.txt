@@ -4,6 +4,7 @@
 add_library(mesh SHARED
   src/mesh.c
   src/mesh_multi_network.c
+  src/mesh_vpn_profile.c
   src/mesh_flow_ruleset.c
   src/mesh_flow_runtime.c
   src/mesh_mgmt_crypto.c
