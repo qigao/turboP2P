@@ -3,7 +3,7 @@
 
 #include "mesh_service_scope.h"
 #include "mesh_mgmt_identity.h"
-#include "turbo_mesh_multi_network.h"
+#include "turbo_mesh_delivery.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -70,10 +70,12 @@ int mesh_service_authority_revoke_identity_v1(mesh_service_authority_v1_t *autho
 
 /* One formal grant API. Match both enrolled principals and their verified
  * Fabric members, exact resource scope, current Network epochs and live
- * adjacent membership generation. Management roles are not capabilities.
- * No raw caller-supplied member mapping or second grant implementation. */
+ * adjacent membership generation (Direct) or exact current signed topology,
+ * route and live first hop (Routed). Explicit backend, no fallback.
+ * Management roles are not capabilities. Backend outlives the grant. */
 int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *authority,
-    const mesh_service_claim_v1_t *claim,uint64_t *out_generation);
+    const mesh_service_claim_v1_t *claim,const mesh_delivery_backend_v1_t *delivery,
+    uint64_t *out_generation);
 int mesh_service_authority_revoke_v1(mesh_service_authority_v1_t *authority,uint64_t generation);
 /* Live check of exact scope and both identities against current membership.
  * Detached Networks, old policy epochs and replaced physical member
@@ -88,6 +90,7 @@ typedef struct {
     uint8_t initiator_member[32],responder_member[32];
     uint64_t initiator_epoch,initiator_serial,responder_epoch,responder_serial;
     uint64_t grant_generation;
+    const mesh_delivery_backend_v1_t *delivery;
 } mesh_service_endpoint_binding_v1_t;
 int mesh_service_authority_get_binding_v1(mesh_service_authority_v1_t *authority,
     const mesh_service_claim_v1_t *claim,mesh_service_endpoint_binding_v1_t *out);

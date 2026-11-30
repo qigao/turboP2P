@@ -457,7 +457,7 @@ static void test_real_mmp_to_mts_stream(void) {
     for(size_t i=0;i<2u;++i) {
         check_equal(MESH_OK,mesh_service_authority_enroll_v1(&live.authority[i],live.certificate[0],sizeof(live.certificate[0])));
         check_equal(MESH_OK,mesh_service_authority_enroll_v1(&live.authority[i],live.certificate[1],sizeof(live.certificate[1])));
-        check_equal(MESH_OK,mesh_service_authority_grant_v1(&live.authority[i],&live.claim,&live.grant[i]));
+        check_equal(MESH_OK,mesh_service_authority_grant_v1(&live.authority[i],&live.claim,mesh_delivery_direct_backend_v1(),&live.grant[i]));
         real_certified_endpoint(&ep[i],&live,i,principal[i]);
         mesh_stream_registry_config_v1_t rc={2u,1u,i+1u};
         check_equal(MESH_OK,mesh_transport_endpoint_registry_create_v1(live.network[i],&rc,&r[i]));
@@ -471,7 +471,7 @@ static void test_real_mmp_to_mts_stream(void) {
     bootstrap.host="127.0.0.1"; bootstrap.port=(uint16_t)port;
     ep[0].config.bootstraps=&bootstrap; ep[0].config.bootstrap_count=1u; live_start(&ep[0]);
     for(size_t i=0;i<2u;++i) {
-        mesh_service_stream_config_v1_t config={&ep[i].runtime,live.network[i],r[i],&live.authority[i],
+        mesh_service_stream_config_v1_t config={&ep[i].runtime,live.network[i],mesh_delivery_direct_backend_v1(),r[i],&live.authority[i],
             &ep[i].store,ep[i].secret,i?select_service_receiver:NULL,&sink};
         check_equal(MESH_OK,mesh_service_stream_control_init_v1(&ep[i].stream_control,&config));
     }

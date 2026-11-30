@@ -34,7 +34,7 @@ static int provision(mesh_service_stream_control_v1_t *c,mesh_service_stream_slo
     const mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn event,void *context) {
     mesh_transport_secure_config_v1_t secure={0};
     secure.network=c->config.network;
-    secure.delivery=mesh_delivery_direct_backend_v1();
+    secure.delivery=c->config.delivery;
     secure.authority=c->config.authority;
     if(delivery) secure.requester=delivery;
     else { secure.responder_store=c->config.store; secure.responder_ticket=&c->reply.ticket; }
@@ -44,7 +44,7 @@ static int provision(mesh_service_stream_control_v1_t *c,mesh_service_stream_slo
 int mesh_service_stream_control_init_v1(mesh_service_stream_control_v1_t *c,
     const mesh_service_stream_config_v1_t *config) {
     if(!c || !config || !config->runtime || !config->runtime->router.signer_template ||
-       !config->network || !config->endpoints || !config->authority || !config->store ||
+       !config->network || !config->delivery || !config->endpoints || !config->authority || !config->store ||
        !config->member_private_key || config->store->authority.authorize!=mesh_service_authority_authorize_v1 ||
        config->store->authority.context!=config->authority) return MESH_ERR_INVALID_ARG;
     if(c->initialized) return MESH_ERR_ALREADY_EXISTS;

@@ -700,6 +700,7 @@ static int resolve_routed(mesh_network_t *network,const mesh_delivery_target_v1_
     mesh_delivery_path_v1_t plan=direct;
     plan.target=*target; plan.mode=MESH_DELIVERY_ROUTED;
     plan.route_generation=route->topology_sequence; plan.payload_limit=limit-overhead;
+    plan.native_overhead=overhead;
     rc=delivery_digest(route,target,plan.route_digest);
     if(rc!=MESH_OK) return rc;
     *out=plan; *router=r;
@@ -736,7 +737,7 @@ static int routed_delivery_send(mesh_network_t *network,const mesh_delivery_path
        path->egress_registration_generation!=current.egress_registration_generation ||
        path->route_generation!=current.route_generation ||
        !mesh_mgmt_crypto_equal_32(path->route_digest,current.route_digest) ||
-       path->payload_limit!=current.payload_limit) return MESH_ERR_STALE_EPOCH;
+       path->payload_limit!=current.payload_limit || path->native_overhead!=current.native_overhead) return MESH_ERR_STALE_EPOCH;
     if(length>current.payload_limit) return MESH_ERR_INVALID_ARG;
     return send_route(r,&route,path->target.protocol_id,path->target.major,path->target.minor,
         payload,length,complete,context);

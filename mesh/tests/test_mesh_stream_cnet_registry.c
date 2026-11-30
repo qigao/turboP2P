@@ -129,13 +129,13 @@ static void live_service_setup(live_service_t *live,test_pair_t *pair) {
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_enroll_v1(a,expired,sizeof(expired)));
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_enroll_v1(a,other_issuer,sizeof(other_issuer)));
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_enroll_v1(a,wrong_mesh,sizeof(wrong_mesh)));
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(a,claim,&live->grant[i]));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(a,claim,mesh_delivery_direct_backend_v1(),&live->grant[i]));
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(a,live->certificate[0],sizeof(live->certificate[0])));
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(a,live->certificate[1],sizeof(live->certificate[1])));
     check_equal(0u,mesh_service_authority_authorize_v1(a,claim)); /* certificate != service grant */
     wrong=*claim; wrong.initiator_principal_key[0]^=1u;
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(a,&wrong,&live->grant[i]));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(a,claim,&live->grant[i]));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(a,&wrong,mesh_delivery_direct_backend_v1(),&live->grant[i]));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(a,claim,mesh_delivery_direct_backend_v1(),&live->grant[i]));
   }
 
   mesh_stream_bind_claims_v1_t claims={0};
@@ -367,7 +367,7 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
     /* Keep the original native write pending while retiring its local grant. */
     check_equal(MESH_OK,mesh_transport_secure_send_record_v1(session[0],payload,sizeof(payload)));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(&live->authority[0],live->grant[0]));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live->authority[0],&live->claim,&live->grant[0]));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live->authority[0],&live->claim,mesh_delivery_direct_backend_v1(),&live->grant[0]));
     /* Original grant cannot be replaced in the established Noise session. */
     uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
     while(mesh_transport_secure_pending_v1(session[0]) && monotonic_ms()<deadline)
@@ -542,11 +542,11 @@ spec("authenticated CNet registry routes") {
     check_equal(0u,mesh_service_authority_authorize_v1(&live.authority[1],&live.claim));
     check_equal(MESH_ERR_STALE_EPOCH,mesh_service_authority_enroll_v1(&live.authority[1],
         live.certificate[1],sizeof(live.certificate[1])));
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&live.authority[1],&live.claim,&replacement));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&live.authority[1],&live.claim,mesh_delivery_direct_backend_v1(),&replacement));
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&live.authority[1],live.renewed,sizeof(live.renewed)));
     check_equal(MESH_ERR_STALE_EPOCH,mesh_service_authority_revoke_identity_v1(&live.authority[1],
         live.claim.responder_node_id,1u,2u));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live.authority[1],&live.claim,&replacement));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live.authority[1],&live.claim,mesh_delivery_direct_backend_v1(),&replacement));
     check_true(replacement!=live.grant[1]);
     check_equal(MESH_STREAM_CHANNEL_AUTH_REQUIRED,settle_held(&pair,SALTS_OK,pair.receiver.held_bytes,pair.now));
     check_equal(MESH_STREAM_CHANNEL_REVOKED,query(&pair,handle).state);

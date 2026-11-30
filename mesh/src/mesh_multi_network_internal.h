@@ -25,6 +25,12 @@ int mesh_internal_visit_v2_peers(
 CXX_C_API mesh_network_t *mesh_internal_fabric_underlay_v2(
     mesh_fabric_t *fabric);
 
+/* Borrow the exact current Network for a trusted service scope.
+ * Not a remote member assertion. Serialized Fabric owner. */
+mesh_network_t *mesh_fabric_service_network_v1(mesh_fabric_t *fabric,
+    const uint8_t mesh_id[32],const uint8_t network_uid[16],
+    uint64_t network_generation,uint64_t policy_epoch);
+
 /* Exact live, owner-local membership lifetime for an authorized service.
  * Returns zero on no current binding. Neither a feature bit nor a cached
  * member ID is sufficient. Both endpoint IDs are cryptographic node IDs. */

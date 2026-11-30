@@ -24,7 +24,7 @@ typedef struct {
 } mesh_transport_endpoint_info_v1_t;
 
 /* One registry owns the exact MTS1 protocol registration on one Network.
- * Direct Delivery only. Fabric progress drives handshakes, native completions
+ * Explicit Direct or Routed. Fabric progress drives handshakes, native completions
  * and Stream callbacks outside receive. All operations are on that owner,
  * never reentrant. Authority/store/Network outlive the open endpoints.
  * Explicit provision; never allocate a session from an unsolicited packet.
@@ -49,6 +49,12 @@ int mesh_transport_endpoint_provision_v1(mesh_transport_endpoint_registry_t *reg
     const mesh_transport_secure_config_v1_t *secure,const uint8_t member_key[32],
     const uint8_t principal_key[32],const mesh_stream_transport_config_v1_t *stream,
     mesh_stream_transport_event_fn on_event,void *context,mesh_transport_endpoint_handle_v1_t *out);
+/* Use as the exact MTS1 MeshRouting endpoint callback, context = Network.
+ * Resolve the live MTS1 registration, not a borrowed registry pointer.
+ * Only the verified final-destination MRP callback supplies this view. */
+struct mesh_routing_data_view_v1_s;
+void mesh_transport_endpoint_registry_routed_receive_v1(
+    const struct mesh_routing_data_view_v1_s *view,void *network_context);
 /* Enable original held endpoint after the control-plane delivery terminal.
  * Revalidate the exact grant/ticket/path. No activation after close or overflow. */
 int mesh_transport_endpoint_activate_v1(mesh_transport_endpoint_registry_t *registry,

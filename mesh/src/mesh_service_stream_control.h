@@ -24,6 +24,7 @@ typedef enum {
 typedef struct {
     mesh_mgmt_agent_runtime_v1_t *runtime;
     mesh_network_t *network;
+    const mesh_delivery_backend_v1_t *delivery; /* explicit data-plane backend */
     mesh_transport_endpoint_registry_t *endpoints;
     mesh_service_authority_v1_t *authority;
     mesh_stream_bind_store_v1_t *store;

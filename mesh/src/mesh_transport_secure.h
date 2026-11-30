@@ -51,12 +51,12 @@ typedef struct {
  * before application IO. No raw preauthorization record send. Both private
  * keys must match their certified identities. The responder store must
  * outlive the session; only an owned challenge is invalidated on close.
- * This slice requires adjacent grants; no routed reliability claim.
+ * Explicit Direct or Routed service grants, no backend substitution.
  * Network, authority, backend outlive open session. Close before detach or
  * destroying them. No new socket or poll loop. One logical record in flight,
  * one native fragment/ACK at a time. Four bounded reassembly slots. A missing
  * receipt retries only the retained body, at most MAX_ATTEMPTS total sends.
- * This gate tests Direct, not Routed Delivery. */
+ * Routed ingress requires the authenticated MRP final-source callback. */
 int mesh_transport_secure_create_v1(const mesh_transport_secure_config_v1_t *config,
     const uint8_t local_member_private[32],const uint8_t local_principal_private[32],
     mesh_transport_secure_t **out);
@@ -103,7 +103,9 @@ int mesh_transport_secure_receive_v1(mesh_transport_secure_t *session,
  * authorization proof until the original session reaches READY and revalidates.
  * It never exposes a key or allows caller-supplied admission claims. */
 typedef struct {
-    uint8_t ticket_prefix[16],remote_member[32];
+    uint8_t ticket_prefix[16],remote_member[32],local_member[32];
+    mesh_delivery_mode_v1_t delivery_mode;
+    uint64_t route_generation;
     mesh_stream_channel_admission_v1_t admission;
     size_t wire_limit,plain_limit,scratch_limit;
     int initiator;

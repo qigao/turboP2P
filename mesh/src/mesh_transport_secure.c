@@ -70,7 +70,7 @@ static int same_path(const mesh_delivery_path_v1_t *a,const mesh_delivery_path_v
         a->egress_protocol_id==b->egress_protocol_id &&
         a->egress_major==b->egress_major && a->egress_minor==b->egress_minor &&
         a->egress_registration_generation==b->egress_registration_generation &&
-        a->payload_limit==b->payload_limit &&
+        a->payload_limit==b->payload_limit && a->native_overhead==b->native_overhead &&
         x->state==MESH_FABRIC_MEMBER_READY && x->state==y->state &&
         !memcmp(x->network_uid.bytes,y->network_uid.bytes,16u) &&
         !memcmp(x->remote_member_id,y->remote_member_id,32u) &&
@@ -182,7 +182,7 @@ int mesh_transport_secure_create_v1(const mesh_transport_secure_config_v1_t *cfg
     *out=NULL;
     if(!cfg || !key || !principal || !cfg->network || !cfg->authority || !cfg->delivery ||
        !cfg->delivery->resolve || !cfg->delivery->send ||
-       cfg->delivery->mode!=MESH_DELIVERY_DIRECT ||
+       (cfg->delivery->mode!=MESH_DELIVERY_DIRECT && cfg->delivery->mode!=MESH_DELIVERY_ROUTED) ||
        !cfg->record_plain_limit || cfg->record_plain_limit>P2P_NOISE_MAX_PLAINTEXT_SIZE ||
        (cfg->requester ? (cfg->responder_store || cfg->responder_ticket)
                        : (!cfg->responder_store || !cfg->responder_ticket)))
@@ -200,6 +200,7 @@ int mesh_transport_secure_create_v1(const mesh_transport_secure_config_v1_t *cfg
     rc=mesh_service_authority_get_binding_v1(s->authority,&s->claim,&s->binding);
     if(rc!=MESH_OK) goto bad;
     rc=MESH_ERR_UNAUTHORIZED;
+    if(s->binding.delivery!=cfg->delivery) goto bad;
     if(s->initiator) {
         mesh_service_authorizer_v1_t a={mesh_service_authority_authorize_v1,s->authority};
         mesh_stream_bind_requester_ticket_v1_t checked={0};
@@ -282,7 +283,7 @@ static void terminal(void *context,const mesh_fabric_send_terminal_v1_t *t) {
     s->native_pending=0;
     if(!ack) { s->last_terminal=*t; s->terminal_seen=1; }
     if(s->state==MESH_TRANSPORT_SECURE_CLOSED) return;
-    size_t expected=HEADER+(ack?MESH_TRANSPORT_SECURE_ACK_SIZE:s->tx_fragment);
+    size_t expected=s->path.native_overhead+HEADER+(ack?MESH_TRANSPORT_SECURE_ACK_SIZE:s->tx_fragment);
     if(t->native_status!=P2P_OK || t->payload_size!=expected) {
         (void)fail(s,MESH_ERR_NETWORK); return;
     }
@@ -583,6 +584,8 @@ int mesh_transport_secure_endpoint_v1(const mesh_transport_secure_t *s,
     memset(out,0,sizeof(*out));
     memcpy(out->ticket_prefix,s->ticket.ticket_id,16u);
     memcpy(out->remote_member,s->path.target.member_id,32u);
+    memcpy(out->local_member,s->path.source_member_id,32u);
+    out->delivery_mode=s->delivery->mode; out->route_generation=s->path.route_generation;
     memcpy(out->admission.remote_peer_id,s->initiator?c->responder_node_id:c->initiator_node_id,32u);
     memcpy(out->admission.stream_id,c->stream_id,MESH_STREAM_ID_SIZE);
     memcpy(out->admission.mesh_id_hash,c->mesh_id_hash,32u);

@@ -182,3 +182,20 @@ spinning until the unrelated test deadline. Preserve all original cases,
 actual receive assertions, production timeout settings and CI stages.
 The timing diagnosis is based on source and the failing log; exact-head
 native CI must confirm the repair.
+
+## T1b.3c — explicit routed grants and MTS1 data-plane composition
+
+CI #225 passed exact `af703b3`. The single Service Authority grant API
+explicitly selects Direct or Routed Delivery. Direct retains live adjacent
+membership; Routed retains the exact signed topology/path and current first
+hop, scoped to the original Network and enrolled endpoint certificates.
+Observed retirement seals the grant; no implicit alternate backend or route.
+Routing authorization does not grant service access. Secure endpoint creation
+requires the grant's exact backend. MRP native terminal sizes include the
+route envelope overhead; retain that original physical terminal and check
+its actual size, independently of remote record receipts. The verified MRP
+final-destination callback resolves the original Network's current MTS1
+registration, not a borrowed registry pointer, and checks final member,
+Network and topology identity. Direct ingress cannot address a routed
+endpoint. MMP composition takes an explicit data backend. Real routed
+Stream qualification and nonadjacent MMP control delivery are distinct gates.

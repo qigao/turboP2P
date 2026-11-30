@@ -1,5 +1,6 @@
 #include "mesh_transport_endpoint_registry.h"
 #include "mesh_mgmt_crypto.h"
+#include "turbo_mesh_routing.h"
 #include <core/clock.h>
 #include <stdlib.h>
 #include <string.h>
@@ -213,12 +214,12 @@ static void progress_endpoint(endpoint_t *e) {
     }
 }
 static endpoint_t *match(mesh_transport_endpoint_registry_t *r,mesh_network_t *network,
-    const uint8_t remote[32],const uint8_t *wire,size_t len) {
+    const uint8_t remote[32],const uint8_t *wire,size_t len,mesh_delivery_mode_v1_t mode) {
     if(!r->registered || network!=r->network || !remote || !wire ||
        len<20u || memcmp(wire,"MTS1",4u)) return NULL;
     for(size_t i=0;i<r->streams.config.capacity;++i) {
         endpoint_t *e=&r->slots[i];
-        if(e->secure &&
+        if(e->secure && e->route.delivery_mode==mode &&
            mesh_transport_secure_state_v1(e->secure)!=MESH_TRANSPORT_SECURE_CLOSED &&
            !memcmp(remote,e->route.remote_member,32u) &&
            !memcmp(wire+4u,e->route.ticket_prefix,16u)) return e;
@@ -227,14 +228,31 @@ static endpoint_t *match(mesh_transport_endpoint_registry_t *r,mesh_network_t *n
 }
 static int authorize(mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
     const uint8_t remote[32],const uint8_t *wire,size_t len,void *context) {
-    endpoint_t *e=match(context,network,remote,wire,len);
+    endpoint_t *e=match(context,network,remote,wire,len,MESH_DELIVERY_DIRECT);
     return e && (direction!=MESH_NETWORK_PACKET_OUT || len<=e->route.wire_limit);
 }
 static void receive(mesh_network_t *network,const uint8_t remote[32],
     const uint8_t *wire,size_t len,void *context) {
-    endpoint_t *e=match(context,network,remote,wire,len);
+    endpoint_t *e=match(context,network,remote,wire,len,MESH_DELIVERY_DIRECT);
     if(!e) return;
     (void)mesh_transport_secure_ingress_v1(e->secure,network,remote,wire,len);
+}
+void mesh_transport_endpoint_registry_routed_receive_v1(
+    const struct mesh_routing_data_view_v1_s *view,void *network_context) {
+    mesh_network_t *network=network_context;
+    if(!view || view->hops_remaining || view->protocol_id!=MESH_TRANSPORT_SECURE_PROTOCOL_ID ||
+       view->major!=MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR || view->minor!=MESH_TRANSPORT_SECURE_PROTOCOL_MINOR)
+        return;
+    mesh_fabric_protocol_v1_t p;
+    if(mesh_network_get_protocol_v1(network,MESH_TRANSPORT_SECURE_PROTOCOL_ID,&p)!=MESH_OK ||
+       p.major!=MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR || p.minor!=MESH_TRANSPORT_SECURE_PROTOCOL_MINOR ||
+       p.authorize!=authorize || p.receive!=receive || !p.context) return;
+    endpoint_t *e=match(p.context,network,view->source,view->payload,view->payload_length,MESH_DELIVERY_ROUTED);
+    if(!e || view->topology_sequence!=e->route.route_generation ||
+       memcmp(view->destination,e->route.local_member,32u) ||
+       memcmp(view->mesh_id,e->route.admission.mesh_id_hash,32u) ||
+       memcmp(view->network_uid.bytes,e->route.admission.service.network_uid,16u)) return;
+    (void)mesh_transport_secure_ingress_v1(e->secure,network,view->source,view->payload,view->payload_length);
 }
 static void progress(mesh_network_t *network,void *context) {
     (void)network;
@@ -306,7 +324,8 @@ int mesh_transport_endpoint_provision_v1(mesh_transport_endpoint_registry_t *r,
     if(!out) return MESH_ERR_INVALID_ARG;
     memset(out,0,sizeof(*out));
     if(!r || !secure || !stream || secure->network!=r->network ||
-       !secure->delivery || secure->delivery->mode!=MESH_DELIVERY_DIRECT ||
+       !secure->delivery || (secure->delivery->mode!=MESH_DELIVERY_DIRECT &&
+       secure->delivery->mode!=MESH_DELIVERY_ROUTED) ||
        (!secure->requester && !on_event) ||
        stream->send_high_watermark<MESH_STREAM_FIXED_HEADER_SIZE ||
        stream->send_high_watermark>MESH_STREAM_SEND_HWM_MAX ||

@@ -400,6 +400,20 @@ static int mesh_network_peer_authorized(
     return 0;
 }
 
+mesh_network_t *mesh_fabric_service_network_v1(mesh_fabric_t *fabric,
+    const uint8_t mesh_id[32],const uint8_t network_uid[16],
+    uint64_t network_generation,uint64_t policy_epoch) {
+    if(!fabric || fabric->lifecycle!=MESH_FABRIC_RUNNING ||
+       !mesh_mgmt_crypto_equal_32(fabric->mesh_id,mesh_id)) return NULL;
+    mesh_network_uid_t uid;
+    memcpy(uid.bytes,network_uid,sizeof(uid.bytes));
+    mesh_network_state_v2_t *network=mesh_network_find(fabric,&uid);
+    if(!network || network->lifecycle!=MESH_NETWORK_ACTIVE ||
+       network->generation!=network_generation || network->policy_epoch!=policy_epoch ||
+       !mesh_network_ticket_is_current(&network->local_membership,mesh_fabric_now_unix_s())) return NULL;
+    return network->handle;
+}
+
 /* Read the live membership fact, not a second ACL or a cached ticket. The
  * unique generation is local to this Fabric lifetime, and never reused. */
 uint64_t mesh_fabric_service_member_generation_v1(
@@ -1899,7 +1913,7 @@ static int direct_delivery_resolve(mesh_network_t *handle,
 static int direct_delivery_send(mesh_network_t *handle,const mesh_delivery_path_v1_t *path,
     const uint8_t *payload,size_t length,mesh_fabric_send_terminal_fn complete,void *context) {
     if(!path || !payload || !length || !complete || path->mode!=MESH_DELIVERY_DIRECT ||
-       path->route_generation || !mesh_network_bytes_are_zero(path->route_digest,32u) ||
+       path->route_generation || path->native_overhead || !mesh_network_bytes_are_zero(path->route_digest,32u) ||
        path->first_hop.state!=MESH_FABRIC_MEMBER_READY)
         return MESH_ERR_INVALID_ARG;
     mesh_delivery_path_v1_t current;

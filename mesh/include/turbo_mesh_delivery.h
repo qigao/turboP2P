@@ -41,6 +41,7 @@ typedef struct {
     uint64_t route_generation;
     uint8_t route_digest[32]; /* zero for direct, exact signed path identity for routed */
     size_t payload_limit;
+    size_t native_overhead; /* first-hop payload bytes added by backend */
     mesh_delivery_mode_v1_t mode;
 } mesh_delivery_path_v1_t;
 
