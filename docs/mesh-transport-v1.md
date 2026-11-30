@@ -1,0 +1,29 @@
+# Mesh Transport Protocol (MTP) — v1 design draft
+
+Status: independent transport contracts on [Fabric](mesh-fabric-v1.md) direct links or [Routing](mesh-routing-v1.md). Existing MeshStream and CNet TLS bind are the reliable-stream implementation starting point, not a qualification of every transport mode.
+
+## Delivery and transport separation
+
+An explicitly selected delivery backend delivers bounded opaque protocol frames to a logical member: direct Fabric link or optional routed delivery. A selected direct profile cannot silently fall back to routed delivery or a raw socket. Transport is above that backend and owns endpoint security/session, data delivery semantics, flow control, retransmission where required, segmentation/reassembly bounds, channel IDs/epochs and cancellation. No transport-private route table. Transport does not select file/media semantics or authorize administrative policy.
+
+Three distinct contracts:
+
+| Profile | Contract | Example |
+| --- | --- | --- |
+| Datagram | bounded atomic payload, best effort, no ordering or retransmission guarantee | VPN IP datagram, interactive media |
+| Message | preserved message boundary; explicit reliable/ordered profile only after qualification | RPC, IoT, chat |
+| Stream | reliable ordered bytes, bounded credit/window, explicit end/cancel | file/object, result bytes, media download |
+
+Each profile defines exact maximum payload, MTU/segmentation behavior, limits, terminal and errors. No emulation of a Datagram by an implicit reliable stream. No pretend reliable Message over a best-effort path. Unimplemented profile fails UNSUPPORTED. Routing may be absent for direct delivery.
+
+## Logical wire/owner contract
+
+OPEN/ACCEPT bind exact Network, endpoint identities, protocol profile, channel ID/epoch, agreed limits and service scope from [MSP](mesh-service-v1.md). DATA carries the channel-relative identifiers, sequence/message boundary/offset as required by the chosen profile. WINDOW_UPDATE, CLOSE, CANCEL and any receipt/ack have explicit ordering, replay and lifetime rules. Endpoint security for routed data must bind immutable routed source/destination and service context; intermediates see only what routing needs. On an authenticated bound channel immutable metadata need not be repeated per frame. Canonical encodings; reject unnegotiated profiles, excess lengths, stale generations, unknown kinds. One bounded owner per channel, backpressure and cancellation through the original physical owner. Do not claim reliability from P2P admission.
+
+Existing direct CNet TLS 1.3 path binds signed one-time Ticket to exporter and exact service scope, with receiver OPEN/ACCEPT/DATA/WINDOW_UPDATE/CANCEL/CLOSE and native send terminal checks. Reuse this rather than create a second stream runtime. Its direct connection is an explicitly admitted **data path optimization**, not proof of Mesh routing; it must continue consulting Fabric membership and Service Authority. It does not qualify a routed transport. No mandatory MMP handshake on every data frame.
+
+Separate outcomes: local queue admission, local native send terminal, remote transport acceptance/receipt, application durable result and signed application ACK. No conversion among these without corresponding evidence. Recheck current grant and deadline at opening/data/terminal; idle revocation via original owner. Requester monotonic deadline captured before remote ticket request; responder uses its own clock.
+
+## Acceptance
+
+T1: reuse existing Stream codec/registry/bind and remove application-class semantics from generic transport admission as service migration permits. Qualify direct member transport with real non-IP payload and live grant revocation. T2: qualify bounded Datagram and Message semantics, including failure paths, over Fabric. T3: compose the same explicit transport profiles over MRP after R2; qualify real multi-hop traffic, ordering/credit/terminal behavior, and fail-closed route changes. No duplicate loop, compatibility facade or synthetic CI.

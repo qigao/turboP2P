@@ -3,27 +3,61 @@
 Issue #86 / parent #2 / integration PR #85. Source baseline: `fa808667ac7e13367c9c73f317cbf92e8c794ba3`.
 CI #186 ([run 46335601028](https://github.com/qigao/turboP2P/actions/runs/46335601028)) succeeded at this baseline. This is a source/build-graph audit, not a new runtime qualification. The active production graph and central ingress/egress contracts are classified below; inactive examples, historical migration CMake and all individual transitive call paths have not been exhaustively qualified.
 
-## 1. Normative boundary
+## 1. Normative boundary (revised after CI #197)
 
-The layer numbers are local architectural labels, not OSI layers.
+The original B1 source inventory below is historical evidence, not the current
+target graph. The owner-approved refinement is that Mesh is the foundation;
+routing and transport run **over** Mesh, rather than being implicit Mesh
+functions. Protocol design drafts now govern the next implementation slices:
+
+- [Mesh Fabric](mesh-fabric-v1.md): authenticated logical Networks, membership,
+  direct adjacency, opaque protocol frames and one native owner.
+- [Mesh Routing](mesh-routing-v1.md): optional node routing and multi-hop
+  forwarding over Fabric, independent of virtual IP routes and stream state.
+- [Mesh Transport](mesh-transport-v1.md): datagram, message, and stream
+  semantics over direct or routed delivery.
+- [Mesh Service](mesh-service-v1.md): service addressing, admission, grants,
+  and application payload contracts.
+- [Mesh Management](mesh-management-v1.md): MMP administrative policy,
+  telemetry and optional service ticket exchange, outside the mandatory data path.
 
 ```text
-Applications: VPN | File/Object | Compute | Media | other services
-                      typed authorized service channels
-Logical Network(s): membership, isolation, addresses, route/policy epochs
-Mesh Fabric: generic logical node/service routing and channel admission
-P2P Overlay: authenticated peer identity, discovery, generic bytes/messages
-CNet / NativeIO: connections, I/O, backpressure, actual send terminal
-Physical Underlay: physical endpoints, IP/LAN/Internet
+Applications     VPN | File/Object | Compute | Media | RPC
+Service          service ID / protocol / resource / capability
+Transport        datagram | message | stream
+Delivery         direct Fabric link OR Mesh Routing
+Fabric           Network UID / membership / direct link / protocol demux
+P2P overlay      authenticated transport peer / discovery / connection
+CNet / NativeIO  physical I/O owner / queues / native terminals
+Physical underlay IP / LAN / Internet
 
-Network control: discovery, route/membership exchange, channel setup
-Management: authorized desired state, configuration, policy, health, audit
-             (MMP and/or CHttp; consumes, never owns a second transport)
+Management       authorized desired state -> owner snapshots
+                 status/audit <- owners; not an application payload wrapper
 ```
 
-P2P is an overlay relative to IP transport and underlay relative to Mesh. A Mesh fabric may itself be the underlay for several isolated logical Networks. Control/management are orthogonal planes, not another mandatory encapsulation around all data. A VPN is an IP-payload service over an authorized Network, not the definition of Mesh. File and Compute may share the same Network with VPN or use separate Networks. A local proxy may explicitly consume CNet without Mesh; it must never be advertised as a Mesh VPN.
+A Fabric is usable without a Routing module, Transport module, Management,
+IP network, or application. Direct links deliver only to admitted adjacent
+members. Routing owns next-hop selection, multi-hop policy and forwarding;
+Transport owns reliability, ordering, flow control and channel lifetime.
+VPN owns virtual addresses, subnet/exit routes and IP policy. One explicit
+direct delivery profile and one routed delivery profile can share Transport
+without introducing a silent fallback or a second network owner.
 
-Do not infer arbitrary multi-hop delivery or end-to-end origin authentication from a hop-authenticated connection. Distinguish a P2P transport relay (connectivity) from an authorized Mesh forwarding node (logical route), and a VPN subnet/exit router (application role).
+P2P is an overlay relative to physical IP transport and a logical underlay
+relative to Mesh. A Fabric can host multiple isolated Networks. Distinguish
+physical endpoints, P2P peer keys, Fabric member IDs, MMP managed node IDs,
+service principals, virtual IP addresses and content CIDs. The current
+Fabric member ID equals its authenticated transport key; MMP managed node
+ID is not necessarily that key. Use verified identity mappings, never cast
+or infer equality. A P2P relay, a Mesh forwarding node and a VPN gateway
+are distinct roles. Hop authentication is not end-to-end origin proof.
+
+The existing B2/B3 implementations remain accepted migration evidence.
+Do not extend their IP-shaped or MMP-specific seams as the final protocols.
+The design drafts do not assert a frozen interoperable wire standard or
+implemented multi-hop/datagram/message features. Each production change must
+migrate callers directly and qualify the actual path. No compatibility facade,
+duplicate transports, install/consumer probes or automatic retry.
 
 ## 2. Actual production graph
 
@@ -182,3 +216,7 @@ Activate the former inactive ticket helper as MeshServiceControl, an optional co
 ## B3c.1 — actual dedicated P2P control transport
 
 CI #196 passed `55ff968`. Route scoped Ticket metadata through the existing signed Router and ordinary Runtime's single retained native-terminal slot, preserving the execution send path via a shared implementation. A synchronous prepare hook sees the actual signed outbound frame and exact dispatcher before admission; the event accessor permits only the current callback's borrowed dispatcher. The responder queues a bounded reply and sends on the original Router connection generation, not a later connection with the same identity. Revalidate its stored ticket immediately before send and invalidate on failed admission/native terminal (including revoking a consumed ticket's authorization without removing its replay tombstone). The requester takes its accepted local delivery only after both native request terminal and correlated authenticated response, then rechecks original deadline/grant. Callers must drain outstanding terminals before cancellation/reset. No automatic retry, second CNet owner or new workflow. The existing scoped-ticket test additionally runs two dedicated CNet/P2P runtimes, checks local denial, remote denial, regrant before response send, valid signed exchange and terminal retention. These tests use controlled authority callbacks, not a combined live Fabric grant: existing Fabric node IDs are cryptographic P2P keys whereas MMP managed IDs may be different. Next resolve the certified mapping and shared Fabric attachment and run combined native admission/data transfer. Shared/SG/Pool service-control send is explicitly not enabled in this slice.
+
+## B3c.1 accepted; protocol-first next gate
+
+CI #197 ([46383422002](https://github.com/qigao/turboP2P/actions/runs/46383422002)) succeeded at `a67db9e`. The next slices are governed by the five protocol drafts linked in section 1. The immediate gate is F1: generic direct Fabric frame and membership without mandatory IPv4 semantics, then extract VPN addressing/routes and the optional Routing and Transport contracts. Preserve the current scoped Ticket, terminal ownership, signature, expiry, replay and durable artifact verification invariants while migrating their callers. Do not begin a new routed stream or extend legacy MMP artifact bytes before the layer contracts are established. See Issue #86 for staged acceptance.

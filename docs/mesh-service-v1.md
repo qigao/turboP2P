@@ -1,0 +1,19 @@
+# Mesh Service Protocol (MSP) — v1 design draft
+
+Status: service/session admission above [Transport](mesh-transport-v1.md) and [Fabric](mesh-fabric-v1.md), with optional [Management](mesh-management-v1.md) control-plane provisioning. Current B3a–B3c.1 implementations are qualified in isolation through CI #197, not a complete shared-Fabric application data path.
+
+## Addressing and authority
+
+A service address is Fabric/Network UID + destination member ID + Service ID + application Protocol ID/version. Endpoint principals are explicit verified identities. The same service may run in multiple Networks with independent grants. Capability bits are interpreted only by that service; transport feature flags and MMP roles do not grant permission. A grant binds exact resource digest, both endpoint node/principal identities, network generation and policy epoch. A service-wide resource is an explicit scope, never an ambient wildcard. Local admission also checks live member binding lifetime and local policy. A service owner cannot register a peer's self-request as a grant.
+
+Reuse the current canonical 112-byte service scope (16-byte Network UID, 32-byte service ID, 32-bit protocol ID, 16-bit major/minor, 64-bit network generation, policy epoch and capability mask, 32-byte resource digest). Fabric ID and ordered endpoint identities are bound by the ticket/handshake. Distinct MMP managed IDs and Fabric peer keys require verified certificate-based mapping to the same live adjacency; no equality assumption. Service Authority is local policy enforcement, not a network protocol. No separate network owner.
+
+## Control and data
+
+Service discovery records express reachability, not permissions. Ticket request/issue may be carried by authenticated MMP when present, or a future explicit Service-control profile using Fabric/Transport without a management daemon. One canonical issuance/acceptance authority and signed scope; do not create two implementations. Already provisioned grants and tickets do not need a management round-trip for data. Requests are correlated, session-bound, bounded, single-use; local and remote monotonic clocks remain independent. Grant revoke/regrant, identity replacement, Network detach or snapshot advance cannot revive old tickets. Service admission binds the transport's negotiated limits and profile to the service contract; arbitrary Payload cannot redefine it.
+
+MSP supplies service registration, scoped open, message/datagram/stream send/receive and explicit close/revocation. Actual application payloads are opaque to Fabric, Routing and generic Transport. Each application has its own schema and completion semantics: VPN virtual IPv4/IPv6 and route policy; File/Object CID/manifest/chunk/resume; Compute Task/Result and sandbox capabilities; Media frame/index/range. Do not put CAS format, Wasm ABI, media class, or VPN IP parsing into a generic layer. Keep signed RESULT/receipt and manifest validation while moving bulk artifact bytes off MMP.
+
+## Acceptance
+
+S1: integrate certified transport/Fabric membership mapping, real shared Fabric, existing scoped Service Authority and actual native Stream data with both allowed and denied resource scopes. Same P2P owner carries two Networks and independent services. MMP is optional for data and cannot grant by feature negotiation. S2: extract existing P2P file and MMP artifact byte paths into File/Object service, migrate callers directly; retain authenticated durable checkpoint, exact signed result/CID and actual reconnect tests. S3: VPN, Compute, Media and other services adopt the same explicit interface. No claim of an application-complete product until native combination is qualified.
