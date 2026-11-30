@@ -45,6 +45,105 @@ if(BUILD_TESTS)
   endforeach()
 endif()
 
+# Independent data-path modules. Their dependencies describe actual source
+# ownership, not a bundle of every upper-layer application. Media needs both
+# stream and object data; the execution broker needs object storage.
+function(turbop2p_add_mesh_data_library target export_name)
+  add_library(${target} SHARED ${ARGN})
+  add_library(TurboP2P::${export_name} ALIAS ${target})
+  target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(WIN32)
+    set_target_properties(${target} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+  endif()
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(${target} PRIVATE "LINKER:--no-undefined")
+  endif()
+  set_target_properties(${target} PROPERTIES
+    LINKER_LANGUAGE CXX FOLDER mesh VERSION 1.0.0 SOVERSION 1
+    EXPORT_NAME ${export_name})
+  install(TARGETS ${target} EXPORT TurboP2PTargets
+    LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
+endfunction()
+
+if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
+  turbop2p_add_mesh_data_library(mesh_stream MeshStream
+    src/mesh_stream_bind.c
+    src/mesh_stream_cnet_adapter.c
+    src/mesh_stream_codec.c
+    src/mesh_stream_session.c
+    src/mesh_stream_transport.c
+    src/mesh_stream_channel.c
+    src/mesh_stream_registry.c
+    src/mesh_stream_data.c
+    src/mesh_stream_multisource.c
+    src/mesh_stream_source_selector.c)
+  target_link_libraries(mesh_stream PUBLIC TurboP2P::Mesh
+    PRIVATE Salts::Core Salts::CNet Salts::Crypto)
+  if(BUILD_TESTS)
+    foreach(test_name IN ITEMS
+        test_mesh_stream_bind
+        test_mesh_stream_channel
+        test_mesh_stream_registry
+        test_mesh_stream_transport
+        test_mesh_stream_data
+        test_mesh_stream_source_selector)
+      turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshStream)
+    endforeach()
+    # Move existing native CNet/TLS stream fixtures from the source-only
+    # foundation to the actual stream shared library. No new test executable
+    # semantics and no parallel duplicate run.
+    foreach(test_name IN ITEMS
+        test_mesh_stream_cnet
+        test_mesh_stream_cnet_bind
+        test_mesh_stream_cnet_channel
+        test_mesh_stream_cnet_registry)
+      turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshStream)
+      target_link_libraries(${test_name} PRIVATE Salts::CNet)
+      if(NOT test_name STREQUAL "test_mesh_stream_cnet")
+        target_link_libraries(${test_name} PRIVATE OpenSSL::SSL)
+      endif()
+      target_compile_definitions(${test_name} PRIVATE
+        MESH_TEST_TLS_CERT_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cnet-server-cert.pem"
+        MESH_TEST_TLS_CA_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cnet-ca-cert.pem"
+        MESH_TEST_TLS_KEY_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cnet-server-key.pem")
+      set_tests_properties(${test_name} PROPERTIES TIMEOUT 60)
+    endforeach()
+  endif()
+endif()
+
+if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MESH_SERVICES)
+  turbop2p_add_mesh_data_library(mesh_object MeshObject
+    src/m3_object_manifest.c
+    src/m3_chunk_store.c
+    src/m3_object_snapshot.c
+    src/mesh_release.c)
+  target_link_libraries(mesh_object PRIVATE Salts::Core Salts::Crypto OpenSSL::Crypto)
+  if(BUILD_TESTS)
+    foreach(test_name IN ITEMS test_m3_object_snapshot test_mesh_release)
+      turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshObject)
+    endforeach()
+  endif()
+endif()
+
+if(TURBOP2P_BUILD_MESH_MEDIA)
+  turbop2p_add_mesh_data_library(mesh_media MeshMedia
+    src/mesh_media_index.c
+    src/mesh_media_playlist.c
+    src/mesh_stream_media_pull.c
+    src/mesh_stream_media_pull_multisource.c)
+  target_link_libraries(mesh_media PUBLIC TurboP2P::MeshStream TurboP2P::MeshObject
+    PRIVATE Salts::Core Salts::Crypto)
+  if(BUILD_TESTS)
+    foreach(test_name IN ITEMS
+        test_mesh_media_index
+        test_mesh_media_playlist
+        test_mesh_stream_media_pull
+        test_mesh_stream_media_pull_multisource)
+      turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshMedia)
+    endforeach()
+  endif()
+endif()
+
 if(NOT TURBOP2P_BUILD_MESH_SERVICES)
   return()
 endif()
@@ -90,8 +189,6 @@ add_library(mesh_services SHARED
   src/mesh_mgmt_peer.c
   src/mesh_mgmt_peer_signer.c
   src/mesh_mgmt_cnet_peer.c
-  src/mesh_stream_bind.c
-  src/mesh_stream_cnet_adapter.c
   src/mesh_control_primitives.c
   src/mesh_control_agent_sync.c
   src/mesh_control_agent.c
@@ -116,23 +213,7 @@ add_library(mesh_services SHARED
   src/mesh_control_status.c
   src/mesh_control_mmp.c
   src/mesh_control_outbox.c
-  src/mesh_stream_codec.c
-  src/mesh_stream_session.c
-  src/mesh_stream_transport.c
-  src/mesh_stream_channel.c
-  src/mesh_stream_registry.c
-  src/mesh_stream_data.c
-  src/mesh_stream_multisource.c
-  src/mesh_stream_source_selector.c
-  src/m3_object_manifest.c
-  src/m3_chunk_store.c
-  src/m3_object_snapshot.c
   src/mesh_mgmt_execution_object_broker.c
-  src/mesh_media_index.c
-  src/mesh_media_playlist.c
-  src/mesh_release.c
-  src/mesh_stream_media_pull.c
-  src/mesh_stream_media_pull_multisource.c
   src/mesh_mgmt_agent_runtime.c
   src/mesh_mgmt_agent_router.c
   src/mesh_mgmt_endpoint_pool.c
@@ -152,7 +233,7 @@ target_include_directories(mesh_services
           ${PROJECT_SOURCE_DIR}/p2p/src
           ${PROJECT_SOURCE_DIR}/vendor/uthash/src
           ${PROJECT_SOURCE_DIR}/vendor/croar)
-target_link_libraries(mesh_services PUBLIC TurboP2P::Mesh
+target_link_libraries(mesh_services PUBLIC TurboP2P::Mesh TurboP2P::MeshObject
   PRIVATE Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
           OpenSSL::Crypto monocypher CHttp::Client CHttp::App TurboWasm::Runtime)
 if(WIN32)
@@ -183,7 +264,7 @@ install(TARGETS mesh_services EXPORT TurboP2PTargets
   LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
 
 if(BUILD_TESTS)
-  set(mesh_native_tests test_m3_object_snapshot
+  set(mesh_native_tests
       test_mesh_control_agent_sync test_mesh_control_durable_outbox
       test_mesh_control_durable_outbox_worker test_mesh_control_controller_session
       test_mesh_control_primitives

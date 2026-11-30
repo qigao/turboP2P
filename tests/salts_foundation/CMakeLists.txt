@@ -36,26 +36,12 @@ add_library(foundation STATIC
   "${mesh_src}/mesh_mgmt_peer_signer.c"
   "${mesh_src}/mesh_mgmt_cnet_peer.c"
   "${mesh_src}/mesh_mgmt_crypto.c"
-  "${mesh_src}/mesh_stream_bind.c"
-  "${mesh_src}/mesh_stream_cnet_adapter.c"
   "${mesh_src}/mesh_control_primitives.c"
   "${mesh_src}/mesh_control_outbox.c"
-  "${mesh_src}/mesh_stream_codec.c"
-  "${mesh_src}/mesh_stream_session.c"
-  "${mesh_src}/mesh_stream_transport.c"
-  "${mesh_src}/mesh_stream_channel.c"
-  "${mesh_src}/mesh_stream_registry.c"
-  "${mesh_src}/mesh_stream_data.c"
-  "${mesh_src}/mesh_stream_multisource.c"
-  "${mesh_src}/mesh_stream_source_selector.c"
   "${mesh_src}/m3_object_manifest.c"
   "${mesh_src}/m3_chunk_store.c"
   "${mesh_src}/m3_object_snapshot.c"
-  "${mesh_src}/mesh_media_index.c"
-  "${mesh_src}/mesh_media_playlist.c"
-  "${mesh_src}/mesh_release.c"
-  "${mesh_src}/mesh_stream_media_pull.c"
-  "${mesh_src}/mesh_stream_media_pull_multisource.c")
+)
 target_include_directories(foundation PUBLIC "${mesh_src}")
 target_link_libraries(foundation PUBLIC
   CMeta::CSTL Salts::Core Salts::Crypto Salts::CNet OpenSSL::Crypto monocypher)
@@ -67,19 +53,8 @@ foreach(test_name IN ITEMS
   test_mesh_mgmt_transport
   test_mesh_mgmt_peer_signer
   test_mesh_mgmt_crypto
-  test_mesh_stream_bind
-  test_mesh_stream_channel
-  test_mesh_stream_registry
   test_mesh_control_outbox
-  test_mesh_stream_transport
-  test_mesh_stream_data
-  test_mesh_stream_source_selector
-  test_m3_object_snapshot
-  test_mesh_media_index
-  test_mesh_media_playlist
-  test_mesh_release
-  test_mesh_stream_media_pull
-  test_mesh_stream_media_pull_multisource)
+)
   add_executable(${test_name} "${mesh_tests}/${test_name}.c")
   set_property(TARGET ${test_name} PROPERTY LINKER_LANGUAGE CXX)
   target_link_libraries(${test_name} PRIVATE foundation Salts::TinyTest)
@@ -91,13 +66,11 @@ set_property(TARGET test_salts_sha256 PROPERTY LINKER_LANGUAGE CXX)
 target_link_libraries(test_salts_sha256 PRIVATE Salts::Crypto Salts::TinyTest)
 add_test(NAME test_salts_sha256 COMMAND test_salts_sha256)
 
-foreach(test_name IN ITEMS test_mesh_mgmt_cnet_tls_policy test_mesh_mgmt_cnet_peer test_mesh_stream_cnet test_mesh_stream_cnet_bind test_mesh_stream_cnet_channel test_mesh_stream_cnet_registry)
+foreach(test_name IN ITEMS test_mesh_mgmt_cnet_tls_policy test_mesh_mgmt_cnet_peer)
   add_executable(${test_name} "${mesh_tests}/${test_name}.c")
   set_property(TARGET ${test_name} PROPERTY LINKER_LANGUAGE CXX)
   target_link_libraries(${test_name} PRIVATE foundation Salts::TinyTest Salts::CNet)
-  if(NOT test_name STREQUAL "test_mesh_stream_cnet")
-    target_link_libraries(${test_name} PRIVATE OpenSSL::SSL)
-  endif()
+  target_link_libraries(${test_name} PRIVATE OpenSSL::SSL)
   target_compile_definitions(${test_name} PRIVATE
     MESH_TEST_TLS_CERT_FILE="${mesh_tests}/data/cnet-server-cert.pem"
     MESH_TEST_TLS_CA_FILE="${mesh_tests}/data/cnet-ca-cert.pem"
