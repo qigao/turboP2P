@@ -1,12 +1,14 @@
 # Base Mesh is a production shared library, not an application facade.
-# Shared cryptographic primitives reside here until their neutral naming
-# migration; no MMP codec/router/agent, HTTP or Wasm runtime in this target.
+# Shared crypto, certificate verification and canonical TLV primitives are
+# independent of MMP frame/session/router/agent, HTTP and Wasm runtime.
 add_library(mesh SHARED
   src/mesh.c
   src/mesh_multi_network.c
   src/mesh_flow_ruleset.c
   src/mesh_flow_runtime.c
   src/mesh_mgmt_crypto.c
+  src/mesh_wire_tlv.c
+  src/mesh_mgmt_identity.c
   src/mesh_service_scope.c
   src/mesh_service_authority.c
 )
@@ -177,7 +179,6 @@ find_package(Chttp 0.1.8 EXACT CONFIG REQUIRED
 turbop2p_add_mesh_data_library(mesh_management MeshManagement
   src/mesh_mgmt_codec.c
   src/mesh_mgmt_envelope.c
-  src/mesh_mgmt_identity.c
   src/mesh_mgmt_session.c
   src/mesh_mgmt_replay.c
   src/mesh_mgmt_execution_wire.c
@@ -329,7 +330,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/mesh_mgmt_execution_process.c src/mesh_mgmt_execution_linux_sandbox.c
     src/mesh_mgmt_execution_runner.c src/mesh_mgmt_execution.c
     src/mesh_mgmt_execution_result.c src/mesh_mgmt_execution_wire.c
-    src/mesh_mgmt_codec.c src/mesh_mgmt_crypto.c)
+    src/mesh_mgmt_codec.c src/mesh_wire_tlv.c src/mesh_mgmt_crypto.c)
   target_include_directories(mesh-execution-worker PRIVATE src)
   target_link_libraries(mesh-execution-worker PRIVATE
     Salts::Core OpenSSL::Crypto monocypher TurboWasm::Runtime)

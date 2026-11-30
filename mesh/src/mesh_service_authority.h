@@ -2,6 +2,7 @@
 #define TURBO_P2P_MESH_SERVICE_AUTHORITY_H
 
 #include "mesh_service_scope.h"
+#include "mesh_mgmt_identity.h"
 #include "turbo_mesh_multi_network.h"
 
 #ifdef __cplusplus
@@ -30,40 +31,50 @@ typedef struct {
 } mesh_service_authorizer_v1_t;
 
 #define MESH_SERVICE_AUTHORITY_MAX_GRANTS 4096u
+#define MESH_SERVICE_AUTHORITY_MAX_IDENTITIES 4096u
 typedef struct mesh_service_grant_entry_s mesh_service_grant_entry_t;
+typedef struct mesh_service_identity_entry_s mesh_service_identity_entry_t;
 typedef struct {
     mesh_fabric_t *fabric;
     mesh_service_grant_entry_t *entries;
-    size_t capacity;
+    mesh_service_identity_entry_t *identities;
+    size_t capacity,identity_capacity;
     uint64_t next_generation;
+    uint8_t mesh_id_hash[32],trusted_issuer_key[32];
 } mesh_service_authority_v1_t;
 
-/* Explicit, trusted local identity projection. Node IDs in the service claim
- * may belong to a management namespace; these are actual Fabric member IDs.
- * A verified certificate/enrollment policy must establish this mapping and
- * validity before calling grant. Never derive it from an untrusted request.
- * No identity equality assumption or fallback. */
-typedef struct {
-    uint8_t initiator_member_id[32],responder_member_id[32];
-    uint64_t expires_at_unix_s; /* exclusive; conservative bound of both identity proofs */
-} mesh_service_member_binding_v1_t;
-
-/* The trusted local application/control owner installs exact grants. The
- * Fabric is borrowed and must outlive all authority/stream callers. No wire
- * request may register its own grant; issuer policy must authenticate both
- * principals and their member binding before grant. A Network membership is
- * necessary, not sufficient. The copied binding is scoped to this grant,
- * not a global alias registry. Explicit revoke before changing policy/identity.
- * Stop all callers before destroy. */
+/* The trusted local policy owner configures this exact mesh and certificate
+ * issuer independently of Fabric membership issuers. Fabric is borrowed.
+ * All calls serialized on the original owner, no reentry. No wire request
+ * can install a certificate or grant itself. Stop borrowers before destroy.
+ * Certificate tombstones/epoch high-water are owner-lifetime state; the
+ * trusted policy owner must restore its current enrollment/revocation
+ * decisions before accepting service traffic after a process restart. */
 int mesh_service_authority_init_v1(mesh_service_authority_v1_t *authority,
-                                   mesh_fabric_t *fabric,size_t capacity);
+    mesh_fabric_t *fabric,const uint8_t mesh_id_hash[32],const uint8_t trusted_issuer_key[32],
+    size_t capacity,size_t identity_capacity);
 void mesh_service_authority_destroy_v1(mesh_service_authority_v1_t *authority);
+
+/* Verify the existing canonical issuer-signed NODE certificate. The managed
+ * node ID names one identity slot; the verified transport peer ID is the
+ * Fabric member, never an inferred alias. Replacing or renewing a certificate
+ * requires a strictly higher principal epoch and retires every old grant
+ * involving that identity, even across Networks. Same epoch is never reused
+ * for a different certificate. No implicit service authorization. */
+int mesh_service_authority_enroll_v1(mesh_service_authority_v1_t *authority,
+    const uint8_t *certificate,size_t certificate_len);
+/* Trusted exact certificate revocation. Stale serial/epoch cannot revoke a
+ * newer identity; the retired epoch remains a bounded tombstone. */
+int mesh_service_authority_revoke_identity_v1(mesh_service_authority_v1_t *authority,
+    const uint8_t managed_node_id[32],uint64_t principal_epoch,uint64_t serial);
+
+/* One formal grant API. Match both enrolled principals and their verified
+ * Fabric members, exact resource scope, current Network epochs and live
+ * adjacent membership generation. Management roles are not capabilities.
+ * No raw caller-supplied member mapping or second grant implementation. */
 int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *authority,
-                                    const mesh_service_claim_v1_t *claim,
-                                    const mesh_service_member_binding_v1_t *binding,
-                                    uint64_t *out_generation);
-int mesh_service_authority_revoke_v1(mesh_service_authority_v1_t *authority,
-                                     uint64_t generation);
+    const mesh_service_claim_v1_t *claim,uint64_t *out_generation);
+int mesh_service_authority_revoke_v1(mesh_service_authority_v1_t *authority,uint64_t generation);
 /* Live check of exact scope and both identities against current membership.
  * Detached Networks, old policy epochs and replaced physical member
  * lifetimes invalidate the original grant even after the peer reconnects. */

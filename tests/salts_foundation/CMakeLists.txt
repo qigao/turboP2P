@@ -16,6 +16,7 @@ set(mesh_tests "${TURBOP2P_SOURCE_DIR}/mesh/tests")
 add_subdirectory("${TURBOP2P_SOURCE_DIR}/vendor/monocypher" monocypher)
 add_library(foundation STATIC
   "${mesh_src}/mesh_mgmt_codec.c"
+  "${mesh_src}/mesh_wire_tlv.c"
   "${mesh_src}/mesh_mgmt_envelope.c"
   "${mesh_src}/mesh_mgmt_identity.c"
   "${mesh_src}/mesh_mgmt_session.c"

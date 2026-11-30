@@ -3,6 +3,7 @@
 #include <turbo_mesh_multi_network.h>
 #include <turbo_mesh_vpn.h>
 #include "mesh_service_authority.h"
+#include "mesh_test_service_certificate.h"
 #include "mesh_multi_network_internal.h"
 #include <p2p.h>
 #include <crypto/sha256.h>
@@ -566,15 +567,11 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     mesh_service_authority_v1_t authority={0};
     mesh_service_claim_v1_t grant_a={0},grant_b={0};
     uint64_t grant_a_generation=0u,grant_b_generation=0u,new_grant=0u;
-    check_equal(MESH_OK,mesh_service_authority_init_v1(&authority,left,4u));
+    check_equal(MESH_OK,mesh_service_authority_init_v1(&authority,left,mesh_id,CONTROLLER_PUBLIC_KEY,4u,2u));
     memcpy(grant_a.mesh_id_hash,mesh_id,32u);
     /* Application identities deliberately differ from actual Fabric member IDs. */
     memset(grant_a.initiator_node_id,0x21,32u);
     memset(grant_a.responder_node_id,0x32,32u);
-    mesh_service_member_binding_v1_t binding={0};
-    memcpy(binding.initiator_member_id,left_public,32u);
-    memcpy(binding.responder_member_id,right_public,32u);
-    binding.expires_at_unix_s=(uint64_t)time(NULL)+3600u;
     memset(grant_a.initiator_principal_key,0x44,32u);
     memset(grant_a.responder_principal_key,0x55,32u);
     memcpy(grant_a.service.network_uid,network_a_uid.bytes,16u);
@@ -588,13 +585,27 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     grant_b=grant_a;
     memcpy(grant_b.service.network_uid,network_b_uid.bytes,16u);
     check_equal(0u,mesh_service_authority_authorize_v1(&authority,&grant_a));
-    mesh_service_member_binding_v1_t unrelated=binding;
-    unrelated.responder_member_id[0]^=1u;
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority,&grant_a,&unrelated,&new_grant));
-    unrelated=binding; unrelated.expires_at_unix_s=(uint64_t)time(NULL)-1u;
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority,&grant_a,&unrelated,&new_grant));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_a,&binding,&grant_a_generation));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_b,&binding,&grant_b_generation));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority,&grant_a,&new_grant));
+    const uint64_t cert_now=realtime_ms();
+    uint8_t initiator_cert[MESH_MGMT_CERTIFICATE_V1_SIZE],responder_cert[MESH_MGMT_CERTIFICATE_V1_SIZE];
+    uint8_t old_cert[MESH_MGMT_CERTIFICATE_V1_SIZE],unknown_member[32];
+    memcpy(unknown_member,right_public,32u); unknown_member[0]^=1u;
+    service_test_certificate(&grant_a,0,left_public,CONTROLLER_PRIVATE_KEY,1u,1u,
+        cert_now-1000u,cert_now+3600000u,initiator_cert);
+    service_test_certificate(&grant_a,1,unknown_member,CONTROLLER_PRIVATE_KEY,1u,2u,
+        cert_now-1000u,cert_now+3600000u,old_cert);
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority,initiator_cert,sizeof(initiator_cert)));
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority,old_cert,sizeof(old_cert)));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority,&grant_a,&new_grant));
+    service_test_certificate(&grant_a,1,right_public,CONTROLLER_PRIVATE_KEY,2u,3u,
+        cert_now-1000u,cert_now+3600000u,responder_cert);
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority,responder_cert,sizeof(responder_cert)));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_service_authority_enroll_v1(&authority,old_cert,sizeof(old_cert)));
+    check_equal(MESH_ERR_ALREADY_EXISTS,mesh_service_authority_enroll_v1(&authority,responder_cert,sizeof(responder_cert)));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_service_authority_revoke_identity_v1(&authority,
+        grant_a.responder_node_id,1u,2u));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_a,&grant_a_generation));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_b,&grant_b_generation));
     check_equal(grant_a_generation,mesh_service_authority_authorize_v1(&authority,&grant_a));
     check_equal(grant_b_generation,mesh_service_authority_authorize_v1(&authority,&grant_b));
     mesh_service_claim_v1_t wrong=grant_a;
@@ -605,10 +616,10 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     wrong=grant_a; wrong.service.capabilities|=2u;
     check_equal(0u,mesh_service_authority_authorize_v1(&authority,&wrong));
     wrong=grant_a; wrong.service.network_uid[0]^=1u;
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority,&wrong,&binding,&new_grant));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority,&wrong,&new_grant));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority,grant_a_generation));
     check_equal(0u,mesh_service_authority_authorize_v1(&authority,&grant_a));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_a,&binding,&new_grant));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_a,&new_grant));
     check_true(new_grant!=grant_a_generation);
     grant_a_generation=new_grant;
     check_equal(grant_b_generation,mesh_service_authority_authorize_v1(&authority,&grant_b));
@@ -765,7 +776,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority,grant_b_generation));
     grant_b.service.network_generation=2u;
     grant_b.service.policy_epoch=2u;
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_b,&binding,&grant_b_generation));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_b,&grant_b_generation));
     check_equal(grant_b_generation,mesh_service_authority_authorize_v1(&authority,&grant_b));
     mesh_multi_test_make_packet(packet, 0x0a640001u, 0xcb007107u);
     check_equal(MESH_ERR_NOT_FOUND,
@@ -826,7 +837,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     }
     check_equal(0u,mesh_service_authority_authorize_v1(&authority,&grant_a));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority,grant_a_generation));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_a,&binding,&new_grant));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority,&grant_a,&new_grant));
     check_true(new_grant!=grant_a_generation);
     check_equal(new_grant,mesh_service_authority_authorize_v1(&authority,&grant_a));
     check_equal(grant_b_generation,mesh_service_authority_authorize_v1(&authority,&grant_b));
@@ -1071,6 +1082,11 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(MESH_OK,mesh_network_send_frame_v1(lg,right_public,second_link.generation,
         18u,1u,0u,opaque,sizeof(opaque),fabric_terminal,&stopping));
     check_equal(0u,stopping.calls);
+    check_equal(MESH_OK,mesh_service_authority_revoke_identity_v1(&authority,grant_a.responder_node_id,2u,3u));
+    check_equal(0u,mesh_service_authority_authorize_v1(&authority,&grant_a));
+    check_equal(0u,mesh_service_authority_authorize_v1(&authority,&grant_b));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_service_authority_enroll_v1(&authority,responder_cert,sizeof(responder_cert)));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority,&grant_a,&new_grant));
     mesh_service_authority_destroy_v1(&authority);
     check_equal(MESH_OK,mesh_fabric_stop_v2(left));
     check_equal(1u,stopping.calls);

@@ -1,5 +1,6 @@
 #include "mesh_stream_cnet_channel_fixture.h"
 #include "mesh_test_security.h"
+#include "mesh_test_service_certificate.h"
 #include <crypto/sha256.h>
 #include <time.h>
 
@@ -89,23 +90,24 @@ static void assert_obsolete_route(test_pair_t *pair, mesh_stream_cnet_channel_v1
 }
 
 
-/* Two actual authenticated Fabric owners and a separate explicitly selected
- * native TLS data connection. The trusted fixture provisions the mapping
- * between distinct managed identities and the two Noise member keys. It
- * deliberately does not pretend to qualify certificate enrollment or routed
- * TLS. The same real Authority is queried by ticket, bind and channel IO. */
+/* Two real authenticated Fabric owners and separate native TLS data.
+ * The trusted fixture issues and enrolls actual certificates binding distinct
+ * managed identities to Noise member keys. No MMP runtime or routed TLS.
+ * The same real Authority is queried by ticket, bind and channel IO. */
 typedef struct {
   mesh_fabric_t *fabric[2];
   mesh_network_t *network[2];
   mesh_service_authority_v1_t authority[2];
-  mesh_service_member_binding_v1_t binding;
+  uint8_t certificate[2][MESH_MGMT_CERTIFICATE_V1_SIZE],renewed[MESH_MGMT_CERTIFICATE_V1_SIZE];
   mesh_service_claim_v1_t claim;
   uint64_t grant[2];
 } live_service_t;
 
 static void live_service_setup(live_service_t *live,test_pair_t *pair) {
   memset(live,0,sizeof(*live));
-  const uint8_t seed[32]={0x71};
+  const uint8_t seed[32]={0x71},cert_seed[32]={0x78};
+  uint8_t cert_issuer[32];
+  check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(cert_seed,cert_issuer));
   uint8_t private_keys[2][32],ids[2][32];
   const char *bootstrap[]={"127.0.0.1:24002"};
   mesh_network_issuer_v1_t issuer={0};
@@ -123,10 +125,10 @@ static void live_service_setup(live_service_t *live,test_pair_t *pair) {
   memset(claim->initiator_node_id,0x21,32u); memset(claim->responder_node_id,0x32,32u);
   check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(INITIATOR_KEY,claim->initiator_principal_key));
   check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(RESPONDER_KEY,claim->responder_principal_key));
-  memcpy(live->binding.initiator_member_id,ids[0],32u);
-  memcpy(live->binding.responder_member_id,ids[1],32u);
-  const uint64_t now=(uint64_t)time(NULL);
-  live->binding.expires_at_unix_s=now+3600u;
+  const uint64_t now=(uint64_t)time(NULL),cert_now=realtime_ms();
+  service_test_certificate(claim,0,ids[0],cert_seed,1u,1u,cert_now-1000u,cert_now+3600000u,live->certificate[0]);
+  service_test_certificate(claim,1,ids[1],cert_seed,1u,2u,cert_now-1000u,cert_now+3600000u,live->certificate[1]);
+  service_test_certificate(claim,1,ids[1],cert_seed,2u,3u,cert_now-1000u,cert_now+3600000u,live->renewed);
   for(size_t i=0;i<2u;++i) {
     mesh_fabric_config_v2_t cfg;
     mesh_fabric_config_init_v2(&cfg);
@@ -152,7 +154,8 @@ static void live_service_setup(live_service_t *live,test_pair_t *pair) {
     memcpy(member->issuer_key_id,issuer.key_id,32u);
     check_equal(MESH_OK,mesh_network_membership_ticket_sign_v1(member,seed));
     check_equal(MESH_OK,mesh_fabric_attach_network_v2(live->fabric[i],&spec,&live->network[i]));
-    check_equal(MESH_OK,mesh_service_authority_init_v1(&live->authority[i],live->fabric[i],4u));
+    check_equal(MESH_OK,mesh_service_authority_init_v1(&live->authority[i],live->fabric[i],
+        claim->mesh_id_hash,cert_issuer,4u,2u));
   }
   check_equal(MESH_OK,mesh_fabric_start_v2(live->fabric[1]));
   check_equal(MESH_OK,mesh_fabric_start_v2(live->fabric[0]));
@@ -166,8 +169,27 @@ static void live_service_setup(live_service_t *live,test_pair_t *pair) {
        left.state==MESH_FABRIC_MEMBER_READY && right.state==MESH_FABRIC_MEMBER_READY) { ready=1; break; }
   }
   check_true(ready);
-  for(size_t i=0;i<2u;++i)
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live->authority[i],claim,&live->binding,&live->grant[i]));
+  uint8_t forged[MESH_MGMT_CERTIFICATE_V1_SIZE],expired[MESH_MGMT_CERTIFICATE_V1_SIZE],
+      other_issuer[MESH_MGMT_CERTIFICATE_V1_SIZE],wrong_mesh[MESH_MGMT_CERTIFICATE_V1_SIZE];
+  memcpy(forged,live->certificate[0],sizeof(forged)); forged[sizeof(forged)-1u]^=1u;
+  service_test_certificate(claim,0,ids[0],cert_seed,1u,1u,cert_now-2000u,cert_now-1000u,expired);
+  service_test_certificate(claim,0,ids[0],seed,1u,1u,cert_now-1000u,cert_now+3600000u,other_issuer);
+  mesh_service_claim_v1_t wrong=*claim; wrong.mesh_id_hash[0]^=1u;
+  service_test_certificate(&wrong,0,ids[0],cert_seed,1u,1u,cert_now-1000u,cert_now+3600000u,wrong_mesh);
+  for(size_t i=0;i<2u;++i) {
+    mesh_service_authority_v1_t *a=&live->authority[i];
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_enroll_v1(a,forged,sizeof(forged)));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_enroll_v1(a,expired,sizeof(expired)));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_enroll_v1(a,other_issuer,sizeof(other_issuer)));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_enroll_v1(a,wrong_mesh,sizeof(wrong_mesh)));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(a,claim,&live->grant[i]));
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(a,live->certificate[0],sizeof(live->certificate[0])));
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(a,live->certificate[1],sizeof(live->certificate[1])));
+    check_equal(0u,mesh_service_authority_authorize_v1(a,claim)); /* certificate != service grant */
+    wrong=*claim; wrong.initiator_principal_key[0]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(a,&wrong,&live->grant[i]));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(a,claim,&live->grant[i]));
+  }
 
   mesh_stream_bind_claims_v1_t claims={0};
   memcpy(claims.mesh_id_hash,claim->mesh_id_hash,32u);
@@ -206,7 +228,7 @@ spec("authenticated CNet registry routes") {
   }
   after_each() { destroy_pair(&pair); }
 
-  it("binds real TLS stream data and native credit to live Fabric grants") {
+  it("binds real TLS stream data and native credit to certified Fabric grants") {
     live_service_t live;
     live_service_setup(&live,&pair);
     mesh_stream_channel_handle_v1_t handle=start_registered_stream(&pair);
@@ -216,11 +238,19 @@ spec("authenticated CNet registry routes") {
     check_equal(CHANNEL_DATA_BYTES,pair.receiver.data_bytes);
     check_equal(2u,query(&pair,handle).received_frames);
     check_equal(1u,query(&pair,handle).sent_control_frames);
-    /* Revoke then regrant identical scope while actual WINDOW_UPDATE terminal
-     * is retained. A new grant cannot resurrect the original TLS binding. */
+    /* Revoke the exact certified responder while an actual WINDOW_UPDATE
+     * terminal is retained. Renew at a strictly higher epoch, then regrant. */
     uint64_t replacement=0u;
-    check_equal(MESH_OK,mesh_service_authority_revoke_v1(&live.authority[1],live.grant[1]));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live.authority[1],&live.claim,&live.binding,&replacement));
+    check_equal(MESH_OK,mesh_service_authority_revoke_identity_v1(&live.authority[1],
+        live.claim.responder_node_id,1u,2u));
+    check_equal(0u,mesh_service_authority_authorize_v1(&live.authority[1],&live.claim));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_service_authority_enroll_v1(&live.authority[1],
+        live.certificate[1],sizeof(live.certificate[1])));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&live.authority[1],&live.claim,&replacement));
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(&live.authority[1],live.renewed,sizeof(live.renewed)));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_service_authority_revoke_identity_v1(&live.authority[1],
+        live.claim.responder_node_id,1u,2u));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live.authority[1],&live.claim,&replacement));
     check_true(replacement!=live.grant[1]);
     check_equal(MESH_STREAM_CHANNEL_AUTH_REQUIRED,settle_held(&pair,SALTS_OK,pair.receiver.held_bytes,pair.now));
     check_equal(MESH_STREAM_CHANNEL_REVOKED,query(&pair,handle).state);
