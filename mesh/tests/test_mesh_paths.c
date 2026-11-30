@@ -2,6 +2,9 @@
 #include <turbo_mesh.h>
 #include <turbo_mesh_multi_network.h>
 #include <turbo_mesh_delivery.h>
+#ifdef MESH_TEST_ROUTING
+#include <turbo_mesh_routing.h>
+#endif
 #include <crypto/sha256.h>
 #include "mesh_mgmt_crypto.h"
 #include <stdlib.h>
@@ -3158,6 +3161,120 @@ static void core_sign_member(mesh_network_spec_v2_t *spec,const uint8_t member[3
     memcpy(t->issuer_key_id,issuer->key_id,32u);
     check_equal(MESH_OK,mesh_network_membership_ticket_sign_v1(t,seed));
 }
+#ifdef MESH_TEST_ROUTING
+static int routing_member_order(const void *a,const void *b) {
+    return memcmp(((const mesh_routing_member_v1_t *)a)->member_id,
+                  ((const mesh_routing_member_v1_t *)b)->member_id,32u);
+}
+static int routing_edge_order(const void *a,const void *b) {
+    const mesh_routing_edge_v1_t *x=a,*y=b;
+    if(x->from!=y->from) return x->from<y->from?-1:1;
+    return x->to==y->to?0:(x->to<y->to?-1:1);
+}
+static uint16_t routing_index(const mesh_routing_topology_v1_t *t,const uint8_t id[32]) {
+    for(uint16_t i=0;i<t->member_count;++i)
+        if(!memcmp(t->members[i].member_id,id,32u)) return i;
+    abort();
+}
+static void routing_record(mesh_routing_member_v1_t *out,const mesh_network_membership_ticket_v1_t *m,
+    uint8_t transit) {
+    memcpy(out->member_id,m->managed_node_id,32u);
+    memcpy(out->membership_id,m->membership_id,16u);
+    out->membership_generation=m->membership_generation;
+    out->node_key_epoch=m->node_key_epoch;
+    out->transit=transit;
+}
+static void routing_edge(mesh_routing_topology_v1_t *t,const uint8_t a[32],const uint8_t b[32],uint32_t metric) {
+    t->edges[t->edge_count++]=(mesh_routing_edge_v1_t){routing_index(t,a),routing_index(t,b),metric};
+}
+static void routing_sort_edges(mesh_routing_topology_v1_t *t) {
+    qsort(t->edges,t->edge_count,sizeof(t->edges[0]),routing_edge_order);
+}
+static int routing_apply(mesh_routing_t *r,const mesh_routing_topology_v1_t *t,const uint8_t seed[32]) {
+    uint8_t wire[MESH_ROUTING_TOPOLOGY_MAX_WIRE]; size_t n=0;
+    int rc=mesh_routing_topology_sign_v1(t,seed,wire,sizeof(wire),&n);
+    return rc==MESH_OK?mesh_routing_apply_topology_v1(r,wire,n):rc;
+}
+/* Real READY A-B Fabric link; C/D/E are authority-signed remote topology
+ * records, not fabricated Fabric links. This qualifies calculation, not DATA. */
+static mesh_routing_t *test_routing_topology(mesh_network_t *ln,const uint8_t lk[32],
+    const uint8_t rk[32],const mesh_fabric_member_link_v1_t *link,const uint8_t seed[32]) {
+    mesh_fabric_membership_proof_v1_t l={0},b={0};
+    check_equal(MESH_OK,mesh_network_get_local_proof_v1(ln,&l));
+    check_equal(MESH_OK,mesh_network_get_member_proof_v1(ln,rk,link->generation,&b));
+    mesh_routing_t *r=NULL;
+    check_equal(MESH_OK,mesh_routing_create_v1(ln,&r));
+    mesh_routing_topology_v1_t t={0};
+    memcpy(t.mesh_id,l.member.mesh_id,32u); t.network_uid=l.member.network_uid;
+    t.network_generation=l.member.network_generation; t.policy_epoch=l.member.policy_epoch;
+    memcpy(t.issuer_key_id,l.issuer.key_id,32u);
+    t.sequence=1u; t.not_before_unix_s=(uint64_t)time(NULL)-1u;
+    t.not_after_unix_s=t.not_before_unix_s+300u;
+    t.member_count=5u;
+    routing_record(&t.members[0],&l.member,0u);
+    routing_record(&t.members[1],&b.member,1u);
+    uint8_t c[32],d[32],e[32]; memset(c,0xc1,32u); memset(d,0xd2,32u); memset(e,0xe3,32u);
+    for(size_t i=2u;i<5u;++i) {
+        mesh_routing_member_v1_t *m=&t.members[i];
+        memcpy(m->member_id,i==2u?c:(i==3u?d:e),32u);
+        memcpy(m->membership_id,m->member_id,16u); m->membership_generation=1u;
+        m->node_key_epoch=1u; m->transit=(uint8_t)(i!=4u);
+    }
+    qsort(t.members,t.member_count,sizeof(t.members[0]),routing_member_order);
+    routing_edge(&t,lk,rk,2u); routing_edge(&t,rk,c,3u); routing_edge(&t,rk,d,3u);
+    routing_edge(&t,c,e,5u); routing_edge(&t,d,e,5u);
+    routing_edge(&t,lk,e,1u); /* lower-cost non-adjacent first hop must not win */
+    routing_edge(&t,c,rk,1u); /* cyclic graph does not create cyclic route */
+    routing_sort_edges(&t);
+    mesh_routing_route_v1_t route={0};
+    check_equal(MESH_ERR_NOT_FOUND,mesh_routing_lookup_v1(r,e,&route));
+    check_equal(MESH_OK,routing_apply(r,&t,seed));
+    check_equal(MESH_OK,mesh_routing_lookup_v1(r,e,&route));
+    check_equal(10u,route.total_metric); check_equal(4u,route.member_count);
+    check_equal(1u,route.topology_sequence); check_equal(link->generation,route.first_hop.generation);
+    check_equal(lk,route.members[0],32u); check_equal(rk,route.members[1],32u);
+    check_equal(c,route.members[2],32u); check_equal(e,route.members[3],32u);
+    check_equal(MESH_OK,mesh_routing_check_transit_v1(r,1u,rk));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_routing_check_transit_v1(r,1u,lk));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_routing_check_transit_v1(r,1u,e));
+    check_equal(MESH_ERR_STALE_EPOCH,routing_apply(r,&t,seed));
+
+    t.sequence=2u;
+    uint8_t wire[MESH_ROUTING_TOPOLOGY_MAX_WIRE],wrong_seed[32]={0}; size_t n=0;
+    check_equal(MESH_OK,mesh_routing_topology_sign_v1(&t,seed,wire,sizeof(wire),&n));
+    wire[n-1u]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_routing_apply_topology_v1(r,wire,n));
+    check_equal(MESH_ERR_INVALID_ARG,mesh_routing_apply_topology_v1(r,wire,n-1u));
+    check_equal(MESH_ERR_UNAUTHORIZED,routing_apply(r,&t,wrong_seed));
+    t.network_uid.bytes[0]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,routing_apply(r,&t,seed));
+    t.network_uid.bytes[0]^=1u;
+    t.policy_epoch++;
+    check_equal(MESH_ERR_STALE_EPOCH,routing_apply(r,&t,seed));
+    t.policy_epoch--;
+    uint64_t start=t.not_before_unix_s,end=t.not_after_unix_s;
+    t.not_before_unix_s=start-10u; t.not_after_unix_s=start-1u;
+    check_equal(MESH_ERR_STALE_EPOCH,routing_apply(r,&t,seed));
+    t.not_before_unix_s=start; t.not_after_unix_s=end;
+    check_equal(MESH_OK,mesh_routing_lookup_v1(r,e,&route));
+    check_equal(1u,route.topology_sequence);
+
+    t.members[routing_index(&t,c)].transit=0u;
+    check_equal(MESH_OK,routing_apply(r,&t,seed));
+    check_equal(MESH_OK,mesh_routing_lookup_v1(r,e,&route));
+    check_equal(d,route.members[2],32u);
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_check_transit_v1(r,1u,rk));
+    t.sequence=3u; t.members[routing_index(&t,rk)].transit=0u;
+    check_equal(MESH_OK,routing_apply(r,&t,seed));
+    check_equal(MESH_ERR_NOT_FOUND,mesh_routing_lookup_v1(r,e,&route));
+    check_equal(MESH_OK,mesh_routing_lookup_v1(r,rk,&route)); /* non-transit endpoint */
+    t.sequence=4u; t.edge_count=0u;
+    check_equal(MESH_OK,routing_apply(r,&t,seed));
+    check_equal(MESH_ERR_NOT_FOUND,mesh_routing_lookup_v1(r,rk,&route));
+    return r;
+}
+#endif
+
 static void test_core_protocol_factory_transaction(void) {
     uint8_t ls[32],rs[32],lk[32],rk[32],mesh_id[32],seed[32];
     memset(ls,0x11,sizeof(ls)); memset(rs,0x22,sizeof(rs)); memset(seed,0x73,sizeof(seed));
@@ -3210,6 +3327,9 @@ static void test_core_protocol_factory_transaction(void) {
     check_equal(MESH_OK,mesh_fabric_start_v2(left));
     mesh_fabric_member_link_v1_t old_link={0},new_link={0};
     check(core_wait_links(left,right,ln,rn,lk,rk,&old_link));
+#ifdef MESH_TEST_ROUTING
+    mesh_routing_t *routing=test_routing_topology(ln,lk,rk,&old_link,seed);
+#endif
     mesh_fabric_protocol_v1_t old_desc={0},actual={0};
     check_equal(MESH_OK,mesh_network_get_protocol_v1(ln,31u,&old_desc));
     fabric_core_terminal_t terminal={0};
@@ -3292,6 +3412,11 @@ static void test_core_protocol_factory_transaction(void) {
     check(actual.context==&manual_context);
     check(core_wait_links(left,right,ln,rn,lk,rk,&new_link));
     check_true(new_link.generation!=old_link.generation);
+#ifdef MESH_TEST_ROUTING
+    mesh_routing_route_v1_t stale_route={0};
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_routing_lookup_v1(routing,rk,&stale_route));
+    mesh_routing_destroy_v1(routing);
+#endif
     check_equal(MESH_ERR_STALE_EPOCH,direct->send(ln,&original,core_payload,sizeof(core_payload),core_terminal,&terminal));
     mesh_delivery_path_v1_t fresh={0};
     check_equal(MESH_OK,direct->resolve(ln,&target,&fresh));

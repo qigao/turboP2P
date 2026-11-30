@@ -65,6 +65,16 @@ function(turbop2p_add_mesh_data_library target export_name)
     LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
 endfunction()
 
+if(TURBOP2P_BUILD_MESH_ROUTING)
+  turbop2p_add_mesh_data_library(mesh_routing MeshRouting src/mesh_routing.c)
+  target_compile_definitions(mesh_routing PRIVATE MESH_ROUTING_BUILDING_LIBRARY)
+  target_link_libraries(mesh_routing PUBLIC TurboP2P::Mesh)
+  if(BUILD_TESTS)
+    target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshRouting)
+    target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTING=1)
+  endif()
+endif()
+
 # The current TCN2 VPN-aware management document composes this profile.
 # Base Mesh itself has no dependency on MeshVpn.
 if(TURBOP2P_BUILD_MESH_VPN OR TURBOP2P_BUILD_MESH_MANAGEMENT OR TURBOP2P_BUILD_MESH_COMPUTE)
