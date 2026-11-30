@@ -38,16 +38,29 @@ typedef struct {
     uint64_t next_generation;
 } mesh_service_authority_v1_t;
 
+/* Explicit, trusted local identity projection. Node IDs in the service claim
+ * may belong to a management namespace; these are actual Fabric member IDs.
+ * A verified certificate/enrollment policy must establish this mapping and
+ * validity before calling grant. Never derive it from an untrusted request.
+ * No identity equality assumption or fallback. */
+typedef struct {
+    uint8_t initiator_member_id[32],responder_member_id[32];
+    uint64_t expires_at_unix_s; /* exclusive; conservative bound of both identity proofs */
+} mesh_service_member_binding_v1_t;
+
 /* The trusted local application/control owner installs exact grants. The
  * Fabric is borrowed and must outlive all authority/stream callers. No wire
  * request may register its own grant; issuer policy must authenticate both
- * principals before grant. A Network membership is necessary, not sufficient.
+ * principals and their member binding before grant. A Network membership is
+ * necessary, not sufficient. The copied binding is scoped to this grant,
+ * not a global alias registry. Explicit revoke before changing policy/identity.
  * Stop all callers before destroy. */
 int mesh_service_authority_init_v1(mesh_service_authority_v1_t *authority,
                                    mesh_fabric_t *fabric,size_t capacity);
 void mesh_service_authority_destroy_v1(mesh_service_authority_v1_t *authority);
 int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *authority,
                                     const mesh_service_claim_v1_t *claim,
+                                    const mesh_service_member_binding_v1_t *binding,
                                     uint64_t *out_generation);
 int mesh_service_authority_revoke_v1(mesh_service_authority_v1_t *authority,
                                      uint64_t generation);

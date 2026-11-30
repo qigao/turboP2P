@@ -393,13 +393,27 @@ static const uint8_t INITIATOR_KEY[32] = {1u};
 static const uint8_t RESPONDER_KEY[32] = {2u};
 #define TEST_TICKET_TTL_MS 30000u
 
+static void init_bind_claims(test_pair_t *pair,const mesh_stream_bind_claims_v1_t *claims,
+    const mesh_service_authorizer_v1_t *initiator_authority,
+    const mesh_service_authorizer_v1_t *responder_authority,uint64_t grant_generation) {
+  mesh_stream_bind_store_config_v1_t config = {2u, TEST_TICKET_TTL_MS,*responder_authority};
+  pair->now = monotonic_ms();
+  check_equal(mesh_stream_bind_store_init_v1(&pair->store, &config), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_bind_ticket_issue_v1(&pair->store, claims, pair->now,
+                  TEST_TICKET_TTL_MS, &pair->ticket), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_bind_requester_ticket_accept_v1(&pair->ticket,initiator_authority,
+      grant_generation,pair->now,pair->now,&pair->delivery),MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_cnet_bind_init_v1(&pair->sender.bind, &pair->sender.client,
+                  pair->sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,initiator_authority), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_cnet_bind_init_v1(&pair->receiver.bind, &pair->receiver.client,
+                  pair->receiver.connection, MESH_STREAM_CNET_ROLE_RESPONDER, &pair->store,NULL), MESH_STREAM_BIND_OK);
+}
 static void init_bind_generation(test_pair_t *pair, uint64_t generation) {
   pair->sender_authorization_generation=generation;
   pair->receiver_authorization_generation=generation;
   mesh_service_authorizer_v1_t initiator_authority={test_authorize_service,&pair->sender_authorization_generation};
-  mesh_stream_bind_store_config_v1_t config = {2u, TEST_TICKET_TTL_MS,{test_authorize_service,&pair->receiver_authorization_generation}};
+  mesh_service_authorizer_v1_t responder_authority={test_authorize_service,&pair->receiver_authorization_generation};
   mesh_stream_bind_claims_v1_t claims = {0};
-  pair->now = monotonic_ms();
   claims.mesh_id_hash[0] = 1u;
   claims.initiator_node_id[0] = 2u;
   claims.responder_node_id[0] = 3u;
@@ -411,15 +425,7 @@ static void init_bind_generation(test_pair_t *pair, uint64_t generation) {
               MESH_MGMT_CRYPTO_OK);
   check_equal(mesh_mgmt_ed25519_public_from_private(RESPONDER_KEY, claims.responder_principal_key),
               MESH_MGMT_CRYPTO_OK);
-  check_equal(mesh_stream_bind_store_init_v1(&pair->store, &config), MESH_STREAM_BIND_OK);
-  check_equal(mesh_stream_bind_ticket_issue_v1(&pair->store, &claims, pair->now,
-                  TEST_TICKET_TTL_MS, &pair->ticket), MESH_STREAM_BIND_OK);
-  check_equal(mesh_stream_bind_requester_ticket_accept_v1(&pair->ticket,&initiator_authority,
-      generation,pair->now,pair->now,&pair->delivery),MESH_STREAM_BIND_OK);
-  check_equal(mesh_stream_cnet_bind_init_v1(&pair->sender.bind, &pair->sender.client,
-                  pair->sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,&initiator_authority), MESH_STREAM_BIND_OK);
-  check_equal(mesh_stream_cnet_bind_init_v1(&pair->receiver.bind, &pair->receiver.client,
-                  pair->receiver.connection, MESH_STREAM_CNET_ROLE_RESPONDER, &pair->store,NULL), MESH_STREAM_BIND_OK);
+  init_bind_claims(pair,&claims,&initiator_authority,&responder_authority,generation);
 }
 
 static void init_bind(test_pair_t *pair) { init_bind_generation(pair, 1u); }

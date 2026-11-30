@@ -1,4 +1,7 @@
 #include "mesh_stream_cnet_channel_fixture.h"
+#include "mesh_test_security.h"
+#include <crypto/sha256.h>
+#include <time.h>
 
 #define REGISTRY_OWNER_GENERATION 71u
 
@@ -85,17 +88,152 @@ static void assert_obsolete_route(test_pair_t *pair, mesh_stream_cnet_channel_v1
   check_true(receiver_channel(pair)->transport.send_pending);
 }
 
+
+/* Two actual authenticated Fabric owners and a separate explicitly selected
+ * native TLS data connection. The trusted fixture provisions the mapping
+ * between distinct managed identities and the two Noise member keys. It
+ * deliberately does not pretend to qualify certificate enrollment or routed
+ * TLS. The same real Authority is queried by ticket, bind and channel IO. */
+typedef struct {
+  mesh_fabric_t *fabric[2];
+  mesh_network_t *network[2];
+  mesh_service_authority_v1_t authority[2];
+  mesh_service_member_binding_v1_t binding;
+  mesh_service_claim_v1_t claim;
+  uint64_t grant[2];
+} live_service_t;
+
+static void live_service_setup(live_service_t *live,test_pair_t *pair) {
+  memset(live,0,sizeof(*live));
+  const uint8_t seed[32]={0x71};
+  uint8_t private_keys[2][32],ids[2][32];
+  const char *bootstrap[]={"127.0.0.1:24002"};
+  mesh_network_issuer_v1_t issuer={0};
+  memset(issuer.key_id,0x72,32u);
+  check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(seed,issuer.public_key));
+  check_true(mesh_test_security_initialize());
+  for(size_t i=0;i<2u;++i) {
+    memset(private_keys[i],(int)((i+1u)*0x11u),32u);
+    check_equal(P2P_OK,p2p_public_key_from_private_key(private_keys[i],ids[i]));
+  }
+  const char *trusted[]={mesh_test_security_trusted_ids[0],mesh_test_security_trusted_ids[1]};
+  mesh_service_claim_v1_t *claim=&live->claim;
+  check_equal(SALTS_CRYPTO_OK,salts_crypto_sha256("service-stream",14u,claim->mesh_id_hash));
+  claim->service=test_service_scope();
+  memset(claim->initiator_node_id,0x21,32u); memset(claim->responder_node_id,0x32,32u);
+  check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(INITIATOR_KEY,claim->initiator_principal_key));
+  check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(RESPONDER_KEY,claim->responder_principal_key));
+  memcpy(live->binding.initiator_member_id,ids[0],32u);
+  memcpy(live->binding.responder_member_id,ids[1],32u);
+  const uint64_t now=(uint64_t)time(NULL);
+  live->binding.expires_at_unix_s=now+3600u;
+  for(size_t i=0;i<2u;++i) {
+    mesh_fabric_config_v2_t cfg;
+    mesh_fabric_config_init_v2(&cfg);
+    cfg.underlay.listen_port=24001+(int)i; cfg.underlay.network_id="service-stream";
+    cfg.underlay.identity_private_key=private_keys[i]; cfg.underlay.identity_private_key_size=32u;
+    cfg.underlay.peer_allow_node_ids=trusted; cfg.underlay.peer_allow_node_id_count=2;
+    if(!i) { cfg.underlay.bootstrap_peers=bootstrap; cfg.underlay.bootstrap_count=1; }
+    cfg.trusted_issuers=&issuer; cfg.trusted_issuer_count=1u;
+    check_equal(MESH_OK,mesh_fabric_create_v2(&cfg,&live->fabric[i]));
+    mesh_network_spec_v2_t spec={0};
+    spec.struct_size=sizeof(spec); spec.name="stream-service";
+    memcpy(spec.network_uid.bytes,claim->service.network_uid,16u);
+    spec.generation=claim->service.network_generation; spec.policy_epoch=claim->service.policy_epoch;
+    spec.mtu=1024u; spec.lifecycle=MESH_NETWORK_ACTIVE; spec.attach_mode=MESH_NETWORK_ATTACH_USERSPACE;
+    spec.authorized_peer_count=1u; spec.authorized_peer_node_ids=ids[1u-i];
+    mesh_network_membership_ticket_v1_t *member=&spec.local_membership;
+    memcpy(member->mesh_id,claim->mesh_id_hash,32u); member->network_uid=spec.network_uid;
+    memcpy(member->membership_id,ids[i],16u); memcpy(member->managed_node_id,ids[i],32u);
+    check_equal(MESH_OK,mesh_network_public_key_digest_v1(ids[i],member->node_public_key_digest));
+    member->network_generation=spec.generation; member->policy_epoch=spec.policy_epoch;
+    member->membership_generation=1u; member->node_key_epoch=1u;
+    member->issued_at_unix_s=now-1u; member->not_before_unix_s=now-1u; member->not_after_unix_s=now+3600u;
+    memcpy(member->issuer_key_id,issuer.key_id,32u);
+    check_equal(MESH_OK,mesh_network_membership_ticket_sign_v1(member,seed));
+    check_equal(MESH_OK,mesh_fabric_attach_network_v2(live->fabric[i],&spec,&live->network[i]));
+    check_equal(MESH_OK,mesh_service_authority_init_v1(&live->authority[i],live->fabric[i],4u));
+  }
+  check_equal(MESH_OK,mesh_fabric_start_v2(live->fabric[1]));
+  check_equal(MESH_OK,mesh_fabric_start_v2(live->fabric[0]));
+  const uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
+  int ready=0;
+  while(monotonic_ms()<deadline) {
+    for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(live->fabric[i],1));
+    mesh_fabric_member_link_v1_t left={0},right={0};
+    if(mesh_network_get_member_link_v1(live->network[0],ids[1],&left)==MESH_OK &&
+       mesh_network_get_member_link_v1(live->network[1],ids[0],&right)==MESH_OK &&
+       left.state==MESH_FABRIC_MEMBER_READY && right.state==MESH_FABRIC_MEMBER_READY) { ready=1; break; }
+  }
+  check_true(ready);
+  for(size_t i=0;i<2u;++i)
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live->authority[i],claim,&live->binding,&live->grant[i]));
+
+  mesh_stream_bind_claims_v1_t claims={0};
+  memcpy(claims.mesh_id_hash,claim->mesh_id_hash,32u);
+  memcpy(claims.initiator_node_id,claim->initiator_node_id,32u);
+  memcpy(claims.initiator_principal_key,claim->initiator_principal_key,32u);
+  memcpy(claims.responder_node_id,claim->responder_node_id,32u);
+  memcpy(claims.responder_principal_key,claim->responder_principal_key,32u);
+  claims.service=claim->service; claims.stream_id[0]=4u; claims.stream_epoch=TEST_EPOCH;
+  claims.admission_generation=1u;
+  mesh_service_authorizer_v1_t a={mesh_service_authority_authorize_v1,&live->authority[0]};
+  mesh_service_authorizer_v1_t b={mesh_service_authority_authorize_v1,&live->authority[1]};
+  /* Reject an ungranted resource before issuing the real ticket. */
+  mesh_stream_bind_store_v1_t denied_store={0};
+  mesh_stream_bind_store_config_v1_t denied_config={1u,TEST_TICKET_TTL_MS,b};
+  check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&denied_store,&denied_config));
+  mesh_stream_bind_claims_v1_t denied=claims; denied.service.resource_digest[0]^=1u;
+  mesh_stream_bind_ticket_v1_t no_ticket={0};
+  check_equal(MESH_STREAM_BIND_AUTH_FAILED,mesh_stream_bind_ticket_issue_v1(&denied_store,&denied,
+      monotonic_ms(),TEST_TICKET_TTL_MS,&no_ticket));
+  mesh_stream_bind_store_destroy_v1(&denied_store);
+  init_bind_claims(pair,&claims,&a,&b,live->grant[0]);
+}
+static void live_service_destroy(live_service_t *live) {
+  for(size_t i=0;i<2u;++i) {
+    mesh_service_authority_destroy_v1(&live->authority[i]);
+    check_equal(MESH_OK,mesh_fabric_destroy_v2(live->fabric[i]));
+  }
+}
+
 spec("authenticated CNet registry routes") {
   static test_pair_t pair;
   before_each() {
     mesh_stream_registry_config_v1_t config = {1u, 1u, REGISTRY_OWNER_GENERATION};
     init_pair(&pair, TEST_CNET_TLS);
-    init_bind(&pair);
     check_equal(mesh_stream_registry_init_v1(&pair.registry, &config), MESH_STREAM_REGISTRY_OK);
   }
   after_each() { destroy_pair(&pair); }
 
+  it("binds real TLS stream data and native credit to live Fabric grants") {
+    live_service_t live;
+    live_service_setup(&live,&pair);
+    mesh_stream_channel_handle_v1_t handle=start_registered_stream(&pair);
+    check_equal(settle_held(&pair,SALTS_OK,pair.receiver.held_bytes,pair.now),MESH_STREAM_CHANNEL_OK);
+    send_stream(&pair,MESH_STREAM_FRAME_DATA,1u,0u);
+    await_held(&pair,MESH_STREAM_FIXED_HEADER_SIZE*2u);
+    check_equal(CHANNEL_DATA_BYTES,pair.receiver.data_bytes);
+    check_equal(2u,query(&pair,handle).received_frames);
+    check_equal(1u,query(&pair,handle).sent_control_frames);
+    /* Revoke then regrant identical scope while actual WINDOW_UPDATE terminal
+     * is retained. A new grant cannot resurrect the original TLS binding. */
+    uint64_t replacement=0u;
+    check_equal(MESH_OK,mesh_service_authority_revoke_v1(&live.authority[1],live.grant[1]));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&live.authority[1],&live.claim,&live.binding,&replacement));
+    check_true(replacement!=live.grant[1]);
+    check_equal(MESH_STREAM_CHANNEL_AUTH_REQUIRED,settle_held(&pair,SALTS_OK,pair.receiver.held_bytes,pair.now));
+    check_equal(MESH_STREAM_CHANNEL_REVOKED,query(&pair,handle).state);
+    check_equal(1u,query(&pair,handle).sent_control_frames);
+    await_closed(&pair,&pair.receiver);
+    /* Quiesce data callbacks before destroying the borrowed authority. */
+    destroy_pair(&pair);
+    memset(&pair,0,sizeof(pair));
+    live_service_destroy(&live);
+  }
+
   it("rejects unauthenticated and invalid policy registration without consuming storage") {
+    init_bind(&pair);
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);
     mesh_stream_transport_config_v1_t config = channel_config(&pair);
     mesh_stream_channel_handle_v1_t handle;
@@ -126,6 +264,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("preserves the live identity when capacity or per-peer quota refuses admission") {
+    init_bind(&pair);
     finish_bind(&pair);
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);
     mesh_stream_transport_config_v1_t config = channel_config(&pair);
@@ -150,6 +289,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("uses one registry-owned channel for real TLS OPEN/DATA and ordered control terminals") {
+    init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     mesh_stream_channel_v1_t *channel = NULL;
     check_equal(mesh_stream_registry_borrow_channel_v1(&pair.registry, handle, &channel),
@@ -200,6 +340,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("retires binding immediately on registry close before a held ACCEPT terminal") {
+    init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     check_equal(mesh_stream_registry_close_v1(&pair.registry, handle), MESH_STREAM_REGISTRY_OK);
     check_equal(pair.receiver.bind.state, MESH_STREAM_CNET_FAILED);
@@ -213,6 +354,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("revokes only the matching peer generation and keeps terminal quota until release") {
+    init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);
     size_t revoked = 99u;
@@ -235,6 +377,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("preserves failure diagnostics and retires binding on a matching short terminal") {
+    init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     check_equal(settle_held(&pair, SALTS_OK, pair.receiver.held_bytes - 1u, pair.now),
                 MESH_STREAM_CHANNEL_TRANSPORT_ERROR);
@@ -248,6 +391,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("rejects an expired grant at terminal") {
+    init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     check_equal(settle_held(&pair, SALTS_OK, pair.receiver.held_bytes,
                            pair.ticket.expires_at_ms), MESH_STREAM_CHANNEL_AUTH_REQUIRED);
@@ -258,6 +402,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("rejects real TLS DATA when binding authorization is aborted") {
+    init_bind(&pair);
     mesh_stream_channel_handle_v1_t handle = start_registered_stream(&pair);
     check_equal(settle_held(&pair, SALTS_OK, pair.receiver.held_bytes, pair.now),
                 MESH_STREAM_CHANNEL_OK);
@@ -276,6 +421,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("retires binding when the quiescent registry is destroyed") {
+    init_bind(&pair);
     finish_bind(&pair);
     mesh_stream_channel_admission_v1_t proof = admission(&pair, 1);
     mesh_stream_transport_config_v1_t config = channel_config(&pair);
@@ -291,6 +437,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("protects reused slots after the same CNet clients reconnect and rebind") {
+    init_bind(&pair);
     mesh_stream_channel_handle_v1_t old_handle = start_registered_stream(&pair);
     cnet_connection old_connection = pair.receiver.connection;
     uint64_t old_token = pair.receiver.held_token;
@@ -312,6 +459,7 @@ spec("authenticated CNet registry routes") {
   }
 
   it("protects a reincarnated registry even when its slot generation and token are reused") {
+    init_bind(&pair);
     mesh_stream_channel_handle_v1_t old_handle = start_registered_stream(&pair);
     cnet_connection old_connection = pair.receiver.connection;
     uint64_t old_token = pair.receiver.held_token;

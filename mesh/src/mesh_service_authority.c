@@ -2,9 +2,11 @@
 #include "mesh_multi_network_internal.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 struct mesh_service_grant_entry_s {
     mesh_service_claim_v1_t claim;
+    mesh_service_member_binding_v1_t binding;
     uint64_t membership_generation;
     uint64_t generation;
 };
@@ -30,11 +32,20 @@ static int same_claim(const mesh_service_claim_v1_t *a,const mesh_service_claim_
         memcmp(a->responder_principal_key,b->responder_principal_key,32u)==0 &&
         mesh_service_scope_equal_v1(&a->service,&b->service);
 }
+static int binding_valid(const mesh_service_member_binding_v1_t *b) {
+    return b && b->expires_at_unix_s &&
+        nonzero(b->initiator_member_id,32u) && nonzero(b->responder_member_id,32u) &&
+        memcmp(b->initiator_member_id,b->responder_member_id,32u)!=0;
+}
+static int binding_current(const mesh_service_member_binding_v1_t *b) {
+    const time_t now=time(NULL);
+    return now>0 && (uint64_t)now<b->expires_at_unix_s;
+}
 static uint64_t membership(const mesh_service_authority_v1_t *a,
-                           const mesh_service_claim_v1_t *c) {
+    const mesh_service_claim_v1_t *c,const mesh_service_member_binding_v1_t *b) {
     return mesh_fabric_service_member_generation_v1(a->fabric,c->mesh_id_hash,
         c->service.network_uid,c->service.network_generation,c->service.policy_epoch,
-        c->initiator_node_id,c->responder_node_id);
+        b->initiator_member_id,b->responder_member_id);
 }
 int mesh_service_authority_init_v1(mesh_service_authority_v1_t *a,
                                    mesh_fabric_t *fabric,size_t capacity) {
@@ -54,11 +65,13 @@ void mesh_service_authority_destroy_v1(mesh_service_authority_v1_t *a) {
 }
 int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *a,
                                     const mesh_service_claim_v1_t *c,
+                                    const mesh_service_member_binding_v1_t *b,
                                     uint64_t *out_generation) {
     if(!out_generation) return MESH_ERR_INVALID_ARG;
     *out_generation=0u;
-    if(!a || !a->entries || !claim_valid(c)) return MESH_ERR_INVALID_ARG;
-    const uint64_t member=membership(a,c);
+    if(!a || !a->entries || !claim_valid(c) || !binding_valid(b)) return MESH_ERR_INVALID_ARG;
+    if(!binding_current(b)) return MESH_ERR_UNAUTHORIZED;
+    const uint64_t member=membership(a,c,b);
     if(!member) return MESH_ERR_UNAUTHORIZED;
     mesh_service_grant_entry_t *free_entry=NULL;
     for(size_t i=0u;i<a->capacity;++i) {
@@ -70,6 +83,7 @@ int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *a,
     if(!free_entry || a->next_generation==UINT64_MAX)
         return MESH_ERR_RESOURCE_EXHAUSTED;
     free_entry->claim=*c;
+    free_entry->binding=*b;
     free_entry->membership_generation=member;
     free_entry->generation=++a->next_generation;
     *out_generation=free_entry->generation;
@@ -89,9 +103,15 @@ uint64_t mesh_service_authority_authorize_v1(void *context,const mesh_service_cl
     mesh_service_authority_v1_t *a=context;
     if(!a || !a->entries || !claim_valid(c)) return 0u;
     for(size_t i=0u;i<a->capacity;++i) {
-        const mesh_service_grant_entry_t *e=&a->entries[i];
-        if(e->generation && same_claim(&e->claim,c))
-            return membership(a,c)==e->membership_generation ? e->generation : 0u;
+        mesh_service_grant_entry_t *e=&a->entries[i];
+        if(e->generation && same_claim(&e->claim,c)) {
+            if(!binding_current(&e->binding)) {
+                /* Observed expiry is permanent for this grant generation. */
+                memset(e,0,sizeof(*e));
+                return 0u;
+            }
+            return membership(a,c,&e->binding)==e->membership_generation ? e->generation : 0u;
+        }
     }
     return 0u;
 }
