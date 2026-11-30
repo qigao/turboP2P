@@ -4636,7 +4636,7 @@ void mesh_internal_network_handle_destroy_v2(mesh_network_t *network) {
 int mesh_internal_send_to_node_v2(
     mesh_network_t *underlay,
     const uint8_t node_id[MESH_NETWORK_IDENTITY_SIZE],
-    const uint8_t *frame, size_t frame_len) {
+    const uint8_t *frame,size_t frame_len,p2p_app_send_terminal_fn complete,void *context) {
     mesh_peer_t *peer;
     char node_id_hex[65];
     if (!underlay || !underlay->multi_network_fabric || !node_id ||
@@ -4653,10 +4653,22 @@ int mesh_internal_send_to_node_v2(
         }
         /* Identity is the actual authenticated Noise static key, not
          * the VPN HELLO capability or a virtual IP lookup. */
-        return p2p_send_message(underlay->p2p_node, peer->p2p_peer,
-                                P2P_MSG_CUSTOM, frame, frame_len) == P2P_OK
-                   ? MESH_OK
-                   : MESH_ERR_NETWORK;
+        const int rc=complete
+            ? p2p_send_message_terminal_v3(underlay->p2p_node,peer->p2p_peer,
+                  P2P_MSG_CUSTOM,frame,frame_len,complete,context)
+            : p2p_send_message(underlay->p2p_node,peer->p2p_peer,P2P_MSG_CUSTOM,frame,frame_len);
+        switch(rc) {
+            case P2P_OK: return MESH_OK;
+            case P2P_ERR_RESOURCE_EXHAUSTED: return MESH_ERR_RESOURCE_EXHAUSTED;
+            case P2P_ERR_NO_MEM: return MESH_ERR_NO_MEMORY;
+            case P2P_ERR_INVALID_ARG: return MESH_ERR_INVALID_ARG;
+            case P2P_ERR_INVALID_STATE: return MESH_ERR_CLOSED;
+            case P2P_ERR_TIMEOUT: return MESH_ERR_TIMEOUT;
+            case P2P_ERR_NOT_FOUND: return MESH_ERR_NOT_FOUND;
+            case P2P_ERR_AUTH_REQUIRED:
+            case P2P_ERR_UNTRUSTED_IDENTITY: return MESH_ERR_UNAUTHORIZED;
+            default: return MESH_ERR_NETWORK;
+        }
     }
     return MESH_ERR_NOT_FOUND;
 }

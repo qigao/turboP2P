@@ -74,6 +74,7 @@ struct mesh_network_state_v2_s {
     mesh_network_packet_received_v2_fn on_packet_received;
     void *user_data;
     mesh_fabric_protocol_v1_t protocols[MESH_FABRIC_PROTOCOL_LIMIT];
+    uint64_t protocol_generations[MESH_FABRIC_PROTOCOL_LIMIT];
     uint64_t packets_tx;
     uint64_t packets_rx;
     uint64_t bytes_tx;
@@ -98,6 +99,8 @@ struct mesh_fabric_s {
     size_t binding_count;
     uint64_t next_service_member_generation;
     uint64_t next_link_id;
+    uint64_t next_protocol_generation;
+    size_t pending_sends,max_pending_sends;
     size_t max_networks;
     size_t max_bindings;
     size_t max_packet_size;
@@ -318,6 +321,7 @@ void mesh_fabric_config_init_v2(mesh_fabric_config_v2_t *config) {
     config->underlay.listen_port=MESH_DEFAULT_PORT;
     config->max_networks = MESH_NETWORK_DEFAULT_LIMIT;
     config->max_peer_network_bindings = MESH_NETWORK_BINDING_DEFAULT_LIMIT;
+    config->max_pending_sends=MESH_FABRIC_SEND_DEFAULT_LIMIT;
     config->max_packet_size = MESH_NETWORK_PACKET_DEFAULT_MAX;
 }
 
@@ -955,7 +959,8 @@ static int mesh_network_ipv4_packet_valid(const uint8_t *packet,
 
 static int mesh_network_send_frame(mesh_fabric_t *fabric,
                                    const uint8_t destination_node_id[32],
-                                   const mesh_network_frame_view_v2_t *view) {
+                                   const mesh_network_frame_view_v2_t *view,
+                                   p2p_app_send_terminal_fn complete,void *context) {
     uint8_t *frame;
     size_t frame_len = 0;
     size_t capacity;
@@ -972,7 +977,7 @@ static int mesh_network_send_frame(mesh_fabric_t *fabric,
     result = mesh_network_frame_encode(view, frame, capacity, &frame_len);
     if (result == MESH_OK) {
         result = mesh_internal_send_to_node_v2(
-            fabric->underlay, destination_node_id, frame, frame_len);
+            fabric->underlay,destination_node_id,frame,frame_len,complete,context);
     }
     free(frame);
     return result;
@@ -1025,7 +1030,7 @@ static int send_member_accept(mesh_network_binding_v2_t *b) {
     memcpy(frame.destination_node_id,b->node_id,32u);
     frame.source_link_id=b->local_link_id;
     frame.destination_link_id=b->remote_link_id;
-    int rc=mesh_network_send_frame(network->fabric,b->node_id,&frame);
+    int rc=mesh_network_send_frame(network->fabric,b->node_id,&frame,NULL,NULL);
     /* On a failed native admission the physical peer may already be gone. */
     if(rc!=MESH_OK) return rc;
     b->accept_sent=1;
@@ -1073,8 +1078,7 @@ static int mesh_network_send_open_to_peer(
            sizeof(frame.destination_node_id));
     frame.payload = ticket;
     frame.payload_len = ticket_len;
-    result = mesh_network_send_frame(network->fabric, destination_node_id,
-                                     &frame);
+    result=mesh_network_send_frame(network->fabric,destination_node_id,&frame,NULL,NULL);
     mesh_mgmt_crypto_wipe(ticket, sizeof(ticket));
     if(result==MESH_OK) b->open_sent=1;
     return result;
@@ -1135,6 +1139,7 @@ int mesh_fabric_create_v2(const mesh_fabric_config_v2_t *config,
         config->max_networks > MESH_NETWORK_HARD_LIMIT ||
         config->max_peer_network_bindings == 0u ||
         config->max_peer_network_bindings > MESH_NETWORK_BINDING_HARD_LIMIT ||
+        config->max_pending_sends==0u || config->max_pending_sends>MESH_FABRIC_SEND_HARD_LIMIT ||
         config->max_packet_size == 0u ||
         config->max_packet_size >
             MESH_NETWORK_FRAME_MAX - MESH_NETWORK_FRAME_HEADER_SIZE) {
@@ -1163,6 +1168,7 @@ int mesh_fabric_create_v2(const mesh_fabric_config_v2_t *config,
     }
     fabric->max_networks = config->max_networks;
     fabric->max_bindings = config->max_peer_network_bindings;
+    fabric->max_pending_sends=config->max_pending_sends;
     fabric->max_packet_size = config->max_packet_size;
     fabric->lifecycle = MESH_FABRIC_CREATED;
     fabric->underlay=mesh_internal_create_fabric_underlay_v1(&config->underlay,fabric);
@@ -1263,8 +1269,7 @@ static void mesh_network_send_close(mesh_network_binding_v2_t *binding) {
     memcpy(frame.destination_node_id, binding->node_id, 32u);
     frame.source_link_id=binding->local_link_id;
     frame.destination_link_id=binding->remote_link_id;
-    (void)mesh_network_send_frame(binding->network->fabric, binding->node_id,
-                                  &frame);
+    (void)mesh_network_send_frame(binding->network->fabric,binding->node_id,&frame,NULL,NULL);
 }
 
 int mesh_fabric_stop_v2(mesh_fabric_t *fabric) {
@@ -1286,6 +1291,8 @@ int mesh_fabric_stop_v2(mesh_fabric_t *fabric) {
     mesh_network_remove_bindings(fabric, NULL, NULL);
     result = mesh_stop(fabric->underlay);
     if (result != MESH_OK) return result;
+    /* Never release the callback owner while native DATA terminals remain. */
+    if(fabric->pending_sends) return MESH_ERR_BUSY;
     for (network = fabric->networks; network; network = network->next) {
         network->lifecycle = MESH_NETWORK_TOMBSTONED;
     }
@@ -1682,9 +1689,11 @@ int mesh_network_register_protocol_v1(mesh_network_t *handle,const mesh_fabric_p
     if(network->fabric->dispatch_depth) return MESH_ERR_BUSY;
     if(network->lifecycle!=MESH_NETWORK_ACTIVE) return MESH_ERR_CLOSED;
     if(find_protocol(network,p->protocol_id)) return MESH_ERR_ALREADY_EXISTS;
+    if(network->fabric->next_protocol_generation==UINT64_MAX) return MESH_ERR_RESOURCE_EXHAUSTED;
     for(size_t i=0;i<MESH_FABRIC_PROTOCOL_LIMIT;++i) {
         if(!network->protocols[i].protocol_id) {
             network->protocols[i]=*p;
+            network->protocol_generations[i]=++network->fabric->next_protocol_generation;
             return MESH_OK;
         }
     }
@@ -1696,6 +1705,7 @@ int mesh_network_unregister_protocol_v1(mesh_network_t *handle,uint32_t id) {
     if(network->fabric->dispatch_depth) return MESH_ERR_BUSY;
     mesh_fabric_protocol_v1_t *p=find_protocol(network,id);
     if(!p) return MESH_ERR_NOT_FOUND;
+    network->protocol_generations[(size_t)(p-network->protocols)]=0u;
     memset(p,0,sizeof(*p));
     return MESH_OK;
 }
@@ -1714,9 +1724,47 @@ static int binding_current(const mesh_network_binding_v2_t *b,uint64_t now) {
         now>=b->not_before_unix_s && now<=b->not_after_unix_s &&
         mesh_network_peer_authorized(b->network,b->node_id);
 }
-/* Shared generic DATA path; the IPv4 caller resolves its own destination. */
+/* Native P2P retains this small record, never a Network, binding, protocol
+ * slot or payload pointer. Its Fabric outlives every accepted terminal. */
+typedef struct {
+    mesh_fabric_t *fabric;
+    mesh_fabric_send_terminal_fn complete;
+    void *context;
+    uint64_t protocol_generation;
+    mesh_fabric_send_terminal_v1_t terminal;
+} mesh_fabric_pending_send_t;
+
+static void native_data_terminal(void *context,int status) {
+    mesh_fabric_pending_send_t *pending=context;
+    mesh_fabric_t *fabric=pending->fabric;
+    mesh_fabric_send_terminal_v1_t *t=&pending->terminal;
+    t->native_status=status;
+    mesh_network_state_v2_t *network=mesh_network_find(fabric,&t->link.network_uid);
+    if(network && network->generation==t->link.network_generation &&
+       network->policy_epoch==t->link.policy_epoch) {
+        mesh_network_binding_v2_t *b=mesh_network_find_binding(fabric,network,t->link.remote_member_id,0u);
+        const uint64_t now=mesh_network_now_unix_s();
+        mesh_fabric_protocol_v1_t *p=find_protocol(network,t->protocol_id);
+        t->admission_current=binding_current(b,now) &&
+            mesh_network_ticket_is_current(&network->local_membership,now) &&
+            b->service_member_generation==t->link.generation &&
+            b->local_link_id==t->link.local_link_id && b->remote_link_id==t->link.remote_link_id &&
+            p && p->major==t->major && p->minor==t->minor &&
+            network->protocol_generations[(size_t)(p-network->protocols)]==pending->protocol_generation;
+    }
+    fabric->pending_sends--;
+    ++fabric->dispatch_depth;
+    pending->complete(pending->context,t);
+    --fabric->dispatch_depth;
+    free(pending);
+}
+
+/* Shared generic DATA framing; the temporary IPv4 profile still exposes
+ * its existing admission-only API until F2. Generic protocol callers use
+ * exactly one native-terminal API. */
 static int send_data(mesh_network_state_v2_t *network,mesh_network_binding_v2_t *b,
-    uint32_t id,uint16_t major,uint16_t minor,const uint8_t *payload,size_t len) {
+    uint32_t id,uint16_t major,uint16_t minor,const uint8_t *payload,size_t len,
+    mesh_fabric_pending_send_t *pending) {
     if(b->next_tx_sequence==UINT64_MAX) return MESH_ERR_STALE_EPOCH;
     mesh_network_frame_view_v2_t frame={0};
     frame.kind=MESH_NETWORK_FRAME_KIND_DATA;
@@ -1730,14 +1778,21 @@ static int send_data(mesh_network_state_v2_t *network,mesh_network_binding_v2_t 
     frame.destination_link_id=b->remote_link_id;
     frame.protocol_id=id; frame.protocol_major=major; frame.protocol_minor=minor;
     frame.payload=payload; frame.payload_len=len;
-    int rc=mesh_network_send_frame(network->fabric,b->node_id,&frame);
+    if(pending) pending->terminal.sequence=frame.sequence;
+    /* Reject reentrant owner mutation during a synchronous P2P failure.
+     * CNet terminal observers are never called inline on accepted admission. */
+    ++network->fabric->dispatch_depth;
+    int rc=mesh_network_send_frame(network->fabric,frame.destination_node_id,&frame,
+                                   pending ? native_data_terminal : NULL,pending);
+    --network->fabric->dispatch_depth;
     if(rc==MESH_OK) { network->packets_tx++; network->bytes_tx+=len; }
     return rc;
 }
 int mesh_network_send_frame_v1(mesh_network_t *handle,const uint8_t remote[32],
-    uint32_t id,uint16_t major,uint16_t minor,const uint8_t *payload,size_t len) {
+    uint64_t expected_link_generation,uint32_t id,uint16_t major,uint16_t minor,
+    const uint8_t *payload,size_t len,mesh_fabric_send_terminal_fn complete,void *context) {
     mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
-    if(!network || !remote || !payload || !id || id==MESH_FABRIC_PROTOCOL_IPV4 || !major)
+    if(!network || !remote || !payload || !complete || !id || id==MESH_FABRIC_PROTOCOL_IPV4 || !major)
         return MESH_ERR_INVALID_ARG;
     uint64_t now=mesh_network_now_unix_s();
     int rc=data_admission(network,len,now);
@@ -1748,11 +1803,42 @@ int mesh_network_send_frame_v1(mesh_network_t *handle,const uint8_t remote[32],
     mesh_network_binding_v2_t *b=mesh_network_find_binding(network->fabric,network,remote,0u);
     if(!b) return MESH_ERR_NOT_FOUND;
     if(!binding_current(b,now)) return MESH_ERR_UNAUTHORIZED;
-    ++network->fabric->dispatch_depth;
+    if(expected_link_generation!=b->service_member_generation) return MESH_ERR_STALE_EPOCH;
+    mesh_fabric_t *fabric=network->fabric;
+    if(fabric->pending_sends>=fabric->max_pending_sends) {
+        fabric->capacity_rejections++;
+        return MESH_ERR_RESOURCE_EXHAUSTED;
+    }
+    ++fabric->dispatch_depth;
     int permit=p->authorize(handle,MESH_NETWORK_PACKET_OUT,b->node_id,payload,len,p->context);
-    --network->fabric->dispatch_depth;
+    --fabric->dispatch_depth;
     if(!permit) return MESH_ERR_UNAUTHORIZED;
-    return send_data(network,b,id,major,minor,payload,len);
+    mesh_fabric_pending_send_t *pending=calloc(1,sizeof(*pending));
+    if(!pending) return MESH_ERR_NO_MEMORY;
+    pending->fabric=fabric;
+    pending->complete=complete;
+    pending->context=context;
+    pending->protocol_generation=network->protocol_generations[(size_t)(p-network->protocols)];
+    mesh_fabric_send_terminal_v1_t *t=&pending->terminal;
+    t->link.network_uid=network->uid;
+    memcpy(t->link.remote_member_id,b->node_id,32u);
+    t->link.network_generation=network->generation;
+    t->link.policy_epoch=network->policy_epoch;
+    t->link.local_link_id=b->local_link_id;
+    t->link.remote_link_id=b->remote_link_id;
+    t->link.generation=b->service_member_generation;
+    t->link.state=MESH_FABRIC_MEMBER_READY;
+    t->protocol_id=id;
+    t->major=major;
+    t->minor=minor;
+    t->payload_size=len;
+    fabric->pending_sends++;
+    rc=send_data(network,b,id,major,minor,payload,len,pending);
+    if(rc!=MESH_OK) {
+        fabric->pending_sends--;
+        free(pending);
+    }
+    return rc;
 }
 int mesh_network_send_packet_v2(mesh_network_t *handle,const uint8_t *packet,
     size_t packet_len,uint64_t deadline_after_ms) {
@@ -1783,7 +1869,7 @@ int mesh_network_send_packet_v2(mesh_network_t *handle,const uint8_t *packet,
         --network->fabric->dispatch_depth;
         if(!permit) return MESH_ERR_UNAUTHORIZED;
     }
-    rc=send_data(network,b,MESH_FABRIC_PROTOCOL_IPV4,1u,0u,packet,packet_len);
+    rc=send_data(network,b,MESH_FABRIC_PROTOCOL_IPV4,1u,0u,packet,packet_len,NULL);
     if(rc==MESH_OK && routed) network->routed_packets_tx++;
     return rc;
 }
@@ -2203,6 +2289,8 @@ int mesh_fabric_get_status_v2(mesh_fabric_t *fabric,
     }
     out_status->max_networks = fabric->max_networks;
     out_status->max_bindings = fabric->max_bindings;
+    out_status->pending_sends=fabric->pending_sends;
+    out_status->max_pending_sends=fabric->max_pending_sends;
     out_status->rejected_frames = fabric->rejected_frames;
     out_status->unauthorized_opens = fabric->unauthorized_opens;
     out_status->capacity_rejections = fabric->capacity_rejections;

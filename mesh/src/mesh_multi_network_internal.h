@@ -16,7 +16,7 @@ void mesh_internal_network_handle_destroy_v2(mesh_network_t *network);
 int mesh_internal_send_to_node_v2(
     mesh_network_t *underlay,
     const uint8_t node_id[MESH_NETWORK_IDENTITY_SIZE],
-    const uint8_t *frame, size_t frame_len);
+    const uint8_t *frame,size_t frame_len,p2p_app_send_terminal_fn complete,void *context);
 int mesh_internal_visit_v2_peers(
     mesh_network_t *underlay, mesh_internal_peer_visit_v2_fn visitor,
     void *user_data);

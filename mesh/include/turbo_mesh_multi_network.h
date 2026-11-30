@@ -30,6 +30,8 @@ extern "C" {
 #define MESH_NETWORK_PEER_HARD_LIMIT 256u
 #define MESH_NETWORK_ROUTE_HARD_LIMIT 256u
 #define MESH_FABRIC_PROTOCOL_LIMIT 8u
+#define MESH_FABRIC_SEND_DEFAULT_LIMIT 256u
+#define MESH_FABRIC_SEND_HARD_LIMIT 4096u
 #define MESH_FABRIC_PROTOCOL_IPV4 1u
 #define MESH_NETWORK_PACKET_DEFAULT_MAX 65392u
 #define MESH_NETWORK_MTU_MIN 576u
@@ -181,6 +183,7 @@ typedef struct {
     size_t trusted_issuer_count;
     size_t max_networks;
     size_t max_peer_network_bindings;
+    size_t max_pending_sends;
     size_t max_packet_size;
     /** Reserved for the future platform adapter; V2 currently rejects OS modes. */
     int allow_os_overlap;
@@ -238,6 +241,8 @@ typedef struct {
     size_t active_bindings;
     size_t max_networks;
     size_t max_bindings;
+    size_t pending_sends;
+    size_t max_pending_sends;
     uint64_t rejected_frames;
     uint64_t unauthorized_opens;
     uint64_t capacity_rejections;
@@ -313,10 +318,10 @@ MESH_API int mesh_network_apply_snapshot_v2(
     const mesh_network_spec_v2_t *spec, uint64_t *out_generation);
 
 /**
- * Drain and detach a Network. On success the handle is destroyed and must not
- * be reused. V2 has no retained packet queue, so a nonzero timeout is an
- * admission requirement and detach completes synchronously after best-effort
- * CLOSE notification.
+ * Logically detach a Network. On success its handle is destroyed and must not
+ * be reused. CLOSE retires the link; admitted native DATA writes are not
+ * cancelled or waited on here. A nonzero timeout remains required.
+ * Original terminal contexts survive detach; checked Fabric stop drains them.
  */
 MESH_API int mesh_fabric_detach_network_v2(
     mesh_fabric_t *fabric, const mesh_network_uid_t *network_uid,
@@ -359,11 +364,32 @@ MESH_API int mesh_network_get_member_link_v1(mesh_network_t *network,
 MESH_API int mesh_network_register_protocol_v1(mesh_network_t *network,
     const mesh_fabric_protocol_v1_t *protocol);
 MESH_API int mesh_network_unregister_protocol_v1(mesh_network_t *network,uint32_t protocol_id);
-/* Direct adjacent member send; local admission only, not a remote receipt.
- * No route selection, fragmentation, retransmission or silent fallback. */
+typedef struct {
+    mesh_fabric_member_link_v1_t link; /* Original admitted link, copied. */
+    uint32_t protocol_id;
+    uint16_t major,minor;
+    uint64_t sequence;
+    size_t payload_size;
+    int native_status; /* Exact P2P terminal; P2P_OK is local write only. */
+    int admission_current; /* Original link AND protocol registration still live. */
+} mesh_fabric_send_terminal_v1_t;
+
+/* Owner-thread callback, exactly once after successful admission, never inline.
+ * Result is borrowed for the callback. No reentrant mutation/poll/stop.
+ * Context remains valid through terminal, even after detach/unregister.
+ * Native success on a retired link is not permission to advance a new channel.
+ * Upper layers must additionally check their own grant/channel generation. */
+typedef void (*mesh_fabric_send_terminal_fn)(
+    void *context,const mesh_fabric_send_terminal_v1_t *terminal);
+
+/* Direct send to the exact READY generation from get_member_link.
+ * MESH_OK means admitted, then exactly one native terminal follows.
+ * Rejection has no callback. Payload is borrowed until return.
+ * No route selection, fragmentation, retransmission or remote receipt. */
 MESH_API int mesh_network_send_frame_v1(mesh_network_t *network,
-    const uint8_t remote[32],uint32_t protocol_id,uint16_t major,uint16_t minor,
-    const uint8_t *payload,size_t length);
+    const uint8_t remote[32],uint64_t expected_link_generation,
+    uint32_t protocol_id,uint16_t major,uint16_t minor,const uint8_t *payload,size_t length,
+    mesh_fabric_send_terminal_fn complete,void *context);
 
 MESH_API int mesh_network_get_status_v2(
     mesh_network_t *network, mesh_network_status_v2_t *out_status);
