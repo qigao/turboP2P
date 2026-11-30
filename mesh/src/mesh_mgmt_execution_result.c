@@ -249,8 +249,11 @@ mesh_mgmt_execution_result_validate_v1(
                      sizeof(result->stderr_digest)) ||
       result->has_output_artifact > 1u ||
       (result->has_output_artifact &&
-       bytes_are_zero(result->output_artifact_digest,
-                      sizeof(result->output_artifact_digest))) ||
+       (result->state!=MESH_MGMT_EXECUTION_STATE_SUCCEEDED ||
+        result->runtime_code || result->guest_exit_code ||
+        result->stdout_bytes>MESH_MGMT_EXECUTION_ARTIFACT_MAX_BYTES_V1 ||
+        bytes_are_zero(result->output_artifact_digest,
+                       sizeof(result->output_artifact_digest)))) ||
       (!result->has_output_artifact &&
        !bytes_are_zero(result->output_artifact_digest,
                        sizeof(result->output_artifact_digest))) ||

@@ -45,7 +45,6 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_object_load_v1(
  * placement-free V2 manifest. The latter is itself a durable CAS chunk.
  * The 60 KiB ceiling fits the currently supported bounded worker frame. */
 #define MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1 4096u
-#define MESH_MGMT_EXECUTION_ARTIFACT_MAX_BYTES_V1 (60u*1024u)
 
 /* Trusted serialized CAS owner only. Caller has checked execution success and
  * output authorization. Attach to an unsigned SUCCEEDED result before signing

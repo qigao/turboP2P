@@ -60,6 +60,20 @@ static int config_is_valid(
       !limits_are_valid(&config->hard_limits) ||
       config->worker_generation == 0u || !config->clock_now_ms)
     return 0;
+  const uint32_t caps=config->host_capabilities&config->hard_capabilities;
+  const int objects=(caps&(MESH_MGMT_EXECUTION_CAP_OBJECT_READ|
+                           MESH_MGMT_EXECUTION_CAP_OBJECT_WRITE))!=0u;
+  if (objects!= (config->object_broker.cas_root!=NULL))
+    return 0;
+  if (caps&MESH_MGMT_EXECUTION_CAP_OBJECT_WRITE) {
+    const uint64_t budget=config->host_limits.stdout_bytes<config->hard_limits.stdout_bytes
+        ?config->host_limits.stdout_bytes:config->hard_limits.stdout_bytes;
+    if (budget>MESH_MGMT_EXECUTION_ARTIFACT_MAX_BYTES_V1 ||
+        config->object_broker.max_chunk_bytes<MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1 ||
+        config->process.maximum_output_bytes<MESH_MGMT_EXECUTION_PROCESS_RESPONSE_BYTES_V1 ||
+        budget>config->process.maximum_output_bytes-MESH_MGMT_EXECUTION_PROCESS_RESPONSE_BYTES_V1)
+      return 0;
+  }
   return 1;
 }
 
@@ -155,7 +169,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
     result=MESH_MGMT_EXECUTION_NODE_SANDBOX_FAILED;
     goto failed;
   }
-  if (config->object_broker.resource_count &&
+  if (config->object_broker.cas_root &&
       mesh_mgmt_execution_object_broker_init_v1(&node->object_broker,&config->object_broker)!=
           MESH_MGMT_EXECUTION_RUNNER_OK) {
     result=MESH_MGMT_EXECUTION_NODE_OBJECT_BROKER_FAILED;

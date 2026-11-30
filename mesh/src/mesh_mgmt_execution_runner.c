@@ -344,21 +344,27 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_validate_input_v1
     const mesh_mgmt_execution_request_v1_t *request,
     const mesh_mgmt_execution_effective_policy_v1_t *policy) {
   if (!request || !policy) return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
-  if (request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_NONE &&
-      request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_DIGEST)
-    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
   const uint32_t caps=policy->capabilities;
+  if (request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_NONE &&
+      request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_DIGEST &&
+      request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_M3_OBJECT)
+    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
   if ((caps & MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1)!=
           MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1 ||
       (caps & ~MESH_MGMT_EXECUTION_SUPPORTED_WASM_CAPABILITIES_V1)!=0u ||
       ((caps & MESH_MGMT_EXECUTION_CAP_INPUT_READ) &&
        (caps & MESH_MGMT_EXECUTION_CAP_OBJECT_READ)) ||
       ((caps & MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE) &&
-       request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_DIGEST))
+       request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_DIGEST) ||
+      (((caps & MESH_MGMT_EXECUTION_CAP_OBJECT_WRITE)!=0u) !=
+       (request->output_mode==MESH_MGMT_EXECUTION_OUTPUT_M3_OBJECT)))
     return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
-  if ((caps & MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE) &&
+  if ((caps & MESH_MGMT_EXECUTION_OUTPUT_CAPABILITIES_V1) &&
       (!policy->limits.host_calls || !policy->limits.copied_guest_bytes ||
        !policy->limits.stdout_bytes))
+    return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+  if ((caps & MESH_MGMT_EXECUTION_CAP_OBJECT_WRITE) &&
+      policy->limits.stdout_bytes>MESH_MGMT_EXECUTION_ARTIFACT_MAX_BYTES_V1)
     return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
   if (caps & MESH_MGMT_EXECUTION_CAP_OBJECT_READ) {
     if (request->input_kind!=MESH_MGMT_EXECUTION_INPUT_M3_OBJECT ||
@@ -419,10 +425,11 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_capture_limit_v1(
   if (!policy || !limit) return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
   *limit=0u;
   if (!io || (!io->output_capture && !io->output_capture_capacity))
-    return MESH_MGMT_EXECUTION_RUNNER_OK;
+    return (policy->capabilities&MESH_MGMT_EXECUTION_CAP_OBJECT_WRITE)
+        ?MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED:MESH_MGMT_EXECUTION_RUNNER_OK;
   if (!io->output_capture || !io->output_capture_capacity)
     return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
-  if (!(policy->capabilities&MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE))
+  if (!(policy->capabilities&MESH_MGMT_EXECUTION_OUTPUT_CAPABILITIES_V1))
     return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
   uint64_t budget=policy->limits.stdout_bytes;
   if (budget>MESH_MGMT_EXECUTION_OUTPUT_DIGEST_MAX_BYTES_V1)
@@ -630,7 +637,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
       input_enabled ? "mesh.input.v1" : NULL;
   host.input_bytes=object_enabled?io->object_input:request->inline_input;
   host.input_size=object_enabled?io->object_input_size:request->inline_input_size;
-  const int output_enabled=(effective_policy->capabilities&MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE)!=0u;
+  const int output_enabled=(effective_policy->capabilities&MESH_MGMT_EXECUTION_OUTPUT_CAPABILITIES_V1)!=0u;
   size_t capture_limit=0u;
   result=mesh_mgmt_execution_runner_capture_limit_v1(effective_policy,io,&capture_limit);
   if (result!=MESH_MGMT_EXECUTION_RUNNER_OK) return result;

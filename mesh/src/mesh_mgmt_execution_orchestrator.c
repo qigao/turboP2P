@@ -4,6 +4,7 @@
 #include "mesh_mgmt_crypto.h"
 
 #include <openssl/evp.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int bytes_are_zero(const uint8_t *bytes, size_t size) {
@@ -203,6 +204,19 @@ mesh_mgmt_execution_orchestrator_execute_v1(
        mesh_mgmt_execution_object_authorize_v1(orchestrator->object_broker,grant,
           &requester,request,&effective_policy)!=MESH_MGMT_EXECUTION_RUNNER_OK))
     return MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED;
+  const int artifact_enabled=(effective_policy.capabilities&MESH_MGMT_EXECUTION_CAP_OBJECT_WRITE)!=0u;
+  if (artifact_enabled || request->output_mode==MESH_MGMT_EXECUTION_OUTPUT_M3_OBJECT) {
+    if (!artifact_enabled || !orchestrator->execute_runner ||
+        grant->operation!=MESH_MGMT_EXECUTION_OPERATION_RUN_PRESTAGED_WASM ||
+        !orchestrator->object_broker || !orchestrator->object_broker->initialized ||
+        orchestrator->object_broker->store.max_chunk_bytes<MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1 ||
+        !mesh_mgmt_execution_requester_valid_v1(&requester) ||
+        grant->service_count || grant->provider_count ||
+        grant->mount_count!=(object_enabled?1u:0u) ||
+        mesh_mgmt_execution_runner_validate_input_v1(request,&effective_policy)!=
+            MESH_MGMT_EXECUTION_RUNNER_OK)
+      return MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED;
+  }
   store_result = mesh_mgmt_execution_store_submit_bound_v1(
       orchestrator->store, request->command_id, request_digest, &requester, &entry);
   if (store_result != MESH_MGMT_EXECUTION_STORE_OK)
@@ -273,6 +287,19 @@ mesh_mgmt_execution_orchestrator_execute_v1(
     object_io.object_input_size=snapshot.size;
     runner_io=&object_io;
   }
+  uint8_t *capture=NULL;
+  size_t capture_size=0u;
+  if (artifact_enabled && runner_code==MESH_MGMT_EXECUTION_RUNNER_OK) {
+    capture_size=(size_t)effective_policy.limits.stdout_bytes;
+    capture=malloc(capture_size);
+    if (!capture)
+      runner_code=MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+    else {
+      object_io.output_capture=capture;
+      object_io.output_capture_capacity=capture_size;
+      runner_io=&object_io;
+    }
+  }
   if (runner_code==MESH_MGMT_EXECUTION_RUNNER_OK)
     runner_code=orchestrator->execute_runner
         ?orchestrator->execute_runner(orchestrator->execute_runner_context,
@@ -281,16 +308,20 @@ mesh_mgmt_execution_orchestrator_execute_v1(
            &effective_policy,run_now,runner_io,&runner_output);
   m3_object_snapshot_destroy_v1(&snapshot);
   finished_at_ms = orchestrator->clock_now_ms(orchestrator->clock_context);
+  mesh_mgmt_execution_orchestrator_result_t artifact_error=MESH_MGMT_EXECUTION_ORCHESTRATOR_OK;
   if (finished_at_ms < started_at_ms)
-    return MESH_MGMT_EXECUTION_ORCHESTRATOR_CLOCK_FAILED;
-  if (bytes_are_zero(runner_output.stdout_digest,
-                     sizeof(runner_output.stdout_digest)) &&
-      !fill_empty_digest(runner_output.stdout_digest))
-    return MESH_MGMT_EXECUTION_ORCHESTRATOR_SIGN_FAILED;
-  if (bytes_are_zero(runner_output.stderr_digest,
-                     sizeof(runner_output.stderr_digest)) &&
-      !fill_empty_digest(runner_output.stderr_digest))
-    return MESH_MGMT_EXECUTION_ORCHESTRATOR_SIGN_FAILED;
+    artifact_error=MESH_MGMT_EXECUTION_ORCHESTRATOR_CLOCK_FAILED;
+  else if ((bytes_are_zero(runner_output.stdout_digest,
+                           sizeof(runner_output.stdout_digest)) &&
+            !fill_empty_digest(runner_output.stdout_digest)) ||
+           (bytes_are_zero(runner_output.stderr_digest,
+                           sizeof(runner_output.stderr_digest)) &&
+            !fill_empty_digest(runner_output.stderr_digest)))
+    artifact_error=MESH_MGMT_EXECUTION_ORCHESTRATOR_SIGN_FAILED;
+  if (artifact_error!=MESH_MGMT_EXECUTION_ORCHESTRATOR_OK) {
+    if (capture) {mesh_mgmt_crypto_wipe(capture,capture_size);free(capture);}
+    return artifact_error;
+  }
   terminal_state =
       runner_code == MESH_MGMT_EXECUTION_RUNNER_OK &&
               runner_output.guest_exit_code == 0
@@ -299,6 +330,39 @@ mesh_mgmt_execution_orchestrator_execute_v1(
   build_result(out_result, grant, request, request_digest, terminal_state,
                runner_code, &runner_output, started_at_ms, finished_at_ms,
                orchestrator->worker_generation);
+  if (artifact_enabled && terminal_state==MESH_MGMT_EXECUTION_STATE_SUCCEEDED) {
+    m3_chunk_store_result_t rc=M3_CHUNK_STORE_INVALID_ARG;
+    if (capture && runner_output.stdout_bytes<=capture_size)
+      rc=mesh_mgmt_execution_object_attach_output_v1(&orchestrator->object_broker->store,
+          capture,(size_t)runner_output.stdout_bytes,capture_size,out_result);
+    if (rc!=M3_CHUNK_STORE_OK) {
+      if (rc==M3_CHUNK_STORE_COMMIT_UNKNOWN)
+        artifact_error=MESH_MGMT_EXECUTION_ORCHESTRATOR_INDETERMINATE;
+      else {
+        out_result->state=MESH_MGMT_EXECUTION_STATE_FAILED;
+        out_result->runtime_code=rc==M3_CHUNK_STORE_RESOURCE_EXHAUSTED
+            ?MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED
+            :rc==M3_CHUNK_STORE_DIGEST_MISMATCH
+                ?MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH
+                :MESH_MGMT_EXECUTION_RUNNER_IO;
+        out_result->stdout_bytes=0u;
+        if (!fill_empty_digest(out_result->stdout_digest))
+          artifact_error=MESH_MGMT_EXECUTION_ORCHESTRATOR_SIGN_FAILED;
+      }
+    }
+    const uint64_t published_at=orchestrator->clock_now_ms(orchestrator->clock_context);
+    if (artifact_error==MESH_MGMT_EXECUTION_ORCHESTRATOR_OK) {
+      if (published_at<finished_at_ms)
+        artifact_error=MESH_MGMT_EXECUTION_ORCHESTRATOR_CLOCK_FAILED;
+      else
+        out_result->finished_at_ms=published_at;
+    }
+  }
+  if (capture) {mesh_mgmt_crypto_wipe(capture,capture_size);free(capture);}
+  if (artifact_error!=MESH_MGMT_EXECUTION_ORCHESTRATOR_OK) {
+    memset(out_result,0,sizeof(*out_result));
+    return artifact_error;
+  }
   if (mesh_mgmt_execution_result_sign_v1(
           out_result, orchestrator->result_private_key) !=
       MESH_MGMT_EXECUTION_RESULT_OK)

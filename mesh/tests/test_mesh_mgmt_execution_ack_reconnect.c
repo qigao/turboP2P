@@ -276,13 +276,15 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     memcpy(nc.local_node_id,executor.identity.signer.hello.managed_node_id,32u);
     memset(nc.result_private_key,0x81,32u);
     memcpy(nc.grant_issuer_key,executor.identity.dispatch.session.trusted_issuer_key,32u);
-    nc.host_capabilities=nc.hard_capabilities=MESH_MGMT_EXECUTION_OBJECT_IO_WASM_CAPABILITIES_V1;
+    nc.host_capabilities=nc.hard_capabilities=MESH_MGMT_EXECUTION_OBJECT_WASM_CAPABILITIES_V1|
+        MESH_MGMT_EXECUTION_CAP_OBJECT_WRITE;
     nc.object_broker.cas_root=cas_root;
     nc.object_broker.max_chunk_bytes=TEST_OBJECT_CHUNK;
     nc.object_broker.resources=&resource;
     nc.object_broker.resource_count=1u;
     configure_limits(&nc.host_limits);
     nc.host_limits.input_bytes=TEST_OBJECT_BYTES;
+    nc.host_limits.stdout_bytes=1024u;
     nc.hard_limits=nc.host_limits;
     nc.worker_generation=1u;
     nc.clock_now_ms=runtime_now_ms;
@@ -329,7 +331,7 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     request.deployment_generation=1u;
     memcpy(request.package_digest,grant.package_digest,32u);
     fill_object_request(&request,&resource.manifest.object_cid);
-    request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_DIGEST;
+    request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_M3_OBJECT;
     request.deadline_ms=TEST_NOW_MS+2000u;
     memset(request.request_nonce,0x55,16u);
     memset(request.correlation_id,0x66,16u);
@@ -357,6 +359,22 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     --auth.requested_limits.input_bytes;
     check_equal(mesh_mgmt_execution_orchestrator_execute_v1(&node.orchestrator,&grant,&request,
         resource.requester.node_id,&auth,NULL,&denied),MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
+    ++auth.requested_limits.input_bytes;
+    altered=grant;
+    altered.capabilities=MESH_MGMT_EXECUTION_OBJECT_IO_WASM_CAPABILITIES_V1;
+    check_equal(mesh_mgmt_execution_grant_sign_v1(&altered,ISSUER_SEED),MESH_MGMT_EXECUTION_WIRE_OK);
+    auth.requested_capabilities=altered.capabilities;
+    auth.host_capabilities|=MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE;
+    auth.hard_capabilities|=MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE;
+    check_equal(mesh_mgmt_execution_orchestrator_execute_v1(&node.orchestrator,&altered,&request,
+        resource.requester.node_id,&auth,NULL,&denied),MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
+    auth=node.authorization_template;
+    auth.requested_capabilities=grant.capabilities;
+    auth.requested_limits=grant.max_limits;
+    request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_DIGEST;
+    check_equal(mesh_mgmt_execution_orchestrator_execute_v1(&node.orchestrator,&grant,&request,
+        resource.requester.node_id,&auth,NULL,&denied),MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED);
+    request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_M3_OBJECT;
     check_equal(node.store.journal.generation,untouched);
     check_equal(node.process.started,0u);
     check_equal(mesh_mgmt_execution_command_request_encode_v1(&grant,&request,
@@ -413,6 +431,7 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     expected_output_digest(output_digest,0);
     check_equal(accepted.result.stdout_bytes,4u);
     check_equal(accepted.result.stdout_digest,output_digest,32u);
+    check_equal(accepted.result.has_output_artifact,1u);
     const uint64_t result_generation=node.store.journal.generation;
     check_equal(mesh_mgmt_ack_delivery_prepare_v1(&delivery,&accepted,&ic.requester,
         binding.result_signer_public_key),MESH_MGMT_ACK_DELIVERY_OK);
@@ -510,6 +529,15 @@ spec("Durable WASM result ACK delivery across real CNet reconnect") {
     check_equal(m3_chunk_store_open_v1(&cas,cas_root,TEST_OBJECT_CHUNK),M3_CHUNK_STORE_OK);
     check_equal(m3_chunk_store_delete_v1(&cas,&chunks[0]),M3_CHUNK_STORE_OK);
     check_equal(m3_chunk_store_delete_v1(&cas,&chunks[1]),M3_CHUNK_STORE_OK);
+    /* The retained signed result reconstructs the independently committed
+     * output even after the input has disappeared and the journal retired. */
+    m3_object_snapshot_v1_t artifact={0};
+    const uint8_t expected_bytes[]={0x56,0x78,0x12,0x34};
+    check_equal(mesh_mgmt_execution_object_restore_output_v1(&cas,&recovered.result,
+        binding.result_signer_public_key,sizeof(expected_bytes),&artifact),M3_CHUNK_STORE_OK);
+    check_equal(artifact.size,sizeof(expected_bytes));
+    check_equal(artifact.bytes,expected_bytes,sizeof(expected_bytes));
+    m3_object_snapshot_destroy_v1(&artifact);
     m3_chunk_store_close_v1(&cas);
     check_equal(mesh_mgmt_execution_node_init_v1(&node,&nc),MESH_MGMT_EXECUTION_NODE_OK);
     check_equal(mesh_mgmt_ack_delivery_prepare_v1(&delivery,&recovered,&ic.requester,

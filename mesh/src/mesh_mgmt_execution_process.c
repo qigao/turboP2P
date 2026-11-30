@@ -26,7 +26,7 @@
 #define PROCESS_REQUEST_HEADER_SIZE 120u
 #define PROCESS_REQUEST_HMAC_OFFSET 88u
 #define PROCESS_OUTPUT_SIZE 392u
-#define PROCESS_RESPONSE_SIZE 440u
+#define PROCESS_RESPONSE_SIZE MESH_MGMT_EXECUTION_PROCESS_RESPONSE_BYTES_V1
 #define PROCESS_RESPONSE_HMAC_OFFSET 408u
 #define PROCESS_CAPTURE_OUTPUT_FLAG 1u
 #define PROCESS_MAX_FRAME_BYTES 65536u
@@ -471,8 +471,9 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
       out->stdout_bytes>MESH_MGMT_EXECUTION_OUTPUT_DIGEST_MAX_BYTES_V1 ||
       out->stdout_bytes>out->copied_guest_bytes ||
       (out->stdout_bytes &&
-       (!(policy->capabilities&MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE) ||
-        request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_DIGEST ||
+       (!(policy->capabilities&MESH_MGMT_EXECUTION_OUTPUT_CAPABILITIES_V1) ||
+        (request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_DIGEST &&
+         request->output_mode!=MESH_MGMT_EXECUTION_OUTPUT_M3_OBJECT) ||
         runner_code!=MESH_MGMT_EXECUTION_RUNNER_OK || out->guest_exit_code!=0 ||
         zero_bytes(out->stdout_digest,32u))) ||
       out->host_calls>policy->limits.host_calls ||
@@ -635,7 +636,7 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
     goto cleanup;
   flags=mesh_mgmt_wire_read_u16(frame+6u);
   if (flags&PROCESS_CAPTURE_OUTPUT_FLAG) {
-    if (!(policy.capabilities&MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE) ||
+    if (!(policy.capabilities&MESH_MGMT_EXECUTION_OUTPUT_CAPABILITIES_V1) ||
         !policy.limits.stdout_bytes ||
         policy.limits.stdout_bytes>PROCESS_MAX_FRAME_BYTES-PROCESS_RESPONSE_SIZE)
       goto cleanup;

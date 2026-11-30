@@ -42,12 +42,14 @@ void mesh_mgmt_execution_object_broker_destroy_v1(mesh_mgmt_execution_object_bro
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_object_broker_init_v1(
     mesh_mgmt_execution_object_broker_v1_t *b,const mesh_mgmt_execution_object_broker_config_v1_t *c) {
   if (!b || b->initialized || b->entries || !c || !c->cas_root ||
-      !c->resources || !c->resource_count ||
+      (c->resource_count && !c->resources) ||
       c->resource_count>MESH_MGMT_EXECUTION_OBJECT_RESOURCES_MAX ||
       !c->max_chunk_bytes || c->max_chunk_bytes>M3_OBJECT_SNAPSHOT_MAX_BYTES)
     return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
-  b->entries=calloc(c->resource_count,sizeof(*b->entries));
-  if (!b->entries) return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+  if (c->resource_count) {
+    b->entries=calloc(c->resource_count,sizeof(*b->entries));
+    if (!b->entries) return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+  }
   mesh_mgmt_execution_runner_result_t rc=MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
   for (size_t i=0;i<c->resource_count;++i) {
     const mesh_mgmt_execution_object_resource_v1_t *res=&c->resources[i];
