@@ -135,3 +135,120 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_object_load_v1(
     default:return MESH_MGMT_EXECUTION_RUNNER_IO;
   }
 }
+
+static int artifact_shape(uint64_t size,size_t *chunks,size_t *manifest_size) {
+  if (size>MESH_MGMT_EXECUTION_ARTIFACT_MAX_BYTES_V1) return 0;
+  *chunks=size?1u+((size_t)size-1u)/MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1:0u;
+  *manifest_size=m3_object_manifest_encoded_size_v2(*chunks,0u);
+  return *manifest_size!=0u;
+}
+
+m3_chunk_store_result_t mesh_mgmt_execution_object_attach_output_v1(
+    m3_chunk_store_v1_t *store,const uint8_t *bytes,size_t size,size_t max_bytes,
+    mesh_mgmt_execution_result_v1_t *result) {
+  if (!store || !store->open || !result || (!bytes && size) || !max_bytes ||
+      result->state!=MESH_MGMT_EXECUTION_STATE_SUCCEEDED ||
+      result->runtime_code || result->guest_exit_code ||
+      result->stdout_bytes!=(uint64_t)size || result->has_output_artifact)
+    return M3_CHUNK_STORE_INVALID_ARG;
+  if (store->faulted) return M3_CHUNK_STORE_COMMIT_UNKNOWN;
+  size_t chunks=0u,manifest_size=0u;
+  if (size>max_bytes || !artifact_shape(size,&chunks,&manifest_size) ||
+      store->max_chunk_bytes<MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1 ||
+      manifest_size>store->max_chunk_bytes)
+    return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+  m3_chunk_cid_v1_t expected={.hash_algorithm=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256,
+      .size=(uint64_t)size};
+  memcpy(expected.digest,result->stdout_digest,sizeof(expected.digest));
+  m3_object_manifest_owned_v2_t prepared={0};
+  m3_chunk_store_result_t rc=m3_object_prepare_local_v1(store,&expected,bytes,size,
+      max_bytes,MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1,&prepared);
+  if (rc!=M3_CHUNK_STORE_OK) return rc;
+  uint8_t *encoded=NULL;
+  size_t encoded_size=0u;
+  m3_object_manifest_result_t mr=m3_object_manifest_encode_v2(&prepared.manifest,
+      MESH_MGMT_EXECUTION_ARTIFACT_MAX_BYTES_V1,M3_OBJECT_SNAPSHOT_MAX_CHUNKS,
+      M3_OBJECT_SNAPSHOT_MAX_PLACEMENTS,&encoded,&encoded_size);
+  m3_object_manifest_owned_destroy_v2(&prepared);
+  if (mr!=M3_OBJECT_MANIFEST_OK)
+    return mr==M3_OBJECT_MANIFEST_RESOURCE_EXHAUSTED
+        ?M3_CHUNK_STORE_RESOURCE_EXHAUSTED:M3_CHUNK_STORE_IO;
+  m3_chunk_cid_v1_t manifest_cid={0};
+  uint8_t created=0u;
+  rc=m3_chunk_cid_calculate_v1(encoded,encoded_size,&manifest_cid);
+  if (rc==M3_CHUNK_STORE_OK)
+    rc=m3_chunk_store_put_bytes_v1(store,&manifest_cid,encoded,encoded_size,&created);
+  m3_object_manifest_bytes_free_v2(encoded);
+  if (rc!=M3_CHUNK_STORE_OK) return rc;
+  memcpy(result->output_artifact_digest,manifest_cid.digest,sizeof(manifest_cid.digest));
+  result->has_output_artifact=1u;
+  return M3_CHUNK_STORE_OK;
+}
+
+m3_chunk_store_result_t mesh_mgmt_execution_object_restore_output_v1(
+    const m3_chunk_store_v1_t *store,const mesh_mgmt_execution_result_v1_t *result,
+    const uint8_t expected_executor_key[32],size_t max_bytes,
+    m3_object_snapshot_v1_t *out) {
+  if (!store || !store->open || !result || !expected_executor_key ||
+      !max_bytes || !out || out->initialized || out->bytes ||
+      !result->has_output_artifact ||
+      result->state!=MESH_MGMT_EXECUTION_STATE_SUCCEEDED ||
+      result->runtime_code || result->guest_exit_code)
+    return M3_CHUNK_STORE_INVALID_ARG;
+  if (store->faulted) return M3_CHUNK_STORE_COMMIT_UNKNOWN;
+  if (mesh_mgmt_execution_result_verify_v1(result,expected_executor_key)!=
+      MESH_MGMT_EXECUTION_RESULT_OK)
+    return M3_CHUNK_STORE_DIGEST_MISMATCH;
+  size_t chunks=0u,manifest_size=0u;
+  if (result->stdout_bytes>max_bytes ||
+      !artifact_shape(result->stdout_bytes,&chunks,&manifest_size) ||
+      store->max_chunk_bytes<MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1 ||
+      manifest_size>store->max_chunk_bytes)
+    return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+  m3_chunk_cid_v1_t manifest_cid={.hash_algorithm=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256,
+      .size=(uint64_t)manifest_size};
+  memcpy(manifest_cid.digest,result->output_artifact_digest,sizeof(manifest_cid.digest));
+  uint8_t *encoded=malloc(manifest_size);
+  if (!encoded) return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+  size_t read=0u;
+  m3_chunk_store_result_t rc=m3_chunk_store_read_range_v1(store,&manifest_cid,
+      0u,manifest_size,encoded,&read);
+  m3_object_manifest_owned_v2_t owned={0};
+  if (rc==M3_CHUNK_STORE_OK) {
+    if (read!=manifest_size) rc=M3_CHUNK_STORE_CORRUPT;
+    else {
+      m3_object_manifest_result_t mr=m3_object_manifest_decode_v2(encoded,read,
+          MESH_MGMT_EXECUTION_ARTIFACT_MAX_BYTES_V1,chunks?chunks:1u,0u,&owned);
+      if (mr!=M3_OBJECT_MANIFEST_OK)
+        rc=mr==M3_OBJECT_MANIFEST_RESOURCE_EXHAUSTED
+            ?M3_CHUNK_STORE_RESOURCE_EXHAUSTED:M3_CHUNK_STORE_CORRUPT;
+    }
+  }
+  free(encoded);
+  if (rc!=M3_CHUNK_STORE_OK) return rc;
+  const m3_object_manifest_v2_t *manifest=&owned.manifest;
+  m3_chunk_cid_v1_t expected={.hash_algorithm=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256,
+      .size=result->stdout_bytes};
+  memcpy(expected.digest,result->stdout_digest,sizeof(expected.digest));
+  uint64_t remaining=expected.size;
+  if (manifest->chunk_count!=chunks || manifest->placement_count)
+    rc=M3_CHUNK_STORE_CORRUPT;
+  for (size_t i=0u;rc==M3_CHUNK_STORE_OK && i<chunks;++i) {
+    uint64_t take=remaining<MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1
+        ?remaining:MESH_MGMT_EXECUTION_ARTIFACT_CHUNK_BYTES_V1;
+    if (manifest->chunks[i].size!=take) rc=M3_CHUNK_STORE_CORRUPT;
+    remaining-=take;
+  }
+  if (rc==M3_CHUNK_STORE_OK) {
+    switch (m3_object_snapshot_load_v1(store,&expected,manifest,max_bytes,out)) {
+      case M3_OBJECT_SNAPSHOT_OK:break;
+      case M3_OBJECT_SNAPSHOT_NOT_FOUND:rc=M3_CHUNK_STORE_NOT_FOUND;break;
+      case M3_OBJECT_SNAPSHOT_RESOURCE_EXHAUSTED:rc=M3_CHUNK_STORE_RESOURCE_EXHAUSTED;break;
+      case M3_OBJECT_SNAPSHOT_DENIED:
+      case M3_OBJECT_SNAPSHOT_INTEGRITY:rc=M3_CHUNK_STORE_DIGEST_MISMATCH;break;
+      default:rc=M3_CHUNK_STORE_IO;break;
+    }
+  }
+  m3_object_manifest_owned_destroy_v2(&owned);
+  return rc;
+}

@@ -44,7 +44,8 @@ m3_object_snapshot_result_t m3_object_snapshot_load_v1(
 
 /* Prepare a local object from an already-authorized, immutable byte buffer.
  * Verify the full expected SHA-256/size and all capacity limits before any
- * CAS write. Publish each chunk through the exclusive store owner. Return an
+ * CAS write. chunk_bytes specifies the canonical split, bounded by the
+ * store's maximum. Publish each chunk through the exclusive store owner. Return an
  * owned V2 manifest with no replica placements only after all puts succeed.
  * The caller supplies a zero-initialized output, persists/authorizes metadata
  * separately, and destroys it with m3_object_manifest_owned_destroy_v2().
@@ -53,7 +54,7 @@ m3_object_snapshot_result_t m3_object_snapshot_load_v1(
  * No filesystem authority or namespace is granted by this operation. */
 m3_chunk_store_result_t m3_object_prepare_local_v1(
     m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *expected,
-    const uint8_t *bytes,size_t size,size_t max_bytes,
+    const uint8_t *bytes,size_t size,size_t max_bytes,size_t chunk_bytes,
     m3_object_manifest_owned_v2_t *out);
 
 m3_object_snapshot_result_t m3_object_snapshot_read_v1(

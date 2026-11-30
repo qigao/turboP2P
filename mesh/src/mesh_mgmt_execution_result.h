@@ -54,6 +54,8 @@ typedef struct {
   uint64_t stderr_bytes;
   uint8_t stdout_digest[MESH_MGMT_EXECUTION_DIGEST_SIZE];
   uint8_t stderr_digest[MESH_MGMT_EXECUTION_DIGEST_SIZE];
+  /* Local V1 artifact: SHA-256 of the canonical placement-free M3 V2
+   * manifest; stdout_bytes/stdout_digest bind the raw object. */
   uint8_t has_output_artifact;
   uint8_t output_artifact_digest[MESH_MGMT_EXECUTION_DIGEST_SIZE];
   uint64_t started_at_ms;

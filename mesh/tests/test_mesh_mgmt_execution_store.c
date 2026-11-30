@@ -1,4 +1,5 @@
 #include "mesh_mgmt_execution_store.h"
+#include "mesh_mgmt_execution_object_broker.h"
 #include "mesh_mgmt_crypto.h"
 #include "tinytest.h"
 
@@ -10,13 +11,14 @@ static void fill_bytes(uint8_t *bytes, size_t size, uint8_t value) {
   memset(bytes, value, size);
 }
 
+static const uint8_t result_private_key[32] = {
+    1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16,
+    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
+
 static void make_signed_result(
     mesh_mgmt_execution_result_v1_t *result,
     const uint8_t command_id[MESH_MGMT_EXECUTION_ID_SIZE],
     const uint8_t request_digest[MESH_MGMT_EXECUTION_DIGEST_SIZE]) {
-  static const uint8_t private_key[32] = {
-      1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16,
-      17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
 
   memset(result, 0, sizeof(*result));
   result->version = MESH_MGMT_EXECUTION_RESULT_VERSION_V1;
@@ -38,7 +40,7 @@ static void make_signed_result(
   result->finished_at_ms = 110u;
   result->worker_generation = 1u;
   fill_bytes(result->correlation_id, sizeof(result->correlation_id), 11u);
-  check_equal(mesh_mgmt_execution_result_sign_v1(result, private_key),
+  check_equal(mesh_mgmt_execution_result_sign_v1(result, result_private_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
 }
 
@@ -139,6 +141,33 @@ static void test_atomically_persists_terminal_result(void) {
   fill_bytes(request_digest, sizeof(request_digest), 13u);
   make_signed_result(&result, command_id, request_digest);
 
+  /* Prepare actual multi-chunk bytes before signing/committing RESULT. */
+  char *cas_root=tt_make_temp_dir("mesh-execution-result-cas");
+  check_not_null(cas_root);
+  if (!cas_root) {cleanup_store_files(path);free(path);return;}
+  m3_chunk_store_v1_t cas={0};
+  uint8_t payload[8193u];
+  for (size_t i=0u;i<sizeof(payload);++i) payload[i]=(uint8_t)(i/4096u+i%251u);
+  m3_chunk_cid_v1_t cid={0};
+  check_equal(m3_chunk_cid_calculate_v1(payload,sizeof(payload),&cid),M3_CHUNK_STORE_OK);
+  check_equal(m3_chunk_store_open_v1(&cas,cas_root,4096u),M3_CHUNK_STORE_OK);
+  result.stdout_bytes=sizeof(payload);
+  memcpy(result.stdout_digest,cid.digest,32u);
+  result.stdout_digest[0]^=1u;
+  check_equal(mesh_mgmt_execution_object_attach_output_v1(&cas,payload,sizeof(payload),
+      sizeof(payload),&result),M3_CHUNK_STORE_DIGEST_MISMATCH);
+  check_equal(result.has_output_artifact,0u);
+  result.stdout_digest[0]^=1u;
+  check_equal(mesh_mgmt_execution_object_attach_output_v1(&cas,payload,sizeof(payload),
+      sizeof(payload)-1u,&result),M3_CHUNK_STORE_RESOURCE_EXHAUSTED);
+  check_equal(result.has_output_artifact,0u);
+  check_equal(mesh_mgmt_execution_object_attach_output_v1(&cas,payload,sizeof(payload),
+      sizeof(payload),&result),M3_CHUNK_STORE_OK);
+  check_equal(result.has_output_artifact,1u);
+  check_equal(mesh_mgmt_execution_result_sign_v1(&result,result_private_key),
+      MESH_MGMT_EXECUTION_RESULT_OK);
+  m3_chunk_store_close_v1(&cas);
+
   check_equal(mesh_mgmt_execution_store_open_v1(&store, path, 2u, 1u, NULL),
                MESH_MGMT_EXECUTION_STORE_OK);
   check_equal(mesh_mgmt_execution_store_submit_v1(
@@ -174,6 +203,29 @@ static void test_atomically_persists_terminal_result(void) {
   check_equal(mesh_mgmt_execution_result_verify_v1(
                    &restored, restored.signer_public_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
+  /* Reopen with a different store limit: artifact split is canonical. */
+  check_equal(m3_chunk_store_open_v1(&cas,cas_root,8192u),M3_CHUNK_STORE_OK);
+  m3_object_snapshot_v1_t snapshot={0};
+  check_equal(mesh_mgmt_execution_object_restore_output_v1(&cas,&restored,
+      result.signer_public_key,sizeof(payload),&snapshot),M3_CHUNK_STORE_OK);
+  check_equal(snapshot.size,sizeof(payload));
+  check_equal(snapshot.bytes,payload,sizeof(payload));
+  m3_object_snapshot_destroy_v1(&snapshot);
+  restored.output_artifact_digest[0]^=1u;
+  check_equal(mesh_mgmt_execution_object_restore_output_v1(&cas,&restored,
+      result.signer_public_key,sizeof(payload),&snapshot),M3_CHUNK_STORE_DIGEST_MISMATCH);
+  check_true(!snapshot.bytes && !snapshot.initialized);
+  restored.output_artifact_digest[0]^=1u;
+  m3_chunk_cid_v1_t manifest={.hash_algorithm=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256,
+      .size=m3_object_manifest_encoded_size_v2(3u,0u)};
+  memcpy(manifest.digest,restored.output_artifact_digest,32u);
+  check_equal(m3_chunk_store_delete_v1(&cas,&manifest),M3_CHUNK_STORE_OK);
+  check_equal(mesh_mgmt_execution_object_restore_output_v1(&cas,&restored,
+      result.signer_public_key,sizeof(payload),&snapshot),M3_CHUNK_STORE_NOT_FOUND);
+  check_true(!snapshot.bytes && !snapshot.initialized);
+  m3_chunk_store_close_v1(&cas);
+  (void)tt_remove_tree(cas_root);
+  free(cas_root);
   result.finished_at_ms++;
   check_equal(mesh_mgmt_execution_store_commit_result_v1(
                    &store, &result, &entry),

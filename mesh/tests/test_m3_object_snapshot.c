@@ -115,25 +115,25 @@ static void test_prepare_local_object(void) {
   wrong=expected;
   wrong.digest[0]^=1u;
   check_equal(m3_object_prepare_local_v1(&store,&wrong,payload,sizeof(payload),
-      sizeof(payload),&rejected),M3_CHUNK_STORE_DIGEST_MISMATCH);
+      sizeof(payload),3u,&rejected),M3_CHUNK_STORE_DIGEST_MISMATCH);
   check_equal(m3_object_prepare_local_v1(&store,&expected,payload,sizeof(payload),
-      sizeof(payload)-1u,&rejected),M3_CHUNK_STORE_RESOURCE_EXHAUSTED);
+      sizeof(payload)-1u,3u,&rejected),M3_CHUNK_STORE_RESOURCE_EXHAUSTED);
   uint8_t many[3u*M3_OBJECT_SNAPSHOT_MAX_CHUNKS+1u]={0};
   check_equal(m3_chunk_cid_calculate_v1(many,sizeof(many),&wrong),M3_CHUNK_STORE_OK);
   check_equal(m3_object_prepare_local_v1(&store,&wrong,many,sizeof(many),
-      sizeof(many),&rejected),M3_CHUNK_STORE_RESOURCE_EXHAUSTED);
+      sizeof(many),3u,&rejected),M3_CHUNK_STORE_RESOURCE_EXHAUSTED);
   unsigned count=0u;
   check_equal(m3_chunk_store_enumerate_v1(&store,count_chunk,&count),M3_CHUNK_STORE_OK);
   check_equal(count,0u);
   check_true(!rejected.owned_chunks && !rejected.manifest.version);
 
   check_equal(m3_object_prepare_local_v1(&store,&expected,payload,sizeof(payload),
-      sizeof(payload),&prepared),M3_CHUNK_STORE_OK);
+      sizeof(payload),3u,&prepared),M3_CHUNK_STORE_OK);
   check_equal(prepared.manifest.chunk_count,3u);
   check_equal(prepared.manifest.placement_count,0u);
   check_equal(prepared.manifest.object_cid.digest,expected.digest,32u);
   check_equal(m3_object_prepare_local_v1(&store,&expected,payload,sizeof(payload),
-      sizeof(payload),&again),M3_CHUNK_STORE_OK);
+      sizeof(payload),3u,&again),M3_CHUNK_STORE_OK);
   count=0u;
   check_equal(m3_chunk_store_enumerate_v1(&store,count_chunk,&count),M3_CHUNK_STORE_OK);
   check_equal(count,3u);
@@ -160,13 +160,13 @@ static void test_prepare_local_object(void) {
   fs_buf_t data={corrupt,sizeof(corrupt)};
   check_equal(fs_write_file(path,&data),0);
   check_equal(m3_object_prepare_local_v1(&store,&expected,payload,sizeof(payload),
-      sizeof(payload),&rejected),M3_CHUNK_STORE_CORRUPT);
+      sizeof(payload),3u,&rejected),M3_CHUNK_STORE_CORRUPT);
   check_true(!rejected.owned_chunks && !rejected.manifest.version);
 
   /* Empty bytes have a whole-object CID but no chunk records. */
   m3_chunk_cid_v1_t empty={0};
   check_equal(m3_chunk_cid_calculate_v1(NULL,0u,&empty),M3_CHUNK_STORE_OK);
-  check_equal(m3_object_prepare_local_v1(&store,&empty,NULL,0u,1u,&rejected),
+  check_equal(m3_object_prepare_local_v1(&store,&empty,NULL,0u,1u,3u,&rejected),
       M3_CHUNK_STORE_OK);
   check_equal(rejected.manifest.chunk_count,0u);
   check_equal(rejected.manifest.object_cid.digest,empty.digest,32u);

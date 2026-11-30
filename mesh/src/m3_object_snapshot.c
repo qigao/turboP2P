@@ -95,13 +95,15 @@ void m3_object_snapshot_destroy_v1(m3_object_snapshot_v1_t *snapshot) {
 
 m3_chunk_store_result_t m3_object_prepare_local_v1(
     m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *expected,
-    const uint8_t *bytes,size_t size,size_t max_bytes,
+    const uint8_t *bytes,size_t size,size_t max_bytes,size_t chunk_bytes,
     m3_object_manifest_owned_v2_t *out) {
   if (!store || !store->open || !store->max_chunk_bytes || !expected ||
       (!bytes && size) || !max_bytes || !out || out->manifest.version ||
       out->owned_chunks || out->owned_placements)
     return M3_CHUNK_STORE_INVALID_ARG;
   if (store->faulted) return M3_CHUNK_STORE_COMMIT_UNKNOWN;
+  if (!chunk_bytes || (uint64_t)chunk_bytes>store->max_chunk_bytes)
+    return M3_CHUNK_STORE_INVALID_ARG;
   if (max_bytes>M3_OBJECT_SNAPSHOT_MAX_BYTES)
     max_bytes=M3_OBJECT_SNAPSHOT_MAX_BYTES;
   if (size>max_bytes) return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
@@ -112,8 +114,7 @@ m3_chunk_store_result_t m3_object_prepare_local_v1(
   if (rc!=M3_CHUNK_STORE_OK) return rc;
   if (!cid_equal(&actual,expected)) return M3_CHUNK_STORE_DIGEST_MISMATCH;
 
-  const size_t chunk_size=store->max_chunk_bytes<(uint64_t)size
-      ?(size_t)store->max_chunk_bytes:size;
+  const size_t chunk_size=chunk_bytes;
   const size_t count=size?1u+(size-1u)/chunk_size:0u;
   if (count>M3_OBJECT_SNAPSHOT_MAX_CHUNKS)
     return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
