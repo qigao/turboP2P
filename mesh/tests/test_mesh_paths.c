@@ -1,6 +1,7 @@
 #include <tinytest.h>
 #include <turbo_mesh.h>
 #include <turbo_mesh_multi_network.h>
+#include <turbo_mesh_delivery.h>
 #include <crypto/sha256.h>
 #include "mesh_mgmt_crypto.h"
 #include <stdlib.h>
@@ -3212,6 +3213,52 @@ static void test_core_protocol_factory_transaction(void) {
     mesh_fabric_protocol_v1_t old_desc={0},actual={0};
     check_equal(MESH_OK,mesh_network_get_protocol_v1(ln,31u,&old_desc));
     fabric_core_terminal_t terminal={0};
+    const mesh_delivery_backend_v1_t *direct=mesh_delivery_direct_backend_v1();
+    check_equal(MESH_DELIVERY_DIRECT,direct->mode);
+    mesh_delivery_target_v1_t target={0};
+    memcpy(target.mesh_id,mesh_id,32u);
+    target.network_uid=spec.network_uid;
+    memcpy(target.member_id,rk,32u);
+    target.protocol_id=31u; target.major=1u;
+    mesh_delivery_path_v1_t original={0},rejected_path={0};
+    check_equal(MESH_OK,direct->resolve(ln,&target,&original));
+    check_equal(MESH_DELIVERY_DIRECT,original.mode);
+    check_equal(old_link.generation,original.first_hop.generation);
+    check_equal(128u,original.payload_limit);
+    check_equal(0u,original.route_generation);
+    check_equal(lk,original.source_member_id,32u);
+    check_equal(rk,original.first_hop.remote_member_id,32u);
+    check_true(original.egress_registration_generation!=0u);
+    mesh_delivery_target_v1_t wrong=target;
+    wrong.network_uid.bytes[0]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,direct->resolve(ln,&wrong,&rejected_path));
+    wrong=target; wrong.mesh_id[0]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,direct->resolve(ln,&wrong,&rejected_path));
+    wrong=target; wrong.major=2u;
+    check_equal(MESH_ERR_UNSUPPORTED,direct->resolve(ln,&wrong,&rejected_path));
+    wrong=target; memcpy(wrong.member_id,lk,32u);
+    check_equal(MESH_ERR_UNAUTHORIZED,direct->resolve(ln,&wrong,&rejected_path));
+    mesh_delivery_path_v1_t invalid=original;
+    invalid.mode=MESH_DELIVERY_ROUTED;
+    check_equal(MESH_ERR_INVALID_ARG,direct->send(ln,&invalid,core_payload,sizeof(core_payload),core_terminal,&terminal));
+    invalid=original; invalid.first_hop.remote_member_id[0]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,direct->send(ln,&invalid,core_payload,sizeof(core_payload),core_terminal,&terminal));
+    uint8_t oversized[129]={0};
+    check_equal(MESH_ERR_INVALID_ARG,direct->send(ln,&original,oversized,sizeof(oversized),core_terminal,&terminal));
+    check_equal(0u,terminal.calls);
+
+    /* A re-registration with the same protocol/version cannot revive a
+     * previously selected delivery path even on the same admitted link. */
+    mesh_delivery_target_v1_t manual_target=target; manual_target.protocol_id=32u;
+    mesh_delivery_path_v1_t old_manual={0},fresh_manual={0};
+    check_equal(MESH_OK,direct->resolve(ln,&manual_target,&old_manual));
+    check_equal(MESH_OK,mesh_network_unregister_protocol_v1(ln,32u));
+    check_equal(MESH_OK,mesh_network_register_protocol_v1(ln,&manual_desc));
+    check_equal(MESH_OK,direct->resolve(ln,&manual_target,&fresh_manual));
+    check_equal(old_manual.first_hop.generation,fresh_manual.first_hop.generation);
+    check_true(old_manual.egress_registration_generation!=fresh_manual.egress_registration_generation);
+    check_equal(MESH_ERR_STALE_EPOCH,direct->send(ln,&old_manual,core_payload,sizeof(core_payload),core_terminal,&terminal));
+    check_equal(0u,terminal.calls);
 
     spec.generation=2u; spec.policy_epoch=2u;
     core_sign_member(&spec,lk,mesh_id,&issuer,seed);
@@ -3225,8 +3272,7 @@ static void test_core_protocol_factory_transaction(void) {
     check_equal(2u,a.prepared); check_equal(1u,a.retired);
     check_equal(MESH_OK,mesh_network_get_protocol_v1(ln,31u,&actual));
     check(old_desc.context==actual.context);
-    check_equal(MESH_OK,mesh_network_send_frame_v1(ln,rk,old_link.generation,31u,1u,0u,
-        core_payload,sizeof(core_payload),core_terminal,&terminal));
+    check_equal(MESH_OK,direct->send(ln,&original,core_payload,sizeof(core_payload),core_terminal,&terminal));
     for(size_t round=0;(terminal.calls<1u || b.received<1u) && round<500u;++round) {
         check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
         check_equal(MESH_OK,mesh_fabric_poll_v2(right,0)); sleep_ms(2);
@@ -3246,10 +3292,12 @@ static void test_core_protocol_factory_transaction(void) {
     check(actual.context==&manual_context);
     check(core_wait_links(left,right,ln,rn,lk,rk,&new_link));
     check_true(new_link.generation!=old_link.generation);
-    check_equal(MESH_ERR_STALE_EPOCH,mesh_network_send_frame_v1(ln,rk,old_link.generation,31u,1u,0u,
-        core_payload,sizeof(core_payload),core_terminal,&terminal));
-    check_equal(MESH_OK,mesh_network_send_frame_v1(ln,rk,new_link.generation,31u,1u,0u,
-        core_payload,sizeof(core_payload),core_terminal,&terminal));
+    check_equal(MESH_ERR_STALE_EPOCH,direct->send(ln,&original,core_payload,sizeof(core_payload),core_terminal,&terminal));
+    mesh_delivery_path_v1_t fresh={0};
+    check_equal(MESH_OK,direct->resolve(ln,&target,&fresh));
+    check_equal(new_link.generation,fresh.first_hop.generation);
+    check_true(fresh.egress_registration_generation!=original.egress_registration_generation);
+    check_equal(MESH_OK,direct->send(ln,&fresh,core_payload,sizeof(core_payload),core_terminal,&terminal));
     for(size_t round=0;(terminal.calls<2u || b.received<2u) && round<500u;++round) {
         check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
         check_equal(MESH_OK,mesh_fabric_poll_v2(right,0)); sleep_ms(2);

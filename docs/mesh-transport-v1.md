@@ -27,3 +27,7 @@ Separate outcomes: local queue admission, local native send terminal, remote tra
 ## Acceptance
 
 T1: reuse existing Stream codec/registry/bind and remove application-class semantics from generic transport admission as service migration permits. Qualify direct member transport with real non-IP payload and live grant revocation. T2: qualify bounded Datagram and Message semantics, including failure paths, over Fabric. T3: compose the same explicit transport profiles over MRP after R2; qualify real multi-hop traffic, ordering/credit/terminal behavior, and fail-closed route changes. No duplicate loop, compatibility facade or synthetic CI.
+
+## R1 delivery dependency
+
+Transport can select the concrete direct backend defined in `turbo_mesh_delivery.h` or the future explicitly composed MRP backend, with identical scoped target and copied path types. Keep final member/protocol distinct from first-hop physical member/egress protocol. A path includes maximum upper payload, not negotiated stream credit, and is not an authority or remote receipt. The native terminal remains first-hop completion; a reliable transport must implement its own endpoint receipt, security and channel/route generation checks. No new transport profile is claimed by R1.

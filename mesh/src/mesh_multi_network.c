@@ -1,5 +1,6 @@
 #include "turbo_mesh_multi_network.h"
 #include "mesh_fabric_state.h"
+#include "turbo_mesh_delivery.h"
 #include "mesh_mgmt_crypto.h"
 
 #include <crypto/sha256.h>
@@ -1846,4 +1847,73 @@ int mesh_fabric_get_status_v2(mesh_fabric_t *fabric,
     out_status->unauthorized_opens = fabric->unauthorized_opens;
     out_status->capacity_rejections = fabric->capacity_rejections;
     return MESH_OK;
+}
+
+
+/* R1: resolve member delivery once, then submit the exact selected path.
+ * This is a scoped upper delivery contract, not a second frame/queue owner. */
+static int direct_delivery_resolve(mesh_network_t *handle,
+    const mesh_delivery_target_v1_t *target,mesh_delivery_path_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
+    if(!network || !target || !target->protocol_id || !target->major ||
+       mesh_network_bytes_are_zero(target->member_id,32u)) return MESH_ERR_INVALID_ARG;
+    mesh_fabric_t *fabric=network->fabric;
+    if(!mesh_mgmt_crypto_equal_32(target->mesh_id,fabric->mesh_id) ||
+       !mesh_network_uid_equal(&target->network_uid,&network->uid)) return MESH_ERR_UNAUTHORIZED;
+    if(network->lifecycle!=MESH_NETWORK_ACTIVE || fabric->lifecycle!=MESH_FABRIC_RUNNING)
+        return MESH_ERR_CLOSED;
+    const uint64_t now=mesh_fabric_now_unix_s();
+    if(!mesh_network_ticket_is_current(&network->local_membership,now) ||
+       !mesh_network_peer_authorized(network,target->member_id)) return MESH_ERR_UNAUTHORIZED;
+    mesh_fabric_protocol_v1_t *p=find_protocol(network,target->protocol_id);
+    if(!p || p->major!=target->major || p->minor!=target->minor) return MESH_ERR_UNSUPPORTED;
+    mesh_network_binding_v2_t *b=mesh_fabric_find_binding(fabric,network,target->member_id);
+    if(!b) return MESH_ERR_NOT_FOUND;
+    if(!mesh_fabric_binding_current(b,now)) return MESH_ERR_UNAUTHORIZED;
+    out->target=*target;
+    memcpy(out->source_member_id,fabric->local_node_id,32u);
+    copy_member_link(network,b,now,&out->first_hop);
+    out->egress_protocol_id=p->protocol_id;
+    out->egress_major=p->major;
+    out->egress_minor=p->minor;
+    out->egress_registration_generation=network->protocol_generations[(size_t)(p-network->protocols)];
+    out->payload_limit=network->mtu<fabric->max_packet_size ? network->mtu : fabric->max_packet_size;
+    out->mode=MESH_DELIVERY_DIRECT;
+    return MESH_OK;
+}
+
+static int direct_delivery_send(mesh_network_t *handle,const mesh_delivery_path_v1_t *path,
+    const uint8_t *payload,size_t length,mesh_fabric_send_terminal_fn complete,void *context) {
+    if(!path || !payload || !length || !complete || path->mode!=MESH_DELIVERY_DIRECT ||
+       path->route_generation || path->first_hop.state!=MESH_FABRIC_MEMBER_READY)
+        return MESH_ERR_INVALID_ARG;
+    mesh_delivery_path_v1_t current;
+    const int rc=direct_delivery_resolve(handle,&path->target,&current);
+    if(rc!=MESH_OK) return rc;
+    /* Compare fields rather than object padding; the plan is not wire data. */
+    const mesh_fabric_member_link_v1_t *old=&path->first_hop,*live=&current.first_hop;
+    if(!mesh_mgmt_crypto_equal_32(path->source_member_id,current.source_member_id) ||
+       !mesh_network_uid_equal(&old->network_uid,&live->network_uid) ||
+       !mesh_mgmt_crypto_equal_32(old->remote_member_id,live->remote_member_id))
+        return MESH_ERR_UNAUTHORIZED;
+    if(old->network_generation!=live->network_generation || old->policy_epoch!=live->policy_epoch ||
+       old->local_link_id!=live->local_link_id || old->remote_link_id!=live->remote_link_id ||
+       old->generation!=live->generation ||
+       path->egress_registration_generation!=current.egress_registration_generation ||
+       path->egress_protocol_id!=current.egress_protocol_id ||
+       path->egress_major!=current.egress_major || path->egress_minor!=current.egress_minor ||
+       path->payload_limit!=current.payload_limit) return MESH_ERR_STALE_EPOCH;
+    if(length>current.payload_limit) return MESH_ERR_INVALID_ARG;
+    return mesh_network_send_frame_v1(handle,live->remote_member_id,live->generation,
+        current.egress_protocol_id,current.egress_major,current.egress_minor,
+        payload,length,complete,context);
+}
+
+const mesh_delivery_backend_v1_t *mesh_delivery_direct_backend_v1(void) {
+    static const mesh_delivery_backend_v1_t direct={
+        MESH_DELIVERY_DIRECT,direct_delivery_resolve,direct_delivery_send
+    };
+    return &direct;
 }

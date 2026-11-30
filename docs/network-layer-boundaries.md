@@ -256,3 +256,7 @@ After #205 success, generic OPEN carries only MFM1 and generic member bindings c
 ## F2b.2b — independent MeshVpn target
 
 After #206 success, remove local VPN state/spec from base Fabric. Generic snapshot-owned protocol factories preserve transactional configuration and independent manual registrations; copied descriptor and shared send-budget queries replace private-state access. MeshVpn owns heap profile context and is built only when selected or required by current VPN-aware Management. Existing CI core/data configuration disables VPN and tests real generic Factory transaction on native Fabric; existing multi-network VPN test moves to enabled product configuration. No additional workflow. Historical standalone VPN code in mesh.c and TCN2 specialization remain explicit follow-up; no claim of completed MRP. Exact-head CI pending.
+
+## R1 — common member-addressed delivery contract
+
+After #207 success, public delivery target/path/backend types explicitly distinguish direct and routed delivery. Implement and use the concrete direct provider in Mesh; validate exact Fabric/Network/member/protocol scope, current link pair, generation, registration lifetime and effective payload limit without silent re-resolution. VPN enrollment and payload use the direct provider; native Fabric remains sole wire/terminal owner. Extend existing core native test for stale path/registration and scope denial plus actual opaque payload. No optional routed provider claimed until R2. No new workflow. Exact-head CI pending.

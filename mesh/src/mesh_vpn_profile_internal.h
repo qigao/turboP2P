@@ -1,6 +1,7 @@
 #ifndef MESH_VPN_PROFILE_INTERNAL_H
 #define MESH_VPN_PROFILE_INTERNAL_H
 #include "turbo_mesh_vpn.h"
+#include "turbo_mesh_delivery.h"
 
 /* Enrollment terminal records outlive a retired VPN profile, when needed.
  * Both profile entry and native send own one reference. */
@@ -17,6 +18,8 @@ typedef struct {
 typedef struct {
     mesh_vpn_membership_v1_t membership;
     uint8_t local_node_id[32];
+    uint8_t mesh_id[32];
+    mesh_network_uid_t network_uid;
     uint16_t frame_mtu;
     uint8_t local_wire[MESH_VPN_MEMBERSHIP_WIRE_SIZE];
     mesh_vpn_peer_state_t *peers; /* bounded to authorized Fabric member limit */

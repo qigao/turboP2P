@@ -416,6 +416,8 @@ static int vpn_prepare_state(const mesh_network_spec_v2_t *spec,
     out->peer_capacity=spec->authorized_peer_count;
     out->membership=vpn->membership;
     memcpy(out->local_node_id,spec->local_membership.managed_node_id,32u);
+    memcpy(out->mesh_id,spec->local_membership.mesh_id,32u);
+    out->network_uid=spec->network_uid;
     out->frame_mtu=spec->mtu;
     out->routes=routes; out->route_count=vpn->route_count; out->route_epoch=vpn->route_epoch;
     out->authorize_packet=vpn->authorize_packet;
@@ -493,6 +495,25 @@ static void vpn_receive(mesh_network_t *handle,const uint8_t remote[32],const ui
     if(mesh_network_read_u32(packet+16u)!=vpn->membership.ipv4_address) vpn->routed_packets_rx++;
     if(vpn->on_packet_received) vpn->on_packet_received(handle,remote,packet,len-1u,vpn->user_data);
 }
+/* IP gateway selection terminates at a VPN member; this is explicit direct
+ * member delivery, not generic Mesh multi-hop routing. Both enrollment and
+ * IP packets use the same delivery contract. */
+static int vpn_send_direct(mesh_network_t *handle,const mesh_vpn_profile_state_t *vpn,
+    const mesh_vpn_peer_state_t *peer,const uint8_t *wire,size_t length,
+    mesh_fabric_send_terminal_fn complete,void *context) {
+    mesh_delivery_target_v1_t target={0};
+    memcpy(target.mesh_id,vpn->mesh_id,32u);
+    target.network_uid=vpn->network_uid;
+    memcpy(target.member_id,peer->member_id,32u);
+    target.protocol_id=MESH_VPN_PROTOCOL_ID;
+    target.major=MESH_VPN_PROTOCOL_MAJOR;
+    const mesh_delivery_backend_v1_t *backend=mesh_delivery_direct_backend_v1();
+    mesh_delivery_path_v1_t path;
+    int rc=backend->resolve(handle,&target,&path);
+    if(rc!=MESH_OK) return rc;
+    if(path.first_hop.generation!=peer->link_generation) return MESH_ERR_STALE_EPOCH;
+    return backend->send(handle,&path,wire,length,complete,context);
+}
 static void vpn_progress(mesh_network_t *handle,void *context) {
     mesh_vpn_profile_state_t *vpn=context;
     mesh_fabric_member_link_v1_t links[MESH_NETWORK_PEER_HARD_LIMIT];
@@ -527,8 +548,7 @@ static void vpn_progress(mesh_network_t *handle,void *context) {
         uint8_t wire[1u+MESH_VPN_MEMBERSHIP_WIRE_SIZE];
         wire[0]=reply ? MESH_VPN_KIND_ENROLL_RESPONSE : MESH_VPN_KIND_ENROLL_REQUEST;
         memcpy(wire+1u,vpn->local_wire,sizeof(vpn->local_wire));
-        const int rc=mesh_network_send_frame_v1(handle,p->member_id,p->link_generation,
-            MESH_VPN_PROTOCOL_ID,MESH_VPN_PROTOCOL_MAJOR,0u,wire,sizeof(wire),enrollment_terminal,pending);
+        const int rc=vpn_send_direct(handle,vpn,p,wire,sizeof(wire),enrollment_terminal,pending);
         if(rc!=MESH_OK) {
             p->pending=NULL;
             p->failed=1;
@@ -583,8 +603,7 @@ int mesh_vpn_send_packet_v1(mesh_network_t *handle,const uint8_t *packet,size_t 
     uint8_t wire[MESH_VPN_MTU_MAX+1u];
     wire[0]=MESH_VPN_KIND_IPV4;
     memcpy(wire+1u,packet,len);
-    const int rc=mesh_network_send_frame_v1(handle,p->member_id,p->link_generation,
-        MESH_VPN_PROTOCOL_ID,MESH_VPN_PROTOCOL_MAJOR,0u,wire,len+1u,complete,context);
+    const int rc=vpn_send_direct(handle,vpn,p,wire,len+1u,complete,context);
     if(rc==MESH_OK && routed) vpn->routed_packets_tx++;
     return rc;
 }
