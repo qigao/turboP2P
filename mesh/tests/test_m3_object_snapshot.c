@@ -100,7 +100,91 @@ static void test_verified_snapshot(void) {
   free(root);
 }
 
+
+static void test_prepare_local_object(void) {
+  m3_chunk_store_v1_t store={0};
+  m3_chunk_cid_v1_t expected={0},wrong={0};
+  m3_object_manifest_owned_v2_t prepared={0},again={0},decoded={0},rejected={0};
+  m3_object_snapshot_v1_t snapshot={0};
+  const uint8_t payload[]={1u,2u,3u,4u,5u,6u,7u};
+  char *root=tt_make_temp_dir("m3-prepare-object");
+  check_not_null(root);
+  if (!root) return;
+  check_equal(m3_chunk_store_open_v1(&store,root,3u),M3_CHUNK_STORE_OK);
+  check_equal(m3_chunk_cid_calculate_v1(payload,sizeof(payload),&expected),M3_CHUNK_STORE_OK);
+  wrong=expected;
+  wrong.digest[0]^=1u;
+  check_equal(m3_object_prepare_local_v1(&store,&wrong,payload,sizeof(payload),
+      sizeof(payload),&rejected),M3_CHUNK_STORE_DIGEST_MISMATCH);
+  check_equal(m3_object_prepare_local_v1(&store,&expected,payload,sizeof(payload),
+      sizeof(payload)-1u,&rejected),M3_CHUNK_STORE_RESOURCE_EXHAUSTED);
+  uint8_t many[3u*M3_OBJECT_SNAPSHOT_MAX_CHUNKS+1u]={0};
+  check_equal(m3_chunk_cid_calculate_v1(many,sizeof(many),&wrong),M3_CHUNK_STORE_OK);
+  check_equal(m3_object_prepare_local_v1(&store,&wrong,many,sizeof(many),
+      sizeof(many),&rejected),M3_CHUNK_STORE_RESOURCE_EXHAUSTED);
+  unsigned count=0u;
+  check_equal(m3_chunk_store_enumerate_v1(&store,count_chunk,&count),M3_CHUNK_STORE_OK);
+  check_equal(count,0u);
+  check_true(!rejected.owned_chunks && !rejected.manifest.version);
+
+  check_equal(m3_object_prepare_local_v1(&store,&expected,payload,sizeof(payload),
+      sizeof(payload),&prepared),M3_CHUNK_STORE_OK);
+  check_equal(prepared.manifest.chunk_count,3u);
+  check_equal(prepared.manifest.placement_count,0u);
+  check_equal(prepared.manifest.object_cid.digest,expected.digest,32u);
+  check_equal(m3_object_prepare_local_v1(&store,&expected,payload,sizeof(payload),
+      sizeof(payload),&again),M3_CHUNK_STORE_OK);
+  count=0u;
+  check_equal(m3_chunk_store_enumerate_v1(&store,count_chunk,&count),M3_CHUNK_STORE_OK);
+  check_equal(count,3u);
+
+  uint8_t *encoded=NULL;
+  size_t encoded_size=0u;
+  check_equal(m3_object_manifest_encode_v2(&prepared.manifest,
+      M3_OBJECT_SNAPSHOT_MAX_BYTES,M3_OBJECT_SNAPSHOT_MAX_CHUNKS,
+      M3_OBJECT_SNAPSHOT_MAX_PLACEMENTS,&encoded,&encoded_size),M3_OBJECT_MANIFEST_OK);
+  m3_chunk_store_close_v1(&store);
+  check_equal(m3_chunk_store_open_v1(&store,root,3u),M3_CHUNK_STORE_OK);
+  check_equal(m3_object_manifest_decode_v2(encoded,encoded_size,
+      M3_OBJECT_SNAPSHOT_MAX_BYTES,M3_OBJECT_SNAPSHOT_MAX_CHUNKS,
+      M3_OBJECT_SNAPSHOT_MAX_PLACEMENTS,&decoded),M3_OBJECT_MANIFEST_OK);
+  check_equal(m3_object_snapshot_load_v1(&store,&expected,&decoded.manifest,
+      sizeof(payload),&snapshot),M3_OBJECT_SNAPSHOT_OK);
+  check_equal(snapshot.bytes,payload,sizeof(payload));
+
+  /* Existing corrupt content must never be overwritten or produce a new
+   * manifest. A preceding valid put is harmless and stays idempotent. */
+  char path[M3_CHUNK_STORE_PATH_MAX];
+  chunk_path(&store,&prepared.manifest.chunks[1],path,sizeof(path));
+  char corrupt[3]={9,9,9};
+  fs_buf_t data={corrupt,sizeof(corrupt)};
+  check_equal(fs_write_file(path,&data),0);
+  check_equal(m3_object_prepare_local_v1(&store,&expected,payload,sizeof(payload),
+      sizeof(payload),&rejected),M3_CHUNK_STORE_CORRUPT);
+  check_true(!rejected.owned_chunks && !rejected.manifest.version);
+
+  /* Empty bytes have a whole-object CID but no chunk records. */
+  m3_chunk_cid_v1_t empty={0};
+  check_equal(m3_chunk_cid_calculate_v1(NULL,0u,&empty),M3_CHUNK_STORE_OK);
+  check_equal(m3_object_prepare_local_v1(&store,&empty,NULL,0u,1u,&rejected),
+      M3_CHUNK_STORE_OK);
+  check_equal(rejected.manifest.chunk_count,0u);
+  check_equal(rejected.manifest.object_cid.digest,empty.digest,32u);
+  m3_object_manifest_owned_destroy_v2(&rejected);
+  m3_object_snapshot_destroy_v1(&snapshot);
+  m3_object_manifest_owned_destroy_v2(&decoded);
+  m3_object_manifest_owned_destroy_v2(&again);
+  m3_object_manifest_owned_destroy_v2(&prepared);
+  m3_object_manifest_bytes_free_v2(encoded);
+  m3_chunk_store_close_v1(&store);
+  (void)tt_remove_tree(root);
+  free(root);
+}
+
 spec("Verified M3 local object snapshot") {
+  it("prepares bounded local output and reconstructs it after reopening CAS") {
+    test_prepare_local_object();
+  }
   it("reconstructs exact CAS chunks and rejects missing, corrupt and unauthorized content") {
     test_verified_snapshot();
   }

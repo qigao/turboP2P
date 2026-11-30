@@ -91,3 +91,60 @@ void m3_object_snapshot_destroy_v1(m3_object_snapshot_v1_t *snapshot) {
   }
   memset(snapshot,0,sizeof(*snapshot));
 }
+
+
+m3_chunk_store_result_t m3_object_prepare_local_v1(
+    m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *expected,
+    const uint8_t *bytes,size_t size,size_t max_bytes,
+    m3_object_manifest_owned_v2_t *out) {
+  if (!store || !store->open || !store->max_chunk_bytes || !expected ||
+      (!bytes && size) || !max_bytes || !out || out->manifest.version ||
+      out->owned_chunks || out->owned_placements)
+    return M3_CHUNK_STORE_INVALID_ARG;
+  if (store->faulted) return M3_CHUNK_STORE_COMMIT_UNKNOWN;
+  if (max_bytes>M3_OBJECT_SNAPSHOT_MAX_BYTES)
+    max_bytes=M3_OBJECT_SNAPSHOT_MAX_BYTES;
+  if (size>max_bytes) return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+  if (expected->hash_algorithm!=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256)
+    return M3_CHUNK_STORE_INVALID_ARG;
+  m3_chunk_cid_v1_t actual={0};
+  m3_chunk_store_result_t rc=m3_chunk_cid_calculate_v1(bytes,size,&actual);
+  if (rc!=M3_CHUNK_STORE_OK) return rc;
+  if (!cid_equal(&actual,expected)) return M3_CHUNK_STORE_DIGEST_MISMATCH;
+
+  const size_t chunk_size=store->max_chunk_bytes<(uint64_t)size
+      ?(size_t)store->max_chunk_bytes:size;
+  const size_t count=size?1u+(size-1u)/chunk_size:0u;
+  if (count>M3_OBJECT_SNAPSHOT_MAX_CHUNKS)
+    return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+  m3_object_manifest_owned_v2_t prepared={0};
+  if (count) {
+    prepared.owned_chunks=calloc(count,sizeof(*prepared.owned_chunks));
+    if (!prepared.owned_chunks) return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+  }
+  prepared.manifest.version=M3_OBJECT_MANIFEST_VERSION_2;
+  prepared.manifest.object_cid=actual;
+  prepared.manifest.chunks=prepared.owned_chunks;
+  prepared.manifest.chunk_count=count;
+  size_t offset=0u;
+  for (size_t i=0u;i<count;++i) {
+    const size_t length=size-offset<chunk_size?size-offset:chunk_size;
+    rc=m3_chunk_cid_calculate_v1(bytes+offset,length,&prepared.owned_chunks[i]);
+    if (rc!=M3_CHUNK_STORE_OK) goto failed;
+    offset+=length;
+  }
+  offset=0u;
+  for (size_t i=0u;i<count;++i) {
+    const m3_chunk_cid_v1_t *cid=&prepared.owned_chunks[i];
+    const size_t length=(size_t)cid->size;
+    uint8_t created=0u;
+    rc=m3_chunk_store_put_bytes_v1(store,cid,bytes+offset,length,&created);
+    if (rc!=M3_CHUNK_STORE_OK) goto failed;
+    offset+=length;
+  }
+  *out=prepared;
+  return M3_CHUNK_STORE_OK;
+failed:
+  m3_object_manifest_owned_destroy_v2(&prepared);
+  return rc;
+}
