@@ -772,6 +772,7 @@ int mesh_fabric_start_v2(mesh_fabric_t *fabric) {
     if (!fabric) {
         return MESH_ERR_INVALID_ARG;
     }
+    if(fabric->dispatch_depth || fabric->progress_depth) return MESH_ERR_BUSY;
     if (fabric->lifecycle != MESH_FABRIC_CREATED) {
         return fabric->lifecycle == MESH_FABRIC_CLOSED ? MESH_ERR_CLOSED
                                                        : MESH_ERR_BUSY;

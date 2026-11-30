@@ -118,6 +118,7 @@ static void protocol_progress(mesh_network_t *network,void *context) {
     check_equal(MESH_ERR_BUSY,mesh_network_unregister_protocol_v1(network,19u));
     check_equal(MESH_ERR_BUSY,mesh_fabric_poll_v2(p->terminal.owner,0));
     check_equal(MESH_ERR_BUSY,mesh_fabric_stop_v2(p->terminal.owner));
+    check_equal(MESH_ERR_BUSY,mesh_fabric_start_v2(p->terminal.owner));
     static const uint8_t bytes[]={0x91u,0x00u,0x92u};
     p->send_result=mesh_network_send_frame_v1(network,p->peer,link.generation,19u,1u,0u,
         bytes,sizeof(bytes),fabric_terminal,&p->terminal);
@@ -839,7 +840,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(first_link.local_link_id,peer_link.remote_link_id);
     check_equal(first_link.remote_link_id,peer_link.local_link_id);
     size_t member_count=0u;
-    mesh_fabric_member_link_v1_t member_links[1]={{0}};
+    mesh_fabric_member_link_v1_t member_links[1]={0};
     check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_network_copy_member_links_v1(lg,NULL,0u,&member_count));
     check_equal(1u,member_count);
     check_equal(MESH_OK,mesh_network_copy_member_links_v1(lg,member_links,1u,&member_count));
