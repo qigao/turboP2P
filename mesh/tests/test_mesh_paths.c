@@ -5,6 +5,12 @@
 #ifdef MESH_TEST_ROUTING
 #include <turbo_mesh_routing.h>
 #endif
+#ifdef MESH_TEST_ROUTED_STREAM
+#include "mesh_transport_endpoint_registry.h"
+#include "mesh_test_service_certificate.h"
+#include "mesh_test_service_scope.h"
+#include <core/clock.h>
+#endif
 #include <crypto/sha256.h>
 #include "mesh_mgmt_crypto.h"
 #include <stdlib.h>
@@ -3526,7 +3532,168 @@ static void routing_poll_three(mesh_fabric_t *f[3]) {
     for(size_t i=0;i<3u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(f[i],0));
     sleep_ms(2);
 }
-static void test_routing_real_three(void) {
+#ifdef MESH_TEST_ROUTED_STREAM
+typedef struct {
+    uint8_t bytes[1200];
+    size_t size,opens,closes;
+} routed_stream_sink_t;
+static int routed_stream_consume(void *context,const mesh_stream_receive_event_v1_t *event) {
+    routed_stream_sink_t *sink=context;
+    if(event->frame.type==MESH_STREAM_FRAME_OPEN) ++sink->opens;
+    else if(event->frame.type==MESH_STREAM_FRAME_CLOSE) ++sink->closes;
+    else if(event->frame.type==MESH_STREAM_FRAME_DATA) {
+        if(event->frame.payload_len>sizeof(sink->bytes)-sink->size) return MESH_ERR_RESOURCE_EXHAUSTED;
+        memcpy(sink->bytes+sink->size,event->frame.payload,event->frame.payload_len);
+        sink->size+=event->frame.payload_len;
+    } else return MESH_ERR_INVALID_ARG;
+    return MESH_OK;
+}
+static mesh_transport_endpoint_info_v1_t routed_stream_info(mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h) {
+    mesh_transport_endpoint_info_v1_t out={0};
+    check_equal(MESH_OK,mesh_transport_endpoint_query_v1(r,h,&out));
+    check_equal(MESH_OK,out.result);
+    return out;
+}
+static void routed_stream_wait_credit(mesh_fabric_t *f[3],mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h,uint64_t credit,uint64_t offset) {
+    uint64_t deadline=monotonic_ms()+5000u;
+    while(monotonic_ms()<deadline) {
+        mesh_transport_endpoint_info_v1_t info=routed_stream_info(r,h);
+        if(!info.pending && info.sender_state==MESH_STREAM_SESSION_ACTIVE &&
+           info.send_limit==credit && info.sent_offset==offset) return;
+        routing_poll_three(f);
+    }
+    check_true(0);
+}
+static void qualify_routed_stream(mesh_fabric_t *f[3],mesh_network_t *n[3],mesh_routing_t *router[3],
+    uint8_t keys[3][32],uint8_t ids[3][32],mesh_routing_topology_v1_t *top,const uint8_t issuer[32]) {
+    static const uint8_t principal[2][32]={{0x91},{0x92}},cert_seed[32]={0x97};
+    const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
+    mesh_service_claim_v1_t claim={0};
+    memcpy(claim.mesh_id_hash,top->mesh_id,32u);
+    memset(claim.initiator_node_id,0x31,32u); memset(claim.responder_node_id,0x33,32u);
+    check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(principal[0],claim.initiator_principal_key));
+    check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(principal[1],claim.responder_principal_key));
+    claim.service=test_service_scope();
+    memcpy(claim.service.network_uid,top->network_uid.bytes,16u);
+    claim.service.network_generation=top->network_generation; claim.service.policy_epoch=top->policy_epoch;
+    uint8_t cert[2][MESH_MGMT_CERTIFICATE_V1_SIZE],cert_pub[32];
+    check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(cert_seed,cert_pub));
+    const uint64_t wall=realtime_ms();
+    service_test_certificate(&claim,0,ids[0],cert_seed,1u,1u,wall-1000u,wall+60000u,cert[0]);
+    service_test_certificate(&claim,1,ids[2],cert_seed,1u,2u,wall-1000u,wall+60000u,cert[1]);
+    mesh_service_authority_v1_t authority[2]={0};
+    mesh_transport_endpoint_registry_t *r[2]={0};
+    mesh_transport_endpoint_handle_v1_t h[2]={0};
+    uint64_t grant[2]={0};
+    for(size_t i=0;i<2u;++i) {
+        size_t member=i*2u;
+        check_equal(MESH_OK,mesh_service_authority_init_v1(&authority[i],f[member],claim.mesh_id_hash,cert_pub,2u,2u));
+        for(size_t j=0;j<2u;++j)
+            check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority[i],cert[j],sizeof(cert[j])));
+        check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority[i],&claim,
+            mesh_delivery_direct_backend_v1(),&grant[i]));
+        check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority[i],&claim,backend,&grant[i]));
+        mesh_stream_registry_config_v1_t config={2u,1u,i+1u};
+        check_equal(MESH_OK,mesh_transport_endpoint_registry_create_v1(n[member],&config,&r[i]));
+    }
+    mesh_stream_bind_claims_v1_t claims={0};
+    memcpy(claims.mesh_id_hash,claim.mesh_id_hash,32u);
+    memcpy(claims.initiator_node_id,claim.initiator_node_id,32u);
+    memcpy(claims.responder_node_id,claim.responder_node_id,32u);
+    memcpy(claims.initiator_principal_key,claim.initiator_principal_key,32u);
+    memcpy(claims.responder_principal_key,claim.responder_principal_key,32u);
+    claims.service=claim.service; claims.stream_id[0]=0x61u;
+    claims.stream_epoch=1u; claims.admission_generation=1u;
+    mesh_stream_bind_store_v1_t store={0};
+    mesh_stream_bind_store_config_v1_t store_config={2u,30000u,{mesh_service_authority_authorize_v1,&authority[1]}};
+    mesh_service_authorizer_v1_t requester={mesh_service_authority_authorize_v1,&authority[0]};
+    mesh_stream_bind_ticket_v1_t ticket={0};
+    mesh_stream_bind_requester_ticket_v1_t delivery={0};
+    uint64_t now=monotonic_ms();
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&store,&store_config));
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_ticket_issue_v1(&store,&claims,now,30000u,&ticket));
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_requester_ticket_accept_v1(&ticket,&requester,grant[0],now,now,&delivery));
+    mesh_stream_transport_config_v1_t config={0};
+    memcpy(config.receiver.stream_id,claims.stream_id,MESH_STREAM_ID_SIZE); config.receiver.stream_epoch=claims.stream_epoch;
+    config.receiver.max_frame_size=1024u; config.receiver.max_total_size=1200u;
+    config.receiver.initial_receive_window=600u; config.receiver.max_receive_window=600u;
+    config.receiver.allowed_class_mask=MESH_STREAM_CLASS_MEDIA_MASK; config.window_update_threshold=1u;
+    config.receive_timeout_ms=5000u; config.send_high_watermark=1024u;
+    routed_stream_sink_t sink={0};
+    for(size_t i=0;i<2u;++i) {
+        mesh_transport_secure_config_v1_t sec={0};
+        sec.network=n[i*2u]; sec.delivery=mesh_delivery_direct_backend_v1(); sec.authority=&authority[i];
+        if(i) { sec.responder_store=&store; sec.responder_ticket=&ticket; }
+        else sec.requester=&delivery;
+        check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_endpoint_provision_v1(r[i],&sec,
+            keys[i*2u],principal[i],&config,i?routed_stream_consume:NULL,&sink,&h[i]));
+        sec.delivery=backend;
+        check_equal(MESH_OK,mesh_transport_endpoint_provision_v1(r[i],&sec,
+            keys[i*2u],principal[i],&config,i?routed_stream_consume:NULL,&sink,&h[i]));
+        check_equal(MESH_OK,mesh_transport_endpoint_activate_v1(r[i],h[i]));
+    }
+    uint64_t deadline=monotonic_ms()+5000u;
+    while((routed_stream_info(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_READY ||
+           routed_stream_info(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_READY) && monotonic_ms()<deadline)
+        routing_poll_three(f);
+    check_equal(MESH_TRANSPORT_SECURE_READY,routed_stream_info(r[0],h[0]).secure_state);
+    check_equal(MESH_STREAM_CHANNEL_READY,routed_stream_info(r[1],h[1]).receiver.state);
+    const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,4u,176u};
+    uint8_t payload[1200];
+    for(size_t i=0;i<sizeof(payload);++i) payload[i]=(uint8_t)(i%251u);
+    mesh_stream_frame_input_t frame={0};
+    memcpy(frame.stream_id,claims.stream_id,MESH_STREAM_ID_SIZE); frame.stream_epoch=claims.stream_epoch;
+    frame.type=MESH_STREAM_FRAME_OPEN; frame.metadata=metadata; frame.metadata_len=sizeof(metadata);
+    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    routed_stream_wait_credit(f,r[0],h[0],600u,0u);
+    frame.type=MESH_STREAM_FRAME_DATA; frame.metadata=NULL; frame.metadata_len=0u;
+    frame.sequence=1u; frame.payload=payload; frame.payload_len=600u;
+    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    /* Only A progresses: the first hop cannot publish remote receipt. */
+    check_equal(MESH_OK,mesh_fabric_poll_v2(f[0],0));
+    check_true(routed_stream_info(r[0],h[0]).pending);
+    check_equal(0u,routed_stream_info(r[0],h[0]).sent_offset); check_equal(0u,sink.size);
+    routed_stream_wait_credit(f,r[0],h[0],1200u,600u);
+    frame.sequence=2u; frame.offset=600u; frame.payload=payload+600u; frame.flags=MESH_STREAM_FLAG_END_STREAM;
+    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    deadline=monotonic_ms()+5000u;
+    while(routed_stream_info(r[0],h[0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED && monotonic_ms()<deadline)
+        routing_poll_three(f);
+    check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(r[0],h[0]).sender_state);
+    const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
+    frame.type=MESH_STREAM_FRAME_CLOSE; frame.sequence=3u; frame.offset=1200u; frame.flags=0u;
+    frame.payload=NULL; frame.payload_len=0u; frame.metadata=reason; frame.metadata_len=sizeof(reason);
+    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    deadline=monotonic_ms()+5000u;
+    while((routed_stream_info(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
+           routed_stream_info(r[1],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) && monotonic_ms()<deadline)
+        routing_poll_three(f);
+    check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(r[0],h[0]).secure_state);
+    check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(r[1],h[1]).secure_state);
+    check_equal(1u,sink.opens); check_equal(1u,sink.closes);
+    check_equal(sizeof(payload),sink.size); check_equal(payload,sink.bytes,sizeof(payload));
+    mesh_routing_status_v1_t relay={0};
+    check_equal(MESH_OK,mesh_routing_get_status_v1(router[1],&relay));
+    check_true(relay.forward_written>0u); check_equal(0u,relay.delivered_frames);
+    /* An updated topology cannot revive the original service grant. */
+    ++top->sequence;
+    top->members[routing_index(top,ids[1])].transit=0u;
+    for(size_t i=0;i<3u;++i) check_equal(MESH_OK,routing_apply(router[i],top,issuer));
+    for(size_t i=0;i<2u;++i) {
+        check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],&claim));
+        check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority[i],grant[i]));
+        check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_authority_grant_v1(&authority[i],&claim,backend,&grant[i]));
+        check_equal(MESH_OK,mesh_transport_endpoint_release_v1(r[i],h[i]));
+        check_equal(MESH_OK,mesh_transport_endpoint_registry_destroy_v1(r[i]));
+    }
+    mesh_stream_bind_store_destroy_v1(&store);
+    for(size_t i=0;i<2u;++i) mesh_service_authority_destroy_v1(&authority[i]);
+}
+#endif
+
+static void test_routing_real_three(int stream_only) {
     uint8_t keys[3][32],ids[3][32],signing[3][32],authority[32],mesh_id[32];
     memset(authority,0x65,32u);
     char hex[3][65];
@@ -3577,9 +3744,19 @@ static void test_routing_real_three(void) {
         spec.authorized_peer_node_ids=i==1u?middle_neighbors:ids[1];
         core_sign_member(&spec,ids[i],mesh_id,&issuer,authority);
         check_equal(MESH_OK,mesh_fabric_attach_network_v2(f[i],&spec,&n[i]));
+#ifdef MESH_TEST_ROUTED_STREAM
+        mesh_routing_endpoint_v1_t stream_endpoint={.protocol_id=MESH_TRANSPORT_SECURE_PROTOCOL_ID,
+            .major=MESH_TRANSPORT_SECURE_PROTOCOL_MAJOR,.minor=MESH_TRANSPORT_SECURE_PROTOCOL_MINOR,
+            .receive=mesh_transport_endpoint_registry_routed_receive_v1,.context=n[i]};
+        if(stream_only) {
+            check_equal(MESH_OK,mesh_routing_create_v1(n[i],signing[i],i==1u?NULL:&stream_endpoint,
+                i==1u?0u:1u,&r[i]));
+        } else
+#endif
         check_equal(MESH_OK,mesh_routing_create_v1(n[i],signing[i],i==2u?&endpoint:NULL,i==2u?1u:0u,&r[i]));
         routing_record(&top.members[i],&spec.local_membership,n[i],(uint8_t)(i==1u),signing[i]);
         check_equal(MESH_OK,mesh_routing_get_incarnation_v1(r[i],top.members[i].incarnation));
+        if(stream_only) continue;
         spec.network_uid=top2.network_uid; spec.name="routed-second";
         core_sign_member(&spec,ids[i],mesh_id,&issuer,authority);
         check_equal(MESH_OK,mesh_fabric_attach_network_v2(f[i],&spec,&n2[i]));
@@ -3589,14 +3766,17 @@ static void test_routing_real_three(void) {
     }
     qsort(top.members,top.member_count,sizeof(top.members[0]),routing_member_order);
     routing_edge(&top,ids[0],ids[1],1u); routing_edge(&top,ids[1],ids[2],2u);
+    if(stream_only) { routing_edge(&top,ids[2],ids[1],1u); routing_edge(&top,ids[1],ids[0],2u); }
     routing_sort_edges(&top);
-    qsort(top2.members,top2.member_count,sizeof(top2.members[0]),routing_member_order);
-    routing_edge(&top2,ids[0],ids[1],1u); routing_edge(&top2,ids[1],ids[2],2u);
-    routing_sort_edges(&top2);
+    if(!stream_only) {
+        qsort(top2.members,top2.member_count,sizeof(top2.members[0]),routing_member_order);
+        routing_edge(&top2,ids[0],ids[1],1u); routing_edge(&top2,ids[1],ids[2],2u);
+        routing_sort_edges(&top2);
+    }
     for(size_t i=0;i<3u;++i) {
-        check_equal(MESH_ERR_UNAUTHORIZED,routing_apply(r2[i],&top,authority));
+        if(!stream_only) check_equal(MESH_ERR_UNAUTHORIZED,routing_apply(r2[i],&top,authority));
         check_equal(MESH_OK,routing_apply(r[i],&top,authority));
-        check_equal(MESH_OK,routing_apply(r2[i],&top2,authority));
+        if(!stream_only) check_equal(MESH_OK,routing_apply(r2[i],&top2,authority));
     }
     check_equal(MESH_OK,mesh_fabric_start_v2(f[1]));
     check_equal(MESH_OK,mesh_fabric_start_v2(f[0]));
@@ -3605,12 +3785,22 @@ static void test_routing_real_three(void) {
         routing_poll_three(f);
         if(routing_ready(n[0],ids[1]) && routing_ready(n[1],ids[0]) &&
            routing_ready(n[1],ids[2]) && routing_ready(n[2],ids[1]) &&
-           routing_ready(n2[0],ids[1]) && routing_ready(n2[1],ids[0]) &&
-           routing_ready(n2[1],ids[2]) && routing_ready(n2[2],ids[1])) break;
+           (stream_only || (routing_ready(n2[0],ids[1]) && routing_ready(n2[1],ids[0]) &&
+           routing_ready(n2[1],ids[2]) && routing_ready(n2[2],ids[1])))) break;
     }
     check_true(routing_ready(n[0],ids[1])); check_true(routing_ready(n[1],ids[0]));
     check_true(routing_ready(n[1],ids[2])); check_true(routing_ready(n[2],ids[1]));
     check_true(!routing_ready(n[0],ids[2])); check_true(!routing_ready(n[2],ids[0]));
+#ifdef MESH_TEST_ROUTED_STREAM
+    if(stream_only) {
+        qualify_routed_stream(f,n,r,keys,ids,&top,authority);
+        for(size_t i=0;i<3u;++i) {
+            check_equal(MESH_OK,mesh_fabric_destroy_v2(f[i]));
+            check_equal(MESH_OK,mesh_routing_destroy_v1(r[i]));
+        }
+        return;
+    }
+#endif
     check_true(routing_ready(n2[0],ids[1])); check_true(routing_ready(n2[1],ids[0]));
     check_true(routing_ready(n2[1],ids[2])); check_true(routing_ready(n2[2],ids[1]));
     check_true(!routing_ready(n2[0],ids[2])); check_true(!routing_ready(n2[2],ids[0]));
@@ -3829,7 +4019,12 @@ static void test_routing_real_three(void) {
 spec("mesh path regressions") {
 #ifdef MESH_TEST_ROUTING
     it("routes signed opaque DATA across two isolated Networks with restart and transit revocation") {
-        test_routing_real_three();
+        test_routing_real_three(0);
+    }
+#endif
+#ifdef MESH_TEST_ROUTED_STREAM
+    it("transfers a fragmented encrypted Stream across an actual nonadjacent routed path") {
+        test_routing_real_three(1);
     }
 #endif
     it("composes independent protocols and atomically replaces Fabric snapshots without VPN") {

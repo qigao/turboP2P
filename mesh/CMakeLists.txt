@@ -105,6 +105,10 @@ if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
   target_link_libraries(mesh_stream PUBLIC TurboP2P::Mesh
     PRIVATE Salts::Core Salts::CNet Salts::Crypto)
   if(BUILD_TESTS)
+    if(TARGET mesh_routing)
+      target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshStream)
+      target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTED_STREAM=1)
+    endif()
     foreach(test_name IN ITEMS
         test_mesh_stream_bind
         test_mesh_stream_channel

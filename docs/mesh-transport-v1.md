@@ -199,3 +199,13 @@ registration, not a borrowed registry pointer, and checks final member,
 Network and topology identity. Direct ingress cannot address a routed
 endpoint. MMP composition takes an explicit data backend. Real routed
 Stream qualification and nonadjacent MMP control delivery are distinct gates.
+
+The existing native three-node routing fixture now qualifies the Stream path
+using its real bidirectional A-B-C topology, no A-C adjacency, endpoint-only
+certificates and explicit service grants. Direct grant and wrong-backend
+endpoint admission are rejected. Actual Noise/Ticket handshake, OPEN, two
+fragmented 600-byte DATA frames, WINDOW_UPDATE, CLOSE and ACK drain transfer
+1,200 bytes; verify original content, no relay application delivery, no
+early sender commit before remote receipt, and topology withdrawal retires
+both grants. No new workflow. This uses trusted explicit ticket provisioning,
+not a claim that MMP itself can reach nonadjacent peers. Exact-head CI required.
