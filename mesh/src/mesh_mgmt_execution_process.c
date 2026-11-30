@@ -28,6 +28,8 @@
 #define PROCESS_OUTPUT_SIZE 392u
 #define PROCESS_RESPONSE_SIZE 440u
 #define PROCESS_RESPONSE_HMAC_OFFSET 408u
+#define PROCESS_CAPTURE_OUTPUT_FLAG 1u
+#define PROCESS_MAX_FRAME_BYTES 65536u
 
 static const uint8_t REQUEST_MAGIC[4] = {'M', 'E', 'X', 'Q'};
 static const uint8_t RESPONSE_MAGIC[4] = {'M', 'E', 'X', 'R'};
@@ -174,7 +176,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_init_v1(
       config->maximum_output_bytes < PROCESS_RESPONSE_SIZE ||
       config->maximum_address_space_bytes<UINT64_C(67108864) ||
       config->maximum_address_space_bytes>UINT64_C(2147483648) ||
-      config->maximum_output_bytes>65536u ||
+      config->maximum_output_bytes>PROCESS_MAX_FRAME_BYTES ||
       config->sandbox_arg_count > MESH_MGMT_EXECUTION_PROCESS_MAX_SANDBOX_ARGS_V1 ||
       (config->sandbox_arg_count && (!config->sandbox_args || !config->sandbox_program)))
     return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
@@ -302,7 +304,9 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   const char *args[MESH_MGMT_EXECUTION_PROCESS_MAX_SANDBOX_ARGS_V1 + 8u];
   uint8_t request_bytes[MESH_MGMT_EXECUTION_REQUEST_CANONICAL_MAX_SIZE_V1];
   uint8_t frame[PROCESS_REQUEST_HEADER_SIZE + MESH_MGMT_EXECUTION_REQUEST_CANONICAL_MAX_SIZE_V1];
-  uint8_t response[PROCESS_RESPONSE_SIZE + 1u];
+  uint8_t fixed_response[PROCESS_RESPONSE_SIZE + 1u];
+  uint8_t *response=fixed_response;
+  size_t capture_limit=0u;
   uint8_t key[PROCESS_KEY_SIZE];
   uint8_t expected_hmac[32];
   size_t request_size = 0u;
@@ -339,6 +343,10 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
     return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
   result=mesh_mgmt_execution_runner_validate_object_v1(request,policy,io);
   if (result!=MESH_MGMT_EXECUTION_RUNNER_OK) return result;
+  result=mesh_mgmt_execution_runner_capture_limit_v1(policy,io,&capture_limit);
+  if (result!=MESH_MGMT_EXECUTION_RUNNER_OK) return result;
+  if (capture_limit>process->config.maximum_output_bytes-PROCESS_RESPONSE_SIZE)
+    return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
   if (!digest_equal(deployment.module_digest,request->package_digest))
     return MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
   if (!verify_file(process->worker_program,
@@ -354,6 +362,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   memset(frame, 0, sizeof(frame));
   memcpy(frame, REQUEST_MAGIC, sizeof(REQUEST_MAGIC));
   mesh_mgmt_wire_write_u16(frame + 4u, 1u);
+  if (capture_limit) mesh_mgmt_wire_write_u16(frame+6u,PROCESS_CAPTURE_OUTPUT_FLAG);
   mesh_mgmt_wire_write_u32(frame + 8u, (uint32_t)request_size);
   mesh_mgmt_wire_write_u32(frame + 12u, policy->capabilities);
   if (encode_limits(&policy->limits, frame + 16u) != 64u)
@@ -403,6 +412,13 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
   }
   options.timeout_ms=duration-elapsed;
   options.max_output_bytes = process->config.maximum_output_bytes;
+  if (capture_limit) {
+    response=malloc(PROCESS_RESPONSE_SIZE+capture_limit+1u);
+    if (!response) {
+      result=MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+      goto cleanup;
+    }
+  }
   if (process_spawn(&options, &child) != SALTS_OK || !child) {
     result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
     goto cleanup;
@@ -433,11 +449,12 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
     result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
     goto cleanup;
   }
-  response_size = read_stdout_all(child, response, sizeof(response));
-  if (response_size != PROCESS_RESPONSE_SIZE ||
+  response_size=read_stdout_all(child,response,PROCESS_RESPONSE_SIZE+capture_limit+1u);
+  if (response_size<PROCESS_RESPONSE_SIZE ||
       memcmp(response, RESPONSE_MAGIC, sizeof(RESPONSE_MAGIC)) != 0 ||
       mesh_mgmt_wire_read_u16(response + 4u) != 1u ||
-      mesh_mgmt_wire_read_u16(response + 6u) != 0u ||
+      mesh_mgmt_wire_read_u16(response + 6u) !=
+          (capture_limit?PROCESS_CAPTURE_OUTPUT_FLAG:0u) ||
       mesh_mgmt_wire_read_u32(response + 12u) != PROCESS_OUTPUT_SIZE ||
       !hmac_sha256(key, response, PROCESS_RESPONSE_HMAC_OFFSET,
                    expected_hmac) ||
@@ -469,8 +486,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
     goto cleanup;
   }
   /* Parent checks canonical empty digest whenever no output was committed.
-   * A nonempty digest is the trusted child's attestation of copied bytes,
-   * not independently recoverable data. */
+   * Capture additionally verifies bytes against the HMAC-bound digest. */
   uint8_t empty_digest[32];
   unsigned int digest_size=0u;
   if (EVP_Digest("",0u,empty_digest,&digest_size,EVP_sha256(),NULL)!=1 ||
@@ -485,11 +501,34 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
     result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
     goto cleanup;
   }
+  const size_t payload_size=response_size-PROCESS_RESPONSE_SIZE;
+  if (capture_limit) {
+    uint8_t actual_digest[32];
+    if (out->stdout_bytes>capture_limit ||
+        payload_size!=(size_t)out->stdout_bytes ||
+        (payload_size &&
+         (EVP_Digest(response+PROCESS_RESPONSE_SIZE,payload_size,actual_digest,
+                     &digest_size,EVP_sha256(),NULL)!=1 || digest_size!=32u ||
+          !digest_equal(actual_digest,out->stdout_digest)))) {
+      memset(out,0,sizeof(*out));
+      result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
+      goto cleanup;
+    }
+    if (payload_size) memcpy(io->output_capture,response+PROCESS_RESPONSE_SIZE,payload_size);
+  } else if (payload_size) {
+    memset(out,0,sizeof(*out));
+    result=MESH_MGMT_EXECUTION_RUNNER_CHILD_FAILED;
+    goto cleanup;
+  }
   if (runner_code==MESH_MGMT_EXECUTION_RUNNER_OK) ++process->succeeded;
   if (runner_code==MESH_MGMT_EXECUTION_RUNNER_SANDBOX_FAILED) ++process->rejected_sandbox;
   result=(mesh_mgmt_execution_runner_result_t)runner_code;
 cleanup:
   if (child) process_destroy(child);
+  if (response && response!=fixed_response) {
+    OPENSSL_cleanse(response,PROCESS_RESPONSE_SIZE+capture_limit+1u);
+    free(response);
+  }
   OPENSSL_cleanse(key, sizeof(key));
   OPENSSL_cleanse(expected_hmac, sizeof(expected_hmac));
   return result;
@@ -502,6 +541,17 @@ static int parse_hex(const char *text, uint8_t *output, size_t size) {
     unsigned int value;
     if (sscanf(text + index * 2u, "%2x", &value) != 1) return 0;
     output[index] = (uint8_t)value;
+  }
+  return 1;
+}
+
+static int worker_write_all(const uint8_t *bytes,size_t size) {
+  while (size) {
+    ssize_t written=write(STDOUT_FILENO,bytes,size);
+    if (written<0 && errno==EINTR) continue;
+    if (written<=0) return 0;
+    bytes+=(size_t)written;
+    size-=(size_t)written;
   }
   return 1;
 }
@@ -519,6 +569,9 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
   uint32_t request_size;
   uint8_t *object_bytes=NULL;
   size_t object_size=0u;
+  uint8_t *output_bytes=NULL;
+  size_t capture_limit=0u;
+  uint16_t flags=0u;
   mesh_mgmt_execution_runner_io_v1_t object_io={0};
   uint64_t now_ms;
   unsigned long long generation,address_space;
@@ -557,7 +610,7 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
           PROCESS_REQUEST_HEADER_SIZE ||
       memcmp(frame, REQUEST_MAGIC, sizeof(REQUEST_MAGIC)) != 0 ||
       mesh_mgmt_wire_read_u16(frame + 4u) != 1u ||
-      mesh_mgmt_wire_read_u16(frame + 6u) != 0u)
+      mesh_mgmt_wire_read_u16(frame + 6u)>PROCESS_CAPTURE_OUTPUT_FLAG)
     goto cleanup;
   request_size = mesh_mgmt_wire_read_u32(frame + 8u);
   if (request_size == 0u ||
@@ -580,6 +633,18 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
           policy.limits.timeout_ms)!=0 ||
       mesh_mgmt_execution_runner_validate_input_v1(&request,&policy)!=MESH_MGMT_EXECUTION_RUNNER_OK)
     goto cleanup;
+  flags=mesh_mgmt_wire_read_u16(frame+6u);
+  if (flags&PROCESS_CAPTURE_OUTPUT_FLAG) {
+    if (!(policy.capabilities&MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE) ||
+        !policy.limits.stdout_bytes ||
+        policy.limits.stdout_bytes>PROCESS_MAX_FRAME_BYTES-PROCESS_RESPONSE_SIZE)
+      goto cleanup;
+    capture_limit=(size_t)policy.limits.stdout_bytes;
+    output_bytes=malloc(capture_limit);
+    if (!output_bytes) goto cleanup;
+    object_io.output_capture=output_bytes;
+    object_io.output_capture_capacity=capture_limit;
+  }
   /* The authenticated request already commits exact object length and
    * SHA-256. Apply OS limits before allocating/receiving its bounded bytes. */
   if (policy.capabilities&MESH_MGMT_EXECUTION_CAP_OBJECT_READ) {
@@ -607,15 +672,21 @@ int mesh_mgmt_execution_process_worker_main_v1(int argc, char **argv) {
   memset(response, 0, sizeof(response));
   memcpy(response, RESPONSE_MAGIC, sizeof(RESPONSE_MAGIC));
   mesh_mgmt_wire_write_u16(response + 4u, 1u);
+  mesh_mgmt_wire_write_u16(response+6u,flags);
   mesh_mgmt_wire_write_u32(response + 8u, (uint32_t)runner_code);
   mesh_mgmt_wire_write_u32(response + 12u, PROCESS_OUTPUT_SIZE);
   if (encode_output(&output, response + 16u) != PROCESS_OUTPUT_SIZE ||
       !hmac_sha256(key, response, PROCESS_RESPONSE_HMAC_OFFSET,
                    response + PROCESS_RESPONSE_HMAC_OFFSET) ||
-      write(STDOUT_FILENO,response,sizeof(response))!=(ssize_t)sizeof(response))
+      !worker_write_all(response,sizeof(response)) ||
+      (capture_limit && !worker_write_all(output_bytes,(size_t)output.stdout_bytes)))
     goto cleanup;
   exit_code = 0;
 cleanup:
+  if (output_bytes) {
+    OPENSSL_cleanse(output_bytes,capture_limit);
+    free(output_bytes);
+  }
   if (object_bytes) {
     OPENSSL_cleanse(object_bytes,object_size);
     free(object_bytes);

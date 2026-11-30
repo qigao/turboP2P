@@ -413,6 +413,26 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_validate_object_v
       ? MESH_MGMT_EXECUTION_RUNNER_OK : MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
 }
 
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_capture_limit_v1(
+    const mesh_mgmt_execution_effective_policy_v1_t *policy,
+    const mesh_mgmt_execution_runner_io_v1_t *io,size_t *limit) {
+  if (!policy || !limit) return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
+  *limit=0u;
+  if (!io || (!io->output_capture && !io->output_capture_capacity))
+    return MESH_MGMT_EXECUTION_RUNNER_OK;
+  if (!io->output_capture || !io->output_capture_capacity)
+    return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
+  if (!(policy->capabilities&MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE))
+    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  uint64_t budget=policy->limits.stdout_bytes;
+  if (budget>MESH_MGMT_EXECUTION_OUTPUT_DIGEST_MAX_BYTES_V1)
+    budget=MESH_MGMT_EXECUTION_OUTPUT_DIGEST_MAX_BYTES_V1;
+  if (!budget || budget>io->output_capture_capacity)
+    return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+  *limit=(size_t)budget;
+  return MESH_MGMT_EXECUTION_RUNNER_OK;
+}
+
 typedef struct {
   const uint8_t *input_bytes;
   size_t input_size;
@@ -421,6 +441,7 @@ typedef struct {
   uint8_t exhausted;
   EVP_MD_CTX *output_hash;
   uint64_t staged_output_bytes;
+  uint8_t *output_capture;
 } input_host_v1;
 
 static int name_equals(turbowasm_name name,const char *text) {
@@ -490,9 +511,9 @@ static turbowasm_status input_read_host(void *context,turbowasm_host_call *call,
   return TURBOWASM_OK;
 }
 
-/* Digest-only append. No OS write, callback, file, IPC stream or external
- * side effect. The fixed scratch is wiped and only a successful guest
- * publishes its staged byte count and digest. */
+/* Append to the digest and optional trusted local scratch. No OS write,
+ * callback, file or external side effect. Only a successful guest publishes
+ * the byte count and digest. */
 static turbowasm_status output_write_host(void *context,turbowasm_host_call *call,
     const turbowasm_value *args,size_t count,turbowasm_value *results,
     size_t capacity,size_t *out_count,turbowasm_trap *trap) {
@@ -520,6 +541,8 @@ static turbowasm_status output_write_host(void *context,turbowasm_host_call *cal
     if (EVP_DigestUpdate(h->output_hash,bytes,length)!=1)
       status=TURBOWASM_INVALID_ARGUMENT;
     else {
+      if (h->output_capture)
+        memcpy(h->output_capture+(size_t)h->staged_output_bytes,bytes,length);
       h->staged_output_bytes+=length;
       results[0]=(turbowasm_value){.kind=TURBOWASM_VALUE_I32,.as.i32=(int32_t)length};
       *out_count=1u;
@@ -608,7 +631,10 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
   host.input_bytes=object_enabled?io->object_input:request->inline_input;
   host.input_size=object_enabled?io->object_input_size:request->inline_input_size;
   const int output_enabled=(effective_policy->capabilities&MESH_MGMT_EXECUTION_CAP_OUTPUT_WRITE)!=0u;
-  /* Digest-only output never streams to a caller or OS descriptor. */
+  size_t capture_limit=0u;
+  result=mesh_mgmt_execution_runner_capture_limit_v1(effective_policy,io,&capture_limit);
+  if (result!=MESH_MGMT_EXECUTION_RUNNER_OK) return result;
+  if (capture_limit) host.output_capture=io->output_capture;
   if (!safe_allocation_budget(&effective_policy->limits,
                               &allocation_budget))
     return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
@@ -752,8 +778,8 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_guarded_v1(
   out->runtime_code = (int)TURBOWASM_OK;
   out->guest_exit_code = guest_result.as.i32;
   out->invocations = 1u;
-  /* Publish digest/count only on zero guest exit. Output is not retained
-   * as an artifact. Failed guest attempts still report actual copy usage. */
+  /* Publish digest/count only on zero guest exit. Scratch is not an artifact.
+   * Failed guest attempts still report actual copy usage. */
   if ((output_enabled && out->guest_exit_code==0
           ? EVP_DigestFinal_ex(host.output_hash,out->stdout_digest,&hash_len)
           : EVP_Digest(empty_output,0u,out->stdout_digest,&hash_len,EVP_sha256(),NULL))!=1 ||
@@ -776,6 +802,9 @@ cleanup:
     if (EVP_Digest(empty_output,0u,out->stderr_digest,&hash_len,EVP_sha256(),NULL)!=1 ||
         hash_len!=32u) memset(out->stderr_digest,0,32u);
   }
+  if (host.output_capture &&
+      (result!=MESH_MGMT_EXECUTION_RUNNER_OK || out->guest_exit_code!=0))
+    OPENSSL_cleanse(host.output_capture,(size_t)host.staged_output_bytes);
   EVP_MD_CTX_free(host.output_hash);
   if (result == MESH_MGMT_EXECUTION_RUNNER_RUNTIME)
     describe_runtime_status(out, status);

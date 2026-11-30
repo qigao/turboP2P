@@ -64,6 +64,12 @@ typedef struct {
    * parent broker. Child independently validates size and digest. */
   const uint8_t *object_input;
   size_t object_input_size;
+  /* Optional trusted output scratch. No new guest capability; caller must
+   * supply the full effective output budget, and consume only stdout_bytes
+   * after a successful zero-exit execution. Process runner copies here only
+   * after validating the complete authenticated child response. */
+  uint8_t *output_capture;
+  size_t output_capture_capacity;
 } mesh_mgmt_execution_runner_io_v1_t;
 
 typedef struct {
@@ -119,6 +125,12 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_validate_object_v
     const mesh_mgmt_execution_request_v1_t *request,
     const mesh_mgmt_execution_effective_policy_v1_t *policy,
     const mesh_mgmt_execution_runner_io_v1_t *io);
+
+/* Validate explicit local capture against the already-authorized output
+ * profile. No capture means zero budget. The process has a further IPC cap. */
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_capture_limit_v1(
+    const mesh_mgmt_execution_effective_policy_v1_t *policy,
+    const mesh_mgmt_execution_runner_io_v1_t *io,size_t *limit);
 
 mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
     const mesh_mgmt_execution_runner_v1_t *runner,

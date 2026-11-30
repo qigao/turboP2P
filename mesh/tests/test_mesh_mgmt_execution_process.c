@@ -160,16 +160,36 @@ static void output_child(void) {
   check_equal(out.stdout_bytes,4u);
   check_equal(out.stdout_digest,digest,32u);
   check_equal(f.process.started,1u);
+  uint8_t captured[4]={0};
+  const uint8_t expected[]={0x56,0x78,0x12,0x34};
+  mesh_mgmt_execution_runner_io_v1_t capture={0};
+  capture.output_capture=captured;
+  capture.output_capture_capacity=sizeof(captured);
+  check_equal(mesh_mgmt_execution_process_run_v1(&f.process,&f.runner,&f.request,
+      &f.policy,1000u,&capture,&out),MESH_MGMT_EXECUTION_RUNNER_OK);
+  check_equal(out.stdout_bytes,4u);
+  check_equal(captured,expected,sizeof(expected));
+  check_equal(out.stdout_digest,digest,32u);
+  check_equal(f.process.started,2u);
+  capture.output_capture_capacity=3u;
+  check_equal(mesh_mgmt_execution_process_run_v1(&f.process,&f.runner,&f.request,
+      &f.policy,1000u,&capture,&out),MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED);
+  check_equal(f.process.started,2u);
+  capture.output_capture_capacity=sizeof(captured);
+  memset(captured,0xa5,sizeof(captured));
   f.policy.limits.stdout_bytes=3u;
-  check_equal(run(&f,&out),MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED);
+  check_equal(mesh_mgmt_execution_process_run_v1(&f.process,&f.runner,&f.request,
+      &f.policy,1000u,&capture,&out),MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED);
+  const uint8_t sentinel[]={0xa5,0xa5,0xa5,0xa5};
+  check_equal(captured,sentinel,sizeof(sentinel));
   check_equal(out.host_calls,4u);
   check_equal(out.copied_guest_bytes,6u);
   check_equal(out.stdout_bytes,0u);
   check_equal(out.stdout_digest,empty,32u);
-  check_equal(f.process.started,2u);
+  check_equal(f.process.started,3u);
   f.request.output_mode=MESH_MGMT_EXECUTION_OUTPUT_NONE;
   check_equal(run(&f,&out),MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
-  check_equal(f.process.started,2u);
+  check_equal(f.process.started,3u);
   destroy(&f);
 }
 static void object_child(void) {
