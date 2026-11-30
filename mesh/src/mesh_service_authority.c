@@ -197,3 +197,19 @@ uint64_t mesh_service_authority_authorize_v1(void *context,const mesh_service_cl
     }
     return 0u;
 }
+
+int mesh_service_authority_get_binding_v1(mesh_service_authority_v1_t *a,
+    const mesh_service_claim_v1_t *claim,mesh_service_endpoint_binding_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    uint64_t generation=mesh_service_authority_authorize_v1(a,claim);
+    if(!generation) return MESH_ERR_UNAUTHORIZED;
+    size_t i=identity_find(a,claim->initiator_node_id),j=identity_find(a,claim->responder_node_id);
+    const mesh_mgmt_certificate_v1_t *ic=&a->identities[i].certificate,*rc=&a->identities[j].certificate;
+    memcpy(out->initiator_member,ic->transport_peer_id,32u);
+    memcpy(out->responder_member,rc->transport_peer_id,32u);
+    out->initiator_epoch=ic->principal_epoch; out->initiator_serial=ic->serial;
+    out->responder_epoch=rc->principal_epoch; out->responder_serial=rc->serial;
+    out->grant_generation=generation;
+    return MESH_OK;
+}

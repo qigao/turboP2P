@@ -81,6 +81,17 @@ int mesh_service_authority_revoke_v1(mesh_service_authority_v1_t *authority,uint
 uint64_t mesh_service_authority_authorize_v1(void *context,
                                             const mesh_service_claim_v1_t *claim);
 
+/* Copy the exact certified members of a currently authorized claim.
+ * Owner-local grant generation is never serialized. Both certificate
+ * epochs and serials are included in endpoint handshake scope. */
+typedef struct {
+    uint8_t initiator_member[32],responder_member[32];
+    uint64_t initiator_epoch,initiator_serial,responder_epoch,responder_serial;
+    uint64_t grant_generation;
+} mesh_service_endpoint_binding_v1_t;
+int mesh_service_authority_get_binding_v1(mesh_service_authority_v1_t *authority,
+    const mesh_service_claim_v1_t *claim,mesh_service_endpoint_binding_v1_t *out);
+
 #ifdef __cplusplus
 }
 #endif
