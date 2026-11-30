@@ -304,7 +304,6 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     uint8_t mesh_id[32];
     uint8_t packet[20];
     mesh_fabric_status_v2_t fabric_status;
-    mesh_network_status_v2_t network_status;
 
     memset(left_private, 0x11, sizeof(left_private));
     memset(right_private, 0x22, sizeof(right_private));
@@ -423,7 +422,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     spec.name = "os-shared";
     vpn.routes = NULL;
     vpn.route_count = 0u;
-    spec.mtu = MESH_NETWORK_MTU_MIN - 1u;
+    spec.mtu = MESH_VPN_MTU_MIN - 1u;
     mesh_multi_test_fill_ticket(&spec.local_membership,&vpn.membership, mesh_id,
                                 &network_os_uid, left_public, 0x0a650001u,
                                 0x31u, &issuer);
@@ -635,6 +634,14 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     check_equal(4u,vpn_terminal.successful);
     check_equal(4u,vpn_terminal.current);
     check_equal(MESH_VPN_PROTOCOL_ID,vpn_terminal.last.protocol_id);
+    /* Even a caller of the generic frame API cannot bypass the installed
+     * VPN authorizer or the signed gateway role by selecting protocol 1. */
+    mesh_fabric_member_link_v1_t vpn_link={0};
+    check_equal(MESH_OK,mesh_network_get_member_link_v1(left_b,right_public,&vpn_link));
+    mesh_multi_test_make_packet(packet,0x0a640001u,0xcb007107u);
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_network_send_frame_v1(left_b,right_public,
+        vpn_link.generation,MESH_VPN_PROTOCOL_ID,1u,0u,packet,sizeof(packet),fabric_terminal,&vpn_terminal));
+    check_equal(4u,vpn_terminal.calls);
 
     /* A committed snapshot generation fences all bindings from the old
      * generation. Both nodes must apply before the Network reopens. */
@@ -717,6 +724,13 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
         mesh_test_sleep_ms(1);
     }
     check_equal(2u, right_b_rx.received);
+    for(size_t round=0;vpn_terminal.calls<5u && round<500u;++round) {
+        check_equal(MESH_OK,mesh_fabric_poll_v2(left,0));
+        check_equal(MESH_OK,mesh_fabric_poll_v2(right,0));
+        mesh_test_sleep_ms(2);
+    }
+    check_equal(5u,vpn_terminal.calls);
+    check_equal(5u,vpn_terminal.successful);
     memset(&fabric_status, 0, sizeof(fabric_status));
     fabric_status.struct_size = sizeof(fabric_status);
     check_equal(MESH_OK, mesh_fabric_get_status_v2(left, &fabric_status));

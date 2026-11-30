@@ -26,6 +26,7 @@ struct mesh_network_binding_v2_s;
 int mesh_vpn_profile_prepare(const mesh_fabric_t *fabric,const mesh_network_spec_v2_t *spec,
                              mesh_vpn_profile_state_t *out);
 void mesh_vpn_profile_destroy(mesh_vpn_profile_state_t *profile);
+void mesh_vpn_profile_replace(mesh_vpn_profile_state_t *profile,mesh_vpn_profile_state_t *prepared);
 int mesh_vpn_profile_present(const mesh_vpn_profile_state_t *profile);
 int mesh_vpn_profile_encode(const mesh_vpn_profile_state_t *profile,uint8_t *out,size_t capacity,size_t *length);
 /* Optional OPEN extension; called after verifying generic membership. */

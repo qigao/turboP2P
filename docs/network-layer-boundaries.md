@@ -240,3 +240,7 @@ CI #201 succeeded. TMF2 replaces TMF1 and adds bilateral OPEN/ACCEPT and exact p
 ## F1c.2 — native send terminal
 
 Generic Fabric DATA send now requires exact READY generation and completion callback from the original native P2P owner. Bound outstanding terminal metadata and keep it independent of retired Network/protocol objects. Report physical result separately from current admission lifetime; no callback on rejection, no remote receipt claim. Real multi-network test exercises terminal ownership, capacity, protocol and link retirement and stop drain. No new transport/workflow. Control and temporary VPN profile admission path still await F2 migration. Exact-head CI pending.
+
+## F2a — VPN protocol consumer extraction
+
+After #203 success, mesh_vpn_profile.c owns IPv4 parsing, MVP1, address/route policy, snapshot state and counters. turbo_mesh_vpn.h defines the separate public VPN profile and terminal send/query APIs. The owned VPN descriptor uses the ordinary protocol registration and all DATA uses the existing exact-generation native-terminal path; no IP-special-case DATA branch. Management and native tests migrate directly. Shared private state, MVP1 OPEN extension and source target still remain F2b work. Exact-head CI pending.

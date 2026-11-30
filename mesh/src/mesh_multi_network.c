@@ -926,17 +926,10 @@ static void protocol_remove(mesh_network_state_v2_t *network,size_t slot) {
     network->protocol_generations[slot]=0u;
 }
 static void commit_vpn(mesh_network_state_v2_t *network,mesh_vpn_profile_state_t *next,size_t slot) {
-    /* Keep lifetime counters when replacing an existing profile, as before. */
-    if(mesh_vpn_profile_present(next)) {
-        next->routed_packets_tx=network->vpn.routed_packets_tx;
-        next->routed_packets_rx=network->vpn.routed_packets_rx;
-        next->route_misses=network->vpn.route_misses;
-    }
     mesh_fabric_protocol_v1_t *old=find_protocol(network,MESH_VPN_PROTOCOL_ID);
     if(old) protocol_remove(network,(size_t)(old-network->protocols));
-    mesh_vpn_profile_destroy(&network->vpn);
-    network->vpn=*next;
-    if(mesh_vpn_profile_present(next)) {
+    mesh_vpn_profile_replace(&network->vpn,next);
+    if(mesh_vpn_profile_present(&network->vpn)) {
         mesh_fabric_protocol_v1_t descriptor=mesh_vpn_profile_protocol(network);
         protocol_install(network,slot,&descriptor);
     }

@@ -375,6 +375,16 @@ void mesh_vpn_profile_destroy(mesh_vpn_profile_state_t *p) {
     free(p->routes);
     memset(p,0,sizeof(*p));
 }
+void mesh_vpn_profile_replace(mesh_vpn_profile_state_t *profile,mesh_vpn_profile_state_t *prepared) {
+    if(mesh_vpn_profile_present(prepared)) {
+        prepared->routed_packets_tx=profile->routed_packets_tx;
+        prepared->routed_packets_rx=profile->routed_packets_rx;
+        prepared->route_misses=profile->route_misses;
+    }
+    mesh_vpn_profile_destroy(profile);
+    *profile=*prepared;
+    memset(prepared,0,sizeof(*prepared));
+}
 int mesh_vpn_profile_prepare(const mesh_fabric_t *fabric,const mesh_network_spec_v2_t *spec,
                              mesh_vpn_profile_state_t *out) {
     memset(out,0,sizeof(*out));
@@ -420,6 +430,11 @@ int mesh_vpn_peer_verify(const mesh_network_state_v2_t *network,const uint8_t re
     out->ipv4_address=vpn.ipv4_address; out->ipv4_prefix=vpn.ipv4_prefix; out->roles=vpn.roles;
     return MESH_OK;
 }
+static mesh_network_binding_v2_t *vpn_find_destination(mesh_network_state_v2_t *network,uint32_t dest) {
+    for(mesh_network_binding_v2_t *p=network->fabric->bindings;p;p=p->next)
+        if(p->network==network && p->vpn.ipv4_address && p->vpn.ipv4_address==dest) return p;
+    return NULL;
+}
 /* VPN is an ordinary registered upper protocol. It owns IPv4 parsing,
  * member-to-address resolution and one-hop terminal gateway policy. */
 static int vpn_authorize(mesh_network_t *handle,mesh_network_packet_direction_v2_t direction,
@@ -436,6 +451,10 @@ static int vpn_authorize(mesh_network_t *handle,mesh_network_packet_direction_v2
     } else {
         if(!mesh_network_ipv4_packet_valid(packet,len,vpn->membership.ipv4_address,destination)) return 0;
         if(destination!=b->vpn.ipv4_address) {
+            /* A known member destination is not a gateway destination.
+             * Do not reinterpret an expired admitted member as a route miss. */
+            mesh_network_binding_v2_t *direct=vpn_find_destination(network,destination);
+            if(direct && direct->active) return 0;
             /* Only a configured and role-authorized gateway may receive
              * a non-member destination. Fabric never interprets IP. */
             const mesh_vpn_route_v1_t *route=NULL;
@@ -467,13 +486,11 @@ int mesh_vpn_send_packet_v1(mesh_network_t *handle,const uint8_t *packet,size_t 
     uint32_t destination=mesh_network_read_u32(packet+16u);
     if(!mesh_network_ipv4_packet_valid(packet,len,network->vpn.membership.ipv4_address,destination))
         return MESH_ERR_INVALID_ARG;
-    mesh_network_binding_v2_t *b=NULL;
-    for(mesh_network_binding_v2_t *p=network->fabric->bindings;p;p=p->next) {
-        if(p->network==network && p->vpn.ipv4_address==destination) { b=p; break; }
-    }
+    mesh_network_binding_v2_t *b=vpn_find_destination(network,destination);
     const uint64_t now=mesh_fabric_now_unix_s();
     int routed=0;
-    if(!mesh_fabric_binding_current(b,now)) {
+    if(b && b->active && !mesh_fabric_binding_current(b,now)) return MESH_ERR_UNAUTHORIZED;
+    if(!b || !b->active) {
         const mesh_vpn_route_v1_t *route=NULL;
         int rc=mesh_network_resolve_gateway(network,destination,now,&route,&b);
         if(rc!=MESH_OK) { network->vpn.route_misses++; return rc; }
