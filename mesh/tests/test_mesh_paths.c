@@ -295,8 +295,8 @@ static void protocol_probe_disconnected(void *context,p2p_peer_t *peer) {
 static int protocol_probe_message(void *context,p2p_node_t *node,p2p_peer_t *peer,
                                   const void *bytes,size_t length) {
     protocol_probe_t *p=context;
-    check_equal(node,mesh_protocol_borrow_p2p_node_v1(p->mesh));
-    check_equal(peer,p->peer);
+    check(node == mesh_protocol_borrow_p2p_node_v1(p->mesh));
+    check(peer == p->peer);
     check_equal(MESH_ERR_BUSY,mesh_protocol_detach_v1(p->mesh,p));
     ++p->messages;
     if (length!=5u) return MESH_ERR_INVALID_ARG;
