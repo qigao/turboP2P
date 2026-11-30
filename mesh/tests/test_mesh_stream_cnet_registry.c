@@ -395,13 +395,13 @@ static void mts_poll(live_service_t *live) {
 static void mts_wait_credit(live_service_t *live,mesh_transport_endpoint_registry_t *registry,
     mesh_transport_endpoint_handle_v1_t handle,uint64_t credit,uint64_t offset) {
     uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
-    for(;;) {
+    while(monotonic_ms()<deadline) {
         mesh_transport_endpoint_info_v1_t info=mts_query(registry,handle);
         if(!info.pending && info.send_limit==credit && info.sent_offset==offset &&
            info.sender_state==MESH_STREAM_SESSION_ACTIVE) return;
-        check_true(monotonic_ms()<deadline);
         mts_poll(live);
     }
+    check_true(0);
 }
 static void qualify_registered_secure_stream(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims) {
     mesh_stream_bind_store_v1_t store={0};
