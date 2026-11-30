@@ -20,7 +20,7 @@ typedef struct {
     size_t lengths[INBOX_COUNT],head,count;
     uint64_t generation,last_receive,control_token;
     size_t pending_size;
-    int result,overflow,channel_registered,ready,closed;
+    int result,overflow,channel_registered,ready,closed,activated;
     int pending_kind; /* 1: receiver control, 2: initiator frame */
 } endpoint_t;
 
@@ -181,6 +181,7 @@ static void progress_endpoint(mesh_network_t *network,endpoint_t *e) {
     }
     int rc=mesh_transport_secure_revalidate_v1(e->secure);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return; }
+    if(!e->activated) return;
     if(e->ready && monotonic_ms()-e->last_receive>=e->config.receive_timeout_ms) {
         close_endpoint(e,MESH_ERR_TIMEOUT); return;
     }
@@ -361,6 +362,18 @@ int mesh_transport_endpoint_provision_v1(mesh_transport_endpoint_registry_t *r,
 bad:
     (void)mesh_transport_secure_destroy_v1(session); return rc;
 }
+int mesh_transport_endpoint_activate_v1(mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h) {
+    endpoint_t *e;
+    int rc=lookup(r,h,&e); if(rc!=MESH_OK) return rc;
+    if(e->closed) return e->result?e->result:MESH_ERR_CLOSED;
+    if(e->activated) return MESH_ERR_ALREADY_EXISTS;
+    if(e->overflow) { close_endpoint(e,MESH_ERR_RESOURCE_EXHAUSTED); return MESH_ERR_RESOURCE_EXHAUSTED; }
+    rc=mesh_transport_secure_revalidate_v1(e->secure);
+    if(rc!=MESH_OK) { close_endpoint(e,rc); return rc; }
+    e->activated=1;
+    return MESH_OK;
+}
 int mesh_transport_endpoint_send_v1(mesh_transport_endpoint_registry_t *r,
     mesh_transport_endpoint_handle_v1_t h,const mesh_stream_frame_input_t *frame) {
     endpoint_t *e;
@@ -398,7 +411,7 @@ int mesh_transport_endpoint_query_v1(mesh_transport_endpoint_registry_t *r,
     memset(out,0,sizeof(*out));
     out->secure_state=mesh_transport_secure_state_v1(e->secure); out->result=e->result;
     out->pending=mesh_transport_secure_pending_v1(e->secure) || (!e->closed && e->pending_kind);
-    out->initiator=e->route.initiator; out->plain_limit=e->route.plain_limit;
+    out->initiator=e->route.initiator; out->activated=e->activated; out->plain_limit=e->route.plain_limit;
     if(e->route.initiator) {
         out->sender_state=e->sender.state; out->sent_offset=e->sender.committed_offset;
         out->send_limit=e->sender.state==MESH_STREAM_SESSION_AWAIT_OPEN ||

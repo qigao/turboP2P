@@ -79,3 +79,29 @@ byte equality, consumed ticket retirement and stale endpoint handle. This is
 an exact-head CI candidate, not local execution evidence. Automatic MMP ticket
 delivery, smaller-MTU segmentation, routed reliability and public application
 integration remain separate gates.
+
+## T1b.2c — MMP ticket delivery to held MTS1 endpoints
+
+CI #220 passed exact `05e04a7b`. MeshServiceControl now composes the original
+signed request/reply transactions with the MeshStream endpoint registry. The
+responder's trusted receiver policy chooses a real application consumer and
+bounded Stream configuration after the verified event, outside MMP callbacks.
+Reserve the exact ticket's held endpoint **before** admitting the signed reply.
+Early authenticated Fabric ingress is bounded but cannot advance Noise until
+the original reply native terminal succeeds; failure invalidates the ticket
+and retires the held endpoint. Requester takes its original accepted delivery
+only after its request terminal and signed response, provisions and activates
+the exact endpoint without a replacement deadline. Both sides use the same
+explicit activation API; it is not an authentication or remote receipt.
+One bounded requester and responder transaction per controller, no automatic
+retry or new poll owner. Handed-off endpoint handles are application-owned;
+stop seals and cancels unclaimed operations, retaining native terminal
+contexts until quiescent. Endpoint registry, Authority and Store remain
+borrowed. The existing MMP test now also uses real certified Fabric owners
+with the same member/principal certificates as real MMP peers, verifies
+local policy rejection before reply, explicit new request, OPEN/ACCEPT/DATA/
+WINDOW_UPDATE/CLOSE and exact bytes. MMP uses its existing dedicated runtime
+in this integration fixture, not a claimed shared Fabric owner or routed
+delivery. Exact-head CI required; no new workflow. Routed reliability, smaller
+MTU segmentation, multiple concurrent ticket requests per controller and
+daemon/public API integration remain separate gates.

@@ -1,6 +1,5 @@
 #include "mesh_stream_cnet_channel_fixture.h"
-#include "mesh_test_security.h"
-#include "mesh_test_service_certificate.h"
+#include "mesh_test_certified_fabric.h"
 #include "mesh_transport_secure.h"
 #include "mesh_transport_endpoint_registry.h"
 #include <crypto/sha256.h>
@@ -96,84 +95,21 @@ static void assert_obsolete_route(test_pair_t *pair, mesh_stream_cnet_channel_v1
  * The trusted fixture issues and enrolls actual certificates binding distinct
  * managed identities to Noise member keys. No MMP runtime or routed TLS.
  * The same real Authority is queried by ticket, bind and channel IO. */
-typedef struct {
-  mesh_fabric_t *fabric[2];
-  mesh_network_t *network[2];
-  mesh_service_authority_v1_t authority[2];
-  uint8_t certificate[2][MESH_MGMT_CERTIFICATE_V1_SIZE],renewed[MESH_MGMT_CERTIFICATE_V1_SIZE];
-  mesh_service_claim_v1_t claim;
-  uint64_t grant[2];
-} live_service_t;
+
 
 static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims);
 static void qualify_registered_secure_stream(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims);
 
 static void live_service_setup(live_service_t *live,test_pair_t *pair) {
-  memset(live,0,sizeof(*live));
+  live_service_fabric_setup(live,INITIATOR_KEY,RESPONDER_KEY,24001);
   const uint8_t seed[32]={0x71},cert_seed[32]={0x78};
-  uint8_t cert_issuer[32];
-  check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(cert_seed,cert_issuer));
+  const uint64_t cert_now=realtime_ms();
   uint8_t private_keys[2][32],ids[2][32];
-  const char *bootstrap[]={"127.0.0.1:24002"};
-  mesh_network_issuer_v1_t issuer={0};
-  memset(issuer.key_id,0x72,32u);
-  check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(seed,issuer.public_key));
-  check_true(mesh_test_security_initialize());
   for(size_t i=0;i<2u;++i) {
     memset(private_keys[i],(int)((i+1u)*0x11u),32u);
     check_equal(P2P_OK,p2p_public_key_from_private_key(private_keys[i],ids[i]));
   }
-  const char *trusted[]={mesh_test_security_trusted_ids[0],mesh_test_security_trusted_ids[1]};
   mesh_service_claim_v1_t *claim=&live->claim;
-  check_equal(SALTS_CRYPTO_OK,salts_crypto_sha256("service-stream",14u,claim->mesh_id_hash));
-  claim->service=test_service_scope();
-  memset(claim->initiator_node_id,0x21,32u); memset(claim->responder_node_id,0x32,32u);
-  check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(INITIATOR_KEY,claim->initiator_principal_key));
-  check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(RESPONDER_KEY,claim->responder_principal_key));
-  const uint64_t now=(uint64_t)time(NULL),cert_now=realtime_ms();
-  service_test_certificate(claim,0,ids[0],cert_seed,1u,1u,cert_now-1000u,cert_now+3600000u,live->certificate[0]);
-  service_test_certificate(claim,1,ids[1],cert_seed,1u,2u,cert_now-1000u,cert_now+3600000u,live->certificate[1]);
-  service_test_certificate(claim,1,ids[1],cert_seed,2u,3u,cert_now-1000u,cert_now+3600000u,live->renewed);
-  for(size_t i=0;i<2u;++i) {
-    mesh_fabric_config_v2_t cfg;
-    mesh_fabric_config_init_v2(&cfg);
-    cfg.underlay.listen_port=24001+(int)i; cfg.underlay.network_id="service-stream";
-    cfg.underlay.identity_private_key=private_keys[i]; cfg.underlay.identity_private_key_size=32u;
-    cfg.underlay.peer_allow_node_ids=trusted; cfg.underlay.peer_allow_node_id_count=2;
-    if(!i) { cfg.underlay.bootstrap_peers=bootstrap; cfg.underlay.bootstrap_count=1; }
-    cfg.trusted_issuers=&issuer; cfg.trusted_issuer_count=1u;
-    check_equal(MESH_OK,mesh_fabric_create_v2(&cfg,&live->fabric[i]));
-    mesh_network_spec_v2_t spec={0};
-    spec.struct_size=sizeof(spec); spec.name="stream-service";
-    memcpy(spec.network_uid.bytes,claim->service.network_uid,16u);
-    spec.generation=claim->service.network_generation; spec.policy_epoch=claim->service.policy_epoch;
-    spec.mtu=1024u; spec.lifecycle=MESH_NETWORK_ACTIVE; spec.attach_mode=MESH_NETWORK_ATTACH_USERSPACE;
-    spec.authorized_peer_count=1u; spec.authorized_peer_node_ids=ids[1u-i];
-    mesh_network_membership_ticket_v1_t *member=&spec.local_membership;
-    memcpy(member->mesh_id,claim->mesh_id_hash,32u); member->network_uid=spec.network_uid;
-    memcpy(member->membership_id,ids[i],16u); memcpy(member->managed_node_id,ids[i],32u);
-    check_equal(MESH_OK,mesh_network_public_key_digest_v1(ids[i],member->node_public_key_digest));
-    member->network_generation=spec.generation; member->policy_epoch=spec.policy_epoch;
-    member->membership_generation=1u; member->node_key_epoch=1u;
-    member->issued_at_unix_s=now-1u; member->not_before_unix_s=now-1u; member->not_after_unix_s=now+3600u;
-    memcpy(member->issuer_key_id,issuer.key_id,32u);
-    check_equal(MESH_OK,mesh_network_membership_ticket_sign_v1(member,seed));
-    check_equal(MESH_OK,mesh_fabric_attach_network_v2(live->fabric[i],&spec,&live->network[i]));
-    check_equal(MESH_OK,mesh_service_authority_init_v1(&live->authority[i],live->fabric[i],
-        claim->mesh_id_hash,cert_issuer,4u,2u));
-  }
-  check_equal(MESH_OK,mesh_fabric_start_v2(live->fabric[1]));
-  check_equal(MESH_OK,mesh_fabric_start_v2(live->fabric[0]));
-  const uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
-  int ready=0;
-  while(monotonic_ms()<deadline) {
-    for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(live->fabric[i],1));
-    mesh_fabric_member_link_v1_t left={0},right={0};
-    if(mesh_network_get_member_link_v1(live->network[0],ids[1],&left)==MESH_OK &&
-       mesh_network_get_member_link_v1(live->network[1],ids[0],&right)==MESH_OK &&
-       left.state==MESH_FABRIC_MEMBER_READY && right.state==MESH_FABRIC_MEMBER_READY) { ready=1; break; }
-  }
-  check_true(ready);
   uint8_t forged[MESH_MGMT_CERTIFICATE_V1_SIZE],expired[MESH_MGMT_CERTIFICATE_V1_SIZE],
       other_issuer[MESH_MGMT_CERTIFICATE_V1_SIZE],wrong_mesh[MESH_MGMT_CERTIFICATE_V1_SIZE];
   memcpy(forged,live->certificate[0],sizeof(forged)); forged[sizeof(forged)-1u]^=1u;
@@ -447,6 +383,14 @@ static void qualify_registered_secure_stream(live_service_t *live,const mesh_str
     frame.stream_epoch=claims->stream_epoch; frame.type=MESH_STREAM_FRAME_OPEN;
     frame.metadata=metadata; frame.metadata_len=sizeof(metadata);
     check_equal(MESH_ERR_BUSY,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_equal(MESH_OK,mesh_transport_endpoint_activate_v1(r[0],h[0]));
+    /* The initiator's first flight reaches a provisioned but held responder.
+     * Progress both Fabric owners; the responder cannot advance until release. */
+    for(size_t i=0;i<8u;++i) mts_poll(live);
+    check_false(mts_query(r[1],h[1]).activated);
+    check_equal(MESH_TRANSPORT_SECURE_HANDSHAKE,mts_query(r[1],h[1]).secure_state);
+    check_false(mts_query(r[1],h[1]).pending);
+    check_equal(MESH_OK,mesh_transport_endpoint_activate_v1(r[1],h[1]));
     uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
     while(mts_query(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_READY ||
           mts_query(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_READY) {
@@ -494,12 +438,7 @@ static void qualify_registered_secure_stream(live_service_t *live,const mesh_str
     mesh_stream_bind_store_destroy_v1(&store);
 }
 
-static void live_service_destroy(live_service_t *live) {
-  for(size_t i=0;i<2u;++i) {
-    mesh_service_authority_destroy_v1(&live->authority[i]);
-    check_equal(MESH_OK,mesh_fabric_destroy_v2(live->fabric[i]));
-  }
-}
+
 
 spec("authenticated CNet registry routes") {
   static test_pair_t pair;

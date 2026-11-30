@@ -16,7 +16,7 @@ typedef struct {
 
 typedef struct {
     mesh_transport_secure_state_t secure_state;
-    int result,pending,initiator;
+    int result,pending,initiator,activated;
     mesh_stream_session_state_t sender_state;
     uint64_t sent_offset,send_limit,next_send_sequence;
     size_t plain_limit;
@@ -37,7 +37,9 @@ int mesh_transport_endpoint_registry_create_v1(mesh_network_t *network,
  * Retry destroy after Fabric progress. Retire from detach also seals the owner. */
 int mesh_transport_endpoint_registry_destroy_v1(mesh_transport_endpoint_registry_t *registry);
 
-/* Copy ticket/config; derive channel admission from the authenticated ticket,
+/* Provision a held endpoint: bounded early ingress may queue, but no Noise
+ * flight or Stream state advances until explicit activation. Copy ticket/config;
+ * derive channel admission from the authenticated ticket,
  * never from a caller-provided Stream admission. The responder consumes events;
  * the initiator sends frames and observes peer credit through query. One
  * unidirectional stream per ticket. max_frame_size must fit one MTS1 record;
@@ -46,6 +48,10 @@ int mesh_transport_endpoint_provision_v1(mesh_transport_endpoint_registry_t *reg
     const mesh_transport_secure_config_v1_t *secure,const uint8_t member_key[32],
     const uint8_t principal_key[32],const mesh_stream_transport_config_v1_t *stream,
     mesh_stream_transport_event_fn on_event,void *context,mesh_transport_endpoint_handle_v1_t *out);
+/* Enable original held endpoint after the control-plane delivery terminal.
+ * Revalidate the exact grant/ticket/path. No activation after close or overflow. */
+int mesh_transport_endpoint_activate_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle);
 /* Initiator only: encode and validate with the canonical Stream session rules.
  * Admission is not a write terminal. The sender's offset/sequence is committed
  * only on the original native terminal; credit comes only from peer control.
