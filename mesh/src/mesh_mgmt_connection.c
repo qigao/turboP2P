@@ -292,7 +292,9 @@ preflight_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
         (kind != MESH_MGMT_KIND_COMMAND_REQUEST &&
          kind != MESH_MGMT_KIND_COMMAND_RESULT &&
          kind != MESH_MGMT_KIND_COMMAND_STATUS &&
-         kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK)) {
+         kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK &&
+         kind != MESH_MGMT_KIND_ARTIFACT_REQUEST &&
+         kind != MESH_MGMT_KIND_ARTIFACT_RESPONSE)) {
       connection->last_dispatch_result = MESH_MGMT_DISPATCH_SIDE_EFFECT_DISABLED;
       connection->last_dispatch_stage = MESH_MGMT_DISPATCH_STAGE_SESSION;
       return MESH_MGMT_CONNECTION_INVALID_FRAME;
@@ -310,6 +312,10 @@ preflight_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
       dispatch_result =
           mesh_mgmt_dispatcher_validate_node_execution_status_outbound_shadow_v1(
               &connection->dispatcher, frame, frame_len);
+    else if (kind==MESH_MGMT_KIND_ARTIFACT_REQUEST ||
+             kind==MESH_MGMT_KIND_ARTIFACT_RESPONSE)
+      dispatch_result=mesh_mgmt_dispatcher_validate_artifact_outbound_v1(
+          &connection->dispatcher,frame,frame_len);
     else
       dispatch_result =
           mesh_mgmt_dispatcher_validate_node_execution_ack_outbound_v1(

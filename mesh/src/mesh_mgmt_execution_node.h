@@ -7,6 +7,7 @@
 #include "mesh_mgmt_execution_service.h"
 #include "mesh_mgmt_execution_worker.h"
 #include "mesh_mgmt_execution_process.h"
+#include "mesh_mgmt_execution_artifact.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -106,6 +107,11 @@ typedef struct {
   atomic_uint ack_slot;
   uint8_t ack_receipt[MESH_MGMT_EXECUTION_ACK_SIZE_V1];
   mesh_mgmt_execution_node_ack_completion_v1_t ack_completion;
+  /* Bounded private artifact read on the same Store/CAS worker. */
+  atomic_uint artifact_slot;
+  mesh_mgmt_execution_requester_v1_t artifact_requester;
+  mesh_mgmt_execution_artifact_request_v1_t artifact_request;
+  mesh_mgmt_execution_artifact_response_v1_t artifact_response;
   uint64_t parked_results;
   uint8_t initialized;
   uint8_t accepting;
@@ -131,6 +137,16 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_ack_v1(
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_take_ack_v1(
     mesh_mgmt_execution_node_v1_t *node,
     mesh_mgmt_execution_node_ack_completion_v1_t *completion);
+
+/* Owner-only. Submit only a current authenticated typed dispatch event.
+ * Take moves a complete response to caller-owned storage; sender must keep
+ * its own native terminal continuation and target the returned original node.
+ * No network callback accesses disk; shutdown refuses a retained completion. */
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_artifact_v1(
+    mesh_mgmt_execution_node_v1_t *node,const mesh_mgmt_dispatch_event_v1_t *event);
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_take_artifact_v1(
+    mesh_mgmt_execution_node_v1_t *node,mesh_mgmt_execution_requester_v1_t *requester,
+    mesh_mgmt_execution_artifact_response_v1_t *response);
 
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_send_next_v1(
     mesh_mgmt_execution_node_v1_t *node,

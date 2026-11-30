@@ -6,6 +6,7 @@
 #include <string.h>
 
 enum { ACK_SLOT_IDLE, ACK_SLOT_RUNNING, ACK_SLOT_READY };
+enum { ARTIFACT_SLOT_IDLE, ARTIFACT_SLOT_RUNNING, ARTIFACT_SLOT_READY };
 
 static int bytes_are_zero(const uint8_t *bytes, size_t size) {
   uint8_t combined = 0u;
@@ -150,6 +151,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_init_v1(
   node->store.lock_file = SALTS_INVALID_FILE;
   atomic_init(&node->publication_fault, false);
   atomic_init(&node->ack_slot, ACK_SLOT_IDLE);
+  atomic_init(&node->artifact_slot,ARTIFACT_SLOT_IDLE);
   if (!config_is_valid(config))
     return MESH_MGMT_EXECUTION_NODE_INVALID_CONFIG;
 #ifndef MESH_EXECUTION_LINUX_PROCESS
@@ -344,6 +346,85 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_take_ack_v1(
   return MESH_MGMT_EXECUTION_NODE_OK;
 }
 
+static void read_artifact_job(void *arg) {
+  mesh_mgmt_execution_node_v1_t *node=arg;
+  const mesh_mgmt_execution_artifact_request_v1_t *request=&node->artifact_request;
+  mesh_mgmt_execution_artifact_response_v1_t *response=&node->artifact_response;
+  memset(response,0,sizeof(*response));
+  memcpy(response->request_hash,request->request_hash,32u);
+  memcpy(response->recipient_principal,node->artifact_requester.principal_key,32u);
+  response->status=MESH_MGMT_EXECUTION_ARTIFACT_DENIED;
+  mesh_mgmt_execution_store_result_t auth=mesh_mgmt_execution_store_authorize_artifact_v1(
+      &node->store,&node->artifact_requester,&request->result,node->orchestrator.result_public_key);
+  if (auth==MESH_MGMT_EXECUTION_STORE_OK && node->object_broker.initialized) {
+    m3_object_snapshot_v1_t snapshot={0};
+    size_t offset=0u,length=0u;
+    response->status=MESH_MGMT_EXECUTION_ARTIFACT_UNAVAILABLE;
+    if (mesh_mgmt_execution_artifact_range_v1(&request->result,request->index,&offset,&length) &&
+        mesh_mgmt_execution_object_restore_output_v1(&node->object_broker.store,
+            &request->result,node->orchestrator.result_public_key,
+            MESH_MGMT_EXECUTION_ARTIFACT_MAX_BYTES_V1,&snapshot)==M3_CHUNK_STORE_OK &&
+        m3_object_snapshot_read_v1(&snapshot,offset,response->bytes,length)==M3_OBJECT_SNAPSHOT_OK) {
+      response->size=length;
+      response->status=MESH_MGMT_EXECUTION_ARTIFACT_OK;
+    }
+    m3_object_snapshot_destroy_v1(&snapshot);
+  }
+  atomic_store_explicit(&node->artifact_slot,ARTIFACT_SLOT_READY,memory_order_release);
+}
+
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_submit_artifact_v1(
+    mesh_mgmt_execution_node_v1_t *node,const mesh_mgmt_dispatch_event_v1_t *event) {
+  if (!node || !node->initialized || !event) return MESH_MGMT_EXECUTION_NODE_INVALID_ARG;
+  if (!node->accepting) return MESH_MGMT_EXECUTION_NODE_CLOSED;
+  if (event->type!=MESH_MGMT_DISPATCH_EVENT_ARTIFACT_REQUEST ||
+      event->kind!=MESH_MGMT_KIND_ARTIFACT_REQUEST ||
+      event->envelope.frame.kind!=MESH_MGMT_KIND_ARTIFACT_REQUEST ||
+      event->envelope.header.forward_budget ||
+      !mesh_mgmt_crypto_equal_32(event->envelope.header.target_node_id,node->orchestrator.local_node_id))
+    return MESH_MGMT_EXECUTION_NODE_CONFLICT;
+  if (atomic_load_explicit(&node->publication_fault,memory_order_acquire))
+    return MESH_MGMT_EXECUTION_NODE_EGRESS_FAILED;
+  if (atomic_load_explicit(&node->artifact_slot,memory_order_acquire)!=ARTIFACT_SLOT_IDLE)
+    return MESH_MGMT_EXECUTION_NODE_BUSY;
+  mesh_mgmt_execution_artifact_request_v1_t request;
+  if (mesh_mgmt_execution_artifact_request_decode_v1(event->envelope.frame.payload,
+      event->envelope.frame.payload_len,&request)!=MESH_MGMT_EXECUTION_WIRE_OK ||
+      !mesh_mgmt_crypto_equal_32(request.result.target_node_id,node->orchestrator.local_node_id))
+    return MESH_MGMT_EXECUTION_NODE_CONFLICT;
+  mesh_mgmt_execution_requester_v1_t requester;
+  memcpy(requester.mesh_id,event->envelope.header.mesh_id_hash,32u);
+  memcpy(requester.node_id,event->envelope.header.origin_node_id,32u);
+  memcpy(requester.principal_key,event->envelope.header.origin_principal_key,32u);
+  if (!mesh_mgmt_execution_requester_valid_v1(&requester))
+    return MESH_MGMT_EXECUTION_NODE_CONFLICT;
+  node->artifact_requester=requester;
+  node->artifact_request=request;
+  atomic_store_explicit(&node->artifact_slot,ARTIFACT_SLOT_RUNNING,memory_order_release);
+  const int rc=threadpool_try_submit(node->worker.pool,read_artifact_job,node);
+  if (rc==SALTS_OK) return MESH_MGMT_EXECUTION_NODE_OK;
+  atomic_store_explicit(&node->artifact_slot,ARTIFACT_SLOT_IDLE,memory_order_release);
+  if (rc==SALTS_ENOBUFS) return MESH_MGMT_EXECUTION_NODE_BUSY;
+  if (rc==SALTS_ESHUTDOWN) return MESH_MGMT_EXECUTION_NODE_CLOSED;
+  return MESH_MGMT_EXECUTION_NODE_WORKER_FAILED;
+}
+
+mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_try_take_artifact_v1(
+    mesh_mgmt_execution_node_v1_t *node,mesh_mgmt_execution_requester_v1_t *requester,
+    mesh_mgmt_execution_artifact_response_v1_t *response) {
+  if (!node || !node->initialized || !requester || !response)
+    return MESH_MGMT_EXECUTION_NODE_INVALID_ARG;
+  if (atomic_load_explicit(&node->artifact_slot,memory_order_acquire)!=ARTIFACT_SLOT_READY)
+    return MESH_MGMT_EXECUTION_NODE_EMPTY;
+  *requester=node->artifact_requester;
+  *response=node->artifact_response;
+  mesh_mgmt_crypto_wipe(&node->artifact_response,sizeof(node->artifact_response));
+  memset(&node->artifact_request,0,sizeof(node->artifact_request));
+  memset(&node->artifact_requester,0,sizeof(node->artifact_requester));
+  atomic_store_explicit(&node->artifact_slot,ARTIFACT_SLOT_IDLE,memory_order_release);
+  return MESH_MGMT_EXECUTION_NODE_OK;
+}
+
 mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_send_next_v1(
     mesh_mgmt_execution_node_v1_t *node,
     mesh_mgmt_agent_runtime_v1_t *runtime) {
@@ -377,6 +458,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_shutdown_v1(
    * turn. A failure is indeterminate and cannot be silently discarded. */
   if (node->response_sender.state != MESH_MGMT_EXECUTION_SEND_IDLE ||
       atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_IDLE ||
+      atomic_load_explicit(&node->artifact_slot,memory_order_acquire)!=ARTIFACT_SLOT_IDLE ||
       (node->egress.initialized &&
        atomic_load_explicit(&node->egress.pending, memory_order_acquire) != 0u))
     return MESH_MGMT_EXECUTION_NODE_BUSY;
@@ -391,6 +473,7 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_node_compact_acked_v1(
       node->response_sender.state!=MESH_MGMT_EXECUTION_SEND_IDLE ||
       atomic_load_explicit(&node->publication_fault,memory_order_acquire) ||
       atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_IDLE ||
+      atomic_load_explicit(&node->artifact_slot,memory_order_acquire)!=ARTIFACT_SLOT_IDLE ||
       atomic_load_explicit(&node->egress.pending,memory_order_acquire)!=0u)
     return MESH_MGMT_EXECUTION_STORE_INVALID_STATE;
   return mesh_mgmt_execution_store_compact_acked_v1(&node->store,command_id,
@@ -479,6 +562,7 @@ mesh_mgmt_execution_node_result_t mesh_mgmt_execution_node_destroy_v2(
   /* Stop drained all accepted Work. Never silently erase an unsent or
    * indeterminate durable Worker result from the still-owned Egress. */
   if (atomic_load_explicit(&node->ack_slot,memory_order_acquire)!=ACK_SLOT_IDLE ||
+      atomic_load_explicit(&node->artifact_slot,memory_order_acquire)!=ARTIFACT_SLOT_IDLE ||
       (node->egress.initialized &&
        atomic_load_explicit(&node->egress.pending, memory_order_acquire) != 0u))
     return MESH_MGMT_EXECUTION_NODE_BUSY;

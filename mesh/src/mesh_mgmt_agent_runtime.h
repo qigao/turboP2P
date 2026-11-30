@@ -415,7 +415,8 @@ mesh_mgmt_agent_runtime_send_execution_response_v1(
     const uint8_t *payload,
     size_t payload_len);
 
-/* RESULT/STATUS/RESULT_ACK send requiring the EXACT original CNet/Noise full-wire terminal.
+/* RESULT/STATUS/RESULT_ACK or artifact read request/response send requiring
+ * the EXACT original CNet/Noise full-wire terminal.
  * RESULT_ACK additionally requires its negotiated feature and exact inner
  * requester receipt signature. Caller must obtain ACK from durable Inbox
  * and encode it with mesh_mgmt_execution_ack_encode_payload_v1 before send.

@@ -49,6 +49,8 @@ typedef enum {
     MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_RESULT_SHADOW = 11,
     MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_STATUS_SHADOW = 12,
     MESH_MGMT_DISPATCH_EVENT_NODE_EXECUTION_ACK = 13,
+    MESH_MGMT_DISPATCH_EVENT_ARTIFACT_REQUEST = 14,
+    MESH_MGMT_DISPATCH_EVENT_ARTIFACT_RESPONSE = 15,
 } mesh_mgmt_dispatch_event_type_t;
 
 typedef struct {
@@ -127,6 +129,11 @@ mesh_mgmt_dispatch_result_t
 mesh_mgmt_dispatcher_validate_node_execution_ack_outbound_v1(
     const mesh_mgmt_dispatcher_v1_t *dispatcher,
     const uint8_t *frame, size_t frame_len);
+
+/* Artifact responses bind the original recipient principal, not merely a
+ * node ID that might be reissued to another principal after reconnect. */
+mesh_mgmt_dispatch_result_t mesh_mgmt_dispatcher_validate_artifact_outbound_v1(
+    const mesh_mgmt_dispatcher_v1_t *dispatcher,const uint8_t *frame,size_t frame_len);
 
 mesh_mgmt_dispatch_result_t mesh_mgmt_dispatcher_init_v1(
     mesh_mgmt_dispatcher_v1_t *dispatcher,

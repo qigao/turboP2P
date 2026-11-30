@@ -1005,7 +1005,9 @@ mesh_mgmt_agent_router_send_execution_terminal_v4(
       (kind != MESH_MGMT_KIND_COMMAND_REQUEST &&
        kind != MESH_MGMT_KIND_COMMAND_RESULT &&
        kind != MESH_MGMT_KIND_COMMAND_STATUS &&
-       kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK))
+       kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK &&
+       kind != MESH_MGMT_KIND_ARTIFACT_REQUEST &&
+       kind != MESH_MGMT_KIND_ARTIFACT_RESPONSE))
     return MESH_MGMT_AGENT_ROUTER_INVALID_ARG;
   if (router->state != MESH_MGMT_AGENT_ROUTER_INSTALLED ||
       router->callback_depth != 0u)
