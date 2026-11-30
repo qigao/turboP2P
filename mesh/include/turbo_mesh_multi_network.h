@@ -33,7 +33,7 @@ extern "C" {
 #define MESH_NETWORK_PACKET_DEFAULT_MAX 65392u
 
 typedef struct mesh_fabric_s mesh_fabric_t;
-struct mesh_vpn_profile_spec_v1_s;
+struct mesh_network_spec_v2_s;
 
 typedef struct {
     uint8_t bytes[MESH_NETWORK_UID_SIZE];
@@ -92,7 +92,7 @@ typedef struct {
  * retire runs exactly once on unregister, replacement, detach or destroy;
  * no reentrant owner operations. Pending native-terminal contexts remain
  * independently owned until their callbacks, even after retirement.
- * Composed owner profiles reserve their own protocol IDs. */
+ * Protocol IDs are claimed by registrations, not by the Fabric. */
 typedef int (*mesh_fabric_frame_authorize_fn)(
     mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
     const uint8_t remote[32],const uint8_t *payload,size_t length,void *context);
@@ -108,6 +108,21 @@ typedef struct {
     void (*progress)(mesh_network_t *network,void *context);
     void (*retire)(mesh_network_t *network,void *context);
 } mesh_fabric_protocol_v1_t;
+
+/* Optional snapshot-owned upper protocol. Factory inputs are borrowed only
+ * during prepare; it validates and allocates its own independent context.
+ * On success the descriptor must have the named ID and a retire callback.
+ * A failed factory frees its own partial allocation. A prepared descriptor
+ * is retired if another factory fails, or when replaced/detached/destroyed.
+ * No owner mutation or sends inside prepare. */
+typedef int (*mesh_fabric_protocol_prepare_fn)(
+    const struct mesh_network_spec_v2_s *spec,const mesh_network_issuer_v1_t *issuer,
+    const void *config,mesh_fabric_protocol_v1_t *out);
+typedef struct {
+    uint32_t protocol_id;
+    mesh_fabric_protocol_prepare_fn prepare;
+    const void *config;
+} mesh_fabric_protocol_factory_v1_t;
 
 /* Physical P2P configuration only. No virtual address, DNS, IP policy or
  * route configuration belongs to the shared Fabric underlay. */
@@ -137,7 +152,7 @@ typedef struct {
     int allow_os_overlap;
 } mesh_fabric_config_v2_t;
 
-typedef struct {
+typedef struct mesh_network_spec_v2_s {
     size_t struct_size;
     mesh_network_uid_t network_uid;
     const char *name;
@@ -147,8 +162,10 @@ typedef struct {
     mesh_network_lifecycle_v2_t lifecycle;
     mesh_network_attach_mode_v2_t attach_mode;
     mesh_network_membership_ticket_v1_t local_membership;
-    /* Optional composed VPN profile; copied by the owner. */
-    const struct mesh_vpn_profile_spec_v1_s *vpn;
+    /* Complete desired set of snapshot-owned protocols. Manual registrations
+     * survive snapshot changes and cannot be overwritten by these factories. */
+    const mesh_fabric_protocol_factory_v1_t *protocols;
+    size_t protocol_count;
     /** Contiguous authorized_peer_count * 32-byte managed node IDs; copied. */
     const uint8_t *authorized_peer_node_ids;
     size_t authorized_peer_count;
@@ -302,6 +319,13 @@ MESH_API int mesh_network_check_peer_policy_v1(mesh_network_t *network,
 MESH_API int mesh_network_register_protocol_v1(mesh_network_t *network,
     const mesh_fabric_protocol_v1_t *protocol);
 MESH_API int mesh_network_unregister_protocol_v1(mesh_network_t *network,uint32_t protocol_id);
+/* Copy the installed descriptor; its context is borrowed until retirement.
+ * Query only from the serialized owner. Consumers must identify their own
+ * descriptor before interpreting the context. */
+MESH_API int mesh_network_get_protocol_v1(mesh_network_t *network,uint32_t protocol_id,
+    mesh_fabric_protocol_v1_t *out);
+/* Available shared native terminal records; this is not a remote credit. */
+MESH_API int mesh_network_get_send_budget_v1(mesh_network_t *network,size_t *available);
 typedef struct {
     mesh_fabric_member_link_v1_t link; /* Original admitted link, copied. */
     uint32_t protocol_id;

@@ -897,7 +897,6 @@ int mesh_fabric_destroy_v2(mesh_fabric_t *fabric) {
                                   network->authorized_peer_count * 32u);
             free(network->authorized_peer_node_ids);
         }
-        mesh_vpn_profile_destroy(&network->vpn);
         mesh_mgmt_crypto_wipe(&network->local_membership,
                               sizeof(network->local_membership));
         free(network);
@@ -916,17 +915,12 @@ int mesh_fabric_destroy_v2(mesh_fabric_t *fabric) {
 }
 
 static mesh_fabric_protocol_v1_t *find_protocol(mesh_network_state_v2_t *,uint32_t);
-static int protocol_slot(mesh_network_state_v2_t *network,uint32_t id,int replace,size_t *out) {
-    mesh_fabric_protocol_v1_t *p=find_protocol(network,id);
-    if(p) {
-        if(!replace) return MESH_ERR_ALREADY_EXISTS;
-        *out=(size_t)(p-network->protocols);
-    } else {
-        size_t i=0;
-        while(i<MESH_FABRIC_PROTOCOL_LIMIT && network->protocols[i].protocol_id) ++i;
-        if(i==MESH_FABRIC_PROTOCOL_LIMIT) return MESH_ERR_RESOURCE_EXHAUSTED;
-        *out=i;
-    }
+static int protocol_slot(mesh_network_state_v2_t *network,uint32_t id,size_t *out) {
+    if(find_protocol(network,id)) return MESH_ERR_ALREADY_EXISTS;
+    size_t i=0;
+    while(i<MESH_FABRIC_PROTOCOL_LIMIT && network->protocols[i].protocol_id) ++i;
+    if(i==MESH_FABRIC_PROTOCOL_LIMIT) return MESH_ERR_RESOURCE_EXHAUSTED;
+    *out=i;
     return network->fabric->next_protocol_generation==UINT64_MAX
         ? MESH_ERR_RESOURCE_EXHAUSTED : MESH_OK;
 }
@@ -939,20 +933,82 @@ static void protocol_remove(mesh_network_state_v2_t *network,size_t slot) {
     const mesh_fabric_protocol_v1_t retired=network->protocols[slot];
     memset(&network->protocols[slot],0,sizeof(network->protocols[slot]));
     network->protocol_generations[slot]=0u;
+    network->snapshot_protocols[slot]=0u;
     if(retired.retire) {
         ++network->fabric->dispatch_depth;
         retired.retire(network->handle,retired.context);
         --network->fabric->dispatch_depth;
     }
 }
-static void commit_vpn(mesh_network_state_v2_t *network,mesh_vpn_profile_state_t *next,size_t slot) {
-    mesh_fabric_protocol_v1_t *old=find_protocol(network,MESH_VPN_PROTOCOL_ID);
-    if(old) protocol_remove(network,(size_t)(old-network->protocols));
-    mesh_vpn_profile_replace(&network->vpn,next);
-    if(mesh_vpn_profile_present(&network->vpn)) {
-        mesh_fabric_protocol_v1_t descriptor=mesh_vpn_profile_protocol(network);
-        protocol_install(network,slot,&descriptor);
+typedef struct {
+    mesh_fabric_protocol_v1_t descriptors[MESH_FABRIC_PROTOCOL_LIMIT];
+    size_t slots[MESH_FABRIC_PROTOCOL_LIMIT];
+    size_t count;
+} prepared_protocols_t;
+
+static void discard_protocols(mesh_network_state_v2_t *network,prepared_protocols_t *p) {
+    ++network->fabric->dispatch_depth;
+    for(size_t i=0;i<p->count;++i)
+        p->descriptors[i].retire(network->handle,p->descriptors[i].context);
+    --network->fabric->dispatch_depth;
+    p->count=0u;
+}
+static int prepare_protocols(mesh_network_state_v2_t *network,const mesh_network_spec_v2_t *spec,
+                             prepared_protocols_t *out) {
+    if(spec->protocol_count>MESH_FABRIC_PROTOCOL_LIMIT ||
+       (spec->protocol_count && !spec->protocols)) return MESH_ERR_INVALID_ARG;
+    if(spec->protocol_count>UINT64_MAX-network->fabric->next_protocol_generation)
+        return MESH_ERR_RESOURCE_EXHAUSTED;
+    uint8_t used[MESH_FABRIC_PROTOCOL_LIMIT]={0};
+    for(size_t i=0;i<MESH_FABRIC_PROTOCOL_LIMIT;++i)
+        used[i]=(uint8_t)(network->protocols[i].protocol_id && !network->snapshot_protocols[i]);
+    /* Reserve slots and reject conflicting desired IDs before invoking any factory. */
+    for(size_t i=0;i<spec->protocol_count;++i) {
+        const mesh_fabric_protocol_factory_v1_t *f=&spec->protocols[i];
+        if(!f->protocol_id || !f->prepare) return MESH_ERR_INVALID_ARG;
+        for(size_t j=0;j<i;++j)
+            if(spec->protocols[j].protocol_id==f->protocol_id) return MESH_ERR_ALREADY_EXISTS;
+        mesh_fabric_protocol_v1_t *existing=find_protocol(network,f->protocol_id);
+        if(existing && !network->snapshot_protocols[(size_t)(existing-network->protocols)])
+            return MESH_ERR_ALREADY_EXISTS;
+        size_t slot=0u;
+        while(slot<MESH_FABRIC_PROTOCOL_LIMIT && used[slot]) ++slot;
+        if(slot==MESH_FABRIC_PROTOCOL_LIMIT) return MESH_ERR_RESOURCE_EXHAUSTED;
+        used[slot]=1u;
+        out->slots[i]=slot;
     }
+    const mesh_network_issuer_v1_t *issuer=mesh_fabric_find_issuer(network->fabric,spec->local_membership.issuer_key_id);
+    for(size_t i=0;i<spec->protocol_count;++i) {
+        const mesh_fabric_protocol_factory_v1_t *f=&spec->protocols[i];
+        mesh_fabric_protocol_v1_t *p=&out->descriptors[i];
+        ++network->fabric->dispatch_depth;
+        int rc=f->prepare(spec,issuer,f->config,p);
+        --network->fabric->dispatch_depth;
+        if(rc!=MESH_OK) { discard_protocols(network,out); return rc; }
+        /* Factory contract: a successful prepare supplies an owned valid
+         * descriptor with a destructor, even if a later factory fails. */
+        if(p->protocol_id!=f->protocol_id || !p->major || !p->authorize || !p->receive || !p->retire) {
+            if(p->retire) {
+                ++network->fabric->dispatch_depth;
+                p->retire(network->handle,p->context);
+                --network->fabric->dispatch_depth;
+            }
+            discard_protocols(network,out);
+            return MESH_ERR_INVALID_ARG;
+        }
+        ++out->count;
+    }
+    return MESH_OK;
+}
+static void commit_protocols(mesh_network_state_v2_t *network,prepared_protocols_t *prepared) {
+    for(size_t i=0;i<MESH_FABRIC_PROTOCOL_LIMIT;++i)
+        if(network->snapshot_protocols[i]) protocol_remove(network,i);
+    for(size_t i=0;i<prepared->count;++i) {
+        size_t slot=prepared->slots[i];
+        protocol_install(network,slot,&prepared->descriptors[i]);
+        network->snapshot_protocols[slot]=1u;
+    }
+    prepared->count=0u;
 }
 int mesh_fabric_attach_network_v2(mesh_fabric_t *fabric,
                                   const mesh_network_spec_v2_t *spec,
@@ -1054,19 +1110,15 @@ int mesh_fabric_attach_network_v2(mesh_fabric_t *fabric,
                spec->authorized_peer_count * MESH_NETWORK_IDENTITY_SIZE);
         network->authorized_peer_count = spec->authorized_peer_count;
     }
-    mesh_vpn_profile_state_t prepared={0};
-    size_t slot=0u;
-    int rc=mesh_vpn_profile_prepare(fabric,spec,&prepared);
-    if(rc==MESH_OK && mesh_vpn_profile_present(&prepared))
-        rc=protocol_slot(network,MESH_VPN_PROTOCOL_ID,0,&slot);
+    prepared_protocols_t prepared={0};
+    int rc=prepare_protocols(network,spec,&prepared);
     if(rc!=MESH_OK) {
-        mesh_vpn_profile_destroy(&prepared);
         free(network->authorized_peer_node_ids);
         mesh_internal_network_handle_destroy_v2(network->handle);
         free(network);
         return rc;
     }
-    commit_vpn(network,&prepared,slot);
+    commit_protocols(network,&prepared);
     network->next = fabric->networks;
     fabric->networks = network;
     fabric->network_count++;
@@ -1159,13 +1211,9 @@ int mesh_network_apply_snapshot_v2(mesh_network_t *network_handle,
         memcpy(new_peer_ids, spec->authorized_peer_node_ids,
                spec->authorized_peer_count * 32u);
     }
-    mesh_vpn_profile_state_t prepared={0};
-    size_t slot=0u;
-    int rc=mesh_vpn_profile_prepare(fabric,spec,&prepared);
-    if(rc==MESH_OK && mesh_vpn_profile_present(&prepared))
-        rc=protocol_slot(network,MESH_VPN_PROTOCOL_ID,1,&slot);
+    prepared_protocols_t prepared={0};
+    int rc=prepare_protocols(network,spec,&prepared);
     if(rc!=MESH_OK) {
-        mesh_vpn_profile_destroy(&prepared);
         free(new_peer_ids);
         return rc;
     }
@@ -1188,7 +1236,7 @@ int mesh_network_apply_snapshot_v2(mesh_network_t *network_handle,
     network->authorized_peer_node_ids = new_peer_ids;
     network->authorized_peer_count = spec->authorized_peer_count;
     network->local_membership = spec->local_membership;
-    commit_vpn(network,&prepared,slot);
+    commit_protocols(network,&prepared);
     network->generation = spec->generation;
     network->policy_epoch = spec->policy_epoch;
     network->mtu = spec->mtu;
@@ -1242,7 +1290,6 @@ int mesh_fabric_detach_network_v2(mesh_fabric_t *fabric,
                               network->authorized_peer_count * 32u);
         free(network->authorized_peer_node_ids);
     }
-    mesh_vpn_profile_destroy(&network->vpn);
     mesh_mgmt_crypto_wipe(&network->local_membership,
                           sizeof(network->local_membership));
     free(network);
@@ -1256,23 +1303,46 @@ static mesh_fabric_protocol_v1_t *find_protocol(mesh_network_state_v2_t *network
 }
 int mesh_network_register_protocol_v1(mesh_network_t *handle,const mesh_fabric_protocol_v1_t *p) {
     mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
-    if(!network || !p || !p->protocol_id || p->protocol_id==MESH_VPN_PROTOCOL_ID ||
+    if(!network || !p || !p->protocol_id ||
        !p->major || !p->authorize || !p->receive) return MESH_ERR_INVALID_ARG;
     if(network->fabric->dispatch_depth || network->fabric->progress_depth) return MESH_ERR_BUSY;
     if(network->lifecycle!=MESH_NETWORK_ACTIVE) return MESH_ERR_CLOSED;
     size_t slot=0u;
-    int rc=protocol_slot(network,p->protocol_id,0,&slot);
+    int rc=protocol_slot(network,p->protocol_id,&slot);
     if(rc!=MESH_OK) return rc;
     protocol_install(network,slot,p);
     return MESH_OK;
 }
 int mesh_network_unregister_protocol_v1(mesh_network_t *handle,uint32_t id) {
     mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
-    if(!network || !id || id==MESH_VPN_PROTOCOL_ID) return MESH_ERR_INVALID_ARG;
+    if(!network || !id) return MESH_ERR_INVALID_ARG;
     if(network->fabric->dispatch_depth || network->fabric->progress_depth) return MESH_ERR_BUSY;
     mesh_fabric_protocol_v1_t *p=find_protocol(network,id);
     if(!p) return MESH_ERR_NOT_FOUND;
-    protocol_remove(network,(size_t)(p-network->protocols));
+    const size_t slot=(size_t)(p-network->protocols);
+    if(network->snapshot_protocols[slot]) return MESH_ERR_UNAUTHORIZED;
+    protocol_remove(network,slot);
+    return MESH_OK;
+}
+int mesh_network_get_protocol_v1(mesh_network_t *handle,uint32_t id,mesh_fabric_protocol_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
+    if(!network || !id) return MESH_ERR_INVALID_ARG;
+    if(network->lifecycle!=MESH_NETWORK_ACTIVE) return MESH_ERR_CLOSED;
+    mesh_fabric_protocol_v1_t *p=find_protocol(network,id);
+    if(!p) return MESH_ERR_NOT_FOUND;
+    *out=*p;
+    return MESH_OK;
+}
+int mesh_network_get_send_budget_v1(mesh_network_t *handle,size_t *available) {
+    if(!available) return MESH_ERR_INVALID_ARG;
+    *available=0u;
+    mesh_network_state_v2_t *network=mesh_internal_network_handle_state_v2(handle);
+    if(!network) return MESH_ERR_INVALID_ARG;
+    if(network->lifecycle!=MESH_NETWORK_ACTIVE || network->fabric->lifecycle!=MESH_FABRIC_RUNNING)
+        return MESH_ERR_CLOSED;
+    *available=network->fabric->max_pending_sends-network->fabric->pending_sends;
     return MESH_OK;
 }
 static int data_admission(mesh_network_state_v2_t *network,size_t len,uint64_t now) {

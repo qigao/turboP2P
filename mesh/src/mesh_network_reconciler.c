@@ -198,7 +198,9 @@ mesh_control_result_t mesh_network_reconciler_submit_v1(
                   ? MESH_NETWORK_ATTACH_OS_SHARED
                   : MESH_NETWORK_ATTACH_OS_ISOLATED;
     spec.local_membership = ticket;
-    spec.vpn = &vpn;
+    mesh_fabric_protocol_factory_v1_t factory=mesh_vpn_profile_factory_v1(&vpn);
+    spec.protocols=&factory;
+    spec.protocol_count=1u;
     spec.authorized_peer_node_ids = decoded.authorized_peer_node_ids;
     spec.authorized_peer_count = decoded.authorized_peer_count;
     vpn.routes = decoded.route_count == 0u ? NULL : routes;

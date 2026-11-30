@@ -26,13 +26,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Core, Stream, Object and Media have no CHttp/Wasm dependency.
+          # Core, Stream, Object and Media have no VPN/CHttp/Wasm dependency.
           unset CHTTP_ROOT TURBOWASM_ROOT
           export LD_LIBRARY_PATH="$SALTS_BASE_ROOT/lib:$CMETA_ROOT/lib:$SALTS_CNET_ROOT/lib:$SALTS_UTILS_ROOT/lib"
           cmake -S . -B build/native-mesh-core -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
             -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON \
+            -DTURBOP2P_BUILD_MESH_VPN=OFF \
             -DTURBOP2P_BUILD_MESH_MANAGEMENT=OFF \
             -DTURBOP2P_BUILD_MESH_COMPUTE=OFF \
             -DTURBOP2P_BUILD_MESH_STREAM=ON \
@@ -50,6 +51,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
             -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=ON \
+            -DTURBOP2P_BUILD_MESH_VPN=ON \
             -DTURBOP2P_BUILD_MESH_MANAGEMENT=ON \
             -DTURBOP2P_BUILD_MESH_COMPUTE=OFF \
             -DTURBOP2P_BUILD_MESH_STREAM=ON \
@@ -57,7 +59,7 @@ jobs:
             -DTURBOP2P_BUILD_MESH_MEDIA=OFF
           cmake --build build/native-product --parallel 2
           ctest --test-dir build/native-product --output-on-failure \
-            -R '^test_mesh_(control_|mgmt_cnet_tls_policy$|stream_mgmt_ticket$)'
+            -R '^test_mesh_(multi_network$|control_|mgmt_cnet_tls_policy$|stream_mgmt_ticket$)'
       - name: Build and test native Compute service
         shell: bash
         run: |

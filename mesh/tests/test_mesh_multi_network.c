@@ -338,6 +338,7 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     mesh_network_uid_t network_os_uid;
     mesh_network_spec_v2_t spec;
     mesh_vpn_profile_spec_v1_t vpn={0};
+    mesh_fabric_protocol_factory_v1_t vpn_factory=mesh_vpn_profile_factory_v1(&vpn);
     mesh_vpn_status_v1_t vpn_status={0};
     mesh_vpn_route_v1_t gateway_routes[2];
     mesh_vpn_route_v1_t route_info;
@@ -417,7 +418,8 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     memset(&spec, 0, sizeof(spec));
     spec.struct_size = sizeof(spec);
     spec.network_uid = network_a_uid;
-    spec.vpn=&vpn;
+    spec.protocols=&vpn_factory;
+    spec.protocol_count=1u;
     spec.name = "production";
     spec.generation = 1u;
     spec.policy_epoch = 1u;
@@ -831,10 +833,12 @@ static void mesh_multi_test_shared_underlay_isolates_networks(void) {
     spec.authorized_peer_count=1u; spec.authorized_peer_node_ids=left_public;
     memset(&vpn,0,sizeof(vpn));
     vpn.route_epoch=1u;
-    spec.vpn=&vpn;
+    spec.protocols=&vpn_factory;
+    spec.protocol_count=1u;
     mesh_multi_test_fill_ticket(&spec.local_membership,&vpn.membership,mesh_id,&uid,right_public,0x0a660002u,0x41u,&issuer);
     check_equal(MESH_OK,mesh_fabric_attach_network_v2(right,&spec,&rg));
-    spec.vpn=NULL;
+    spec.protocols=NULL;
+    spec.protocol_count=0u;
     spec.authorized_peer_node_ids=right_public;
     mesh_multi_test_fill_ticket(&spec.local_membership,&vpn.membership,mesh_id,&uid,left_public,0u,0x42u,&issuer);
     check_equal(MESH_OK,mesh_fabric_attach_network_v2(left,&spec,&lg));

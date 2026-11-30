@@ -2,6 +2,16 @@
 #define TURBO_MESH_VPN_H
 #include "turbo_mesh_multi_network.h"
 
+#if defined(_WIN32)
+# if defined(MESH_VPN_BUILDING_LIBRARY)
+#  define MESH_VPN_API __declspec(dllexport)
+# else
+#  define MESH_VPN_API __declspec(dllimport)
+# endif
+#else
+# define MESH_VPN_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -93,14 +103,20 @@ typedef struct {
     uint64_t routed_packets_tx,routed_packets_rx,route_misses;
 } mesh_vpn_status_v1_t;
 
+/* Factory configuration is borrowed until attach/apply returns; the profile
+ * owns its copied credential, route table and peer state. Omit this factory
+ * to run the logical Network without VPN. */
+MESH_VPN_API mesh_fabric_protocol_factory_v1_t mesh_vpn_profile_factory_v1(
+    const mesh_vpn_profile_spec_v1_t *spec);
+
 /* Verify the base member with the trusted issuer before its VPN credential. */
-MESH_API int mesh_vpn_membership_encode_v1(const mesh_vpn_membership_v1_t *profile,
+MESH_VPN_API int mesh_vpn_membership_encode_v1(const mesh_vpn_membership_v1_t *profile,
     uint8_t *out,size_t capacity,size_t *out_len);
-MESH_API int mesh_vpn_membership_decode_v1(const uint8_t *in,size_t length,
+MESH_VPN_API int mesh_vpn_membership_decode_v1(const uint8_t *in,size_t length,
     mesh_vpn_membership_v1_t *profile);
-MESH_API int mesh_vpn_membership_sign_v1(mesh_vpn_membership_v1_t *profile,
+MESH_VPN_API int mesh_vpn_membership_sign_v1(mesh_vpn_membership_v1_t *profile,
     const mesh_network_membership_ticket_v1_t *member,const uint8_t private_key[32]);
-MESH_API int mesh_vpn_membership_verify_v1(const mesh_vpn_membership_v1_t *profile,
+MESH_VPN_API int mesh_vpn_membership_verify_v1(const mesh_vpn_membership_v1_t *profile,
     const mesh_network_membership_ticket_v1_t *member,const mesh_network_issuer_v1_t *issuer);
 
 
@@ -110,14 +126,14 @@ MESH_API int mesh_vpn_membership_verify_v1(const mesh_vpn_membership_v1_t *profi
  * maximum IPv4 packet length is the Network frame payload limit minus one.
  * MESH_OK is local admission, not remote receipt. The native terminal reports
  * the complete VPN wire payload (including kind byte). */
-MESH_API int mesh_vpn_send_packet_v1(mesh_network_t *network,const uint8_t *packet,
+MESH_VPN_API int mesh_vpn_send_packet_v1(mesh_network_t *network,const uint8_t *packet,
     size_t length,mesh_fabric_send_terminal_fn complete,void *context);
-MESH_API int mesh_vpn_get_status_v1(mesh_network_t *network,mesh_vpn_status_v1_t *out);
+MESH_VPN_API int mesh_vpn_get_status_v1(mesh_network_t *network,mesh_vpn_status_v1_t *out);
 /** Return one canonical route snapshot entry by stable sorted index. */
-MESH_API int mesh_vpn_get_route_v1(
+MESH_VPN_API int mesh_vpn_get_route_v1(
     mesh_network_t *network, size_t index, mesh_vpn_route_v1_t *out_route);
 /** Resolve the deterministic configured route without requiring a live peer. */
-MESH_API int mesh_vpn_lookup_route_v1(
+MESH_VPN_API int mesh_vpn_lookup_route_v1(
     mesh_network_t *network, uint32_t destination_ipv4,
     mesh_vpn_route_v1_t *out_route);
 

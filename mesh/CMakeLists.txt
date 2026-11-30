@@ -4,7 +4,6 @@
 add_library(mesh SHARED
   src/mesh.c
   src/mesh_multi_network.c
-  src/mesh_vpn_profile.c
   src/mesh_flow_ruleset.c
   src/mesh_flow_runtime.c
   src/mesh_mgmt_crypto.c
@@ -43,9 +42,7 @@ if(BUILD_TESTS)
     add_test(NAME ${test_name} COMMAND ${test_name})
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 300)
   endfunction()
-  foreach(test_name IN ITEMS test_mesh_paths test_mesh_multi_network)
-    turbop2p_add_mesh_native_test(${test_name} TurboP2P::Mesh)
-  endforeach()
+  turbop2p_add_mesh_native_test(test_mesh_paths TurboP2P::Mesh)
 endif()
 
 # Independent data-path modules. Their dependencies describe actual source
@@ -67,6 +64,17 @@ function(turbop2p_add_mesh_data_library target export_name)
   install(TARGETS ${target} EXPORT TurboP2PTargets
     LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
 endfunction()
+
+# The current TCN2 VPN-aware management document composes this profile.
+# Base Mesh itself has no dependency on MeshVpn.
+if(TURBOP2P_BUILD_MESH_VPN OR TURBOP2P_BUILD_MESH_MANAGEMENT OR TURBOP2P_BUILD_MESH_COMPUTE)
+  turbop2p_add_mesh_data_library(mesh_vpn MeshVpn src/mesh_vpn_profile.c)
+  target_compile_definitions(mesh_vpn PRIVATE MESH_VPN_BUILDING_LIBRARY)
+  target_link_libraries(mesh_vpn PUBLIC TurboP2P::Mesh)
+  if(BUILD_TESTS)
+    turbop2p_add_mesh_native_test(test_mesh_multi_network TurboP2P::MeshVpn)
+  endif()
+endif()
 
 if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
   turbop2p_add_mesh_data_library(mesh_stream MeshStream
@@ -218,7 +226,7 @@ target_include_directories(mesh_management PRIVATE
   ${PROJECT_SOURCE_DIR}/vendor/uthash/src
   ${PROJECT_SOURCE_DIR}/vendor/croar)
 target_link_libraries(mesh_management PUBLIC TurboP2P::Mesh
-  PRIVATE Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
+  PRIVATE TurboP2P::MeshVpn Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
           OpenSSL::Crypto monocypher CHttp::Client CHttp::App)
 if(WIN32)
   target_link_libraries(mesh_management PRIVATE ws2_32)

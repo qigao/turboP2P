@@ -1,7 +1,6 @@
 #ifndef MESH_FABRIC_STATE_H
 #define MESH_FABRIC_STATE_H
 #include "mesh_multi_network_internal.h"
-#include "mesh_vpn_profile_internal.h"
 
 typedef enum {
     MESH_FABRIC_CREATED = 1,
@@ -37,11 +36,11 @@ struct mesh_network_state_v2_s {
     mesh_network_lifecycle_v2_t lifecycle;
     mesh_network_attach_mode_v2_t attach_mode;
     mesh_network_membership_ticket_v1_t local_membership;
-    mesh_vpn_profile_state_t vpn;
     uint8_t *authorized_peer_node_ids;
     size_t authorized_peer_count;
     mesh_fabric_protocol_v1_t protocols[MESH_FABRIC_PROTOCOL_LIMIT];
     uint64_t protocol_generations[MESH_FABRIC_PROTOCOL_LIMIT];
+    uint8_t snapshot_protocols[MESH_FABRIC_PROTOCOL_LIMIT];
     uint64_t packets_tx;
     uint64_t packets_rx;
     uint64_t bytes_tx;
@@ -76,8 +75,7 @@ struct mesh_fabric_s {
 };
 
 
-/* Private owner accessors used by the composed VPN module; they borrow
- * objects only for one serialized owner operation. */
+/* Internal Fabric owner helpers. */
 mesh_network_binding_v2_t *mesh_fabric_find_binding(mesh_fabric_t *,mesh_network_state_v2_t *,const uint8_t node_id[32]);
 int mesh_fabric_binding_current(const mesh_network_binding_v2_t *,uint64_t now);
 uint64_t mesh_fabric_now_unix_s(void);
