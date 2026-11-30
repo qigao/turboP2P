@@ -92,6 +92,7 @@ if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
   turbop2p_add_mesh_data_library(mesh_stream MeshStream
     src/mesh_stream_bind.c
     src/mesh_transport_secure.c
+    src/mesh_transport_endpoint_registry.c
     src/mesh_stream_cnet_adapter.c
     src/mesh_stream_codec.c
     src/mesh_stream_session.c

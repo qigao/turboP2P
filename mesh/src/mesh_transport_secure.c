@@ -386,3 +386,29 @@ int mesh_transport_secure_get_binding_v1(mesh_transport_secure_t *s,uint8_t out[
     if(s->state!=MESH_TRANSPORT_SECURE_READY) return MESH_ERR_BUSY;
     memcpy(out,s->transcript,32u); return MESH_OK;
 }
+
+int mesh_transport_secure_endpoint_v1(const mesh_transport_secure_t *s,
+    mesh_transport_secure_endpoint_v1_t *out) {
+    if(!s || !out) return MESH_ERR_INVALID_ARG;
+    const mesh_stream_bind_claims_v1_t *c=&s->ticket.claims;
+    memset(out,0,sizeof(*out));
+    memcpy(out->ticket_prefix,s->ticket.ticket_id,16u);
+    memcpy(out->remote_member,s->path.target.member_id,32u);
+    memcpy(out->admission.remote_peer_id,s->initiator?c->responder_node_id:c->initiator_node_id,32u);
+    memcpy(out->admission.stream_id,c->stream_id,MESH_STREAM_ID_SIZE);
+    memcpy(out->admission.mesh_id_hash,c->mesh_id_hash,32u);
+    out->admission.generation=c->admission_generation;
+    out->admission.stream_epoch=c->stream_epoch;
+    out->admission.service=c->service;
+    out->initiator=s->initiator;
+    out->wire_limit=s->path.payload_limit;
+    if(out->wire_limit>HEADER+P2P_NOISE_MAX_FRAME_SIZE)
+        out->wire_limit=HEADER+P2P_NOISE_MAX_FRAME_SIZE;
+    out->plain_limit=out->wire_limit-HEADER-TAG;
+    return MESH_OK;
+}
+int mesh_transport_secure_wants_handshake_v1(const mesh_transport_secure_t *s) {
+    return s && !s->pending &&
+        ((s->state==MESH_TRANSPORT_SECURE_HANDSHAKE && write_turn(s,s->step)) ||
+         (s->state==MESH_TRANSPORT_SECURE_BINDING && write_turn(s,s->bind_step)));
+}

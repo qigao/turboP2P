@@ -1,0 +1,65 @@
+#ifndef TURBO_MESH_TRANSPORT_ENDPOINT_REGISTRY_H
+#define TURBO_MESH_TRANSPORT_ENDPOINT_REGISTRY_H
+#include "mesh_transport_secure.h"
+#include "mesh_stream_registry.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct mesh_transport_endpoint_registry_s mesh_transport_endpoint_registry_t;
+typedef struct {
+    const mesh_transport_endpoint_registry_t *registry;
+    uint64_t owner_generation,generation;
+    size_t slot;
+} mesh_transport_endpoint_handle_v1_t;
+
+typedef struct {
+    mesh_transport_secure_state_t secure_state;
+    int result,pending,initiator;
+    mesh_stream_session_state_t sender_state;
+    uint64_t sent_offset,send_limit,next_send_sequence;
+    size_t plain_limit;
+    mesh_stream_registry_channel_info_v1_t receiver;
+} mesh_transport_endpoint_info_v1_t;
+
+/* One registry owns the exact MTS1 protocol registration on one Network.
+ * Direct Delivery only. Fabric progress drives handshakes, native completions
+ * and Stream callbacks outside receive. All operations are on that owner,
+ * never reentrant. Authority/store/Network outlive the open endpoints.
+ * Explicit provision; never allocate a session from an unsolicited packet.
+ * The registry config bounds endpoints and receiver Stream Registry slots.
+ * Each occupied endpoint owns four bounded ingress records and one scratch.
+ */
+int mesh_transport_endpoint_registry_create_v1(mesh_network_t *network,
+    const mesh_stream_registry_config_v1_t *config,mesh_transport_endpoint_registry_t **out);
+/* Unregister/close first; BUSY retains the owner through original terminals.
+ * Retry destroy after Fabric progress. Retire from detach also seals the owner. */
+int mesh_transport_endpoint_registry_destroy_v1(mesh_transport_endpoint_registry_t *registry);
+
+/* Copy ticket/config; derive channel admission from the authenticated ticket,
+ * never from a caller-provided Stream admission. The responder consumes events;
+ * the initiator sends frames and observes peer credit through query. One
+ * unidirectional stream per ticket. max_frame_size must fit one MTS1 record;
+ * no fragmentation, retransmission or alternate transport. */
+int mesh_transport_endpoint_provision_v1(mesh_transport_endpoint_registry_t *registry,
+    const mesh_transport_secure_config_v1_t *secure,const uint8_t member_key[32],
+    const uint8_t principal_key[32],const mesh_stream_transport_config_v1_t *stream,
+    mesh_stream_transport_event_fn on_event,void *context,mesh_transport_endpoint_handle_v1_t *out);
+/* Initiator only: encode and validate with the canonical Stream session rules.
+ * Admission is not a write terminal. The sender's offset/sequence is committed
+ * only on the original native terminal; credit comes only from peer control.
+ * BUSY means an outstanding operation or handshake; no implicit retry. */
+int mesh_transport_endpoint_send_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle,const mesh_stream_frame_input_t *frame);
+int mesh_transport_endpoint_query_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle,mesh_transport_endpoint_info_v1_t *out);
+int mesh_transport_endpoint_close_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle);
+int mesh_transport_endpoint_release_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

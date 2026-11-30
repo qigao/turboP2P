@@ -57,3 +57,25 @@ Existing real certified Fabric/TLS registry fixture first exchanges actual three
 CI #217 passed exact `289fe473`. Replace independent preprovisioned MTS1 session claim with the original accepted requester ticket delivery or exact responder-issued ticket/store; the ticket ID supplies the 16-byte demux prefix and its complete 32-byte value, Stream ID/epoch, ticket fields, exact service scope and certificate identities are bound in the Noise prologue. Original requester deadline is checked without extension; responder uses its own ticket clock. Verify both local certified member and Principal keys at creation. Noise flights 1–3 now lead to BINDING, not READY. The existing signed Ticket INIT/ACCEPT/CONFIRM executes as three encrypted ordered records, using the Noise transcript as channel binding. READY is reached at initiator only after CONFIRM's successful/current original native terminal, at responder only after verifying and consuming CONFIRM. These are local authorization states, not remote application receipts. The responder checks the exact issued/challenged/consumed ticket and current grant, including challenge transcript; closing an owned challenge or consumed ticket invalidates its authorization without reviving a replayed ticket. No raw application record before READY, no alternate bind or crypto codec. Wipe the Principal private key after its final handshake signature.
 
 Extend the existing real certified Fabric test from three to six actual flights: check wrong local member/principal, wrong ticket fields, modified requester deadline, no application IO before signed bind, exact transcript, consumed-ticket recreation rejection, application ciphertext/replay and revoke/regrant at native terminal. Ticket provisioning remains explicit trusted out-of-band composition in this fixture, not MMP ticket exchange on MTS1. Caller-owned registered ingress and bounded demultiplexing still need production integration; independent routed grants/reliability, segmentation for paths smaller than a full INIT, and Stream registry/codec adaptation remain subsequent gates. No new workflow. Exact-head CI required.
+
+## T1b.2b — registered Direct MTS1 Stream endpoints
+
+CI #218 passed exact `0ec39568`. The MeshStream endpoint registry now claims
+MTS1 protocol 3/1.0 on one Network, with bounded provisioned ticket-prefix and
+certified member demux, four retained wire records per endpoint, owner progress,
+and retirement through original native terminals. No unsolicited session
+allocation. The original secure channel drives Noise/Ticket flights and projects
+the exact ticket admission only after READY. The receiver is registered in the
+existing Stream Registry and uses its canonical codec, Channel, event consumer,
+and async ACCEPT/WINDOW_UPDATE preparation/terminal commit. Sender frames use
+the same session prepare/commit rules on a sender-side mirror; peer controls
+must advance the expected sequence and absolute credit. No credit at admission,
+no data before ACCEPT, no new native owner. Idle receive timeout and frame/HWM
+bounds are enforced. One complete Stream frame per protected record; Direct only.
+The existing real certified Fabric fixture additionally provisions both endpoint
+registries and transfers binary OPEN/three DATA/WINDOW_UPDATE/CLOSE, checking
+preauth denial, duplicate admission, credit exhaustion, send-terminal state,
+byte equality, consumed ticket retirement and stale endpoint handle. This is
+an exact-head CI candidate, not local execution evidence. Automatic MMP ticket
+delivery, smaller-MTU segmentation, routed reliability and public application
+integration remain separate gates.

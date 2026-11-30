@@ -2,6 +2,7 @@
 #define TURBO_MESH_TRANSPORT_SECURE_H
 
 #include "mesh_stream_bind.h"
+#include "mesh_stream_channel.h"
 #include "turbo_mesh_delivery.h"
 
 #ifdef __cplusplus
@@ -76,6 +77,19 @@ int mesh_transport_secure_send_record_v1(mesh_transport_secure_t *session,const 
 int mesh_transport_secure_receive_v1(mesh_transport_secure_t *session,mesh_network_t *network,
     const uint8_t authenticated_source[32],const uint8_t *wire,size_t length,
     uint8_t *plain,size_t capacity,size_t *plain_length);
+/* Immutable demultiplexing and ticket projection. This descriptor is NOT an
+ * authorization proof until the original session reaches READY and revalidates.
+ * It never exposes a key or allows caller-supplied admission claims. */
+typedef struct {
+    uint8_t ticket_prefix[16],remote_member[32];
+    mesh_stream_channel_admission_v1_t admission;
+    size_t wire_limit,plain_limit;
+    int initiator;
+} mesh_transport_secure_endpoint_v1_t;
+int mesh_transport_secure_endpoint_v1(const mesh_transport_secure_t *session,
+    mesh_transport_secure_endpoint_v1_t *out);
+int mesh_transport_secure_wants_handshake_v1(const mesh_transport_secure_t *session);
+
 /* Noise transcript, available only after the service bind is READY. */
 int mesh_transport_secure_get_binding_v1(mesh_transport_secure_t *session,uint8_t out[32]);
 

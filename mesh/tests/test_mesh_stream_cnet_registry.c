@@ -2,6 +2,7 @@
 #include "mesh_test_security.h"
 #include "mesh_test_service_certificate.h"
 #include "mesh_transport_secure.h"
+#include "mesh_transport_endpoint_registry.h"
 #include <crypto/sha256.h>
 #include <time.h>
 
@@ -105,6 +106,7 @@ typedef struct {
 } live_service_t;
 
 static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims);
+static void qualify_registered_secure_stream(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims);
 
 static void live_service_setup(live_service_t *live,test_pair_t *pair) {
   memset(live,0,sizeof(*live));
@@ -203,6 +205,7 @@ static void live_service_setup(live_service_t *live,test_pair_t *pair) {
   claims.service=claim->service; claims.stream_id[0]=4u; claims.stream_epoch=TEST_EPOCH;
   claims.admission_generation=1u;
   qualify_secure_delivery(live,&claims);
+  qualify_registered_secure_stream(live,&claims);
   mesh_service_authorizer_v1_t a={mesh_service_authority_authorize_v1,&live->authority[0]};
   mesh_service_authorizer_v1_t b={mesh_service_authority_authorize_v1,&live->authority[1]};
   /* Reject an ungranted resource before issuing the real ticket. */
@@ -362,6 +365,131 @@ static void qualify_secure_delivery(live_service_t *live,const mesh_stream_bind_
     for(size_t i=0;i<2u;++i) {
         check_equal(MESH_OK,mesh_transport_secure_destroy_v1(session[i]));
         check_equal(MESH_OK,mesh_network_unregister_protocol_v1(live->network[i],MESH_TRANSPORT_SECURE_PROTOCOL_ID));
+    }
+    mesh_stream_bind_store_destroy_v1(&store);
+}
+
+
+typedef struct { size_t opens,data,closes; uint8_t bytes[12]; } mts_stream_events_t;
+static int consume_mts_stream(void *context,const mesh_stream_receive_event_v1_t *ev) {
+    mts_stream_events_t *events=context;
+    if(ev->frame.type==MESH_STREAM_FRAME_OPEN) ++events->opens;
+    else if(ev->frame.type==MESH_STREAM_FRAME_DATA) {
+        if(ev->frame.payload_len>sizeof(events->bytes)-events->data) return MESH_ERR_RESOURCE_EXHAUSTED;
+        memcpy(events->bytes+events->data,ev->frame.payload,ev->frame.payload_len);
+        events->data+=ev->frame.payload_len;
+    } else if(ev->frame.type==MESH_STREAM_FRAME_CLOSE) ++events->closes;
+    else return MESH_ERR_INVALID_ARG;
+    return MESH_OK;
+}
+static mesh_transport_endpoint_info_v1_t mts_query(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle) {
+    mesh_transport_endpoint_info_v1_t info={0};
+    check_equal(MESH_OK,mesh_transport_endpoint_query_v1(registry,handle,&info));
+    check_equal(MESH_OK,info.result);
+    return info;
+}
+static void mts_poll(live_service_t *live) {
+    for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_fabric_poll_v2(live->fabric[i],1));
+}
+static void mts_wait_credit(live_service_t *live,mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle,uint64_t credit,uint64_t offset) {
+    uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
+    for(;;) {
+        mesh_transport_endpoint_info_v1_t info=mts_query(registry,handle);
+        if(!info.pending && info.send_limit==credit && info.sent_offset==offset &&
+           info.sender_state==MESH_STREAM_SESSION_ACTIVE) return;
+        check_true(monotonic_ms()<deadline);
+        mts_poll(live);
+    }
+}
+static void qualify_registered_secure_stream(live_service_t *live,const mesh_stream_bind_claims_v1_t *claims) {
+    mesh_stream_bind_store_v1_t store={0};
+    mesh_stream_bind_store_config_v1_t sc={2u,TEST_TICKET_TTL_MS,
+        {mesh_service_authority_authorize_v1,&live->authority[1]}};
+    mesh_service_authorizer_v1_t initiator={mesh_service_authority_authorize_v1,&live->authority[0]};
+    mesh_stream_bind_ticket_v1_t ticket={0}; mesh_stream_bind_requester_ticket_v1_t delivery={0};
+    uint64_t now=monotonic_ms();
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&store,&sc));
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_ticket_issue_v1(&store,claims,now,TEST_TICKET_TTL_MS,&ticket));
+    check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_requester_ticket_accept_v1(&ticket,&initiator,
+        live->grant[0],now,now,&delivery));
+    mesh_transport_endpoint_registry_t *r[2]={0};
+    mesh_transport_endpoint_handle_v1_t h[2]={0};
+    mesh_stream_transport_config_v1_t config={0};
+    memcpy(config.receiver.stream_id,claims->stream_id,MESH_STREAM_ID_SIZE);
+    config.receiver.stream_epoch=claims->stream_epoch;
+    config.receiver.max_frame_size=256u;
+    config.receiver.initial_receive_window=4u; config.receiver.max_receive_window=8u;
+    config.receiver.max_total_size=12u; config.receiver.allowed_class_mask=MESH_STREAM_CLASS_MEDIA_MASK;
+    config.window_update_threshold=1u; config.receive_timeout_ms=TEST_RUN_TIMEOUT_MS;
+    config.send_high_watermark=256u;
+    mts_stream_events_t events={0};
+    for(size_t i=0;i<2u;++i) {
+        mesh_stream_registry_config_v1_t rc={2u,1u,i+1u};
+        check_equal(MESH_OK,mesh_transport_endpoint_registry_create_v1(live->network[i],&rc,&r[i]));
+        mesh_transport_secure_config_v1_t sec={0};
+        sec.network=live->network[i]; sec.delivery=mesh_delivery_direct_backend_v1(); sec.authority=&live->authority[i];
+        if(!i) sec.requester=&delivery;
+        else { sec.responder_store=&store; sec.responder_ticket=&ticket; }
+        uint8_t key[32]; memset(key,(int)((i+1u)*0x11u),32u);
+        const uint8_t *principal=i?RESPONDER_KEY:INITIATOR_KEY;
+        check_equal(MESH_OK,mesh_transport_endpoint_provision_v1(r[i],&sec,key,principal,&config,
+            i?consume_mts_stream:NULL,&events,&h[i]));
+        mesh_transport_endpoint_handle_v1_t duplicate={0};
+        check_equal(MESH_ERR_ALREADY_EXISTS,mesh_transport_endpoint_provision_v1(r[i],&sec,key,principal,
+            &config,i?consume_mts_stream:NULL,&events,&duplicate));
+    }
+    const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,
+        0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,0u,12u};
+    mesh_stream_frame_input_t frame={0};
+    memcpy(frame.stream_id,claims->stream_id,MESH_STREAM_ID_SIZE);
+    frame.stream_epoch=claims->stream_epoch; frame.type=MESH_STREAM_FRAME_OPEN;
+    frame.metadata=metadata; frame.metadata_len=sizeof(metadata);
+    check_equal(MESH_ERR_BUSY,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
+    while(mts_query(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_READY ||
+          mts_query(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_READY) {
+        check_true(monotonic_ms()<deadline); mts_poll(live);
+    }
+    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_true(mts_query(r[0],h[0]).pending);
+    check_equal(MESH_STREAM_SESSION_AWAIT_OPEN,mts_query(r[0],h[0]).sender_state);
+    mts_wait_credit(live,r[0],h[0],4u,0u);
+    check_equal(1u,events.opens);
+    const uint8_t payload[]={1u,0u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u};
+    frame.type=MESH_STREAM_FRAME_DATA; frame.metadata=NULL; frame.metadata_len=0u;
+    frame.sequence=1u; frame.payload=payload; frame.payload_len=5u;
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    for(size_t i=0;i<3u;++i) {
+        frame.sequence=i+1u; frame.offset=i*4u; frame.payload=payload+i*4u; frame.payload_len=4u;
+        frame.flags=i==2u?MESH_STREAM_FLAG_END_STREAM:0u;
+        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+        check_equal(i*4u,mts_query(r[0],h[0]).sent_offset);
+        if(i<2u) mts_wait_credit(live,r[0],h[0],(i+2u)*4u,(i+1u)*4u);
+    }
+    deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
+    while(mts_query(r[0],h[0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED) {
+        check_true(monotonic_ms()<deadline); mts_poll(live);
+    }
+    const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
+    frame.type=MESH_STREAM_FRAME_CLOSE; frame.flags=0u; frame.sequence=4u; frame.offset=12u;
+    frame.payload=NULL; frame.payload_len=0u; frame.metadata=reason; frame.metadata_len=sizeof(reason);
+    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
+    while(mts_query(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
+          mts_query(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_CLOSED) {
+        check_true(monotonic_ms()<deadline); mts_poll(live);
+    }
+    mesh_transport_endpoint_info_v1_t info=mts_query(r[1],h[1]);
+    check_equal(5u,info.receiver.received_frames); check_equal(3u,info.receiver.sent_control_frames);
+    check_equal(1u,events.closes); check_equal(sizeof(payload),events.data);
+    check_equal(payload,events.bytes,sizeof(payload));
+    check_false(mesh_stream_bind_ticket_current_v1(&store,&ticket,monotonic_ms()));
+    for(size_t i=0;i<2u;++i) {
+        check_equal(MESH_OK,mesh_transport_endpoint_release_v1(r[i],h[i]));
+        check_equal(MESH_ERR_STALE_EPOCH,mesh_transport_endpoint_query_v1(r[i],h[i],&info));
+        check_equal(MESH_OK,mesh_transport_endpoint_registry_destroy_v1(r[i]));
     }
     mesh_stream_bind_store_destroy_v1(&store);
 }
