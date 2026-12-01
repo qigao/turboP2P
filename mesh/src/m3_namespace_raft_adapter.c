@@ -1,6 +1,7 @@
 #include "m3_namespace_raft_adapter.h"
 
 #include <core/error_codes.h>
+#include <crypto/sha256.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,56 @@ static int map_store_result(m3_namespace_local_result_t result) {
   }
 }
 
+static int read_image(const tr_raft_snapshot_source_t *source, uint8_t *bytes, size_t size) {
+  for (size_t offset = 0u; offset < size;) {
+    size_t count = 0u;
+    const size_t remaining = size - offset;
+    const int result = source->read_at(source->context, offset, bytes + offset, remaining, &count);
+    if (result != SALTS_OK)
+      return result;
+    if (!count || count > remaining)
+      return SALTS_EPROTO;
+    offset += count;
+  }
+  return SALTS_OK;
+}
+
+int m3_namespace_raft_provide_checkpoint_v1(void *context, tr_raft_index_t index,
+    tr_raft_term_t term, tr_raft_snapshot_point_t *out_point, uint8_t *buffer,
+    size_t capacity, size_t *out_size) {
+  m3_namespace_raft_adapter_v1_t *adapter = context;
+  if (out_point) *out_point = (tr_raft_snapshot_point_t){0};
+  if (out_size) *out_size = 0u;
+  if (!adapter || adapter->closing || !adapter->wal || !index || !term ||
+      !out_point || !buffer || !out_size)
+    return SALTS_EINVAL;
+  tr_raft_wal_recovery_t recovery = {0};
+  int result = tr_raft_wal_storage_load(adapter->wal, &recovery);
+  if (result != SALTS_OK)
+    goto finish;
+  if (index != recovery.snapshot_index || term != recovery.snapshot_term) {
+    result = SALTS_ENOENT;
+    goto finish;
+  }
+  if (!recovery.has_snapshot_configuration || !recovery.snapshot_source.read_at ||
+      recovery.snapshot_source.size != recovery.snapshot_size) {
+    result = SALTS_EPROTO;
+    goto finish;
+  }
+  if (recovery.snapshot_size > capacity) {
+    result = SALTS_ENOSPC;
+    goto finish;
+  }
+  result = read_image(&recovery.snapshot_source, buffer, (size_t)recovery.snapshot_size);
+  if (result == SALTS_OK) {
+    *out_point = (tr_raft_snapshot_point_t){index, term, recovery.snapshot_configuration};
+    *out_size = (size_t)recovery.snapshot_size;
+  }
+finish:
+  tr_raft_wal_recovery_destroy(&recovery);
+  return result;
+}
+
 static int restore_checkpoint(m3_namespace_local_store_v1_t *store,
     const tr_raft_wal_recovery_t *recovery) {
   const tr_raft_snapshot_source_t *source = &recovery->snapshot_source;
@@ -45,26 +96,27 @@ static int restore_checkpoint(m3_namespace_local_store_v1_t *store,
   if (!bytes)
     return SALTS_ENOMEM;
 
-  size_t offset = 0u;
-  int result = SALTS_OK;
-  while (offset < size) {
-    const size_t remaining = size - offset;
-    size_t read_size = 0u;
-    result = source->read_at(source->context, offset, bytes + offset, remaining, &read_size);
-    if (result != SALTS_OK)
-      break;
-    if (!read_size || read_size > remaining) {
-      result = SALTS_EPROTO;
-      break;
-    }
-    offset += read_size;
-  }
+  int result = read_image(source, bytes, size);
   if (result == SALTS_OK) {
     result = map_store_result(m3_namespace_local_store_restore_snapshot_v1(
         store, recovery->snapshot_index, bytes, size));
   }
   free(bytes);
   return result;
+}
+
+static void configure_replay(const tr_raft_wal_recovery_t *recovery, tr_raft_core_config_t *core) {
+  core->initial_configuration = recovery->has_snapshot_configuration
+      ? &recovery->snapshot_configuration : NULL;
+  core->initial_term = recovery->term;
+  core->initial_vote = recovery->voted_for;
+  core->initial_last_log_index = recovery->snapshot_index;
+  core->initial_last_log_term = recovery->snapshot_term;
+  /* WAL recovery may allocate a buffer even when Raft requires a NULL entry pointer. */
+  core->initial_log_entries = recovery->entry_count ? recovery->entries : NULL;
+  core->initial_log_entry_count = recovery->entry_count;
+  core->initial_commit_index = recovery->commit_index;
+  core->initial_applied_index = recovery->snapshot_index;
 }
 
 int m3_namespace_raft_restore_wal_v1(m3_namespace_local_store_v1_t *store,
@@ -81,18 +133,7 @@ int m3_namespace_raft_restore_wal_v1(m3_namespace_local_store_v1_t *store,
              recovery->snapshot_source.size || recovery->has_snapshot_configuration) {
     return SALTS_EPROTO;
   }
-
-  core->initial_configuration = recovery->has_snapshot_configuration
-      ? &recovery->snapshot_configuration : NULL;
-  core->initial_term = recovery->term;
-  core->initial_vote = recovery->voted_for;
-  core->initial_last_log_index = recovery->snapshot_index;
-  core->initial_last_log_term = recovery->snapshot_term;
-  /* WAL recovery may allocate a buffer even when Raft requires a NULL entry pointer. */
-  core->initial_log_entries = recovery->entry_count ? recovery->entries : NULL;
-  core->initial_log_entry_count = recovery->entry_count;
-  core->initial_commit_index = recovery->commit_index;
-  core->initial_applied_index = store->applied_index;
+  configure_replay(recovery, core);
   return SALTS_OK;
 }
 
@@ -213,8 +254,106 @@ static int store_checkpoint(void *context, tr_raft_index_t index, tr_raft_term_t
   return result;
 }
 
-int m3_namespace_raft_adapter_open_wal_v1(
+static bool same_membership(const tr_raft_conf_t *a, const tr_raft_conf_t *b) {
+  if (a->phase != b->phase || a->transition_id != b->transition_id ||
+      a->member_count != b->member_count)
+    return false;
+  for (size_t i = 0u; i < a->member_count; ++i)
+    if (a->members[i].node_id != b->members[i].node_id || a->members[i].roles != b->members[i].roles)
+      return false;
+  return true;
+}
+
+static int verify_duplicate(const tr_raft_wal_recovery_t *recovery,
+    const m3_namespace_raft_peer_checkpoint_v1_t *peer) {
+  uint8_t digest[SALTS_CRYPTO_SHA256_DIGEST_SIZE];
+  if (peer->point.term != recovery->snapshot_term || peer->size != recovery->snapshot_size ||
+      !same_membership(&peer->point.configuration, &recovery->snapshot_configuration))
+    return SALTS_EPROTO;
+  if (salts_crypto_sha256(peer->bytes, peer->size, digest) != SALTS_CRYPTO_OK)
+    return SALTS_EIO;
+  return memcmp(digest, recovery->snapshot_source.digest, sizeof(digest)) ? SALTS_EPROTO : SALTS_OK;
+}
+
+static int acknowledge_term(tr_raft_wal_storage_t *wal, tr_raft_wal_recovery_t *recovery,
+    tr_raft_term_t leader_term) {
+  if (leader_term == recovery->term)
+    return SALTS_OK;
+  /* A later term can send the same checkpoint after a lost ACK. Persist
+   * the term and clear the prior vote before acknowledging that leader. */
+  tr_raft_storage_t storage;
+  int result = tr_raft_wal_storage_bind(wal, &storage);
+  if (result != SALTS_OK) return result;
+  result = storage.begin(storage.context);
+  if (result != SALTS_OK) return result;
+  result = storage.write_hard_state(storage.context, leader_term, 0u);
+  if (result != SALTS_OK) {
+    const int rollback = storage.rollback(storage.context);
+    return rollback == SALTS_OK ? result : rollback;
+  }
+  result = storage.commit(storage.context);
+  if (result == SALTS_OK) {
+    recovery->term = leader_term;
+    recovery->voted_for = 0u;
+  }
+  return result;
+}
+
+static uint8_t member_roles(const tr_raft_conf_t *membership, tr_raft_node_id_t id) {
+  for (size_t i = 0u; i < membership->member_count; ++i)
+    if (membership->members[i].node_id == id)
+      return membership->members[i].roles;
+  return 0u;
+}
+
+static int recover_peer(tr_raft_wal_storage_t *wal, tr_raft_wal_recovery_t *recovery,
+    m3_namespace_local_store_v1_t *staged, tr_raft_core_config_t *core,
+    const m3_namespace_raft_peer_checkpoint_v1_t *peer) {
+  const tr_raft_snapshot_point_t *point = &peer->point;
+  if (!point->index || !point->term || peer->leader_term < point->term ||
+      peer->leader_term < recovery->term || point->index < recovery->snapshot_index ||
+      tr_raft_conf_validate(&point->configuration) != SALTS_OK)
+    return SALTS_EPROTO;
+  const uint8_t self = member_roles(&point->configuration, core->self_id);
+  const uint8_t voter = TR_RAFT_CONF_OLD_VOTER | TR_RAFT_CONF_NEW_VOTER;
+  if (!self)
+    return SALTS_EPROTO;
+  if (peer->leader_term == recovery->term && recovery->voted_for &&
+      (!(self & voter) || !(member_roles(&point->configuration, recovery->voted_for) & voter)))
+    return SALTS_EPROTO;
+
+  const bool duplicate = point->index == recovery->snapshot_index;
+  if (!duplicate && point->index <= recovery->commit_index) {
+    /* The durable log already covers this transfer. Replay our committed
+     * suffix, even if more entries committed while the checkpoint was in flight. */
+    const uint64_t offset = point->index - recovery->snapshot_index - 1u;
+    if (offset >= recovery->entry_count || recovery->entries[offset].term != point->term)
+      return SALTS_EPROTO;
+    const int result = acknowledge_term(wal, recovery, peer->leader_term);
+    return result == SALTS_OK ? m3_namespace_raft_restore_wal_v1(staged, recovery, core) : result;
+  }
+  int result = map_store_result(m3_namespace_local_store_restore_snapshot_v1(
+      staged, point->index, peer->bytes, peer->size));
+  if (result != SALTS_OK) return result;
+  if (duplicate) {
+    result = verify_duplicate(recovery, peer);
+    if (result == SALTS_OK)
+      result = acknowledge_term(wal, recovery, peer->leader_term);
+  } else {
+    result = tr_raft_wal_storage_install_snapshot(wal, peer->leader_term, point->index,
+        point->term, &point->configuration, peer->bytes, peer->size);
+    if (result != SALTS_OK) return result;
+    tr_raft_wal_recovery_destroy(recovery);
+    result = tr_raft_wal_storage_load(wal, recovery);
+  }
+  if (result == SALTS_OK)
+    configure_replay(recovery, core);
+  return result;
+}
+
+static int open_wal(
     const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
+    const m3_namespace_raft_peer_checkpoint_v1_t *peer,
     m3_namespace_raft_adapter_v1_t **out_adapter) {
   if (!out_adapter)
     return SALTS_EINVAL;
@@ -223,6 +362,10 @@ int m3_namespace_raft_adapter_open_wal_v1(
     return SALTS_EINVAL;
   if (config->snapshot_entry_threshold > config->wal.max_log_entries)
     return SALTS_EINVAL;
+  const uint64_t wal_limit = config->wal.max_snapshot_bytes
+      ? config->wal.max_snapshot_bytes : TR_RAFT_WAL_DEFAULT_MAX_SNAPSHOT_BYTES;
+  if (peer && peer->size > wal_limit)
+    return SALTS_ERANGE;
 
   m3_namespace_local_store_v1_t staged = {0};
   m3_namespace_raft_adapter_v1_t *adapter = NULL;
@@ -243,7 +386,8 @@ int m3_namespace_raft_adapter_open_wal_v1(
   result = tr_raft_wal_storage_load(adapter->wal, &recovery);
   if (result != SALTS_OK)
     goto finish;
-  result = m3_namespace_raft_restore_wal_v1(&staged, &recovery, &service.core);
+  result = peer ? recover_peer(adapter->wal, &recovery, &staged, &service.core, peer)
+                : m3_namespace_raft_restore_wal_v1(&staged, &recovery, &service.core);
   if (result != SALTS_OK)
     goto finish;
   result = tr_raft_wal_storage_bind(adapter->wal, &service.storage);
@@ -251,8 +395,6 @@ int m3_namespace_raft_adapter_open_wal_v1(
     goto finish;
   service.state_machine = m3_namespace_raft_state_machine_v1(adapter);
   if (config->snapshot_entry_threshold) {
-    const uint64_t wal_limit = config->wal.max_snapshot_bytes
-        ? config->wal.max_snapshot_bytes : TR_RAFT_WAL_DEFAULT_MAX_SNAPSHOT_BYTES;
     const size_t namespace_limit = m3_namespace_local_store_snapshot_limit_v1(store);
     service.snapshot_policy = (tr_raft_snapshot_policy_t){
         .applied_entry_threshold = config->snapshot_entry_threshold,
@@ -286,6 +428,23 @@ finish:
   adapter->reads.store = store;
   *out_adapter = adapter;
   return SALTS_OK;
+}
+
+int m3_namespace_raft_adapter_open_wal_v1(
+    const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
+    m3_namespace_raft_adapter_v1_t **out_adapter) {
+  return open_wal(config, store, NULL, out_adapter);
+}
+
+int m3_namespace_raft_adapter_open_peer_checkpoint_v1(
+    const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
+    const m3_namespace_raft_peer_checkpoint_v1_t *checkpoint,
+    m3_namespace_raft_adapter_v1_t **out_adapter) {
+  if (!checkpoint || !checkpoint->bytes) {
+    if (out_adapter) *out_adapter = NULL;
+    return SALTS_EINVAL;
+  }
+  return open_wal(config, store, checkpoint, out_adapter);
 }
 
 tr_raft_service_t *m3_namespace_raft_adapter_service_v1(m3_namespace_raft_adapter_v1_t *adapter) {

@@ -177,11 +177,12 @@ if(TURBOP2P_BUILD_TURBORAFT_M3 AND TARGET mesh_object)
   target_include_directories(mesh_namespace_raft PRIVATE src)
   target_link_libraries(mesh_namespace_raft
     PUBLIC TurboP2P::MeshObject TurboRaft::Service TurboRaft::WalStorage
-    PRIVATE Salts::Core)
+    PRIVATE Salts::Core Salts::Crypto)
   set_target_properties(mesh_namespace_raft PROPERTIES FOLDER "mesh/internal")
   if(BUILD_TESTS)
     turbop2p_add_mesh_native_test(test_m3_namespace_raft_wal mesh_namespace_raft)
     turbop2p_add_mesh_native_test(test_m3_raft_cluster mesh_namespace_raft)
+    target_link_libraries(test_m3_raft_cluster PRIVATE TurboRaft::SnapshotSender TurboRaft::SnapshotReceiver)
   endif()
 endif()
 

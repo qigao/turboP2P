@@ -41,6 +41,29 @@ int m3_namespace_raft_adapter_open_wal_v1(
     const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
     m3_namespace_raft_adapter_v1_t **out_adapter);
 
+/** Buffered TurboRaft snapshot provider. Copies the exact durable checkpoint
+ * into caller storage on the adapter owner. Failure clears point and size. */
+int m3_namespace_raft_provide_checkpoint_v1(void *context, tr_raft_index_t index,
+    tr_raft_term_t term, tr_raft_snapshot_point_t *out_point, uint8_t *buffer,
+    size_t capacity, size_t *out_size);
+
+typedef struct {
+  tr_raft_term_t leader_term;
+  tr_raft_snapshot_point_t point;
+  const uint8_t *bytes;
+  size_t size;
+} m3_namespace_raft_peer_checkpoint_v1_t;
+
+/** Restart a stopped replica from a completed, authenticated peer transfer.
+ * Open requires the same empty store and exclusive ownership as open_wal.
+ * The image is borrowed for the call. Success permits the final peer ACK.
+ * A failure leaves the output empty. After a WAL write, ordinary open can
+ * recover durable state. Repeating the same durable checkpoint is supported. */
+int m3_namespace_raft_adapter_open_peer_checkpoint_v1(
+    const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
+    const m3_namespace_raft_peer_checkpoint_v1_t *checkpoint,
+    m3_namespace_raft_adapter_v1_t **out_adapter);
+
 /**
  * Close read admission and complete outstanding reads with UNAVAILABLE.
  * The callback may observe EBUSY from a reentrant close. Otherwise close

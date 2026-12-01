@@ -8,6 +8,8 @@
 #include <core/error_codes.h>
 #include <file/fs.h>
 #include <threads/threads.h>
+#include <turboraft/raft_snapshot_receiver.h>
+#include <turboraft/raft_snapshot_sender.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +29,7 @@ enum {
   WAL_SEGMENTS = 4,
   WAL_TRANSACTION_BYTES = 8 * 1024,
   SNAPSHOT_CAPACITY = 4096,
+  SNAPSHOT_CHUNK_BYTES = 32,
   READ_DEADLINE_MS = 500
 };
 
@@ -56,6 +59,8 @@ typedef struct {
   m3_namespace_local_store_v1_t store;
   m3_namespace_raft_adapter_v1_t *adapter;
   char wal_prefix[SALTS_FS_MAX_PATH];
+  m3_namespace_raft_wal_config_v1_t config;
+  tr_raft_snapshot_request_t snapshot_requests[VOTER_COUNT];
 } cluster_node_t;
 
 typedef struct {
@@ -66,6 +71,8 @@ typedef struct {
   char *directory;
   manifest_bytes_t original, updated, replacement;
   lookup_capture_t read;
+  tr_raft_snapshot_sender_t *sender;
+  tr_raft_snapshot_receiver_t *receiver;
 } cluster_t;
 
 static int enqueue_message(void *context, const tr_raft_message_t *message) {
@@ -95,9 +102,23 @@ static uint32_t election_timeout(tr_raft_node_id_t id) {
   return ELECTION_TICKS + (uint32_t)(id - 1u);
 }
 
+static int enqueue_snapshot(void *context, const tr_raft_snapshot_request_t *request) {
+  cluster_node_t *leader = context;
+  if (request->peer_id < FIRST_VOTER || request->peer_id > THIRD_VOTER)
+    return SALTS_EINVAL;
+  leader->snapshot_requests[request->peer_id - 1u] = *request;
+  return SALTS_OK;
+}
+
+static void init_store(cluster_node_t *node) {
+  check_equal(m3_namespace_local_store_init_v1(&node->store, NAMESPACE_CAPACITY,
+      32u, 64u, MANIFEST_CAPACITY, 1024u, 4u), M3_NAMESPACE_LOCAL_OK);
+}
+
 static void node_open(cluster_t *cluster, tr_raft_node_id_t id, bool create) {
   cluster_node_t *node = &cluster->nodes[id - 1u];
-  const m3_namespace_raft_wal_config_v1_t config = {
+  const tr_raft_index_t threshold = node->config.snapshot_entry_threshold;
+  node->config = (m3_namespace_raft_wal_config_v1_t){
       .wal = {.path_prefix = node->wal_prefix,
           .segment_bytes = TR_RAFT_WAL_MIN_SEGMENT_BYTES,
           .max_transaction_bytes = WAL_TRANSACTION_BYTES, .max_live_segments = WAL_SEGMENTS,
@@ -107,12 +128,22 @@ static void node_open(cluster_t *cluster, tr_raft_node_id_t id, bool create) {
           .heartbeat_ticks = HEARTBEAT_TICKS, .election_min_ticks = ELECTION_TICKS,
           .election_max_ticks = ELECTION_TICKS + VOTER_COUNT - 1u,
           .initial_election_timeout_ticks = election_timeout(id), .max_log_entries = WAL_CAPACITY},
-      .transport = {.context = cluster, .enqueue = enqueue_message},
-      .max_pending_reads = 4u};
-  check_equal(m3_namespace_local_store_init_v1(&node->store, NAMESPACE_CAPACITY,
-      32u, 64u, MANIFEST_CAPACITY, 1024u, 4u), M3_NAMESPACE_LOCAL_OK);
-  check_equal(m3_namespace_raft_adapter_open_wal_v1(&config, &node->store, &node->adapter),
+      .transport = {.context = cluster, .enqueue = enqueue_message,
+          .snapshot_context = node, .enqueue_snapshot = enqueue_snapshot},
+      .snapshot_entry_threshold = threshold, .max_pending_reads = 4u};
+  init_store(node);
+  check_equal(m3_namespace_raft_adapter_open_wal_v1(&node->config, &node->store, &node->adapter),
       SALTS_OK);
+}
+
+static int activate_follower(void *context, tr_raft_term_t leader_term, tr_raft_index_t index,
+    tr_raft_term_t term, const tr_raft_conf_t *membership, const uint8_t *data, size_t size) {
+  cluster_node_t *node = context;
+  if (node->adapter) return SALTS_EBUSY;
+  const m3_namespace_raft_peer_checkpoint_v1_t peer = {
+      .leader_term = leader_term, .point = {index, term, *membership}, .bytes = data, .size = size};
+  return m3_namespace_raft_adapter_open_peer_checkpoint_v1(
+      &node->config, &node->store, &peer, &node->adapter);
 }
 
 static int node_close(cluster_node_t *node) {
@@ -207,6 +238,46 @@ static void check_committed(cluster_node_t *node, uint64_t index,
   check_lookup(&capture, index, manifest);
 }
 
+static void transfer_checkpoint(cluster_t *cluster, cluster_node_t *follower,
+    const m3_namespace_raft_peer_checkpoint_v1_t *peer, bool corrupt_final) {
+  check_equal(tr_raft_snapshot_sender_begin(cluster->sender, peer->leader_term, peer->point.index,
+      peer->point.term, &peer->point.configuration, peer->bytes, peer->size), SALTS_OK);
+  for (size_t offset = 0u; offset < peer->size;) {
+    tr_raft_snapshot_chunk_t chunk;
+    check_equal(tr_raft_snapshot_sender_next_chunk(cluster->sender, &chunk), SALTS_OK);
+    check_equal(chunk.snapshot_offset, offset);
+    check_greater(chunk.data_length, 0u);
+    check_true(chunk.data_length <= peer->size - offset);
+    offset += chunk.data_length;
+    check_equal(chunk.done, offset == peer->size);
+    tr_raft_snapshot_receive_result_t received;
+    if (chunk.done && corrupt_final) {
+      uint8_t damaged[SNAPSHOT_CHUNK_BYTES];
+      check_true(chunk.data_length <= sizeof(damaged));
+      memcpy(damaged, chunk.data, chunk.data_length);
+      damaged[0] ^= 1u;
+      chunk.data = damaged;
+      check_equal(tr_raft_snapshot_receiver_handle(cluster->receiver, &chunk, &received), SALTS_EPROTO);
+      check_false(received.ack.accepted);
+      check_null(follower->adapter);
+      return;
+    }
+    check_equal(tr_raft_snapshot_receiver_handle(cluster->receiver, &chunk, &received), SALTS_OK);
+    check_equal(received.installed, chunk.done);
+    check_true(received.ack.accepted);
+    if (chunk.done) {
+      check_committed(follower, peer->point.index, &cluster->updated);
+      /* Losing the final ACK must not repeat installation. */
+      check_equal(tr_raft_snapshot_receiver_handle(cluster->receiver, &chunk, &received), SALTS_OK);
+      check_false(received.installed);
+      check_true(received.ack.accepted);
+    } else {
+      check_null(follower->adapter);
+    }
+    check_equal(tr_raft_snapshot_sender_acknowledge(cluster->sender, &received.ack), SALTS_OK);
+  }
+}
+
 static void wait_for_catch_up(cluster_t *cluster, tr_raft_node_id_t leader,
     cluster_node_t *follower, uint64_t index) {
   for (size_t round = 0u; follower->store.applied_index < index && round < CATCH_UP_ROUNDS; ++round)
@@ -256,6 +327,8 @@ spec("M3 namespace across three TurboRaft WAL voters") {
   }
 
   after_each() {
+    tr_raft_snapshot_sender_destroy(cluster.sender);
+    tr_raft_snapshot_receiver_destroy(cluster.receiver);
     int close_result = SALTS_OK;
     for (size_t i = 0u; i < VOTER_COUNT; ++i) {
       const int result = node_close(&cluster.nodes[i]);
@@ -296,6 +369,121 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_equal(node_close(follower), SALTS_OK);
     node_open(&cluster, THIRD_VOTER, false);
     check_committed(follower, receipt.index, &cluster.updated);
+  }
+
+  it("transfers a compacted checkpoint before resuming log replication") {
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    cluster_node_t *follower = &cluster.nodes[THIRD_VOTER - 1u];
+    check_equal(node_close(leader), SALTS_OK);
+    leader->config.snapshot_entry_threshold = 2u;
+    node_open(&cluster, FIRST_VOTER, false);
+    elect_and_commit(&cluster);
+    check_equal(node_close(follower), SALTS_OK);
+    follower->config.wal.create_if_missing = false;
+    const tr_raft_operation_status_t base = propose_put(leader, 2u, &cluster.updated);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    cluster.replacement = make_manifest(0x33u);
+    const tr_raft_operation_status_t tail = propose_put(leader, 3u, &cluster.replacement);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(leader, tail.index, &cluster.replacement);
+    const tr_raft_snapshot_request_t request = leader->snapshot_requests[THIRD_VOTER - 1u];
+    check_equal(request.peer_id, THIRD_VOTER);
+    check_equal(request.snapshot_index, base.index);
+    check_equal(request.snapshot_term, base.term);
+
+    uint8_t image[SNAPSHOT_CAPACITY];
+    size_t size;
+    tr_raft_snapshot_point_t point;
+    check_equal(m3_namespace_raft_provide_checkpoint_v1(leader->adapter, base.index, base.term + 1u,
+        &point, image, sizeof(image), &size), SALTS_ENOENT);
+    check_equal(m3_namespace_raft_provide_checkpoint_v1(leader->adapter, base.index, base.term,
+        &point, image, 1u, &size), SALTS_ENOSPC);
+    check_equal(size, 0u);
+    check_equal(point.index, 0u);
+    check_equal(m3_namespace_raft_provide_checkpoint_v1(leader->adapter, request.snapshot_index,
+        request.snapshot_term, &point, image, sizeof(image), &size), SALTS_OK);
+    const tr_raft_snapshot_sender_config_t send_config = {.self_id = FIRST_VOTER, .peer_id = THIRD_VOTER,
+        .max_snapshot_bytes = sizeof(image), .chunk_size = SNAPSHOT_CHUNK_BYTES, .max_inflight_chunks = 1u};
+    const tr_raft_snapshot_receiver_config_t receive_config = {.self_id = THIRD_VOTER,
+        .max_snapshot_bytes = sizeof(image), .max_buffered_snapshot_bytes = sizeof(image),
+        .install = activate_follower, .install_context = follower};
+    check_equal(tr_raft_snapshot_sender_create(&send_config, &cluster.sender), SALTS_OK);
+    check_equal(tr_raft_snapshot_receiver_create(&receive_config, &cluster.receiver), SALTS_OK);
+    init_store(follower);
+    check_equal(activate_follower(follower, request.leader_term, point.index + 1u,
+        point.term, &point.configuration, image, size), SALTS_EPROTO);
+    check_null(follower->adapter);
+    check_equal(follower->store.count, 0u);
+    const m3_namespace_raft_peer_checkpoint_v1_t peer = {
+        .leader_term = request.leader_term, .point = point, .bytes = image, .size = size};
+    transfer_checkpoint(&cluster, follower, &peer, true);
+    tr_raft_snapshot_sender_reset(cluster.sender);
+    m3_namespace_local_store_destroy_v1(&follower->store);
+    node_open(&cluster, THIRD_VOTER, false);
+    check_committed(follower, base.index - 1u, &cluster.original);
+    check_equal(node_close(follower), SALTS_OK);
+    init_store(follower);
+    transfer_checkpoint(&cluster, follower, &peer, false);
+    tr_raft_snapshot_sender_status_t sent;
+    check_equal(tr_raft_snapshot_sender_get_status(cluster.sender, &sent), SALTS_OK);
+    check_true(sent.complete);
+    check_equal(tr_raft_service_snapshot_completed(node_service(leader), request.peer_id, sent.snapshot_index),
+        SALTS_OK);
+    drain_messages(&cluster);
+    wait_for_catch_up(&cluster, FIRST_VOTER, follower, tail.index);
+    check_committed(follower, tail.index, &cluster.replacement);
+
+    const tr_raft_operation_status_t next = propose_put(leader, 4u, &cluster.original);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(follower, next.index, &cluster.original);
+    uint8_t committed_image[SNAPSHOT_CAPACITY];
+    size_t committed_size;
+    tr_raft_snapshot_point_t committed_point;
+    check_equal(m3_namespace_raft_provide_checkpoint_v1(leader->adapter, next.index, next.term,
+        &committed_point, committed_image, sizeof(committed_image), &committed_size), SALTS_OK);
+    const tr_raft_operation_status_t later = propose_put(leader, 5u, &cluster.original);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(follower, later.index, &cluster.original);
+    check_equal(node_close(follower), SALTS_OK);
+    init_store(follower);
+    check_equal(activate_follower(follower, request.leader_term, committed_point.index,
+        committed_point.term, &committed_point.configuration, committed_image, committed_size), SALTS_OK);
+    check_equal(node_status(follower).log_base_index, base.index);
+    check_committed(follower, later.index, &cluster.original);
+    check_equal(node_close(follower), SALTS_OK);
+    init_store(follower);
+    /* A well-formed image at the same coordinates must still match the durable bytes. */
+    uint8_t different[SNAPSHOT_CAPACITY];
+    size_t different_size;
+    m3_namespace_local_store_v1_t view = leader->store;
+    view.applied_index = point.index;
+    check_equal(m3_namespace_local_store_write_snapshot_v1(
+        &view, different, sizeof(different), &different_size), M3_NAMESPACE_LOCAL_OK);
+    check_equal(activate_follower(follower, request.leader_term, point.index,
+        point.term, &point.configuration, different, different_size), SALTS_EPROTO);
+    tr_raft_conf_t different_membership = point.configuration;
+    ++different_membership.transition_id;
+    check_equal(activate_follower(follower, request.leader_term, point.index,
+        point.term, &different_membership, image, size), SALTS_EPROTO);
+    check_null(follower->adapter);
+    check_equal(follower->store.applied_index, 0u);
+    check_equal(activate_follower(follower, request.leader_term + 1u, point.index,
+        point.term, &point.configuration, image, size), SALTS_OK);
+    check_equal(node_status(follower).term, request.leader_term + 1u);
+    check_committed(follower, later.index, &cluster.original);
+    check_equal(node_close(follower), SALTS_OK);
+    init_store(follower);
+    check_equal(activate_follower(follower, request.leader_term, point.index,
+        point.term, &point.configuration, image, size), SALTS_EPROTO);
+    check_null(follower->adapter);
+    m3_namespace_local_store_destroy_v1(&follower->store);
+    node_open(&cluster, THIRD_VOTER, false);
+    check_equal(node_status(follower).term, request.leader_term + 1u);
+    check_committed(follower, later.index, &cluster.original);
   }
 
   it("fences an isolated leader's read and write through failover") {

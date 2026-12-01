@@ -1112,3 +1112,35 @@ T1b.3d.10e. Production gateway integration and remote snapshot delivery
 remain tracked by #88.
 
 Workflow and run name T1b.3d.10h. Exact-head CI required.
+
+## T1b.3d.10i — Restore a lagging replica from its leader's checkpoint
+
+CI #296 passed commit `b77f24d`. The WAL adapter supplies the buffered
+TurboRaft snapshot provider callback. It copies the durable image and its
+membership for the requested log index and term into caller-owned storage.
+The sender can continue using that copy while the leader advances.
+
+On receipt, the owner binds the transfer to its authorized leader and Raft
+group, quiesces the replica and releases the old adapter. A completed,
+digest-verified transfer can then call
+`m3_namespace_raft_adapter_open_peer_checkpoint_v1` with an empty store.
+Startup validates the namespace image and membership, installs the checkpoint
+through the WAL, and activates the recovered log and namespace before the
+owner acknowledges completion. A retry of the durable checkpoint checks
+its term, membership and SHA-256 digest. When the local committed log
+already covers the matching index and term, startup replays local state
+through its latest commit. A newer leader term is persisted
+before acknowledgement. Stale terms are rejected.
+
+The three-voter test delivers protocol messages in process. It takes one
+replica offline, advances the other two past compaction, then drives
+TurboRaft's chunk sender and receiver. A damaged final chunk gets a
+negative acknowledgement and the old WAL still opens. A successful retry
+restores the compacted state, replays the leader's pending suffix, and
+replicates a subsequent write. Restart coverage includes retransmission
+after an acknowledgement is lost. Production network routing and gateway
+integration remain tracked by #88.
+
+Run `test_m3_raft_cluster` in the opt-in native WAL build from T1b.3d.10e.
+
+Workflow and run name T1b.3d.10i. Exact-head CI required.
