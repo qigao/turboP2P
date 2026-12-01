@@ -177,6 +177,16 @@ int mesh_service_authority_revoke_identity_v1(mesh_service_authority_v1_t *a,
     retire_identity(a,slot);
     return MESH_OK;
 }
+int mesh_service_authority_get_identity_v1(mesh_service_authority_v1_t *a,
+    const uint8_t node[32],mesh_mgmt_certificate_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    if(!a || !a->identities || !node) return MESH_ERR_INVALID_ARG;
+    size_t slot=identity_find(a,node);
+    if(slot==a->identity_capacity || !identity_current(a,slot,realtime_ms()))
+        return MESH_ERR_UNAUTHORIZED;
+    *out=a->identities[slot].certificate; return MESH_OK;
+}
 int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *a,
     const mesh_service_claim_v1_t *c,const mesh_delivery_backend_v1_t *delivery,uint64_t *out_generation) {
     if(!out_generation) return MESH_ERR_INVALID_ARG;

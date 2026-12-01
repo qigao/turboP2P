@@ -19,6 +19,7 @@ add_library(foundation STATIC
   "${mesh_src}/mesh_wire_tlv.c"
   "${mesh_src}/mesh_mgmt_envelope.c"
   "${mesh_src}/mesh_mgmt_identity.c"
+  "${mesh_src}/mesh_service_scope.c"
   "${mesh_src}/mesh_mgmt_session.c"
   "${mesh_src}/mesh_mgmt_replay.c"
   "${mesh_src}/mesh_mgmt_execution_wire.c"

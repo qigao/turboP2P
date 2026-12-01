@@ -114,16 +114,13 @@ mesh_mgmt_service_publisher_result_t mesh_mgmt_service_publisher_set_epoch_alloc
   return MESH_MGMT_SERVICE_PUBLISHER_OK;
 }
 
-mesh_mgmt_service_publisher_result_t
-mesh_mgmt_service_publisher_publish_cached_v1(mesh_mgmt_service_publisher_v1_t *publisher,
-                                              const mesh_mgmt_service_publish_v1_t *service,
-                                              uint64_t *out_record_epoch) {
-  mesh_mgmt_service_announcement_v1_t announcement;
+static mesh_mgmt_service_publisher_result_t
+publish_announcement(mesh_mgmt_service_publisher_v1_t *publisher,
+    mesh_mgmt_service_announcement_v1_t announcement,uint64_t *out_record_epoch) {
   mesh_mgmt_sign_input_v1_t sign_input;
   uint8_t payload[MESH_MGMT_SERVICE_RECORD_V1_MAX_SIZE];
   uint8_t frame[MESH_MGMT_SERVICE_FRAME_V1_MAX];
-  char key[MESH_MGMT_SERVICE_DHT_KEY_V1_SIZE];
-  size_t dns_length;
+  char key[MESH_MGMT_SCOPED_SERVICE_DHT_KEY_SIZE];
   size_t payload_len = 0u;
   size_t frame_len = 0u;
   size_t key_len = 0u;
@@ -133,17 +130,12 @@ mesh_mgmt_service_publisher_publish_cached_v1(mesh_mgmt_service_publisher_v1_t *
   if (!out_record_epoch)
     return MESH_MGMT_SERVICE_PUBLISHER_INVALID_ARG;
   *out_record_epoch = 0u;
-  if (!publisher || !service || !service->dns_name)
-    return MESH_MGMT_SERVICE_PUBLISHER_INVALID_ARG;
+  if (!publisher) return MESH_MGMT_SERVICE_PUBLISHER_INVALID_ARG;
   if (publisher->state != MESH_MGMT_SERVICE_PUBLISHER_READY || publisher->in_api ||
       !publisher->node || publisher->signer.state != MESH_MGMT_PEER_SIGNER_READY)
     return MESH_MGMT_SERVICE_PUBLISHER_INVALID_STATE;
   if (publisher->sequence_exhausted || publisher->next_record_epoch == 0u)
     return MESH_MGMT_SERVICE_PUBLISHER_RESOURCE_EXHAUSTED;
-
-  dns_length = bounded_dns_length(service->dns_name);
-  if (dns_length > MESH_MGMT_SERVICE_DNS_NAME_MAX)
-    return MESH_MGMT_SERVICE_PUBLISHER_ENCODE_FAILED;
 
   publisher->in_api = 1u;
   now_ms = publisher_now_ms(publisher);
@@ -162,15 +154,8 @@ mesh_mgmt_service_publisher_publish_cached_v1(mesh_mgmt_service_publisher_v1_t *
     else
       publisher->next_record_epoch = record_epoch + 1u;
   }
-  memset(&announcement, 0, sizeof(announcement));
   memcpy(announcement.owner_node_id, publisher->signer.origin_node_id,
          sizeof(announcement.owner_node_id));
-  announcement.service_type = MESH_MGMT_SERVICE_RPC;
-  announcement.address_family = (mesh_mgmt_service_address_family_t)service->address_family;
-  memcpy(announcement.virtual_address, service->virtual_address,
-         sizeof(announcement.virtual_address));
-  memcpy(announcement.dns_name, service->dns_name, dns_length + 1u);
-  announcement.port = service->port;
   announcement.record_epoch = record_epoch;
   announcement.expires_at_ms = now_ms + publisher->signer.frame_ttl_ms;
 
@@ -219,10 +204,15 @@ mesh_mgmt_service_publisher_publish_cached_v1(mesh_mgmt_service_publisher_v1_t *
     return publisher_finish(publisher, MESH_MGMT_SERVICE_PUBLISHER_SIGN_FAILED);
   }
 
-  publisher->last_record_result = mesh_mgmt_service_dht_key_build_v1(
-      publisher->signer.mesh_id_hash, publisher->signer.origin_node_id, key, sizeof(key), &key_len);
+  if(announcement.service_type==MESH_MGMT_SERVICE_SCOPED)
+    publisher->last_record_result=mesh_mgmt_scoped_service_dht_key_build_v1(
+        publisher->signer.mesh_id_hash,publisher->signer.origin_node_id,&announcement.scope,key,sizeof(key),&key_len);
+  else
+    publisher->last_record_result=mesh_mgmt_service_dht_key_build_v1(
+        publisher->signer.mesh_id_hash,publisher->signer.origin_node_id,key,sizeof(key),&key_len);
   if (publisher->last_record_result != MESH_MGMT_SERVICE_RECORD_OK ||
-      key_len != MESH_MGMT_SERVICE_DHT_KEY_V1_LENGTH) {
+      key_len!=(announcement.service_type==MESH_MGMT_SERVICE_SCOPED?
+          MESH_MGMT_SCOPED_SERVICE_DHT_KEY_LENGTH:MESH_MGMT_SERVICE_DHT_KEY_V1_LENGTH)) {
     mesh_mgmt_crypto_wipe(frame, sizeof(frame));
     return publisher_finish(publisher, MESH_MGMT_SERVICE_PUBLISHER_ENCODE_FAILED);
   }
@@ -239,6 +229,35 @@ mesh_mgmt_service_publisher_publish_cached_v1(mesh_mgmt_service_publisher_v1_t *
       publisher->next_record_epoch = record_epoch + 1u;
   }
   return publisher_finish(publisher, MESH_MGMT_SERVICE_PUBLISHER_OK);
+}
+
+mesh_mgmt_service_publisher_result_t mesh_mgmt_service_publisher_publish_cached_v1(
+    mesh_mgmt_service_publisher_v1_t *publisher,const mesh_mgmt_service_publish_v1_t *service,
+    uint64_t *out_record_epoch) {
+  if(!out_record_epoch) return MESH_MGMT_SERVICE_PUBLISHER_INVALID_ARG;
+  *out_record_epoch=0u;
+  if(!service || !service->dns_name) return MESH_MGMT_SERVICE_PUBLISHER_INVALID_ARG;
+  size_t length=bounded_dns_length(service->dns_name);
+  if(length>MESH_MGMT_SERVICE_DNS_NAME_MAX) return MESH_MGMT_SERVICE_PUBLISHER_ENCODE_FAILED;
+  mesh_mgmt_service_announcement_v1_t announcement={0};
+  announcement.service_type=MESH_MGMT_SERVICE_RPC;
+  announcement.address_family=(mesh_mgmt_service_address_family_t)service->address_family;
+  memcpy(announcement.virtual_address,service->virtual_address,sizeof(announcement.virtual_address));
+  memcpy(announcement.dns_name,service->dns_name,length+1u);
+  announcement.port=service->port;
+  return publish_announcement(publisher,announcement,out_record_epoch);
+}
+mesh_mgmt_service_publisher_result_t mesh_mgmt_service_publisher_publish_scoped_cached_v1(
+    mesh_mgmt_service_publisher_v1_t *publisher,const mesh_service_scope_v1_t *scope,
+    uint64_t *out_record_epoch) {
+  if(!out_record_epoch) return MESH_MGMT_SERVICE_PUBLISHER_INVALID_ARG;
+  *out_record_epoch=0u;
+  if(!mesh_service_scope_valid_v1(scope) ||
+     scope->protocol_id==MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID)
+    return MESH_MGMT_SERVICE_PUBLISHER_INVALID_ARG;
+  mesh_mgmt_service_announcement_v1_t announcement={0};
+  announcement.service_type=MESH_MGMT_SERVICE_SCOPED; announcement.scope=*scope;
+  return publish_announcement(publisher,announcement,out_record_epoch);
 }
 
 void mesh_mgmt_service_publisher_destroy_v1(mesh_mgmt_service_publisher_v1_t *publisher) {

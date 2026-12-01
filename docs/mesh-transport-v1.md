@@ -317,3 +317,37 @@ the local Win32/POSIX implementation and use the existing SaltsBase
 threads/threads.h API in every configuration. The native fixture already
 links Salts::Core. No compatibility wrapper or new dependency; no timing
 or test selection changes. Exact-head CI required.
+
+## T1b.3d.4a — scoped service publication and verified selection
+
+CI #234 passed exact `4acff1c`, including the actual composed native
+Management/Routing test. Preserve the canonical RPC virtual-service
+record for that different active service type. Extend the existing service
+record codec, verification and publisher with a disjoint SCOPED type:
+owner NODE, exact canonical Service Scope, persistent record epoch and
+expiry; no DNS, virtual IP or port. Use the same MMP signed envelope,
+certificate verification and epoch allocator. Owner/scope-specific DHT
+key hashes the complete 112-byte scope so unrelated resources cannot
+overwrite one another. RPC cache resolution rejects scoped records.
+
+MeshManagement adds a bounded directory for one exact current Network
+epoch. Raw signed record and expected owner/certificate are verified
+against the configured trust and current independently enrolled identity.
+Expiry retains owner/scope high-water and is bounded by both original
+wall expiry and local monotonic remaining lifetime. Exact-scope selection
+is deterministic by owner ID; identity revocation/replacement invalidates
+cached selection. No service grant, route lease, physical dial address
+or association is installed by discovery. A selected target is used by
+the existing application Ticket controller; the controller still requires
+the separate service grant and actual management association.
+
+Extend the existing real three-node fixture with actual scoped publication
+into C's original P2P DHT cache, reading the signed record from that cache
+and explicitly handing the bytes to A's verified directory. Wrong signature,
+wrong owner, stale epoch and different resource are rejected, and a
+discovered target without its application grant still cannot issue a
+request. The existing positive automatic MMP/Stream case uses the selected
+managed node. This qualifies publication and selection, NOT nonadjacent
+DHT dissemination or automatic management association discovery. Those
+remain T1b.3d.4b. Existing native workflow caption T1b.3d.4a; no additional
+workflow or polling owner.

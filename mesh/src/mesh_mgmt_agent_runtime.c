@@ -960,6 +960,8 @@ mesh_mgmt_agent_runtime_read_cached_service_v1(mesh_mgmt_agent_runtime_v1_t *run
   runtime->last_service_record_result =
       mesh_mgmt_service_record_verify_v1(&verify_input, &record);
   mesh_mgmt_crypto_wipe(frame, sizeof(frame));
+  if(runtime->last_service_record_result==MESH_MGMT_SERVICE_RECORD_OK && record.service_type!=MESH_MGMT_SERVICE_RPC)
+    runtime->last_service_record_result=MESH_MGMT_SERVICE_RECORD_INVALID_SCHEMA;
   if (runtime->last_service_record_result != MESH_MGMT_SERVICE_RECORD_OK) {
     mesh_mgmt_crypto_wipe(&record, sizeof(record));
     return runtime_fail(runtime, MESH_MGMT_AGENT_RUNTIME_SERVICE_RECORD_FAILED);

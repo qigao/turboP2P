@@ -68,6 +68,11 @@ int mesh_service_authority_enroll_v1(mesh_service_authority_v1_t *authority,
 int mesh_service_authority_revoke_identity_v1(mesh_service_authority_v1_t *authority,
     const uint8_t managed_node_id[32],uint64_t principal_epoch,uint64_t serial);
 
+/* Read the current enrolled identity for discovery, independent of grants.
+ * Returns a copy, not a membership or service permission. */
+int mesh_service_authority_get_identity_v1(mesh_service_authority_v1_t *authority,
+    const uint8_t managed_node_id[32],mesh_mgmt_certificate_v1_t *out);
+
 /* One formal grant API. Match both enrolled principals and their verified
  * Fabric members, exact resource scope, current Network epochs and live
  * adjacent membership generation (Direct) or exact current signed topology,

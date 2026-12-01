@@ -9,6 +9,9 @@
 #include "mesh_mgmt_association.h"
 #include "mesh_stream_mgmt_ticket.h"
 #include "mesh_service_stream_control.h"
+#include "mesh_mgmt_service_publisher.h"
+#include "mesh_mgmt_service_catalog.h"
+#include "mesh_multi_network_internal.h"
 #endif
 #ifdef MESH_TEST_ROUTED_STREAM
 #include "mesh_transport_endpoint_registry.h"
@@ -3728,7 +3731,7 @@ static int routed_service_receiver(void *context,const mesh_stream_bind_claims_v
 static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
     mesh_mgmt_association_t *association[2],mesh_service_authority_v1_t authority[2],
     const mesh_service_claim_v1_t *application,const mesh_stream_mgmt_ticket_request_v1_t *message,
-    uint8_t keys[3][32],const uint8_t principal[2][32],association_events_t events[2]) {
+    const uint8_t selected_target[32],uint8_t keys[3][32],const uint8_t principal[2][32],association_events_t events[2]) {
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
     mesh_stream_bind_store_v1_t stores[2]={0};
     mesh_transport_endpoint_registry_t *r[2]={0};
@@ -3753,7 +3756,8 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
     check_equal(MESH_OK,routed_service_receiver(&sink,NULL,&config,&callback,&context));
     memcpy(config.receiver.stream_id,message->stream_id,MESH_STREAM_ID_SIZE);
     config.receiver.stream_epoch=message->stream_epoch;
-    const uint8_t *target=application->responder_node_id;
+    const uint8_t *target=selected_target;
+    check_equal(application->responder_node_id,target,32u);
     /* Management permission alone does not admit the application request. */
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_start_v1(&control[0],target,message,&config));
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_take_v1(&control[0],1,&h[0]));
@@ -3841,6 +3845,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     mesh_service_authority_v1_t authority[2]={0};
     mesh_mgmt_association_t *s[2]={0};
     association_events_t events[2]={0};
+    mesh_mgmt_peer_signer_config_v1_t publish_signer={0};
     uint64_t grant[2]={0};
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
     for(size_t i=0;i<2u;++i) {
@@ -3878,6 +3883,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         uint8_t wrong[32]={0x42};
         check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(&cfg,wrong,&s[i]));
         check_equal(MESH_OK,mesh_mgmt_association_create_v1(&cfg,keys[k],&s[i]));
+        if(i==1u) publish_signer=cfg.signer;
     }
     uint64_t deadline=monotonic_ms()+5000u;
     while(monotonic_ms()<deadline &&
@@ -3908,7 +3914,47 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     memcpy(request.service.network_uid,top->network_uid.bytes,16u);
     request.service.network_generation=top->network_generation; request.service.policy_epoch=top->policy_epoch;
     mesh_service_claim_v1_t application=claim; application.service=request.service;
-    qualify_automatic_ticket(f,n,s,authority,&application,&request,keys,principal,events);
+    /* Real publisher uses C's original Fabric P2P cache owner. The fixture
+     * explicitly supplies the signed cached bytes to A's directory; global
+     * nonadjacent DHT lookup is a distinct qualification. */
+    p2p_node_t *publisher_node=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[2]));
+    check_not_null(publisher_node);
+    mesh_mgmt_service_publisher_v1_t publisher={0};
+    check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_init_v1(&publisher,
+        publisher_node,&publish_signer,1u));
+    uint64_t published=0u;
+    check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_publish_scoped_cached_v1(
+        &publisher,&application.service,&published));
+    check_equal(1u,published);
+    char key[MESH_MGMT_SCOPED_SERVICE_DHT_KEY_SIZE]; size_t key_len=0u;
+    check_equal(MESH_MGMT_SERVICE_RECORD_OK,mesh_mgmt_scoped_service_dht_key_build_v1(
+        application.mesh_id_hash,application.responder_node_id,&application.service,key,sizeof(key),&key_len));
+    check_equal(MESH_MGMT_SCOPED_SERVICE_DHT_KEY_LENGTH,key_len);
+    uint8_t advertisement[MESH_MGMT_SERVICE_FRAME_V1_MAX]; size_t advertisement_len=sizeof(advertisement);
+    check_equal(P2P_OK,p2p_dht_get_cached(publisher_node,key,advertisement,&advertisement_len));
+    mesh_mgmt_service_catalog_t *catalog=NULL;
+    check_equal(MESH_OK,mesh_mgmt_service_catalog_create_v1(&authority[0],n[0],4u,15000u,&catalog));
+    mesh_mgmt_service_record_v1_t selected={0};
+    check_equal(MESH_ERR_NOT_FOUND,mesh_mgmt_service_catalog_select_v1(catalog,&application.service,&selected));
+    advertisement[advertisement_len-1u]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_service_catalog_ingest_v1(catalog,application.responder_node_id,
+        cert[1],sizeof(cert[1]),advertisement,advertisement_len));
+    advertisement[advertisement_len-1u]^=1u;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_service_catalog_ingest_v1(catalog,application.initiator_node_id,
+        cert[1],sizeof(cert[1]),advertisement,advertisement_len));
+    check_equal(MESH_OK,mesh_mgmt_service_catalog_ingest_v1(catalog,application.responder_node_id,
+        cert[1],sizeof(cert[1]),advertisement,advertisement_len));
+    check_equal(MESH_ERR_STALE_EPOCH,mesh_mgmt_service_catalog_ingest_v1(catalog,application.responder_node_id,
+        cert[1],sizeof(cert[1]),advertisement,advertisement_len));
+    mesh_service_scope_v1_t other=application.service; other.resource_digest[0]^=1u;
+    check_equal(MESH_ERR_NOT_FOUND,mesh_mgmt_service_catalog_select_v1(catalog,&other,&selected));
+    check_equal(MESH_OK,mesh_mgmt_service_catalog_select_v1(catalog,&application.service,&selected));
+    check_equal(application.responder_node_id,selected.owner_node_id,32u);
+    check_equal(ids[2],selected.publisher.transport_peer_id,32u);
+    check_equal(0u,mesh_service_authority_authorize_v1(&authority[0],&application));
+    qualify_automatic_ticket(f,n,s,authority,&application,&request,selected.owner_node_id,keys,principal,events);
+    mesh_mgmt_service_publisher_destroy_v1(&publisher);
+    mesh_mgmt_service_catalog_destroy_v1(catalog);
     size_t previous_requests=events[1].requests;
     ++request.stream_epoch;
     uint8_t payload[MESH_STREAM_MGMT_TICKET_REQUEST_V2_SIZE]; size_t payload_len=0u;

@@ -240,6 +240,7 @@ turbop2p_add_mesh_data_library(mesh_management MeshManagement
   src/mesh_mgmt_endpoint_record.c
   src/mesh_mgmt_endpoint_publisher.c
   src/mesh_mgmt_service_record.c
+  src/mesh_mgmt_service_catalog.c
   src/mesh_mgmt_service_publisher.c
   src/mesh_mgmt_p2p_adapter.c
   src/mesh_mgmt_p2p_peer.c
