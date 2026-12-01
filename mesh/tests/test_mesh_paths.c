@@ -4070,10 +4070,45 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
         for(size_t j=0;j<2u;++j) check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority[i],grants[i][j]));
     }
 }
-static mesh_service_access_info_v1_t access_info(mesh_service_access_t *a) {
+static mesh_service_access_info_v1_t access_info(mesh_service_access_t *a,const mesh_service_stream_key_v1_t *key) {
     mesh_service_access_info_v1_t info={0};
-    check_equal(MESH_OK,mesh_service_access_query_v1(a,&info));
+    check_equal(MESH_OK,mesh_service_access_query_v1(a,key,&info));
     return info;
+}
+static mesh_service_access_peer_info_v1_t access_peer_info(mesh_service_access_t *a,const uint8_t remote[32]) {
+    mesh_service_access_peer_info_v1_t info={0};
+    check_equal(MESH_OK,mesh_service_access_peer_query_v1(a,remote,&info));
+    return info;
+}
+static void pump_access(mesh_fabric_t *f[3],mesh_service_access_t *access[3]) {
+    routing_poll_three(f);
+    for(size_t i=0;i<3u;++i) check_equal(MESH_OK,mesh_service_access_progress_v1(access[i]));
+}
+static void publish_access_scope(mesh_fabric_t *f[3],mesh_mgmt_service_publisher_v1_t *publisher,
+    const mesh_service_claim_v1_t *claim,int routed) {
+    uint64_t published=0u;
+    check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_publish_scoped_cached_v1(
+        publisher,&claim->service,&published));
+    char key[MESH_MGMT_SCOPED_SERVICE_DHT_KEY_SIZE]; size_t key_len=0u;
+    check_equal(MESH_MGMT_SERVICE_RECORD_OK,mesh_mgmt_scoped_service_dht_key_build_v1(
+        claim->mesh_id_hash,claim->responder_node_id,&claim->service,key,sizeof(key),&key_len));
+    p2p_node_t *relay=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[1]));
+    p2p_node_t *requester=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[0]));
+    check_not_null(relay); check_not_null(requester);
+    uint8_t advertisement[MESH_MGMT_SERVICE_FRAME_V1_MAX]; size_t len=sizeof(advertisement);
+    uint64_t deadline=monotonic_ms()+5000u;
+    int cached=P2P_ERR_NOT_FOUND;
+    p2p_node_t *destination=routed?relay:requester;
+    while(cached==P2P_ERR_NOT_FOUND && monotonic_ms()<deadline) {
+        routing_poll_three(f);
+        len=sizeof(advertisement);
+        cached=p2p_dht_get_cached(destination,key,advertisement,&len);
+    }
+    check_equal(P2P_OK,cached);
+    if(routed) {
+        len=sizeof(advertisement);
+        check_equal(P2P_ERR_NOT_FOUND,p2p_dht_get_cached(requester,key,advertisement,&len));
+    }
 }
 static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     mesh_routing_t *router[3],mesh_routing_topology_v1_t *top,const uint8_t issuer[32],
@@ -4081,170 +4116,253 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     mesh_service_authority_v1_t authority[2],mesh_mgmt_association_registry_t *registry[2],
     const mesh_mgmt_association_config_v1_t templates[2],const mesh_service_claim_v1_t *management,
     const mesh_service_claim_v1_t *application,const mesh_stream_mgmt_ticket_request_v1_t *request,
-    mesh_mgmt_service_publisher_v1_t *publisher) {
+    mesh_mgmt_service_publisher_v1_t *publisher,const mesh_service_claim_v1_t *side_claim,
+    const mesh_mgmt_association_config_v1_t *side_template,const uint8_t renewed[MESH_MGMT_CERTIFICATE_V1_SIZE]) {
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
-    mesh_stream_bind_store_v1_t stores[2]={0};
-    mesh_transport_endpoint_registry_t *endpoints[2]={0};
-    mesh_service_access_config_v1_t cfg[2]={0};
-    mesh_service_access_t *access[2]={0};
-    mesh_transport_endpoint_handle_v1_t h[2]={0};
-    routed_service_sinks_t sink={0};
-    mesh_stream_mgmt_ticket_request_v1_t msg=*request;
-    msg.stream_id[0]^=0x40u;
-    memcpy(sink.stream_ids[0],msg.stream_id,MESH_STREAM_ID_SIZE);
-    mesh_stream_transport_config_v1_t sender={0};
+    /* Owner order A, C, B. Reinstall policy for B's renewed identity. */
+    const size_t node[3]={0u,2u,1u};
+    mesh_service_authority_v1_t middle={0};
+    mesh_mgmt_association_registry_t *middle_registry=NULL;
+    mesh_service_authority_v1_t *auth[3]={&authority[0],&authority[1],&middle};
+    check_equal(MESH_OK,mesh_service_authority_init_v1(&middle,f[1],management->mesh_id_hash,
+        authority[0].trusted_issuer_key,3u,2u));
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(&middle,templates[0].signer.hello.certificate,
+        sizeof(templates[0].signer.hello.certificate)));
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(&middle,renewed,MESH_MGMT_CERTIFICATE_V1_SIZE));
+    check_equal(MESH_OK,mesh_mgmt_association_registry_create_v1(n[1],&middle,1u,&middle_registry));
+    uint64_t side_policy[2]={0};
+    check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registry[0],side_claim,backend,
+        monotonic_ms()+60000u,&side_policy[0]));
+    check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(middle_registry,side_claim,backend,
+        monotonic_ms()+60000u,&side_policy[1]));
+    mesh_mgmt_association_registry_t *registries[3]={registry[0],registry[1],middle_registry};
+    mesh_mgmt_peer_signer_config_v1_t middle_signer=side_template->signer;
+    memcpy(middle_signer.hello.certificate,renewed,MESH_MGMT_CERTIFICATE_V1_SIZE);
+    mesh_mgmt_service_publisher_v1_t middle_publisher={0};
+    p2p_node_t *middle_node=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[1]));
+    check_not_null(middle_node);
+    check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_init_v1(
+        &middle_publisher,middle_node,&middle_signer,1u));
+    mesh_stream_bind_store_v1_t stores[3]={0};
+    mesh_transport_endpoint_registry_t *endpoints[3]={0};
+    mesh_service_access_t *access[3]={0};
+    mesh_transport_endpoint_handle_v1_t h[2][3]={0};
+    routed_service_sinks_t sinks[2]={0};
+    for(size_t k=0;k<3u;++k) {
+        mesh_stream_bind_store_config_v1_t store_cfg={4u,30000u,{mesh_service_authority_authorize_v1,auth[k]}};
+        mesh_stream_registry_config_v1_t endpoint_cfg={3u,2u,3u+k};
+        check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&stores[k],&store_cfg));
+        check_equal(MESH_OK,mesh_transport_endpoint_registry_create_v1(n[node[k]],&endpoint_cfg,&endpoints[k]));
+        mesh_service_access_config_v1_t cfg={.associations=registries[k],
+            .stream={.network=n[node[k]],.delivery=backend,.endpoints=endpoints[k],
+                .authority=auth[k],.store=&stores[k],.member_private_key=keys[node[k]],
+                .principal_private_key=k==2u?side_template->signer.private_key:principal[k],
+                .receiver=k?routed_service_receiver:NULL,.receiver_context=k?&sinks[k-1u]:NULL},
+            .signer=k==2u?middle_signer:templates[k].signer,
+            .dispatch=k==2u?side_template->dispatch:templates[k].dispatch,
+            .association_capacity=k?1u:2u,.request_capacity=3u,.control_capacity=2u,
+            .catalog_capacity=4u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=30000u};
+        check_equal(MESH_OK,mesh_service_access_create_v1(&cfg,&access[k]));
+    }
+    mesh_stream_mgmt_ticket_request_v1_t denied=*request;
+    denied.stream_id[0]^=0x40u; denied.service.resource_digest[0]^=0x40u;
+    mesh_service_claim_v1_t denied_claim=*application; denied_claim.service=denied.service;
+    mesh_stream_transport_config_v1_t denied_config={0};
     mesh_stream_transport_event_fn callback=NULL; void *context=NULL;
-    check_equal(MESH_OK,routed_service_receiver(&sink,NULL,&sender,&callback,&context));
-    memcpy(sender.receiver.stream_id,msg.stream_id,MESH_STREAM_ID_SIZE);
-    sender.receiver.stream_epoch=msg.stream_epoch;
-    for(size_t i=0;i<2u;++i) {
-        mesh_stream_bind_store_config_v1_t store_cfg={4u,30000u,{mesh_service_authority_authorize_v1,&authority[i]}};
-        mesh_stream_registry_config_v1_t endpoint_cfg={2u,2u,3u+i};
-        check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&stores[i],&store_cfg));
-        check_equal(MESH_OK,mesh_transport_endpoint_registry_create_v1(n[i*2u],&endpoint_cfg,&endpoints[i]));
-        cfg[i]=(mesh_service_access_config_v1_t){.associations=registry[i],
-            .stream={.network=n[i*2u],.delivery=backend,.endpoints=endpoints[i],
-                .authority=&authority[i],.store=&stores[i],.member_private_key=keys[i*2u],
-                .principal_private_key=principal[i],.receiver=i?routed_service_receiver:NULL,.receiver_context=&sink},
-            .signer=templates[i].signer,.dispatch=templates[i].dispatch,
-            .control_capacity=2u,.catalog_capacity=4u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=30000u};
-        check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],management));
+    check_equal(MESH_OK,routed_service_receiver(&sinks[0],NULL,&denied_config,&callback,&context));
+    memcpy(denied_config.receiver.stream_id,denied.stream_id,MESH_STREAM_ID_SIZE);
+    denied_config.receiver.stream_epoch=denied.stream_epoch;
+    mesh_service_stream_key_v1_t denied_key=routed_control_key(&denied);
+    publish_access_scope(f,publisher,&denied_claim,1);
+    check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&denied,&denied_config));
+    check_equal(MESH_SERVICE_ACCESS_QUEUED,access_info(access[0],&denied_key).state);
+    uint64_t deadline=monotonic_ms()+5000u;
+    while(access_info(access[0],&denied_key).state!=MESH_SERVICE_ACCESS_FAILED && monotonic_ms()<deadline)
+        pump_access(f,access);
+    mesh_service_access_info_v1_t refused=access_info(access[0],&denied_key);
+    check_equal(MESH_SERVICE_ACCESS_FAILED,refused.state);
+    check_equal(MESH_ERR_UNAUTHORIZED,refused.result);
+    check_equal(application->responder_node_id,refused.selected_owner,32u);
+    check_equal(0u,refused.peer.management.grant_generation);
+    check_equal(0u,mesh_service_authority_authorize_v1(auth[0],management));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_access_take_v1(access[0],&denied_key,&h[0][0]));
+    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[0],&denied_key,&refused));
+    /* A requests two C resources and one B resource in one pool. */
+    const size_t receiver[3]={1u,1u,2u},sink_slot[3]={0u,1u,0u};
+    const uint8_t mask[3]={0x20u,0x10u,0x08u};
+    mesh_stream_mgmt_ticket_request_v1_t msg[3]={*request,*request,*request};
+    mesh_service_claim_v1_t app[3]={*application,*application,*side_claim};
+    mesh_stream_transport_config_v1_t sender[3]={0};
+    mesh_service_stream_key_v1_t stream_key[3];
+    uint64_t grants[2][3]={0};
+    for(size_t q=0;q<3u;++q) {
+        size_t k=receiver[q];
+        msg[q].stream_id[0]^=mask[q];
+        msg[q].service=application->service; msg[q].service.resource_digest[0]^=mask[q];
+        app[q].service=msg[q].service; stream_key[q]=routed_control_key(&msg[q]);
+        memcpy(sinks[k-1u].stream_ids[sink_slot[q]],msg[q].stream_id,MESH_STREAM_ID_SIZE);
+        check_equal(MESH_OK,routed_service_receiver(&sinks[k-1u],NULL,&sender[q],&callback,&context));
+        memcpy(sender[q].receiver.stream_id,msg[q].stream_id,MESH_STREAM_ID_SIZE);
+        sender[q].receiver.stream_epoch=msg[q].stream_epoch;
+        publish_access_scope(f,k==1u?publisher:&middle_publisher,&app[q],k==1u);
+        check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[0],&app[q],backend,&grants[0][q]));
+        check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[k],&app[q],backend,&grants[1][q]));
     }
-    p2p_node_t *relay=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[1]));
-    p2p_node_t *requester=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[0]));
-    check_not_null(relay); check_not_null(requester);
-    uint64_t grants[2]={0},deadline=0u;
-    mesh_service_claim_v1_t app=*application;
-    for(size_t attempt=0;attempt<2u;++attempt) {
-        /* Two distinct fresh advertisements force actual remote DHT reads.
-         * The first is not authorized, the second has separate app grants. */
-        msg.service=application->service;
-        msg.service.resource_digest[0]^=(uint8_t)(attempt?0x20u:0x40u);
-        app.service=msg.service;
-        uint64_t published=0u;
-        check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_publish_scoped_cached_v1(
-            publisher,&msg.service,&published));
-        char key[MESH_MGMT_SCOPED_SERVICE_DHT_KEY_SIZE]; size_t key_len=0u;
-        check_equal(MESH_MGMT_SERVICE_RECORD_OK,mesh_mgmt_scoped_service_dht_key_build_v1(
-            app.mesh_id_hash,app.responder_node_id,&msg.service,key,sizeof(key),&key_len));
-        uint8_t advertisement[MESH_MGMT_SERVICE_FRAME_V1_MAX]; size_t len=sizeof(advertisement);
-        deadline=monotonic_ms()+5000u;
-        int cached=P2P_ERR_NOT_FOUND;
-        while(cached==P2P_ERR_NOT_FOUND && monotonic_ms()<deadline) {
-            routing_poll_three(f);
-            len=sizeof(advertisement);
-            cached=p2p_dht_get_cached(relay,key,advertisement,&len);
-        }
-        check_equal(P2P_OK,cached);
-        len=sizeof(advertisement);
-        check_equal(P2P_ERR_NOT_FOUND,p2p_dht_get_cached(requester,key,advertisement,&len));
-        check_equal(MESH_OK,mesh_service_access_create_v1(&cfg[0],&access[0]));
-        if(attempt) {
-            for(size_t i=0;i<2u;++i)
-                check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority[i],&app,backend,&grants[i]));
-            check_equal(MESH_OK,mesh_service_access_create_v1(&cfg[1],&access[1]));
-            check_equal(MESH_OK,mesh_service_access_listen_v1(access[1],management->initiator_node_id));
-            check_equal(MESH_MGMT_ASSOCIATION_IDLE,access_info(access[1]).management.state);
-        }
-        check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&msg,&sender));
-        check_equal(MESH_SERVICE_ACCESS_DISCOVERING,access_info(access[0]).state);
-        deadline=monotonic_ms()+5000u;
-        int result=MESH_ERR_BUSY;
-        while(result==MESH_ERR_BUSY && monotonic_ms()<deadline) {
-            routing_poll_three(f);
-            check_equal(MESH_OK,mesh_service_access_progress_v1(access[0]));
-            if(attempt) check_equal(MESH_OK,mesh_service_access_progress_v1(access[1]));
-            result=mesh_service_access_take_v1(access[0],&h[0]);
-        }
-        if(!attempt) {
-            check_equal(MESH_ERR_UNAUTHORIZED,result);
-            check_equal(0u,mesh_service_authority_authorize_v1(&authority[0],management));
-            check_equal(0u,access_info(access[0]).management.grant_generation);
-            check_equal(app.responder_node_id,access_info(access[0]).selected_owner,32u);
-            check_equal(MESH_OK,mesh_service_access_destroy_v1(access[0])); access[0]=NULL;
-        } else {
-            check_equal(MESH_OK,result);
-            check_equal(app.responder_node_id,access_info(access[0]).selected_owner,32u);
-            check_equal(MESH_SERVICE_ACCESS_COMPLETE,access_info(access[0]).state);
-            check_true(access_info(access[0]).management.grant_generation!=0u);
-            check_equal(templates[0].policy_generation,access_info(access[0]).management.policy_generation);
-        }
-        len=sizeof(advertisement);
-        check_equal(P2P_OK,p2p_dht_get_cached(requester,key,advertisement,&len));
+    for(size_t k=1u;k<3u;++k) {
+        check_equal(MESH_OK,mesh_service_access_listen_v1(access[k],management->initiator_node_id));
+        check_equal(MESH_MGMT_ASSOCIATION_IDLE,access_peer_info(access[k],management->initiator_node_id).management.state);
     }
-    mesh_service_stream_key_v1_t stream_key=routed_control_key(&msg);
+    for(size_t q=0;q<3u;++q)
+        check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&msg[q],&sender[q]));
+    check_equal(MESH_ERR_ALREADY_EXISTS,mesh_service_access_start_v1(access[0],&msg[0],&sender[0]));
+    ++denied.stream_epoch; ++denied_config.receiver.stream_epoch;
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_service_access_start_v1(access[0],&denied,&denied_config));
+    check_equal(MESH_OK,mesh_service_access_cancel_v1(access[0],&stream_key[2]));
+    check_equal(MESH_ERR_CLOSED,mesh_service_access_take_v1(access[0],&stream_key[2],&h[0][2]));
+    check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&msg[2],&sender[2]));
     deadline=monotonic_ms()+5000u;
-    int accepted=MESH_ERR_BUSY;
-    while((accepted==MESH_ERR_BUSY || accepted==MESH_ERR_NOT_FOUND) && monotonic_ms()<deadline) {
-        routing_poll_three(f);
-        for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_service_access_progress_v1(access[i]));
-        accepted=mesh_service_access_accept_v1(access[1],&stream_key,&h[1]);
+    for(;;) {
+        size_t available=0u;
+        for(size_t q=0;q<3u;++q) {
+            mesh_service_access_info_v1_t info=access_info(access[0],&stream_key[q]);
+            check_equal(MESH_OK,info.result);
+            if(info.state==MESH_SERVICE_ACCESS_AVAILABLE) ++available;
+        }
+        if(available==3u) break;
+        check_true(monotonic_ms()<deadline);
+        pump_access(f,access);
     }
-    check_equal(MESH_OK,accepted);
-    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_take_v1(access[0],&(mesh_transport_endpoint_handle_v1_t){0}));
+    mesh_service_access_info_v1_t first=access_info(access[0],&stream_key[0]);
+    mesh_service_access_info_v1_t second=access_info(access[0],&stream_key[1]);
+    mesh_service_access_info_v1_t third=access_info(access[0],&stream_key[2]);
+    check_equal(app[0].responder_node_id,first.selected_owner,32u);
+    check_equal(app[1].responder_node_id,second.selected_owner,32u);
+    check_equal(app[2].responder_node_id,third.selected_owner,32u);
+    check_equal(first.peer.management.association_id,second.peer.management.association_id,16u);
+    check_equal(first.peer.management.grant_generation,second.peer.management.grant_generation);
+    check_true(memcmp(first.peer.management.association_id,third.peer.management.association_id,16u)!=0);
+    check_true(first.peer.management.grant_generation!=third.peer.management.grant_generation);
+    check_equal(templates[0].policy_generation,first.peer.management.policy_generation);
+    check_equal(side_policy[0],third.peer.management.policy_generation);
+    check_equal(MESH_ERR_BUSY,mesh_service_access_release_peer_v1(access[0],management->responder_node_id));
+    for(size_t q=0;q<3u;++q) {
+        check_equal(MESH_OK,mesh_service_access_take_v1(access[0],&stream_key[q],&h[0][q]));
+        check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[0],&stream_key[q],&refused));
+        int accepted=MESH_ERR_BUSY; deadline=monotonic_ms()+5000u;
+        while((accepted==MESH_ERR_BUSY || accepted==MESH_ERR_NOT_FOUND) && monotonic_ms()<deadline) {
+            pump_access(f,access);
+            accepted=mesh_service_access_accept_v1(access[receiver[q]],management->initiator_node_id,&stream_key[q],&h[1][q]);
+        }
+        check_equal(MESH_OK,accepted);
+    }
     deadline=monotonic_ms()+5000u;
-    while((routed_stream_info(endpoints[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_READY ||
-           routed_stream_info(endpoints[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_READY) && monotonic_ms()<deadline)
-        routing_poll_three(f);
-    check_equal(MESH_TRANSPORT_SECURE_READY,routed_stream_info(endpoints[0],h[0]).secure_state);
-    check_equal(MESH_STREAM_CHANNEL_READY,routed_stream_info(endpoints[1],h[1]).receiver.state);
+    for(size_t q=0;q<3u;++q) {
+        size_t k=receiver[q];
+        while((routed_stream_info(endpoints[0],h[0][q]).secure_state!=MESH_TRANSPORT_SECURE_READY ||
+               routed_stream_info(endpoints[k],h[1][q]).receiver.state!=MESH_STREAM_CHANNEL_READY) &&
+               monotonic_ms()<deadline) pump_access(f,access);
+        check_equal(MESH_TRANSPORT_SECURE_READY,routed_stream_info(endpoints[0],h[0][q]).secure_state);
+        check_equal(MESH_STREAM_CHANNEL_READY,routed_stream_info(endpoints[k],h[1][q]).receiver.state);
+    }
+    /* Revoke only B's management policy, release its peer, then prove
+     * both C streams and B's handed-off stream still transmit. */
+    check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registry[0],side_policy[0]));
+    check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(middle_registry,side_policy[1]));
+    check_equal(MESH_MGMT_ASSOCIATION_CLOSED,access_peer_info(access[0],side_claim->responder_node_id).management.state);
+    check_equal(MESH_MGMT_ASSOCIATION_ESTABLISHED,access_peer_info(access[0],management->responder_node_id).management.state);
+    for(size_t q=0;q<2u;++q) {
+        size_t owner=q?2u:0u;
+        const uint8_t *remote=q?management->initiator_node_id:side_claim->responder_node_id;
+        deadline=monotonic_ms()+5000u;
+        int released=MESH_ERR_BUSY;
+        while(released==MESH_ERR_BUSY && monotonic_ms()<deadline) {
+            pump_access(f,access);
+            released=mesh_service_access_release_peer_v1(access[owner],remote);
+        }
+        check_equal(MESH_OK,released);
+        mesh_service_access_peer_info_v1_t gone={0};
+        check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_peer_query_v1(access[owner],remote,&gone));
+    }
     const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,4u,176u};
     const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
-    uint8_t payload[1200]; for(size_t i=0;i<sizeof(payload);++i) payload[i]=(uint8_t)((i+17u)%251u);
-    mesh_stream_frame_input_t frame={0};
-    memcpy(frame.stream_id,msg.stream_id,MESH_STREAM_ID_SIZE); frame.stream_epoch=msg.stream_epoch;
-    frame.type=MESH_STREAM_FRAME_OPEN; frame.metadata=metadata; frame.metadata_len=sizeof(metadata);
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0],&frame));
-    routed_stream_wait_credit(f,endpoints[0],h[0],600u,0u);
-    frame.type=MESH_STREAM_FRAME_DATA; frame.metadata=NULL; frame.metadata_len=0u;
-    frame.sequence=1u; frame.payload=payload; frame.payload_len=600u;
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0],&frame));
-    routed_stream_wait_credit(f,endpoints[0],h[0],1200u,600u);
-    frame.sequence=2u; frame.offset=600u; frame.payload=payload+600u; frame.flags=MESH_STREAM_FLAG_END_STREAM;
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0],&frame));
-    deadline=monotonic_ms()+5000u;
-    while(routed_stream_info(endpoints[0],h[0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED && monotonic_ms()<deadline)
-        routing_poll_three(f);
-    check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(endpoints[0],h[0]).sender_state);
-    frame.type=MESH_STREAM_FRAME_CLOSE; frame.sequence=3u; frame.offset=1200u; frame.flags=0u;
-    frame.payload=NULL; frame.payload_len=0u; frame.metadata=reason; frame.metadata_len=sizeof(reason);
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0],&frame));
-    deadline=monotonic_ms()+5000u;
-    while((routed_stream_info(endpoints[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
-           routed_stream_info(endpoints[1],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) && monotonic_ms()<deadline)
-        routing_poll_three(f);
-    check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[0],h[0]).secure_state);
-    check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[1],h[1]).secure_state);
-    check_equal(1u,sink.sinks[0].opens); check_equal(1u,sink.sinks[0].closes);
-    check_equal(sizeof(payload),sink.sinks[0].size); check_equal(payload,sink.sinks[0].bytes,sizeof(payload));
-    /* Preserve the topology withdrawal gate on the new actual association,
-     * rather than closing the original replay-failed association by hand
-     * after its route is already gone. */
-    for(size_t i=0;i<2u;++i) {
-        check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[i],h[i]));
-        check_equal(MESH_MGMT_ASSOCIATION_ESTABLISHED,access_info(access[i]).management.state);
-        check_equal(grants[i],mesh_service_authority_authorize_v1(&authority[i],&app));
+    uint8_t payload[3][1200];
+    mesh_stream_frame_input_t frame[3]={0};
+    for(size_t q=0;q<3u;++q) {
+        for(size_t k=0;k<sizeof(payload[q]);++k) payload[q][k]=(uint8_t)((k+17u+53u*q)%251u);
+        memcpy(frame[q].stream_id,msg[q].stream_id,MESH_STREAM_ID_SIZE); frame[q].stream_epoch=msg[q].stream_epoch;
+        frame[q].type=MESH_STREAM_FRAME_OPEN; frame[q].metadata=metadata; frame[q].metadata_len=sizeof(metadata);
+        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][q],&frame[q]));
     }
-    ++top->sequence; top->members[routing_index(top,ids[1])].transit=0u;
-    for(size_t i=0;i<3u;++i) check_equal(MESH_OK,routing_apply(router[i],top,issuer));
+    for(size_t q=0;q<3u;++q) routed_stream_wait_credit(f,endpoints[0],h[0][q],600u,0u);
+    for(size_t q=0;q<3u;++q) {
+        frame[q].type=MESH_STREAM_FRAME_DATA; frame[q].metadata=NULL; frame[q].metadata_len=0u;
+        frame[q].sequence=1u; frame[q].payload=payload[q]; frame[q].payload_len=600u;
+        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][q],&frame[q]));
+    }
+    for(size_t q=0;q<3u;++q) routed_stream_wait_credit(f,endpoints[0],h[0][q],1200u,600u);
+    for(size_t q=0;q<3u;++q) {
+        frame[q].sequence=2u; frame[q].offset=600u; frame[q].payload=payload[q]+600u;
+        frame[q].flags=MESH_STREAM_FLAG_END_STREAM;
+        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][q],&frame[q]));
+    }
     deadline=monotonic_ms()+5000u;
-    while((access_info(access[0]).management.state!=MESH_MGMT_ASSOCIATION_CLOSED ||
-           access_info(access[1]).management.state!=MESH_MGMT_ASSOCIATION_CLOSED) && monotonic_ms()<deadline)
-        routing_poll_three(f);
-    for(size_t i=0;i<2u;++i) {
-        check_equal(MESH_MGMT_ASSOCIATION_CLOSED,access_info(access[i]).management.state);
-        check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],management));
-        check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],&app));
+    for(size_t q=0;q<3u;++q) {
+        while(routed_stream_info(endpoints[0],h[0][q]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED &&
+              monotonic_ms()<deadline) routing_poll_three(f);
+        check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(endpoints[0],h[0][q]).sender_state);
+        frame[q].type=MESH_STREAM_FRAME_CLOSE; frame[q].sequence=3u; frame[q].offset=1200u; frame[q].flags=0u;
+        frame[q].payload=NULL; frame[q].payload_len=0u; frame[q].metadata=reason; frame[q].metadata_len=sizeof(reason);
+        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][q],&frame[q]));
+    }
+    deadline=monotonic_ms()+5000u;
+    for(size_t q=0;q<3u;++q) {
+        size_t k=receiver[q];
+        while((routed_stream_info(endpoints[0],h[0][q]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
+               routed_stream_info(endpoints[k],h[1][q]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) &&
+               monotonic_ms()<deadline) routing_poll_three(f);
+        check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[0],h[0][q]).secure_state);
+        check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[k],h[1][q]).secure_state);
+        routed_stream_sink_t *sink=&sinks[k-1u].sinks[sink_slot[q]];
+        check_equal(1u,sink->opens); check_equal(1u,sink->closes);
+        check_equal(sizeof(payload[q]),sink->size); check_equal(payload[q],sink->bytes,sizeof(payload[q]));
+        check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[0],h[0][q]));
+        check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[k],h[1][q]));
+        check_equal(grants[0][q],mesh_service_authority_authorize_v1(auth[0],&app[q]));
+        check_equal(grants[1][q],mesh_service_authority_authorize_v1(auth[k],&app[q]));
+    }
+    check_equal(first.peer.management.grant_generation,
+        access_peer_info(access[0],management->responder_node_id).management.grant_generation);
+    check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[0],grants[0][2]));
+    check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[2],grants[1][2]));
+    mesh_mgmt_service_publisher_destroy_v1(&middle_publisher);
+    mesh_mgmt_crypto_wipe(middle_signer.private_key,sizeof(middle_signer.private_key));
+    ++top->sequence; top->members[routing_index(top,ids[1])].transit=0u;
+    for(size_t k=0;k<3u;++k) check_equal(MESH_OK,routing_apply(router[k],top,issuer));
+    deadline=monotonic_ms()+5000u;
+    while((access_peer_info(access[0],management->responder_node_id).management.state!=MESH_MGMT_ASSOCIATION_CLOSED ||
+           access_peer_info(access[1],management->initiator_node_id).management.state!=MESH_MGMT_ASSOCIATION_CLOSED) &&
+           monotonic_ms()<deadline) routing_poll_three(f);
+    for(size_t k=0;k<2u;++k) {
+        const uint8_t *remote=k?management->initiator_node_id:management->responder_node_id;
+        check_equal(MESH_MGMT_ASSOCIATION_CLOSED,access_peer_info(access[k],remote).management.state);
+        check_equal(0u,mesh_service_authority_authorize_v1(auth[k],management));
+        for(size_t q=0;q<2u;++q) {
+            check_equal(0u,mesh_service_authority_authorize_v1(auth[k],&app[q]));
+            check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[k],grants[k][q]));
+        }
+    }
+    for(size_t k=0;k<3u;++k) {
         int stopped=MESH_ERR_BUSY; deadline=monotonic_ms()+5000u;
         while(stopped==MESH_ERR_BUSY && monotonic_ms()<deadline) {
             routing_poll_three(f);
-            stopped=mesh_service_access_destroy_v1(access[i]);
+            stopped=mesh_service_access_destroy_v1(access[k]);
         }
-        check_equal(MESH_OK,stopped); access[i]=NULL;
-        check_equal(MESH_OK,mesh_transport_endpoint_registry_destroy_v1(endpoints[i]));
-        mesh_stream_bind_store_destroy_v1(&stores[i]);
-        check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority[i],grants[i]));
+        check_equal(MESH_OK,stopped);
+        check_equal(MESH_OK,mesh_transport_endpoint_registry_destroy_v1(endpoints[k]));
+        mesh_stream_bind_store_destroy_v1(&stores[k]);
     }
+    check_equal(MESH_OK,mesh_mgmt_association_registry_destroy_v1(middle_registry));
+    mesh_service_authority_destroy_v1(&middle);
 }
 static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],mesh_routing_t *router[3],
     uint8_t keys[3][32],uint8_t ids[3][32],mesh_routing_topology_v1_t *top,const uint8_t issuer[32]) {
@@ -4272,7 +4390,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
     for(size_t i=0;i<2u;++i) {
         size_t k=i*2u;
-        check_equal(MESH_OK,mesh_service_authority_init_v1(&authority[i],f[k],claim.mesh_id_hash,cert_pub,4u,3u));
+        check_equal(MESH_OK,mesh_service_authority_init_v1(&authority[i],f[k],claim.mesh_id_hash,cert_pub,6u,3u));
         for(size_t j=0;j<2u;++j)
             check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority[i],cert[j],sizeof(cert[j])));
         check_equal(MESH_OK,mesh_mgmt_association_registry_create_v1(n[k],&authority[i],2u,&registry[i]));
@@ -4571,7 +4689,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         check_equal(MESH_OK,mesh_mgmt_association_destroy_v1(s[i]));
     }
     qualify_unified_access(f,n,router,top,issuer,keys,ids,principal,authority,registry,templates,
-        &claim,&application,&request,&publisher);
+        &claim,&application,&request,&publisher,&side_claim,&side_cfg,renewed);
     mesh_mgmt_service_publisher_destroy_v1(&publisher);
     for(size_t i=0;i<2u;++i) {
         check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registry[i],templates[i].policy_generation));

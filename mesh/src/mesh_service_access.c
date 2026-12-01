@@ -3,35 +3,67 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct mesh_service_access_s {
-    mesh_service_access_config_v1_t config;
-    mesh_mgmt_service_catalog_t *catalog;
+typedef struct {
+    uint8_t remote[32];
     mesh_mgmt_association_t *association;
     mesh_service_stream_control_v1_t control;
-    mesh_service_access_state_t state;
-    int result,stopping,has_transaction;
+    uint64_t policy_generation;
     mesh_stream_mgmt_ticket_result_t last_event_result;
+    int occupied,closing;
+} access_peer_t;
+typedef struct {
+    mesh_service_access_state_t state;
+    int result,has_transaction;
     uint64_t deadline_ms,grant_generation;
     mesh_mgmt_service_record_v1_t selected;
     mesh_service_claim_v1_t application;
     mesh_stream_mgmt_ticket_request_v1_t request;
     mesh_stream_transport_config_v1_t sender;
     mesh_service_stream_key_v1_t key;
+    access_peer_t *peer;
+} access_request_t;
+
+struct mesh_service_access_s {
+    mesh_service_access_config_v1_t config;
+    mesh_mgmt_service_catalog_t *catalog;
+    access_peer_t *peers;
+    access_request_t *requests,*query;
+    size_t cursor;
+    int stopping,processing;
 };
-static void fail_access(mesh_service_access_t *a,int rc) {
-    a->result=rc; a->state=MESH_SERVICE_ACCESS_FAILED;
+
+static mesh_service_stream_key_v1_t request_key(const mesh_stream_mgmt_ticket_request_v1_t *request) {
+    mesh_service_stream_key_v1_t key={.stream_epoch=request->stream_epoch,
+        .admission_generation=request->admission_generation};
+    memcpy(key.stream_id,request->stream_id,sizeof(key.stream_id)); return key;
+}
+static access_request_t *find_request(const mesh_service_access_t *a,const mesh_service_stream_key_v1_t *key) {
+    for(size_t i=0;i<a->config.request_capacity;++i) {
+        access_request_t *r=&a->requests[i];
+        if(r->state!=MESH_SERVICE_ACCESS_EMPTY && r->key.stream_epoch==key->stream_epoch &&
+           r->key.admission_generation==key->admission_generation &&
+           !memcmp(r->key.stream_id,key->stream_id,sizeof(key->stream_id))) return r;
+    }
+    return NULL;
+}
+static access_peer_t *find_peer(const mesh_service_access_t *a,const uint8_t remote[32]) {
+    for(size_t i=0;i<a->config.association_capacity;++i) {
+        access_peer_t *p=&a->peers[i];
+        if(p->occupied && !memcmp(p->remote,remote,32u)) return p;
+    }
+    return NULL;
+}
+static void fail_request(access_request_t *r,int rc) {
+    r->result=rc; r->state=MESH_SERVICE_ACCESS_FAILED;
 }
 static int service_event(void *context,const mesh_mgmt_dispatch_event_v1_t *event) {
-    mesh_service_access_t *a=context;
+    access_peer_t *p=context;
     switch(event->type) {
     case MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_REQUEST:
     case MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_ISSUED:
     case MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_CANCEL:
     case MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_TERMINAL:
-        /* The original verified dispatcher already authenticated this
-         * envelope. Controller-level rejection is a transaction fact,
-         * not a reason to close unrelated transactions. */
-        a->last_event_result=mesh_service_stream_control_receive_v1(&a->control,NULL,event);
+        p->last_event_result=mesh_service_stream_control_receive_v1(&p->control,NULL,event);
         break;
     default: break;
     }
@@ -47,226 +79,327 @@ int mesh_service_access_create_v1(const mesh_service_access_config_v1_t *cfg,mes
        cfg->control_capacity>MESH_SERVICE_STREAM_CONTROL_LIMIT || !cfg->catalog_capacity ||
        cfg->catalog_capacity>MESH_MGMT_SERVICE_CATALOG_LIMIT || !cfg->catalog_max_ttl_ms ||
        cfg->catalog_max_ttl_ms>MESH_MGMT_SERVICE_RECORD_MAX_TTL_MS || !cfg->association_ttl_ms ||
+       !cfg->request_capacity || cfg->request_capacity>MESH_SERVICE_ACCESS_LIMIT ||
+       !cfg->association_capacity || cfg->association_capacity>MESH_MGMT_ASSOCIATION_REGISTRY_LIMIT ||
        !(cfg->signer.hello.features&MESH_MGMT_FEATURE_STREAM_TICKET) ||
        cfg->signer.hello.features!=cfg->dispatch.session.features)
         return MESH_ERR_INVALID_ARG;
     mesh_service_access_t *a=calloc(1u,sizeof(*a));
     if(!a) return MESH_ERR_NO_MEMORY;
+    a->peers=calloc(cfg->association_capacity,sizeof(*a->peers));
+    a->requests=calloc(cfg->request_capacity,sizeof(*a->requests));
+    if(!a->peers || !a->requests) { free(a->peers); free(a->requests); free(a); return MESH_ERR_NO_MEMORY; }
+    int rc=mesh_mgmt_service_catalog_create_v1(cfg->stream.authority,cfg->stream.network,
+        cfg->catalog_capacity,cfg->catalog_max_ttl_ms,&a->catalog);
+    if(rc!=MESH_OK) { free(a->peers); free(a->requests); free(a); return rc; }
     a->config=*cfg; *out=a; return MESH_OK;
-}
-static int create_link(mesh_service_access_t *a,const mesh_mgmt_association_policy_selection_v1_t *p) {
-    uint64_t now=monotonic_ms();
-    if(!now || now>UINT64_MAX-a->config.association_ttl_ms) return MESH_ERR_NETWORK;
-    uint64_t deadline=now+a->config.association_ttl_ms;
-    if(deadline>p->deadline_ms) deadline=p->deadline_ms;
-    mesh_mgmt_association_config_v1_t config={.policy_generation=p->generation,.deadline_ms=deadline,
-        .signer=a->config.signer,.dispatch=a->config.dispatch,.on_event=service_event,.event_context=a};
-    int rc=mesh_mgmt_association_create_v1(a->config.associations,&config,
-        a->config.stream.member_private_key,&a->association);
-    mesh_mgmt_crypto_wipe(config.signer.private_key,sizeof(config.signer.private_key));
-    mesh_mgmt_crypto_wipe(a->config.signer.private_key,sizeof(a->config.signer.private_key));
-    if(rc!=MESH_OK) return rc;
-    mesh_service_stream_config_v1_t stream=a->config.stream;
-    stream.link.association=a->association;
-    rc=mesh_service_stream_control_init_v1(&a->control,&stream,a->config.control_capacity);
-    if(rc!=MESH_OK) mesh_mgmt_association_close_v1(a->association);
-    return rc;
 }
 static int select_policy(mesh_service_access_t *a,const uint8_t remote[32],int initiator,
     mesh_mgmt_association_policy_selection_v1_t *out) {
     return mesh_mgmt_association_policy_select_v1(a->config.associations,a->config.stream.network,
         a->config.stream.authority,remote,initiator,a->config.signer.hello.features,out);
 }
-static int select_application(mesh_service_access_t *a,const mesh_mgmt_association_policy_selection_v1_t *p) {
-    /* An independently installed management policy is not the application
-     * grant. Project its exact ordered identities onto the discovered scope
-     * and obtain the existing data-plane binding, never a new grant. */
-    a->application=p->claim; a->application.service=a->request.service;
-    mesh_service_endpoint_binding_v1_t binding;
-    int rc=mesh_service_authority_get_binding_v1(a->config.stream.authority,&a->application,&binding);
+static int peer_current(access_peer_t *p,mesh_mgmt_association_info_v1_t *info) {
+    if(p->closing) return MESH_ERR_CLOSED;
+    int rc=mesh_mgmt_association_query_v1(p->association,info);
     if(rc!=MESH_OK) return rc;
-    const mesh_mgmt_certificate_v1_t *published=&a->selected.publisher;
-    if(binding.delivery!=a->config.stream.delivery ||
-       memcmp(published->management_key,p->claim.responder_principal_key,32u) ||
-       memcmp(published->transport_peer_id,binding.responder_member,32u) ||
-       published->principal_epoch!=binding.responder_epoch ||
-       published->serial!=binding.responder_serial) return MESH_ERR_UNAUTHORIZED;
-    a->grant_generation=binding.grant_generation;
+    if(info->state==MESH_MGMT_ASSOCIATION_CLOSED) return info->result?info->result:MESH_ERR_CLOSED;
     return MESH_OK;
+}
+static int create_peer(mesh_service_access_t *a,const uint8_t remote[32],
+    const mesh_mgmt_association_policy_selection_v1_t *policy,access_peer_t **out) {
+    *out=NULL;
+    if(find_peer(a,remote)) return MESH_ERR_ALREADY_EXISTS;
+    access_peer_t *p=NULL;
+    for(size_t i=0;i<a->config.association_capacity;++i)
+        if(!a->peers[i].occupied) { p=&a->peers[i]; break; }
+    if(!p) return MESH_ERR_RESOURCE_EXHAUSTED;
+    uint64_t now=monotonic_ms();
+    if(!now || now>UINT64_MAX-a->config.association_ttl_ms) return MESH_ERR_NETWORK;
+    uint64_t deadline=now+a->config.association_ttl_ms;
+    if(deadline>policy->deadline_ms) deadline=policy->deadline_ms;
+    mesh_mgmt_association_config_v1_t config={.policy_generation=policy->generation,.deadline_ms=deadline,
+        .signer=a->config.signer,.dispatch=a->config.dispatch,.on_event=service_event,.event_context=p};
+    int rc=mesh_mgmt_association_create_v1(a->config.associations,&config,
+        a->config.stream.member_private_key,&p->association);
+    mesh_mgmt_crypto_wipe(config.signer.private_key,sizeof(config.signer.private_key));
+    if(rc!=MESH_OK) return rc;
+    p->occupied=1; p->policy_generation=policy->generation;
+    memcpy(p->remote,remote,32u);
+    mesh_service_stream_config_v1_t stream=a->config.stream;
+    stream.link.association=p->association;
+    rc=mesh_service_stream_control_init_v1(&p->control,&stream,a->config.control_capacity);
+    if(rc!=MESH_OK) {
+        /* Retain the exact failed owner until explicit checked release. */
+        p->closing=1; mesh_mgmt_association_close_v1(p->association); return rc;
+    }
+    *out=p; return MESH_OK;
+}
+static int select_application(mesh_service_access_t *a,access_request_t *r,
+    const mesh_mgmt_association_policy_selection_v1_t *policy) {
+    r->application=policy->claim; r->application.service=r->request.service;
+    mesh_service_endpoint_binding_v1_t binding;
+    int rc=mesh_service_authority_get_binding_v1(a->config.stream.authority,&r->application,&binding);
+    if(rc!=MESH_OK) return rc;
+    const mesh_mgmt_certificate_v1_t *published=&r->selected.publisher;
+    if(binding.delivery!=a->config.stream.delivery ||
+       memcmp(published->management_key,policy->claim.responder_principal_key,32u) ||
+       memcmp(published->transport_peer_id,binding.responder_member,32u) ||
+       published->principal_epoch!=binding.responder_epoch || published->serial!=binding.responder_serial)
+        return MESH_ERR_UNAUTHORIZED;
+    r->grant_generation=binding.grant_generation; return MESH_OK;
 }
 int mesh_service_access_start_v1(mesh_service_access_t *a,
     const mesh_stream_mgmt_ticket_request_v1_t *request,const mesh_stream_transport_config_v1_t *sender) {
     if(!a || !request || !sender) return MESH_ERR_INVALID_ARG;
     if(a->stopping) return MESH_ERR_CLOSED;
-    if(a->state!=MESH_SERVICE_ACCESS_IDLE) return MESH_ERR_BUSY;
+    if(a->processing) return MESH_ERR_BUSY;
     uint8_t encoded[MESH_STREAM_MGMT_TICKET_REQUEST_V2_SIZE]; size_t length=0u;
     if(mesh_stream_mgmt_ticket_request_encode_v1(request,encoded,sizeof(encoded),&length)!=MESH_STREAM_MGMT_TICKET_OK ||
        memcmp(request->stream_id,sender->receiver.stream_id,MESH_STREAM_ID_SIZE) ||
        request->stream_epoch!=sender->receiver.stream_epoch) return MESH_ERR_INVALID_ARG;
+    mesh_service_stream_key_v1_t key=request_key(request);
+    if(find_request(a,&key)) return MESH_ERR_ALREADY_EXISTS;
+    access_request_t *r=NULL;
+    for(size_t i=0;i<a->config.request_capacity;++i)
+        if(a->requests[i].state==MESH_SERVICE_ACCESS_EMPTY) { r=&a->requests[i]; break; }
+    if(!r) return MESH_ERR_RESOURCE_EXHAUSTED;
     uint64_t now=monotonic_ms();
     if(!now || now>UINT64_MAX-request->ttl_ms) return MESH_ERR_NETWORK;
-    a->deadline_ms=now+request->ttl_ms;
-    int rc=mesh_mgmt_service_catalog_create_v1(a->config.stream.authority,a->config.stream.network,
-        a->config.catalog_capacity,a->config.catalog_max_ttl_ms,&a->catalog);
-    if(rc!=MESH_OK) { fail_access(a,rc); return rc; }
-    rc=mesh_mgmt_service_catalog_query_start_v1(a->catalog,&request->service,a->deadline_ms);
-    if(rc!=MESH_OK) { fail_access(a,rc); return rc; }
-    a->request=*request; a->sender=*sender;
-    memcpy(a->key.stream_id,request->stream_id,MESH_STREAM_ID_SIZE);
-    a->key.stream_epoch=request->stream_epoch; a->key.admission_generation=request->admission_generation;
-    a->state=MESH_SERVICE_ACCESS_DISCOVERING; return MESH_OK;
+    r->deadline_ms=now+request->ttl_ms;
+    r->key=key; r->request=*request; r->sender=*sender; r->state=MESH_SERVICE_ACCESS_QUEUED;
+    return MESH_OK;
 }
 int mesh_service_access_listen_v1(mesh_service_access_t *a,const uint8_t initiator[32]) {
     if(!a || !initiator || !a->config.stream.receiver) return MESH_ERR_INVALID_ARG;
     if(a->stopping) return MESH_ERR_CLOSED;
-    if(a->state!=MESH_SERVICE_ACCESS_IDLE) return MESH_ERR_BUSY;
-    mesh_mgmt_association_policy_selection_v1_t p;
-    int rc=select_policy(a,initiator,0,&p);
-    if(rc==MESH_OK) rc=create_link(a,&p);
-    if(rc!=MESH_OK) { fail_access(a,rc); return rc; }
-    a->state=MESH_SERVICE_ACCESS_LISTENING; return MESH_OK;
-}
-static int acquisition_current(mesh_service_access_t *a,uint64_t now) {
-    if(now>=a->deadline_ms) return MESH_ERR_TIMEOUT;
-    int rc=mesh_mgmt_service_catalog_selection_current_v1(a->catalog,&a->selected);
+    if(a->processing) return MESH_ERR_BUSY;
+    mesh_mgmt_association_policy_selection_v1_t policy;
+    int rc=select_policy(a,initiator,0,&policy);
     if(rc!=MESH_OK) return rc;
-    if(mesh_service_authority_authorize_v1(a->config.stream.authority,&a->application)!=a->grant_generation)
+    access_peer_t *p=NULL;
+    return create_peer(a,initiator,&policy,&p);
+}
+static int select_peer(mesh_service_access_t *a,access_request_t *r) {
+    mesh_mgmt_association_policy_selection_v1_t policy;
+    const uint8_t *remote=r->selected.owner_node_id;
+    int rc=select_policy(a,remote,1,&policy);
+    if(rc!=MESH_OK) return rc;
+    rc=select_application(a,r,&policy);
+    if(rc!=MESH_OK) return rc;
+    access_peer_t *p=find_peer(a,remote);
+    if(p) {
+        mesh_mgmt_association_info_v1_t info;
+        rc=peer_current(p,&info);
+        if(rc!=MESH_OK) return rc;
+        if(p->policy_generation!=policy.generation ||
+           mesh_service_authority_authorize_v1(a->config.stream.authority,&policy.claim)!=info.grant_generation)
+            return MESH_ERR_UNAUTHORIZED;
+    } else {
+        rc=create_peer(a,remote,&policy,&p);
+        if(rc!=MESH_OK) return rc;
+        rc=mesh_mgmt_association_open_v1(p->association,remote);
+        if(rc!=MESH_OK) return rc;
+    }
+    r->peer=p; r->state=MESH_SERVICE_ACCESS_CONNECTING; return MESH_OK;
+}
+static int acquisition_current(mesh_service_access_t *a,access_request_t *r,uint64_t now) {
+    if(now>=r->deadline_ms) return MESH_ERR_TIMEOUT;
+    int rc=mesh_mgmt_service_catalog_selection_current_v1(a->catalog,&r->selected);
+    if(rc!=MESH_OK) return rc;
+    if(mesh_service_authority_authorize_v1(a->config.stream.authority,&r->application)!=r->grant_generation)
         return MESH_ERR_UNAUTHORIZED;
     return MESH_OK;
 }
-static void refresh_transaction(mesh_service_access_t *a,const mesh_service_stream_info_v1_t *info) {
-    if(info->state==MESH_SERVICE_STREAM_AVAILABLE) a->state=MESH_SERVICE_ACCESS_AVAILABLE;
-    else if(info->state==MESH_SERVICE_STREAM_FAILED) fail_access(a,info->result);
+static void refresh_transaction(access_request_t *r,const mesh_service_stream_info_v1_t *info) {
+    if(info->state==MESH_SERVICE_STREAM_AVAILABLE) r->state=MESH_SERVICE_ACCESS_AVAILABLE;
+    else if(info->state==MESH_SERVICE_STREAM_FAILED) fail_request(r,info->result);
+}
+static int progress_request(mesh_service_access_t *a,access_request_t *r,uint64_t now) {
+    if(r->has_transaction) {
+        mesh_service_stream_info_v1_t info;
+        int rc=mesh_service_stream_control_query_v1(&r->peer->control,1,&r->key,&info);
+        if(rc!=MESH_OK) return rc;
+        refresh_transaction(r,&info);
+        return MESH_OK;
+    }
+    if(r->state==MESH_SERVICE_ACCESS_EMPTY || r->state==MESH_SERVICE_ACCESS_FAILED) return MESH_OK;
+    if(now>=r->deadline_ms) {
+        if(a->query==r) { mesh_mgmt_service_catalog_query_cancel_v1(a->catalog); a->query=NULL; }
+        fail_request(r,MESH_ERR_TIMEOUT); return MESH_OK;
+    }
+    int rc=MESH_OK;
+    switch(r->state) {
+    case MESH_SERVICE_ACCESS_QUEUED:
+        if(a->query) return MESH_OK;
+        rc=mesh_mgmt_service_catalog_query_start_v1(a->catalog,&r->request.service,r->deadline_ms);
+        if(rc==MESH_OK) { a->query=r; r->state=MESH_SERVICE_ACCESS_DISCOVERING; return MESH_OK; }
+        break;
+    case MESH_SERVICE_ACCESS_DISCOVERING:
+        rc=mesh_mgmt_service_catalog_query_progress_v1(a->catalog,&r->selected);
+        if(rc==MESH_ERR_BUSY) return MESH_OK;
+        a->query=NULL;
+        if(rc==MESH_OK) rc=select_peer(a,r);
+        if(rc==MESH_OK) return MESH_OK;
+        break;
+    case MESH_SERVICE_ACCESS_CONNECTING: {
+        rc=acquisition_current(a,r,now);
+        mesh_mgmt_association_info_v1_t info;
+        if(rc==MESH_OK) rc=peer_current(r->peer,&info);
+        if(rc!=MESH_OK) break;
+        if(info.state!=MESH_MGMT_ASSOCIATION_ESTABLISHED) return MESH_OK;
+        rc=mesh_service_stream_control_start_v1(&r->peer->control,r->selected.owner_node_id,
+            &r->request,&r->sender,r->deadline_ms);
+        /* A rejected duplicate is not our child. Other errors may have
+         * admitted a failed slot; retain it through checked take. */
+        if(rc==MESH_ERR_ALREADY_EXISTS) break;
+        mesh_service_stream_info_v1_t transaction;
+        int observed=mesh_service_stream_control_query_v1(&r->peer->control,1,&r->key,&transaction);
+        if(observed==MESH_OK) {
+            r->has_transaction=1; r->state=MESH_SERVICE_ACCESS_REQUESTING;
+            refresh_transaction(r,&transaction); return MESH_OK;
+        }
+        if(rc==MESH_OK) rc=observed;
+        break;
+    }
+    default: return MESH_ERR_INVALID_ARG;
+    }
+    fail_request(r,rc); return MESH_OK;
 }
 int mesh_service_access_progress_v1(mesh_service_access_t *a) {
     if(!a) return MESH_ERR_INVALID_ARG;
     if(a->stopping) return MESH_ERR_CLOSED;
-    if(a->control.initialized) {
-        int rc=mesh_service_stream_control_progress_v1(&a->control);
-        if(rc!=MESH_OK) return rc;
+    if(a->processing) return MESH_ERR_BUSY;
+    a->processing=1;
+    int result=MESH_OK;
+    for(size_t i=0;i<a->config.association_capacity;++i) {
+        access_peer_t *p=&a->peers[i];
+        if(!p->occupied || p->closing || !p->control.initialized) continue;
+        int rc=mesh_service_stream_control_progress_v1(&p->control);
+        if(rc!=MESH_OK && result==MESH_OK) result=rc;
     }
-    if(a->has_transaction) {
-        mesh_service_stream_info_v1_t info;
-        int rc=mesh_service_stream_control_query_v1(&a->control,1,&a->key,&info);
-        if(rc!=MESH_OK) return rc;
-        refresh_transaction(a,&info);
-        return MESH_OK;
+    /* Every retained request advances once; one query at a time, rotating
+     * first index prevents a producer from starving an older request. */
+    for(size_t i=0;i<a->config.request_capacity;++i) {
+        access_request_t *r=&a->requests[(a->cursor+i)%a->config.request_capacity];
+        uint64_t now=monotonic_ms();
+        if(!now) { if(result==MESH_OK) result=MESH_ERR_NETWORK; break; }
+        int rc=progress_request(a,r,now);
+        if(rc!=MESH_OK && result==MESH_OK) result=rc;
     }
-    if(a->state!=MESH_SERVICE_ACCESS_DISCOVERING && a->state!=MESH_SERVICE_ACCESS_CONNECTING)
-        return MESH_OK;
-    uint64_t now=monotonic_ms();
-    if(!now) return MESH_ERR_NETWORK;
-    if(now>=a->deadline_ms) {
-        mesh_mgmt_service_catalog_query_cancel_v1(a->catalog);
-        fail_access(a,MESH_ERR_TIMEOUT);
-        if(a->association) mesh_mgmt_association_close_v1(a->association);
-        return MESH_OK;
-    }
-    int rc=MESH_OK;
-    if(a->state==MESH_SERVICE_ACCESS_DISCOVERING) {
-        rc=mesh_mgmt_service_catalog_query_progress_v1(a->catalog,&a->selected);
-        if(rc==MESH_ERR_BUSY) return MESH_OK;
-        mesh_mgmt_association_policy_selection_v1_t p;
-        if(rc==MESH_OK) rc=select_policy(a,a->selected.owner_node_id,1,&p);
-        if(rc==MESH_OK) rc=select_application(a,&p);
-        if(rc==MESH_OK) rc=create_link(a,&p);
-        if(rc==MESH_OK) rc=mesh_mgmt_association_open_v1(a->association,a->selected.owner_node_id);
-        if(rc==MESH_OK) { a->state=MESH_SERVICE_ACCESS_CONNECTING; return MESH_OK; }
-    } else {
-        rc=acquisition_current(a,now);
-        mesh_mgmt_association_info_v1_t info;
-        if(rc==MESH_OK) rc=mesh_mgmt_association_query_v1(a->association,&info);
-        if(rc==MESH_OK && info.state==MESH_MGMT_ASSOCIATION_CLOSED)
-            rc=info.result?info.result:MESH_ERR_CLOSED;
-        if(rc==MESH_OK && info.state!=MESH_MGMT_ASSOCIATION_ESTABLISHED) return MESH_OK;
-        if(rc==MESH_OK) {
-            rc=mesh_service_stream_control_start_v1(&a->control,a->selected.owner_node_id,
-                &a->request,&a->sender,a->deadline_ms);
-            mesh_service_stream_info_v1_t transaction;
-            int observed=mesh_service_stream_control_query_v1(&a->control,1,&a->key,&transaction);
-            if(observed==MESH_OK) {
-                a->has_transaction=1; a->state=MESH_SERVICE_ACCESS_REQUESTING;
-                refresh_transaction(a,&transaction);
-                return MESH_OK;
-            }
-            if(rc==MESH_OK) rc=observed;
-        }
-    }
-    fail_access(a,rc);
-    if(a->association) mesh_mgmt_association_close_v1(a->association);
-    return MESH_OK;
+    a->cursor=(a->cursor+1u)%a->config.request_capacity;
+    a->processing=0; return result;
 }
-int mesh_service_access_query_v1(const mesh_service_access_t *a,mesh_service_access_info_v1_t *out) {
+static int peer_info(const access_peer_t *p,mesh_service_access_peer_info_v1_t *out) {
+    out->last_event_result=p->last_event_result; out->closing=p->closing;
+    return mesh_mgmt_association_query_v1(p->association,&out->management);
+}
+int mesh_service_access_peer_query_v1(const mesh_service_access_t *a,const uint8_t remote[32],
+    mesh_service_access_peer_info_v1_t *out) {
     if(!out) return MESH_ERR_INVALID_ARG;
     memset(out,0,sizeof(*out));
-    if(!a) return MESH_ERR_INVALID_ARG;
-    out->state=a->state; out->result=a->result;
-    out->last_event_result=a->last_event_result;
-    memcpy(out->selected_owner,a->selected.owner_node_id,32u);
-    if(a->association) {
-        int rc=mesh_mgmt_association_query_v1(a->association,&out->management);
-        if(rc!=MESH_OK) return rc;
-    }
-    return a->has_transaction?mesh_service_stream_control_query_v1(&a->control,1,&a->key,&out->transaction):MESH_OK;
-}
-int mesh_service_access_take_v1(mesh_service_access_t *a,mesh_transport_endpoint_handle_v1_t *out) {
-    if(!out) return MESH_ERR_INVALID_ARG;
-    memset(out,0,sizeof(*out));
-    if(!a) return MESH_ERR_INVALID_ARG;
+    if(!a || !remote) return MESH_ERR_INVALID_ARG;
     if(a->stopping) return MESH_ERR_CLOSED;
-    if(a->state==MESH_SERVICE_ACCESS_IDLE || a->state==MESH_SERVICE_ACCESS_LISTENING ||
-       a->state==MESH_SERVICE_ACCESS_COMPLETE) return MESH_ERR_NOT_FOUND;
-    if(a->has_transaction) {
-        int rc=mesh_service_stream_control_take_v1(&a->control,1,&a->key,out);
-        if(rc==MESH_ERR_BUSY) return rc;
-        /* A failure is consumed only after the child slot actually disappears. */
-        mesh_service_stream_info_v1_t retained;
-        int observed=mesh_service_stream_control_query_v1(&a->control,1,&a->key,&retained);
-        if(observed!=MESH_ERR_NOT_FOUND) return rc!=MESH_OK?rc:MESH_ERR_CONFLICT;
-        a->has_transaction=0; a->state=MESH_SERVICE_ACCESS_COMPLETE; a->result=rc;
-        return rc;
-    }
-    if(a->state!=MESH_SERVICE_ACCESS_FAILED) return MESH_ERR_BUSY;
-    a->state=MESH_SERVICE_ACCESS_COMPLETE; return a->result;
+    const access_peer_t *p=find_peer(a,remote);
+    return p?peer_info(p,out):MESH_ERR_NOT_FOUND;
 }
-int mesh_service_access_accept_v1(mesh_service_access_t *a,const mesh_service_stream_key_v1_t *key,
+int mesh_service_access_query_v1(const mesh_service_access_t *a,const mesh_service_stream_key_v1_t *key,
+    mesh_service_access_info_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    if(!a || !key) return MESH_ERR_INVALID_ARG;
+    if(a->stopping) return MESH_ERR_CLOSED;
+    const access_request_t *r=find_request(a,key);
+    if(!r) return MESH_ERR_NOT_FOUND;
+    out->state=r->state; out->result=r->result;
+    memcpy(out->selected_owner,r->selected.owner_node_id,32u);
+    if(r->peer) {
+        int rc=peer_info(r->peer,&out->peer);
+        if(rc!=MESH_OK) return rc;
+    }
+    return r->has_transaction?mesh_service_stream_control_query_v1(&r->peer->control,1,key,&out->transaction):MESH_OK;
+}
+int mesh_service_access_take_v1(mesh_service_access_t *a,const mesh_service_stream_key_v1_t *key,
     mesh_transport_endpoint_handle_v1_t *out) {
     if(!out) return MESH_ERR_INVALID_ARG;
     memset(out,0,sizeof(*out));
     if(!a || !key) return MESH_ERR_INVALID_ARG;
     if(a->stopping) return MESH_ERR_CLOSED;
-    if(a->state!=MESH_SERVICE_ACCESS_LISTENING) return MESH_ERR_INVALID_ARG;
-    return mesh_service_stream_control_take_v1(&a->control,0,key,out);
+    if(a->processing) return MESH_ERR_BUSY;
+    access_request_t *r=find_request(a,key);
+    if(!r) return MESH_ERR_NOT_FOUND;
+    int rc=r->result;
+    if(r->has_transaction) {
+        rc=mesh_service_stream_control_take_v1(&r->peer->control,1,key,out);
+        if(rc==MESH_ERR_BUSY) return rc;
+        mesh_service_stream_info_v1_t retained;
+        int observed=mesh_service_stream_control_query_v1(&r->peer->control,1,key,&retained);
+        if(observed!=MESH_ERR_NOT_FOUND) return rc!=MESH_OK?rc:MESH_ERR_CONFLICT;
+    } else if(r->state!=MESH_SERVICE_ACCESS_FAILED) return MESH_ERR_BUSY;
+    memset(r,0,sizeof(*r)); return rc;
 }
-int mesh_service_access_cancel_v1(mesh_service_access_t *a) {
-    if(!a) return MESH_ERR_INVALID_ARG;
+int mesh_service_access_accept_v1(mesh_service_access_t *a,const uint8_t remote[32],
+    const mesh_service_stream_key_v1_t *key,mesh_transport_endpoint_handle_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    if(!a || !remote || !key) return MESH_ERR_INVALID_ARG;
     if(a->stopping) return MESH_ERR_CLOSED;
-    if(a->has_transaction) {
-        int rc=mesh_service_stream_control_cancel_v1(&a->control,1,&a->key);
-        if(rc==MESH_OK) fail_access(a,MESH_ERR_CLOSED);
+    if(a->processing) return MESH_ERR_BUSY;
+    access_peer_t *p=find_peer(a,remote);
+    if(!p) return MESH_ERR_NOT_FOUND;
+    if(p->closing) return MESH_ERR_CLOSED;
+    return mesh_service_stream_control_take_v1(&p->control,0,key,out);
+}
+int mesh_service_access_cancel_v1(mesh_service_access_t *a,const mesh_service_stream_key_v1_t *key) {
+    if(!a || !key) return MESH_ERR_INVALID_ARG;
+    if(a->stopping) return MESH_ERR_CLOSED;
+    if(a->processing) return MESH_ERR_BUSY;
+    access_request_t *r=find_request(a,key);
+    if(!r) return MESH_ERR_NOT_FOUND;
+    if(r->has_transaction) {
+        int rc=mesh_service_stream_control_cancel_v1(&r->peer->control,1,key);
+        if(rc==MESH_OK && r->state!=MESH_SERVICE_ACCESS_FAILED) fail_request(r,MESH_ERR_CLOSED);
         return rc;
     }
-    if(a->state!=MESH_SERVICE_ACCESS_DISCOVERING && a->state!=MESH_SERVICE_ACCESS_CONNECTING)
-        return MESH_ERR_NOT_FOUND;
-    mesh_mgmt_service_catalog_query_cancel_v1(a->catalog);
-    if(a->association) mesh_mgmt_association_close_v1(a->association);
-    fail_access(a,MESH_ERR_CLOSED); return MESH_OK;
+    if(r->state==MESH_SERVICE_ACCESS_FAILED) return MESH_OK;
+    if(a->query==r) { mesh_mgmt_service_catalog_query_cancel_v1(a->catalog); a->query=NULL; }
+    /* Do not close a shared peer for cancellation of one acquisition. */
+    fail_request(r,MESH_ERR_CLOSED); return MESH_OK;
+}
+static int release_peer(access_peer_t *p) {
+    p->closing=1; mesh_mgmt_association_close_v1(p->association);
+    if(p->control.initialized) {
+        int rc=mesh_service_stream_control_stop_v1(&p->control);
+        if(rc!=MESH_OK) return rc;
+    }
+    int rc=mesh_mgmt_association_destroy_v1(p->association);
+    if(rc==MESH_OK) memset(p,0,sizeof(*p));
+    return rc;
+}
+int mesh_service_access_release_peer_v1(mesh_service_access_t *a,const uint8_t remote[32]) {
+    if(!a || !remote) return MESH_ERR_INVALID_ARG;
+    if(a->stopping) return MESH_ERR_CLOSED;
+    if(a->processing) return MESH_ERR_BUSY;
+    access_peer_t *p=find_peer(a,remote);
+    if(!p) return MESH_ERR_NOT_FOUND;
+    for(size_t i=0;i<a->config.request_capacity;++i)
+        if(a->requests[i].peer==p) return MESH_ERR_BUSY;
+    return release_peer(p);
 }
 int mesh_service_access_destroy_v1(mesh_service_access_t *a) {
     if(!a) return MESH_OK;
+    if(a->processing) return MESH_ERR_BUSY;
     a->stopping=1;
-    mesh_mgmt_service_catalog_query_cancel_v1(a->catalog);
-    if(a->association) mesh_mgmt_association_close_v1(a->association);
-    if(a->control.initialized) {
-        int rc=mesh_service_stream_control_stop_v1(&a->control);
-        if(rc!=MESH_OK) return rc;
-        a->has_transaction=0;
+    mesh_mgmt_service_catalog_query_cancel_v1(a->catalog); a->query=NULL;
+    int result=MESH_OK;
+    for(size_t i=0;i<a->config.association_capacity;++i) {
+        access_peer_t *p=&a->peers[i];
+        if(!p->occupied) continue;
+        int rc=release_peer(p);
+        if(rc!=MESH_OK && (result==MESH_OK || result==MESH_ERR_BUSY)) result=rc;
     }
-    if(a->association) {
-        int rc=mesh_mgmt_association_destroy_v1(a->association);
-        if(rc!=MESH_OK) return rc;
-    }
+    if(result!=MESH_OK) return result;
     mesh_mgmt_service_catalog_destroy_v1(a->catalog);
     mesh_mgmt_crypto_wipe(a->config.signer.private_key,sizeof(a->config.signer.private_key));
-    free(a); return MESH_OK;
+    free(a->requests); free(a->peers); free(a); return MESH_OK;
 }

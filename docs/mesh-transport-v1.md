@@ -683,3 +683,41 @@ absolute monotonic deadline rather than resampling a relative TTL at
 handoff from discovery; migrate all existing callers. The new owner
 reports the last authenticated event's controller result. No separate
 CI or data-plane protocol was introduced.
+
+## T1b.3d.8b — bounded multi-target Service Access Pool
+
+CI #247 passed exact `5423191`. Replace the single-acquisition owner,
+not a compatibility facade: the same MeshServiceControl composition
+now owns one shared catalog, a bounded request vector and a bounded
+stable peer vector. The original DHT lookup is serialized across
+queued requests; each retains the original submission deadline. A
+selected exact current announcement and independent application grant
+must pass before selecting or creating a management association. Reuse
+only the same managed NODE, installed policy generation and current
+management grant. No alternate target, silent eviction, or redial.
+Every peer holds its own real Association and exclusive Service
+Control registry; each original verified callback addresses that stable
+peer slot. The local request key includes Stream ID, epoch and admission
+generation. Query, cancellation and take address only that key. Incoming
+accept includes remote NODE to disambiguate equal keys across peers.
+Taking a request consumes only its slot, leaving the peer available for
+further explicit requests. Cancellation never closes a shared peer.
+Explicit peer release requires all referenced outgoing slots consumed,
+seals unclaimed incoming work and drains the original owners before
+freeing that peer. Pool destroy drains all retained peers and the one
+DHT query, while application-owned endpoint handles remain independent.
+The pool retains its trusted signer configuration until destruction for
+new explicit associations. No additional network owner or wire kind.
+Actions name/run-name T1b.3d.8b. Exact-head CI required.
+
+The actual A-B-C fixture now reinstalls policy for B's renewed identity,
+rejects a discovered scope with no app grant, then submits three real
+requests (C twice and B once) to one pool. Verify bounded queue capacity,
+duplicate rejection and cancellation of a queued request. Both C
+acquisitions must share one association ID and generation; B must have
+its own. Release while referenced is BUSY. After handoff, revoke/release
+only B's management peer and transmit three distinct interleaved 1200-byte
+streams, including graceful CLOSE, while C retains its association.
+Finally withdraw signed transit and verify C grants retire. The A
+authority has room for two management plus three application grants;
+B's one native send-slot limit and existing acceptance gates remain.
