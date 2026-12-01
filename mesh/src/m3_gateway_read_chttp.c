@@ -1,6 +1,7 @@
 #include "m3_gateway_read_chttp.h"
 #include <cmeta/data_reflect.h>
 #include <core/clock.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,11 +17,13 @@ enum {
 static const char EMPTY_PAYLOAD_SHA256[] =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+_Static_assert(M3_OBJECT_SNAPSHOT_MAX_BYTES <= INT_MAX, "CMeta object byte limit fits in int");
+
 typedef struct M3GatewayReadBean {
     const m3_gateway_read_chttp_config_v1_t *config;
-    uint32_t timeout_ms;
+    int object_byte_limit;
 } M3GatewayReadBean;
-cmeta_reflect_data(M3GatewayReadBean,"turbop2p.M3GatewayReadBean",cmeta_field(uint32_t,timeout_ms));
+cmeta_reflect_data(M3GatewayReadBean,"turbop2p.M3GatewayReadBean",cmeta_field(int,object_byte_limit));
 cmeta_component_empty(M3GatewayReadComponent);
 
 static void destroy_bean(void *context,void *object) {
@@ -39,7 +42,7 @@ static cmeta_status create_bean(void *context,const cmeta_data_desc *data,const 
     if(!source || count) return CMETA_INVALID_ARGUMENT;
     M3GatewayReadBean *bean=malloc(sizeof(*bean));
     if(!bean) return CMETA_OUT_OF_MEMORY;
-    *bean=(M3GatewayReadBean){.config=source,.timeout_ms=source->read_timeout_ms};
+    *bean=(M3GatewayReadBean){.config=source,.object_byte_limit=(int)source->max_object_bytes};
     cmeta_status result=cmeta_object_borrow(out,bean,cmeta_reflected_data(M3GatewayReadBean),NULL);
     if(result==CMETA_OK) result=cmeta_object_take(out,&bean_lifecycle);
     if(result!=CMETA_OK) {
@@ -130,7 +133,7 @@ int m3_gateway_get_action(void *self,const chttp_invocation *inv) {
     if(!parse_lookup(request,config,&lookup)) return respond(inv,400u,"invalid object GET");
 
     const uint64_t started=monotonic_ms(),wall=realtime_ms();
-    if(!started || !wall || started>UINT64_MAX-bean->timeout_ms)
+    if(!started || !wall || started>UINT64_MAX-config->read_timeout_ms)
         return respond(inv,503u,"object clock unavailable");
     const char *payload_hash=chttp_server_request_header(request,"x-amz-content-sha256");
     const char *authorization=chttp_server_request_header(request,"Authorization");
@@ -144,7 +147,7 @@ int m3_gateway_get_action(void *self,const chttp_invocation *inv) {
     const m3_namespace_lookup_adapter_v1_t adapter=m3_namespace_local_store_adapter_v1(config->namespace_store);
     m3_object_transfer_v1_t task={0};
     const m3_namespace_lookup_result_t admission=m3_object_transfer_start_named_v1(&task,config->cas,
-        &adapter,&lookup,config->max_object_bytes,started+bean->timeout_ms);
+        &adapter,&lookup,(size_t)bean->object_byte_limit,started+config->read_timeout_ms);
     if(admission!=M3_NAMESPACE_LOOKUP_OK) return lookup_error(inv,admission);
     const int result=reply_object(inv,&task);
     return m3_object_transfer_destroy_v1(&task)==M3_OBJECT_TRANSFER_OK?result:SALTS_EPROTO;
