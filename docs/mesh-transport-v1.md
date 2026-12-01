@@ -306,3 +306,14 @@ native ticket integration fixture. Do not add a header copy, include-path
 probe, new production dependency or test exclusion. Preserve both routed
 Management CTest admission and the T1b.3d.3 workflow/run caption. Exact-head
 CI must now exercise the actual automatic routed Ticket test.
+
+### T1b.3d.3 shared sleep API correction
+
+CI #233 at `e4b4c51` passed all 25 Core/Data targets and reached the
+composed Management fixture compile. Its local platform-specific static
+sleep_ms definition conflicts with SaltsBase's public
+sleep_ms(uint32_t) declaration brought in by the Runtime headers. Remove
+the local Win32/POSIX implementation and use the existing SaltsBase
+threads/threads.h API in every configuration. The native fixture already
+links Salts::Core. No compatibility wrapper or new dependency; no timing
+or test selection changes. Exact-head CI required.

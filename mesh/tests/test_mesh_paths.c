@@ -28,19 +28,7 @@
 #include <string.h>
 #include <time.h>
 
-#ifdef _WIN32
-#include <windows.h>
-static void sleep_ms(int ms) {
-    Sleep(ms);
-}
-
-#else
-#include <unistd.h>
-static void sleep_ms(int ms) {
-    usleep((useconds_t)ms * 1000);
-}
-
-#endif
+#include <threads/threads.h>
 
 typedef struct {
     int packet_received_count;
