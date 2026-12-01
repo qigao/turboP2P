@@ -59,13 +59,23 @@ void mesh_transport_endpoint_registry_routed_receive_v1(
  * Revalidate the exact grant/ticket/path. No activation after close or overflow. */
 int mesh_transport_endpoint_activate_v1(mesh_transport_endpoint_registry_t *registry,
     mesh_transport_endpoint_handle_v1_t handle);
-/* Initiator only: encode and validate with the canonical Stream session rules.
- * Admission is not a logical write terminal. The sender's offset/sequence is committed
- * only after original native IO and matching reassembly ACK; credit comes
- * only from peer control. Successful remote CLOSE enters bounded ACK drain.
- * BUSY means an outstanding operation or handshake; no implicit retry. */
-int mesh_transport_endpoint_send_v1(mesh_transport_endpoint_registry_t *registry,
-    mesh_transport_endpoint_handle_v1_t handle,const mesh_stream_frame_input_t *frame);
+/* Application-facing operations on the activated initiator handle acquired
+ * from Service Access (or explicitly provisioned with a ticket). Binding,
+ * sequence, offset and canonical metadata belong to the existing Stream
+ * session; callers never manufacture frames. MESH_OK is one record admission,
+ * not completion. Query exposes committed offset/state and peer credit.
+ * BUSY means a pending record/handshake; no internal retry or input queue.
+ * Write admits exactly the supplied bytes or fails, including over-credit.
+ * END_STREAM is the final DATA, then finish sends graceful CLOSE after its
+ * terminal. Cancel sends the protocol CANCEL; close below is local abort. */
+int mesh_transport_endpoint_open_stream_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle,const mesh_stream_open_v1_t *open);
+int mesh_transport_endpoint_write_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle,const void *bytes,size_t length,uint8_t end_stream);
+int mesh_transport_endpoint_finish_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle,uint16_t reason);
+int mesh_transport_endpoint_cancel_stream_v1(mesh_transport_endpoint_registry_t *registry,
+    mesh_transport_endpoint_handle_v1_t handle,uint16_t reason);
 int mesh_transport_endpoint_query_v1(mesh_transport_endpoint_registry_t *registry,
     mesh_transport_endpoint_handle_v1_t handle,mesh_transport_endpoint_info_v1_t *out);
 int mesh_transport_endpoint_close_v1(mesh_transport_endpoint_registry_t *registry,

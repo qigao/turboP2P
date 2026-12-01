@@ -69,6 +69,48 @@ static int content_type_is_valid(const uint8_t *value, size_t length) {
   return 1;
 }
 
+static void write_u16(uint8_t *bytes, uint16_t value) {
+  bytes[0] = (uint8_t)(value >> 8u);
+  bytes[1] = (uint8_t)value;
+}
+
+static void write_u64(uint8_t *bytes, uint64_t value) {
+  for (size_t i = 0u; i < sizeof(value); ++i)
+    bytes[i] = (uint8_t)(value >> (56u - i * 8u));
+}
+
+mesh_stream_session_result_t mesh_stream_open_metadata_encode_v1(
+    const mesh_stream_open_v1_t *open, uint8_t metadata[MESH_STREAM_OPEN_METADATA_MAX],
+    size_t *out_length) {
+  if (!open || !metadata || !out_length ||
+      open->total_size_known > 1u ||
+      (open->total_size_known && open->total_size == MESH_STREAM_UNKNOWN_TOTAL_SIZE) ||
+      (open->content_type_len &&
+       !content_type_is_valid((const uint8_t *)open->content_type, open->content_type_len)))
+    return MESH_STREAM_SESSION_INVALID_ARG;
+  write_u16(metadata, MESH_STREAM_OPEN_CLASS_FIELD);
+  write_u16(metadata + 2u, 1u);
+  metadata[4] = open->stream_class;
+  write_u16(metadata + 5u, MESH_STREAM_OPEN_TOTAL_SIZE_FIELD);
+  write_u16(metadata + 7u, sizeof(uint64_t));
+  write_u64(metadata + 9u, open->total_size_known ? open->total_size : MESH_STREAM_UNKNOWN_TOTAL_SIZE);
+  *out_length = 17u;
+  if (open->content_type_len) {
+    write_u16(metadata + 17u, MESH_STREAM_OPEN_CONTENT_TYPE_FIELD);
+    write_u16(metadata + 19u, (uint16_t)open->content_type_len);
+    memcpy(metadata + 21u, open->content_type, open->content_type_len);
+    *out_length = 21u + open->content_type_len;
+  }
+  return MESH_STREAM_SESSION_OK;
+}
+
+void mesh_stream_reason_metadata_encode_v1(
+    uint16_t reason, uint8_t metadata[MESH_STREAM_REASON_METADATA_SIZE]) {
+  write_u16(metadata, MESH_STREAM_REASON_FIELD);
+  write_u16(metadata + 2u, sizeof(uint16_t));
+  write_u16(metadata + 4u, reason);
+}
+
 static int parse_open(const mesh_stream_frame_view_t *frame, mesh_stream_open_v1_t *out_open) {
   mesh_stream_tlv_view_t field;
   size_t cursor = 0u;

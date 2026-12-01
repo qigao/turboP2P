@@ -813,3 +813,29 @@ existing three-stream plus reacquisition payload and topology withdrawal
 gates. No new production API, clock hook, retry, fallback, CI executable
 or replacement state machine. This is a native regression for existing
 production paths. Workflow/run name T1b.3d.8e; exact-head CI required.
+
+
+## T1b.3d.8f — Application Stream session on Service Access handles
+
+CI #252 passed exact `618433f`. The existing acquired endpoint handle
+is the application session lifetime. Replace the raw endpoint frame-send
+API with typed open_stream, write, finish and cancel_stream operations
+on that same handle. Stream ID, epoch, next sequence and committed offset
+come only from the original endpoint's sender session. Canonical OPEN
+and terminal metadata encode beside the existing schema decoder. Use
+the same codec, preparation, authorization, peer window and original
+Record/native terminal; no second state, transport, compatibility alias
+or polling owner. Local close remains distinct from graceful CLOSE and
+signed transport CANCEL. A write admits exactly the provided bytes; no
+application buffer, auto-retry, automatic fragmentation of application
+writes or false completion. Query still supplies actual committed offset,
+credit, pending and terminal state.
+
+Migrate the existing direct-provisioned routed Stream, automatic ticket
+and unified Service Access native fixtures to the typed operations.
+Verify actual OPEN metadata at the receiver, over-credit rejection,
+premature finish rejection and BUSY without offset/sequence advancement.
+Retain all previous real transfers and revocation gates. This is the
+first application-facing Stream session surface, not a File, VPN, Media,
+Compute, message or datagram service implementation. Workflow/run name
+T1b.3d.8f; exact-head native CI required.

@@ -3536,8 +3536,14 @@ typedef struct {
 } routed_stream_sink_t;
 static int routed_stream_consume(void *context,const mesh_stream_receive_event_v1_t *event) {
     routed_stream_sink_t *sink=context;
-    if(event->frame.type==MESH_STREAM_FRAME_OPEN) ++sink->opens;
-    else if(event->frame.type==MESH_STREAM_FRAME_CLOSE) ++sink->closes;
+    if(event->frame.type==MESH_STREAM_FRAME_OPEN) {
+        check_equal(MESH_STREAM_CLASS_MEDIA,event->open.stream_class);
+        check_equal(1u,event->open.total_size_known);
+        check_equal(1200u,event->open.total_size);
+        check_equal(sizeof("application/octet-stream")-1u,event->open.content_type_len);
+        check_equal("application/octet-stream",event->open.content_type,sizeof("application/octet-stream"));
+        ++sink->opens;
+    } else if(event->frame.type==MESH_STREAM_FRAME_CLOSE) ++sink->closes;
     else if(event->frame.type==MESH_STREAM_FRAME_DATA) {
         if(event->frame.payload_len>sizeof(sink->bytes)-sink->size) return MESH_ERR_RESOURCE_EXHAUSTED;
         memcpy(sink->bytes+sink->size,event->frame.payload,event->frame.payload_len);
@@ -3637,32 +3643,30 @@ static void qualify_routed_stream(mesh_fabric_t *f[3],mesh_network_t *n[3],mesh_
         routing_poll_three(f);
     check_equal(MESH_TRANSPORT_SECURE_READY,routed_stream_info(r[0],h[0]).secure_state);
     check_equal(MESH_STREAM_CHANNEL_READY,routed_stream_info(r[1],h[1]).receiver.state);
-    const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,4u,176u};
+    const mesh_stream_open_v1_t open={.stream_class=MESH_STREAM_CLASS_MEDIA,
+        .total_size_known=1u,.total_size=1200u,.content_type_len=sizeof("application/octet-stream")-1u,
+        .content_type="application/octet-stream"};
     uint8_t payload[1200];
     for(size_t i=0;i<sizeof(payload);++i) payload[i]=(uint8_t)(i%251u);
-    mesh_stream_frame_input_t frame={0};
-    memcpy(frame.stream_id,claims.stream_id,MESH_STREAM_ID_SIZE); frame.stream_epoch=claims.stream_epoch;
-    frame.type=MESH_STREAM_FRAME_OPEN; frame.metadata=metadata; frame.metadata_len=sizeof(metadata);
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(r[0],h[0],&open));
     routed_stream_wait_credit(f,r[0],h[0],600u,0u);
-    frame.type=MESH_STREAM_FRAME_DATA; frame.metadata=NULL; frame.metadata_len=0u;
-    frame.sequence=1u; frame.payload=payload; frame.payload_len=600u;
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_transport_endpoint_write_v1(r[0],h[0],payload,601u,0u));
+    check_equal(MESH_ERR_INVALID_ARG,mesh_transport_endpoint_finish_v1(r[0],h[0],0u));
+    check_equal(0u,routed_stream_info(r[0],h[0]).sent_offset);
+    check_equal(1u,routed_stream_info(r[0],h[0]).next_send_sequence);
+    check_equal(MESH_OK,mesh_transport_endpoint_write_v1(r[0],h[0],payload,600u,0u));
+    check_equal(MESH_ERR_BUSY,mesh_transport_endpoint_write_v1(r[0],h[0],payload+600u,600u,1u));
     /* Only A progresses: the first hop cannot publish remote receipt. */
     check_equal(MESH_OK,mesh_fabric_poll_v2(f[0],0));
     check_true(routed_stream_info(r[0],h[0]).pending);
     check_equal(0u,routed_stream_info(r[0],h[0]).sent_offset); check_equal(0u,sink.size);
     routed_stream_wait_credit(f,r[0],h[0],1200u,600u);
-    frame.sequence=2u; frame.offset=600u; frame.payload=payload+600u; frame.flags=MESH_STREAM_FLAG_END_STREAM;
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_equal(MESH_OK,mesh_transport_endpoint_write_v1(r[0],h[0],payload+600u,600u,1u));
     deadline=monotonic_ms()+5000u;
     while(routed_stream_info(r[0],h[0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED && monotonic_ms()<deadline)
         routing_poll_three(f);
     check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(r[0],h[0]).sender_state);
-    const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
-    frame.type=MESH_STREAM_FRAME_CLOSE; frame.sequence=3u; frame.offset=1200u; frame.flags=0u;
-    frame.payload=NULL; frame.payload_len=0u; frame.metadata=reason; frame.metadata_len=sizeof(reason);
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(r[0],h[0],0u));
     deadline=monotonic_ms()+5000u;
     while((routed_stream_info(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
            routed_stream_info(r[1],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) && monotonic_ms()<deadline)
@@ -3854,21 +3858,17 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
         check_equal(MESH_TRANSPORT_SECURE_READY,routed_stream_info(r[0],h[0][j]).secure_state);
         check_equal(MESH_STREAM_CHANNEL_READY,routed_stream_info(r[1],h[1][j]).receiver.state);
     }
-    const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,4u,176u};
-    const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
+    const mesh_stream_open_v1_t open={.stream_class=MESH_STREAM_CLASS_MEDIA,
+        .total_size_known=1u,.total_size=1200u,.content_type_len=sizeof("application/octet-stream")-1u,
+        .content_type="application/octet-stream"};
     uint8_t payload[2][1200];
-    mesh_stream_frame_input_t frame[2]={0};
     for(size_t j=0;j<2u;++j) {
         for(size_t k=0;k<sizeof(payload[j]);++k) payload[j][k]=(uint8_t)((k+53u*j)%251u);
-        memcpy(frame[j].stream_id,messages[j].stream_id,MESH_STREAM_ID_SIZE); frame[j].stream_epoch=messages[j].stream_epoch;
-        frame[j].type=MESH_STREAM_FRAME_OPEN; frame[j].metadata=metadata; frame[j].metadata_len=sizeof(metadata);
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0][j],&frame[j]));
+        check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(r[0],h[0][j],&open));
     }
     for(size_t j=0;j<2u;++j) routed_stream_wait_credit(f,r[0],h[0][j],600u,0u);
     for(size_t j=0;j<2u;++j) {
-        frame[j].type=MESH_STREAM_FRAME_DATA; frame[j].metadata=NULL; frame[j].metadata_len=0u;
-        frame[j].sequence=1u; frame[j].payload=payload[j]; frame[j].payload_len=600u;
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0][j],&frame[j]));
+        check_equal(MESH_OK,mesh_transport_endpoint_write_v1(r[0],h[0][j],payload[j],600u,0u));
     }
     for(size_t j=0;j<2u;++j) routed_stream_wait_credit(f,r[0],h[0][j],1200u,600u);
     /* Both real application Streams are active. Close the management plane
@@ -3907,18 +3907,14 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
     /* No Management Association exists while the rest of these two real
      * streams is delivered and gracefully closed. */
     for(size_t j=0;j<2u;++j) {
-        frame[j].sequence=2u; frame[j].offset=600u; frame[j].payload=payload[j]+600u;
-        frame[j].flags=MESH_STREAM_FLAG_END_STREAM;
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0][j],&frame[j]));
+        check_equal(MESH_OK,mesh_transport_endpoint_write_v1(r[0],h[0][j],payload[j]+600u,600u,1u));
     }
     deadline=monotonic_ms()+5000u;
     for(size_t j=0;j<2u;++j) {
         while(routed_stream_info(r[0],h[0][j]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED && monotonic_ms()<deadline)
             routing_poll_three(f);
         check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(r[0],h[0][j]).sender_state);
-        frame[j].type=MESH_STREAM_FRAME_CLOSE; frame[j].sequence=3u; frame[j].offset=1200u; frame[j].flags=0u;
-        frame[j].payload=NULL; frame[j].payload_len=0u; frame[j].metadata=reason; frame[j].metadata_len=sizeof(reason);
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0][j],&frame[j]));
+        check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(r[0],h[0][j],0u));
     }
     deadline=monotonic_ms()+5000u;
     for(size_t j=0;j<2u;++j) {
@@ -4035,17 +4031,11 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
         pump_service_control(f,control);
     check_equal(MESH_TRANSPORT_SECURE_READY,routed_stream_info(r[0],h[0][1]).secure_state);
     check_equal(MESH_STREAM_CHANNEL_READY,routed_stream_info(r[1],h[1][1]).receiver.state);
-    frame[1]=(mesh_stream_frame_input_t){0};
-    memcpy(frame[1].stream_id,messages[1].stream_id,MESH_STREAM_ID_SIZE);
-    frame[1].stream_epoch=messages[1].stream_epoch; frame[1].type=MESH_STREAM_FRAME_OPEN;
-    frame[1].metadata=metadata; frame[1].metadata_len=sizeof(metadata);
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0][1],&frame[1]));
+    check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(r[0],h[0][1],&open));
     routed_stream_wait_credit(f,r[0],h[0][1],600u,0u);
     for(size_t i=0;i<2u;++i)
         check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority[i],grants[i][1]));
-    frame[1].type=MESH_STREAM_FRAME_DATA; frame[1].metadata=NULL; frame[1].metadata_len=0u;
-    frame[1].sequence=1u; frame[1].payload=payload[1]; frame[1].payload_len=600u;
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_endpoint_send_v1(r[0],h[0][1],&frame[1]));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_endpoint_write_v1(r[0],h[0][1],payload[1],600u,0u));
     routing_poll_three(f);
     for(size_t i=0;i<2u;++i) {
         mesh_transport_endpoint_info_v1_t info={0};
@@ -4059,7 +4049,7 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
         check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority[i],&claims[1],backend,&grants[i][1]));
         check_true(retired!=grants[i][1]);
     }
-    check_equal(MESH_ERR_CLOSED,mesh_transport_endpoint_send_v1(r[0],h[0][1],&frame[1]));
+    check_equal(MESH_ERR_CLOSED,mesh_transport_endpoint_write_v1(r[0],h[0][1],payload[1],600u,0u));
     check_equal(0u,sinks.sinks[1].size);
     for(size_t i=0;i<2u;++i) {
         check_equal(MESH_OK,mesh_service_stream_control_stop_v1(&control[i]));
@@ -4517,36 +4507,28 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
         const uint8_t *remote=q?management->initiator_node_id:side_claim->responder_node_id;
         reclaim_access_peer(f,access,owner,remote);
     }
-    const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,4u,176u};
-    const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
+    const mesh_stream_open_v1_t open={.stream_class=MESH_STREAM_CLASS_MEDIA,
+        .total_size_known=1u,.total_size=1200u,.content_type_len=sizeof("application/octet-stream")-1u,
+        .content_type="application/octet-stream"};
     uint8_t payload[3][1200];
-    mesh_stream_frame_input_t frame[3]={0};
     for(size_t q=0;q<3u;++q) {
         for(size_t k=0;k<sizeof(payload[q]);++k) payload[q][k]=(uint8_t)((k+17u+53u*q)%251u);
-        memcpy(frame[q].stream_id,msg[q].stream_id,MESH_STREAM_ID_SIZE); frame[q].stream_epoch=msg[q].stream_epoch;
-        frame[q].type=MESH_STREAM_FRAME_OPEN; frame[q].metadata=metadata; frame[q].metadata_len=sizeof(metadata);
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][q],&frame[q]));
+        check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(endpoints[0],h[0][q],&open));
     }
     for(size_t q=0;q<3u;++q) routed_stream_wait_credit(f,endpoints[0],h[0][q],600u,0u);
     for(size_t q=0;q<3u;++q) {
-        frame[q].type=MESH_STREAM_FRAME_DATA; frame[q].metadata=NULL; frame[q].metadata_len=0u;
-        frame[q].sequence=1u; frame[q].payload=payload[q]; frame[q].payload_len=600u;
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][q],&frame[q]));
+        check_equal(MESH_OK,mesh_transport_endpoint_write_v1(endpoints[0],h[0][q],payload[q],600u,0u));
     }
     for(size_t q=0;q<3u;++q) routed_stream_wait_credit(f,endpoints[0],h[0][q],1200u,600u);
     for(size_t q=0;q<3u;++q) {
-        frame[q].sequence=2u; frame[q].offset=600u; frame[q].payload=payload[q]+600u;
-        frame[q].flags=MESH_STREAM_FLAG_END_STREAM;
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][q],&frame[q]));
+        check_equal(MESH_OK,mesh_transport_endpoint_write_v1(endpoints[0],h[0][q],payload[q]+600u,600u,1u));
     }
     deadline=monotonic_ms()+5000u;
     for(size_t q=0;q<3u;++q) {
         while(routed_stream_info(endpoints[0],h[0][q]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED &&
               monotonic_ms()<deadline) routing_poll_three(f);
         check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(endpoints[0],h[0][q]).sender_state);
-        frame[q].type=MESH_STREAM_FRAME_CLOSE; frame[q].sequence=3u; frame[q].offset=1200u; frame[q].flags=0u;
-        frame[q].payload=NULL; frame[q].payload_len=0u; frame[q].metadata=reason; frame[q].metadata_len=sizeof(reason);
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][q],&frame[q]));
+        check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(endpoints[0],h[0][q],0u));
     }
     deadline=monotonic_ms()+5000u;
     for(size_t q=0;q<3u;++q) {
@@ -4605,25 +4587,16 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
            monotonic_ms()<deadline) pump_access(f,access);
     check_equal(MESH_TRANSPORT_SECURE_READY,routed_stream_info(endpoints[0],h[0][0]).secure_state);
     check_equal(MESH_STREAM_CHANNEL_READY,routed_stream_info(endpoints[1],h[1][0]).receiver.state);
-    frame[0]=(mesh_stream_frame_input_t){.stream_epoch=extra.stream_epoch,.type=MESH_STREAM_FRAME_OPEN,
-        .metadata=metadata,.metadata_len=sizeof(metadata)};
-    memcpy(frame[0].stream_id,extra.stream_id,MESH_STREAM_ID_SIZE);
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][0],&frame[0]));
+    check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(endpoints[0],h[0][0],&open));
     routed_stream_wait_credit(f,endpoints[0],h[0][0],600u,0u);
-    frame[0].type=MESH_STREAM_FRAME_DATA; frame[0].metadata=NULL; frame[0].metadata_len=0u;
-    frame[0].sequence=1u; frame[0].payload=payload[0]; frame[0].payload_len=600u;
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][0],&frame[0]));
+    check_equal(MESH_OK,mesh_transport_endpoint_write_v1(endpoints[0],h[0][0],payload[0],600u,0u));
     routed_stream_wait_credit(f,endpoints[0],h[0][0],1200u,600u);
-    frame[0].sequence=2u; frame[0].offset=600u; frame[0].payload=payload[0]+600u;
-    frame[0].flags=MESH_STREAM_FLAG_END_STREAM;
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][0],&frame[0]));
+    check_equal(MESH_OK,mesh_transport_endpoint_write_v1(endpoints[0],h[0][0],payload[0]+600u,600u,1u));
     deadline=monotonic_ms()+5000u;
     while(routed_stream_info(endpoints[0],h[0][0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED &&
           monotonic_ms()<deadline) routing_poll_three(f);
     check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(endpoints[0],h[0][0]).sender_state);
-    frame[0].type=MESH_STREAM_FRAME_CLOSE; frame[0].sequence=3u; frame[0].offset=1200u; frame[0].flags=0u;
-    frame[0].payload=NULL; frame[0].payload_len=0u; frame[0].metadata=reason; frame[0].metadata_len=sizeof(reason);
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(endpoints[0],h[0][0],&frame[0]));
+    check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(endpoints[0],h[0][0],0u));
     deadline=monotonic_ms()+5000u;
     while((routed_stream_info(endpoints[0],h[0][0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
            routed_stream_info(endpoints[1],h[1][0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) &&

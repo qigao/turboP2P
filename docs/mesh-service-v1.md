@@ -25,3 +25,23 @@ The single Service Authority grant operation now requires the trusted owner to p
 ## T1a.2 — certified principals and single grant authority
 
 Replace trusted raw member binding with explicit verified NODE certificate enrollment using the existing MMP certificate encoding and verification, without depending on MMP runtime. The trusted owner configures the mesh and issuer; enrollment stores a bounded owner-local identity record and does not create a service grant. Principal epoch must advance on renewal or replacement; the exact certificate serial/epoch revocation retires all its grants, preserving the epoch high-water. Grant checks certified principal keys, exact resource scope, current Fabric member pair and original adjacent link generation. Explicit service revoke/regrant still gets a new grant generation. MMP administrative roles convey no service permission. Enrollment and revocation high-water are not yet durable or distributed; after restart the trusted policy owner must restore current decisions before authorizing traffic. Certificate distribution via MMP and routed endpoint service grants remain subsequent work.
+
+
+## T1b.3d.8f — Stream application session surface
+
+Service Access performs scoped discovery and authorized ticket admission;
+take/accept hand ownership of the existing activated Endpoint Registry
+handle to the application. The handle is not a READY assertion. Observe
+the endpoint's actual secure state and peer credit through its query.
+On an initiator handle the typed open_stream, write, finish and
+cancel_stream operations use the original Stream session's binding,
+sequence and offset; applications no longer construct wire frames.
+Receiver callbacks observe parsed OPEN metadata and opaque payload;
+application acceptance remains distinct from Record receipt. Finish is
+the graceful protocol CLOSE after committed END_STREAM; local close
+aborts the owner. Release only after original native continuation
+settles. No dependence on a live Management Association after handoff,
+and no additional Service session registry. Future File/Object, VPN,
+Compute and Media integrations should adopt these primitives rather
+than introduce another generic transport. This checkpoint covers
+unidirectional Stream sessions, not the complete MSP roadmap.

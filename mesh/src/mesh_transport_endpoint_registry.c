@@ -394,26 +394,35 @@ int mesh_transport_endpoint_activate_v1(mesh_transport_endpoint_registry_t *r,
     e->activated=1;
     return MESH_OK;
 }
-int mesh_transport_endpoint_send_v1(mesh_transport_endpoint_registry_t *r,
-    mesh_transport_endpoint_handle_v1_t h,const mesh_stream_frame_input_t *frame) {
+static int send_frame(mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h,mesh_stream_frame_input_t *frame) {
     endpoint_t *e;
     int rc=lookup(r,h,&e); if(rc!=MESH_OK) return rc;
-    if(!frame || !e->route.initiator) return MESH_ERR_INVALID_ARG;
+    if(!e->route.initiator) return MESH_ERR_INVALID_ARG;
     if(mesh_transport_secure_state_v1(e->secure)==MESH_TRANSPORT_SECURE_CLOSED) return MESH_ERR_CLOSED;
     rc=mesh_transport_secure_revalidate_v1(e->secure);
     if(rc!=MESH_OK) { close_endpoint(e,rc); return rc; }
     if(!e->ready || e->pending_kind || mesh_transport_secure_receive_pending_v1(e->secure) ||
        mesh_transport_secure_pending_v1(e->secure)) return MESH_ERR_BUSY;
+    memcpy(frame->stream_id,e->sender.config.stream_id,MESH_STREAM_ID_SIZE);
+    frame->stream_epoch=e->sender.config.stream_epoch;
+    frame->sequence=e->sender.next_receive_sequence;
+    frame->offset=e->sender.committed_offset;
     size_t len=0u,used=0u,required=0u;
     mesh_stream_receive_event_v1_t event;
     mesh_stream_receive_preparation_v1_t prep;
-    if(mesh_stream_frame_encode(frame,e->config.receiver.max_frame_size,e->scratch,
-        e->route.scratch_limit,&len)!=MESH_STREAM_CODEC_OK) return MESH_ERR_INVALID_ARG;
+    mesh_stream_codec_result_t encoded=mesh_stream_frame_encode(frame,e->config.receiver.max_frame_size,
+        e->scratch,e->route.scratch_limit,&len);
+    if(encoded!=MESH_STREAM_CODEC_OK)
+        return encoded==MESH_STREAM_CODEC_RESOURCE_EXHAUSTED?MESH_ERR_RESOURCE_EXHAUSTED:MESH_ERR_INVALID_ARG;
     mesh_stream_session_result_t sr=mesh_stream_receiver_prepare_v1(&e->sender,e->scratch,len,
         &event,&prep,&used,&required);
     if(sr!=MESH_STREAM_SESSION_OK || used!=len) {
         mesh_mgmt_crypto_wipe(e->scratch,len);
-        return sr==MESH_STREAM_SESSION_FLOW_CONTROL?MESH_ERR_RESOURCE_EXHAUSTED:MESH_ERR_INVALID_ARG;
+        if(sr==MESH_STREAM_SESSION_FLOW_CONTROL || sr==MESH_STREAM_SESSION_RESOURCE_EXHAUSTED)
+            return MESH_ERR_RESOURCE_EXHAUSTED;
+        if(sr==MESH_STREAM_SESSION_UNAUTHORIZED) return MESH_ERR_UNAUTHORIZED;
+        return MESH_ERR_INVALID_ARG;
     }
     if(len>e->config.send_high_watermark) { mesh_mgmt_crypto_wipe(e->scratch,len); return MESH_ERR_RESOURCE_EXHAUSTED; }
     rc=mesh_transport_secure_send_record_v1(e->secure,e->scratch,len);
@@ -422,6 +431,37 @@ int mesh_transport_endpoint_send_v1(mesh_transport_endpoint_registry_t *r,
         e->prepared=prep; e->pending_size=len; e->pending_kind=2;
     } else if(mesh_transport_secure_state_v1(e->secure)==MESH_TRANSPORT_SECURE_CLOSED) close_endpoint(e,rc);
     return rc;
+}
+int mesh_transport_endpoint_open_stream_v1(mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h,const mesh_stream_open_v1_t *open) {
+    uint8_t metadata[MESH_STREAM_OPEN_METADATA_MAX];
+    size_t length=0u;
+    if(mesh_stream_open_metadata_encode_v1(open,metadata,&length)!=MESH_STREAM_SESSION_OK)
+        return MESH_ERR_INVALID_ARG;
+    mesh_stream_frame_input_t frame={.type=MESH_STREAM_FRAME_OPEN,.metadata=metadata,.metadata_len=length};
+    return send_frame(r,h,&frame);
+}
+int mesh_transport_endpoint_write_v1(mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h,const void *bytes,size_t length,uint8_t end_stream) {
+    if(end_stream>1u) return MESH_ERR_INVALID_ARG;
+    mesh_stream_frame_input_t frame={.type=MESH_STREAM_FRAME_DATA,
+        .flags=end_stream?MESH_STREAM_FLAG_END_STREAM:0u,.payload=bytes,.payload_len=length};
+    return send_frame(r,h,&frame);
+}
+static int send_terminal(mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h,uint8_t type,uint16_t reason) {
+    uint8_t metadata[MESH_STREAM_REASON_METADATA_SIZE];
+    mesh_stream_reason_metadata_encode_v1(reason,metadata);
+    mesh_stream_frame_input_t frame={.type=type,.metadata=metadata,.metadata_len=sizeof(metadata)};
+    return send_frame(r,h,&frame);
+}
+int mesh_transport_endpoint_finish_v1(mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h,uint16_t reason) {
+    return send_terminal(r,h,MESH_STREAM_FRAME_CLOSE,reason);
+}
+int mesh_transport_endpoint_cancel_stream_v1(mesh_transport_endpoint_registry_t *r,
+    mesh_transport_endpoint_handle_v1_t h,uint16_t reason) {
+    return send_terminal(r,h,MESH_STREAM_FRAME_CANCEL,reason);
 }
 int mesh_transport_endpoint_query_v1(mesh_transport_endpoint_registry_t *r,
     mesh_transport_endpoint_handle_v1_t h,mesh_transport_endpoint_info_v1_t *out) {
