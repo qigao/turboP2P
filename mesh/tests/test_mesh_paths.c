@@ -4896,17 +4896,6 @@ static m3_chunk_cid_v1_t pending_object_cid(const m3_object_transfer_v1_t *task)
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_pending_v1(task,&cid));
     return cid;
 }
-typedef struct {
-    m3_object_transfer_v1_t *task;
-    const m3_chunk_store_v1_t *store;
-    size_t max_bytes;
-    m3_namespace_lookup_result_t result;
-} resolved_object_read_t;
-static void resolved_object_read(m3_namespace_lookup_result_t result,
-    const m3_namespace_lookup_response_v1_t *response,void *context) {
-    resolved_object_read_t *read=context;
-    read->result=m3_object_transfer_init_resolved_v1(read->task,read->store,result,response,read->max_bytes);
-}
 static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_service_authority_v1_t *auth[3],mesh_mgmt_association_registry_t *registries[3],
     mesh_mgmt_service_publisher_v1_t *publisher,mesh_mgmt_service_publisher_v1_t *pull_publisher,
@@ -4951,10 +4940,9 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     m3_object_transfer_v1_t task[3]={{0}};
     mesh_service_stream_key_v1_t incoming[3];
     for(size_t i=0;i<3u;++i) {
-        resolved_object_read_t read={.task=&task[i],.store=destination,.max_bytes=sizeof(bytes),
-            .result=M3_NAMESPACE_LOOKUP_UNAVAILABLE};
-        check_equal(M3_NAMESPACE_LOOKUP_OK,adapter.start(adapter.context,&lookup,resolved_object_read,&read));
-        check_equal(M3_NAMESPACE_LOOKUP_OK,read.result);
+        check_equal(M3_NAMESPACE_LOOKUP_OK,m3_object_transfer_start_named_v1(&task[i],destination,
+            &adapter,&lookup,sizeof(bytes),monotonic_ms()+5000u));
+        check_equal(M3_OBJECT_TRANSFER_SCANNING,task[i].state);
         check_equal(manifest.digest,task[i].manifest_cid.digest,sizeof(manifest.digest));
         check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task[i]));
         request[i].cid=pending_object_cid(&task[i]);
@@ -4984,11 +4972,12 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     check_equal(M3_NAMESPACE_LOCAL_OK,m3_namespace_local_store_apply_tombstone_v1(&metadata,2u,
         lookup.tenant_id,lookup.bucket,lookup.bucket_size,lookup.object_key,lookup.object_key_size));
     m3_object_transfer_v1_t tombstoned={0};
-    resolved_object_read_t read={.task=&tombstoned,.store=destination,.max_bytes=sizeof(bytes),
-        .result=M3_NAMESPACE_LOOKUP_UNAVAILABLE};
-    check_equal(M3_NAMESPACE_LOOKUP_OK,adapter.start(adapter.context,&lookup,resolved_object_read,&read));
-    check_equal(M3_NAMESPACE_LOOKUP_NOT_FOUND,read.result);
-    check_equal(M3_OBJECT_TRANSFER_EMPTY,tombstoned.state);
+    check_equal(M3_NAMESPACE_LOOKUP_OK,m3_object_transfer_start_named_v1(&tombstoned,destination,
+        &adapter,&lookup,sizeof(bytes),monotonic_ms()+5000u));
+    check_equal(M3_OBJECT_TRANSFER_LOOKUP_FAILED,m3_object_transfer_progress_v1(&tombstoned));
+    check_equal(M3_NAMESPACE_LOOKUP_NOT_FOUND,tombstoned.lookup_result);
+    check_equal(0u,tombstoned.admitted_count);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&tombstoned));
     m3_namespace_local_store_destroy_v1(&metadata);
     check_equal(MESH_ERR_ALREADY_EXISTS,m3_chunk_pull_registry_admit_v1(registry,&data,&request[0],
         &ticket[0],&config[0],monotonic_ms()+30000u,&duplicate));

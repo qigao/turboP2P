@@ -19,6 +19,7 @@ typedef enum {
   M3_NAMESPACE_LOOKUP_CORRUPT = -5,
   M3_NAMESPACE_LOOKUP_INVALID_ARG = -6,
   M3_NAMESPACE_LOOKUP_RESOURCE_EXHAUSTED = -7,
+  M3_NAMESPACE_LOOKUP_TIMEOUT = -8,
 } m3_namespace_lookup_result_t;
 
 typedef struct {
@@ -44,8 +45,8 @@ typedef void (*m3_namespace_lookup_complete_cb)(
 
 /**
  * Request bytes are borrowed only for start(). Async implementations copy
- * them. OK requires exactly one future or inline completion; failure requires
- * no completion.
+ * them. OK retains user_data until exactly one future or inline completion.
+ * Failure leaves user_data with the caller and requires no completion.
  */
 typedef m3_namespace_lookup_result_t (*m3_namespace_lookup_start_fn)(
     void *context, const m3_namespace_lookup_request_v1_t *request,

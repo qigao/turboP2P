@@ -15,7 +15,8 @@ typedef enum {
     M3_OBJECT_TRANSFER_STORAGE_FAILED=-3,
     M3_OBJECT_TRANSFER_DELIVERY_FAILED=-4,
     M3_OBJECT_TRANSFER_SNAPSHOT_FAILED=-5,
-    M3_OBJECT_TRANSFER_CANCELLED=-6
+    M3_OBJECT_TRANSFER_CANCELLED=-6,
+    M3_OBJECT_TRANSFER_LOOKUP_FAILED=-7
 } m3_object_transfer_result_t;
 
 typedef enum {
@@ -27,14 +28,17 @@ typedef enum {
     M3_OBJECT_TRANSFER_READY,
     M3_OBJECT_TRANSFER_FAILED,
     M3_OBJECT_TRANSFER_STOPPED,
-    M3_OBJECT_TRANSFER_TAKEN
+    M3_OBJECT_TRANSFER_TAKEN,
+    M3_OBJECT_TRANSFER_LOOKUP_PENDING,
+    M3_OBJECT_TRANSFER_LOOKUP_DRAINING
 } m3_object_transfer_state_t;
 
 /* One bounded, serialized application task. The store is borrowed.
  * The only durable progress is verified local CAS bytes. Recreate from
  * trusted manifest/object CIDs to resume. NEED_REQUEST exposes one exact
  * CID but owns no network child; WAITING owns an admitted child.
- * Keep the task alive until its admitted child reports the terminal. */
+ * Keep the task at a stable address until any accepted namespace callback
+ * or Pull child has reported its terminal. */
 typedef struct {
     const m3_chunk_store_v1_t *store;
     m3_chunk_cid_v1_t manifest_cid,object_cid,pending_cid;
@@ -47,6 +51,8 @@ typedef struct {
     m3_chunk_store_result_t storage_result;
     m3_object_snapshot_result_t snapshot_result;
     int delivery_result;
+    m3_namespace_lookup_result_t lookup_result;
+    uint64_t lookup_deadline_ms;
 } m3_object_transfer_v1_t;
 
 /* Zero-initialize before init. The expected CIDs and byte budget are
@@ -62,10 +68,20 @@ m3_object_transfer_result_t m3_object_transfer_init_v1(m3_object_transfer_v1_t *
 m3_namespace_lookup_result_t m3_object_transfer_init_resolved_v1(m3_object_transfer_v1_t *task,
     const m3_chunk_store_v1_t *store,m3_namespace_lookup_result_t lookup_result,
     const m3_namespace_lookup_response_v1_t *response,size_t max_bytes);
+/* Start a trusted, linearizable named read with an absolute monotonic
+ * lookup deadline. A failed start leaves the task empty. M3_NAMESPACE_LOOKUP_OK
+ * means the adapter accepted the lookup. Progress reports any callback failure
+ * as LOOKUP_FAILED with its exact lookup_result, including an inline failure.
+ * Start, progress and the provider's callback run on the same serialized
+ * owner. Keep the provider live and progressing until the original callback
+ * returns, including after cancellation or expiry. Request bytes are borrowed
+ * only for this call. */
+m3_namespace_lookup_result_t m3_object_transfer_start_named_v1(m3_object_transfer_v1_t *task,
+    const m3_chunk_store_v1_t *store,const m3_namespace_lookup_adapter_v1_t *adapter,
+    const m3_namespace_lookup_request_v1_t *request,size_t max_bytes,uint64_t lookup_deadline_ms);
 /* Verify the existing manifest/chunks, expose at most one missing CID,
- * or reconstruct the complete snapshot. BUSY while policy or a real
- * child is pending. A terminal error remains terminal; no automatic
- * re-admission or callback/mailbox. */
+ * or reconstruct the complete snapshot. BUSY while lookup, policy or
+ * an admitted Pull is pending. Terminal errors persist. */
 m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1_t *task);
 /* Copy the one missing CID while NEED_REQUEST. This is an observation,
  * not ownership or permission. Repeat queries do not admit children. */
@@ -86,14 +102,14 @@ m3_object_transfer_result_t m3_object_transfer_admit_v1(m3_object_transfer_v1_t 
 m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1_t *task,
     const m3_chunk_cid_v1_t *cid,int delivery_result,m3_chunk_store_result_t storage_result);
 /* Stop scheduling. NEED_REQUEST can be cancelled immediately. BUSY
- * means the caller must cancel/drain the actual admitted child and
- * deliver its terminal. Already committed CAS chunks remain. */
+ * retains an accepted namespace callback or admitted Pull child through
+ * its original completion. Already committed CAS chunks remain. */
 m3_object_transfer_result_t m3_object_transfer_cancel_v1(m3_object_transfer_v1_t *task);
 /* Transfer ownership of the verified snapshot exactly once. */
 m3_object_transfer_result_t m3_object_transfer_take_v1(m3_object_transfer_v1_t *task,
     m3_object_snapshot_v1_t *out);
-/* BUSY retains a task with an admitted child. Otherwise release its
- * owned manifest/snapshot; never mutate the CAS or its network owners. */
+/* BUSY retains a task with an accepted lookup or admitted Pull.
+ * When drained, release the task's owned manifest and snapshot. */
 m3_object_transfer_result_t m3_object_transfer_destroy_v1(m3_object_transfer_v1_t *task);
 
 #ifdef __cplusplus

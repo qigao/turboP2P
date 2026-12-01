@@ -1,4 +1,5 @@
 #include "m3_object_transfer.h"
+#include <core/clock.h>
 #include <string.h>
 
 static int same_cid(const m3_chunk_cid_v1_t *a,const m3_chunk_cid_v1_t *b) {
@@ -64,6 +65,62 @@ cleanup:
     m3_object_manifest_owned_destroy_v2(&decoded);
     return result;
 }
+
+static m3_namespace_lookup_result_t lookup_deadline_result(uint64_t deadline_ms) {
+    const uint64_t now=monotonic_ms();
+    if(!now) return M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+    return now>=deadline_ms?M3_NAMESPACE_LOOKUP_TIMEOUT:M3_NAMESPACE_LOOKUP_OK;
+}
+
+static void check_lookup_deadline(m3_object_transfer_v1_t *t) {
+    if(t->state!=M3_OBJECT_TRANSFER_LOOKUP_PENDING) return;
+    const m3_namespace_lookup_result_t result=lookup_deadline_result(t->lookup_deadline_ms);
+    if(result==M3_NAMESPACE_LOOKUP_OK) return;
+    t->lookup_result=result;
+    t->result=M3_OBJECT_TRANSFER_LOOKUP_FAILED;
+    t->state=M3_OBJECT_TRANSFER_LOOKUP_DRAINING;
+}
+
+static void complete_lookup(m3_namespace_lookup_result_t lookup_result,
+    const m3_namespace_lookup_response_v1_t *response,void *context) {
+    m3_object_transfer_v1_t *t=context;
+    check_lookup_deadline(t);
+    if(t->state==M3_OBJECT_TRANSFER_LOOKUP_DRAINING) {
+        if(t->result==M3_OBJECT_TRANSFER_CANCELLED) {
+            t->lookup_result=lookup_result;
+            t->state=M3_OBJECT_TRANSFER_STOPPED;
+        } else {
+            t->state=M3_OBJECT_TRANSFER_FAILED;
+        }
+        return;
+    }
+    if(t->state!=M3_OBJECT_TRANSFER_LOOKUP_PENDING) return;
+
+    m3_object_transfer_v1_t resolved={0};
+    t->lookup_result=m3_object_transfer_init_resolved_v1(&resolved,t->store,lookup_result,response,t->max_bytes);
+    if(t->lookup_result!=M3_NAMESPACE_LOOKUP_OK) {
+        fail(t,M3_OBJECT_TRANSFER_LOOKUP_FAILED);
+        return;
+    }
+    *t=resolved;
+}
+
+m3_namespace_lookup_result_t m3_object_transfer_start_named_v1(m3_object_transfer_v1_t *t,
+    const m3_chunk_store_v1_t *store,const m3_namespace_lookup_adapter_v1_t *adapter,
+    const m3_namespace_lookup_request_v1_t *request,size_t max_bytes,uint64_t lookup_deadline_ms) {
+    if(!t || t->state!=M3_OBJECT_TRANSFER_EMPTY || !store || !store->open || !max_bytes ||
+       !adapter || !adapter->start || !request || request->require_linearizable!=1u)
+        return M3_NAMESPACE_LOOKUP_INVALID_ARG;
+    m3_namespace_lookup_result_t result=lookup_deadline_result(lookup_deadline_ms);
+    if(result!=M3_NAMESPACE_LOOKUP_OK) return result;
+
+    *t=(m3_object_transfer_v1_t){.store=store,.max_bytes=max_bytes,.state=M3_OBJECT_TRANSFER_LOOKUP_PENDING,
+        .lookup_deadline_ms=lookup_deadline_ms};
+    result=adapter->start(adapter->context,request,complete_lookup,t);
+    if(result!=M3_NAMESPACE_LOOKUP_OK) memset(t,0,sizeof(*t));
+    return result;
+}
+
 static m3_object_transfer_result_t need_request(m3_object_transfer_v1_t *t,const m3_chunk_cid_v1_t *cid) {
     t->pending_cid=*cid;
     t->state=M3_OBJECT_TRANSFER_NEED_REQUEST;
@@ -95,6 +152,10 @@ static m3_chunk_store_result_t load_manifest(m3_object_transfer_v1_t *t) {
 m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1_t *t) {
     if(!t) return M3_OBJECT_TRANSFER_INVALID_ARG;
     switch(t->state) {
+    case M3_OBJECT_TRANSFER_LOOKUP_PENDING:
+        check_lookup_deadline(t);
+        return M3_OBJECT_TRANSFER_BUSY;
+    case M3_OBJECT_TRANSFER_LOOKUP_DRAINING:
     case M3_OBJECT_TRANSFER_NEED_REQUEST:
     case M3_OBJECT_TRANSFER_WAITING:
     case M3_OBJECT_TRANSFER_CANCELLING: return M3_OBJECT_TRANSFER_BUSY;
@@ -148,6 +209,14 @@ m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1
 m3_object_transfer_result_t m3_object_transfer_cancel_v1(m3_object_transfer_v1_t *t) {
     if(!t) return M3_OBJECT_TRANSFER_INVALID_ARG;
     switch(t->state) {
+    case M3_OBJECT_TRANSFER_LOOKUP_PENDING:
+        check_lookup_deadline(t);
+        if(t->state==M3_OBJECT_TRANSFER_LOOKUP_PENDING) {
+            t->state=M3_OBJECT_TRANSFER_LOOKUP_DRAINING;
+            t->result=M3_OBJECT_TRANSFER_CANCELLED;
+        }
+        return M3_OBJECT_TRANSFER_BUSY;
+    case M3_OBJECT_TRANSFER_LOOKUP_DRAINING: return M3_OBJECT_TRANSFER_BUSY;
     case M3_OBJECT_TRANSFER_WAITING:
     case M3_OBJECT_TRANSFER_CANCELLING:
         t->state=M3_OBJECT_TRANSFER_CANCELLING;
@@ -167,7 +236,8 @@ m3_object_transfer_result_t m3_object_transfer_take_v1(m3_object_transfer_v1_t *
     if(t->state==M3_OBJECT_TRANSFER_FAILED || t->state==M3_OBJECT_TRANSFER_STOPPED) return t->result;
     if(t->state!=M3_OBJECT_TRANSFER_READY)
         return t->state==M3_OBJECT_TRANSFER_SCANNING || t->state==M3_OBJECT_TRANSFER_NEED_REQUEST ||
-            t->state==M3_OBJECT_TRANSFER_WAITING ||
+            t->state==M3_OBJECT_TRANSFER_WAITING || t->state==M3_OBJECT_TRANSFER_LOOKUP_PENDING ||
+            t->state==M3_OBJECT_TRANSFER_LOOKUP_DRAINING ||
             t->state==M3_OBJECT_TRANSFER_CANCELLING?M3_OBJECT_TRANSFER_BUSY:M3_OBJECT_TRANSFER_INVALID_STATE;
     *out=t->snapshot;
     memset(&t->snapshot,0,sizeof(t->snapshot));
@@ -176,7 +246,8 @@ m3_object_transfer_result_t m3_object_transfer_take_v1(m3_object_transfer_v1_t *
 }
 m3_object_transfer_result_t m3_object_transfer_destroy_v1(m3_object_transfer_v1_t *t) {
     if(!t) return M3_OBJECT_TRANSFER_INVALID_ARG;
-    if(t->state==M3_OBJECT_TRANSFER_WAITING || t->state==M3_OBJECT_TRANSFER_CANCELLING)
+    if(t->state==M3_OBJECT_TRANSFER_WAITING || t->state==M3_OBJECT_TRANSFER_CANCELLING ||
+       t->state==M3_OBJECT_TRANSFER_LOOKUP_PENDING || t->state==M3_OBJECT_TRANSFER_LOOKUP_DRAINING)
         return M3_OBJECT_TRANSFER_BUSY;
     m3_object_snapshot_destroy_v1(&t->snapshot);
     m3_object_manifest_owned_destroy_v2(&t->manifest);

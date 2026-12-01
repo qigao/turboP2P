@@ -742,3 +742,28 @@ the actual local lookup adapter, tombstones the name and destroys
 the metadata owner before both authorized Pulls complete. The
 HTTP gateway and distributed namespace adapters are tracked in
 #88. Workflow and run name T1b.3d.9t. Exact-head CI required.
+
+## T1b.3d.9u — Named Object lookup ownership
+
+CI #278 passed exact `18be4a2`. The Object scheduler can now
+start the linearizable namespace lookup itself. An accepted
+lookup borrows the task at its stable address until its one
+completion. Start, provider progress and completion use the
+same serialized owner. A rejected start returns the provider's
+error with an empty task. The accepted path uses the same result
+contract for inline and deferred completions.
+
+Cancellation or expiry retains the task until the provider returns.
+Progress observes expiry while waiting, and the completion checks
+the same absolute monotonic deadline before decoding the manifest.
+Late replies are discarded. The scheduler reports the lookup error
+or cancellation after drain. A successful lookup pins the manifest
+and exposes missing CIDs for the existing scoped Pull admission.
+The provider owner keeps the lookup alive through shutdown.
+
+The namespace test defers reads through a bounded test adapter
+backed by the local store. It checks full admission, cancellation,
+deadline expiry at progress and at callback, checked destruction
+and task reuse. The real Mesh Pull test starts named reads directly
+through the scheduler and observes the tombstoned lookup's exact
+result. Workflow and run name T1b.3d.9u. Exact-head CI required.
