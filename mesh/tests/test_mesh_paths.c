@@ -4084,6 +4084,52 @@ static void pump_access(mesh_fabric_t *f[3],mesh_service_access_t *access[3]) {
     routing_poll_three(f);
     for(size_t i=0;i<3u;++i) check_equal(MESH_OK,mesh_service_access_progress_v1(access[i]));
 }
+static void reclaim_access_peer(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
+    size_t owner,const uint8_t remote[32]) {
+    uint64_t deadline=monotonic_ms()+5000u;
+    int released=MESH_ERR_BUSY;
+    while(released==MESH_ERR_BUSY && monotonic_ms()<deadline) {
+        pump_access(f,access);
+        released=mesh_service_access_release_peer_v1(access[owner],remote);
+    }
+    check_equal(MESH_OK,released);
+    mesh_service_access_peer_info_v1_t gone={0};
+    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_peer_query_v1(access[owner],remote,&gone));
+}
+/* Establish the real management link but cancel this particular request
+ * before the signed ticket submission. This leaves an idle, authorized
+ * peer without allocating or consuming a data endpoint or ticket. */
+static mesh_mgmt_association_info_v1_t connect_access_without_ticket(mesh_fabric_t *f[3],
+    mesh_service_access_t *access[3],const mesh_stream_mgmt_ticket_request_v1_t *request,
+    const mesh_stream_transport_config_v1_t *sender,const uint8_t remote[32]) {
+    mesh_service_stream_key_v1_t key=routed_control_key(request);
+    check_equal(MESH_OK,mesh_service_access_start_v1(access[0],request,sender));
+    uint64_t deadline=monotonic_ms()+5000u;
+    for(;;) {
+        mesh_service_access_info_v1_t current=access_info(access[0],&key);
+        check_equal(MESH_OK,current.result);
+        if(current.state==MESH_SERVICE_ACCESS_CONNECTING) {
+            check_equal(remote,current.selected_owner,32u);
+            break;
+        }
+        check_true(monotonic_ms()<deadline);
+        pump_access(f,access);
+    }
+    check_equal(MESH_OK,mesh_service_access_cancel_v1(access[0],&key));
+    mesh_transport_endpoint_handle_v1_t unused={0};
+    check_equal(MESH_ERR_CLOSED,mesh_service_access_take_v1(access[0],&key,&unused));
+    mesh_service_access_info_v1_t gone={0};
+    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[0],&key,&gone));
+    deadline=monotonic_ms()+5000u;
+    mesh_service_access_peer_info_v1_t peer=access_peer_info(access[0],remote);
+    while(peer.management.state!=MESH_MGMT_ASSOCIATION_ESTABLISHED && monotonic_ms()<deadline) {
+        pump_access(f,access);
+        peer=access_peer_info(access[0],remote);
+    }
+    check_equal(MESH_MGMT_ASSOCIATION_ESTABLISHED,peer.management.state);
+    check_true(peer.management.grant_generation!=0u);
+    return peer.management;
+}
 static void publish_access_scope(mesh_fabric_t *f[3],mesh_mgmt_service_publisher_v1_t *publisher,
     const mesh_service_claim_v1_t *claim,int routed) {
     uint64_t published=0u;
@@ -4146,6 +4192,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     mesh_stream_bind_store_v1_t stores[3]={0};
     mesh_transport_endpoint_registry_t *endpoints[3]={0};
     mesh_service_access_t *access[3]={0};
+    mesh_service_access_config_v1_t initiator_config={0};
     mesh_transport_endpoint_handle_v1_t h[2][3]={0};
     routed_service_sinks_t sinks[2]={0};
     for(size_t k=0;k<3u;++k) {
@@ -4160,8 +4207,9 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
                 .receiver=k?routed_service_receiver:NULL,.receiver_context=k?&sinks[k-1u]:NULL},
             .signer=k==2u?middle_signer:templates[k].signer,
             .dispatch=k==2u?side_template->dispatch:templates[k].dispatch,
-            .association_capacity=k?1u:2u,.request_capacity=3u,.control_capacity=2u,
+            .association_capacity=1u,.request_capacity=3u,.control_capacity=2u,
             .catalog_capacity=4u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=30000u};
+        if(k==0u) initiator_config=cfg;
         check_equal(MESH_OK,mesh_service_access_create_v1(&cfg,&access[k]));
     }
     mesh_stream_mgmt_ticket_request_v1_t denied=*request;
@@ -4212,6 +4260,61 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
         check_equal(MESH_OK,mesh_service_access_listen_v1(access[k],management->initiator_node_id));
         check_equal(MESH_MGMT_ASSOCIATION_IDLE,access_peer_info(access[k],management->initiator_node_id).management.state);
     }
+    /* Access capacity is independent of the larger policy/association
+     * registry. A single-slot requester holds C while B is authorized
+     * and listening. Even idle C is not implicitly evicted for B. */
+    mesh_mgmt_association_info_v1_t narrow_c=connect_access_without_ticket(
+        f,access,&msg[0],&sender[0],management->responder_node_id);
+    check_equal(narrow_c.grant_generation,mesh_service_authority_authorize_v1(auth[0],management));
+    check_equal(0u,mesh_service_authority_authorize_v1(auth[0],side_claim));
+    mesh_service_access_peer_info_v1_t idle_b=access_peer_info(access[2],management->initiator_node_id);
+    check_equal(MESH_MGMT_ASSOCIATION_IDLE,idle_b.management.state);
+    check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&msg[2],&sender[2]));
+    deadline=monotonic_ms()+5000u;
+    while(access_info(access[0],&stream_key[2]).state!=MESH_SERVICE_ACCESS_FAILED && monotonic_ms()<deadline)
+        pump_access(f,access);
+    mesh_service_access_info_v1_t full=access_info(access[0],&stream_key[2]);
+    check_equal(MESH_SERVICE_ACCESS_FAILED,full.state);
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,full.result);
+    check_equal(side_claim->responder_node_id,full.selected_owner,32u);
+    check_equal(0u,full.peer.management.grant_generation);
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_service_access_take_v1(access[0],&stream_key[2],&h[0][2]));
+    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[0],&stream_key[2],&refused));
+    mesh_service_access_peer_info_v1_t absent={0};
+    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_peer_query_v1(access[0],side_claim->responder_node_id,&absent));
+    check_equal(0u,mesh_service_authority_authorize_v1(auth[0],side_claim));
+    mesh_mgmt_association_info_v1_t retained_c=access_peer_info(access[0],management->responder_node_id).management;
+    check_equal(MESH_MGMT_ASSOCIATION_ESTABLISHED,retained_c.state);
+    check_equal(narrow_c.association_id,retained_c.association_id,16u);
+    check_equal(narrow_c.grant_generation,retained_c.grant_generation);
+    check_equal(MESH_MGMT_ASSOCIATION_IDLE,
+        access_peer_info(access[2],management->initiator_node_id).management.state);
+    check_equal(grants[0][2],mesh_service_authority_authorize_v1(auth[0],&app[2]));
+    reclaim_access_peer(f,access,0u,management->responder_node_id);
+    reclaim_access_peer(f,access,1u,management->initiator_node_id);
+    check_equal(0u,mesh_service_authority_authorize_v1(auth[0],management));
+    /* Only an explicit new request may use the freed slot. B obtains
+     * its own management grant and a real distinct Noise/MMP lifetime. */
+    mesh_mgmt_association_info_v1_t narrow_b=connect_access_without_ticket(
+        f,access,&msg[2],&sender[2],side_claim->responder_node_id);
+    check_equal(side_policy[0],narrow_b.policy_generation);
+    check_equal(narrow_b.grant_generation,mesh_service_authority_authorize_v1(auth[0],side_claim));
+    check_true(narrow_b.grant_generation!=narrow_c.grant_generation);
+    check_true(memcmp(narrow_b.association_id,narrow_c.association_id,16u)!=0);
+    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_peer_query_v1(access[0],management->responder_node_id,&absent));
+    reclaim_access_peer(f,access,0u,side_claim->responder_node_id);
+    reclaim_access_peer(f,access,2u,management->initiator_node_id);
+    check_equal(0u,mesh_service_authority_authorize_v1(auth[0],side_claim));
+    /* Restore the two-slot composition for the existing concurrent
+     * three-stream gate, keeping the original policy and application
+     * grants. There is no live resize or automatic fallback API. */
+    check_equal(MESH_OK,mesh_service_access_destroy_v1(access[0]));
+    access[0]=NULL;
+    initiator_config.association_capacity=2u;
+    check_equal(MESH_OK,mesh_service_access_create_v1(&initiator_config,&access[0]));
+    mesh_mgmt_crypto_wipe(initiator_config.signer.private_key,sizeof(initiator_config.signer.private_key));
+    for(size_t k=1u;k<3u;++k)
+        check_equal(MESH_OK,mesh_service_access_listen_v1(access[k],management->initiator_node_id));
     for(size_t q=0;q<3u;++q)
         check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&msg[q],&sender[q]));
     check_equal(MESH_ERR_ALREADY_EXISTS,mesh_service_access_start_v1(access[0],&msg[0],&sender[0]));
@@ -4299,15 +4402,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     for(size_t q=0;q<2u;++q) {
         size_t owner=q?2u:0u;
         const uint8_t *remote=q?management->initiator_node_id:side_claim->responder_node_id;
-        deadline=monotonic_ms()+5000u;
-        int released=MESH_ERR_BUSY;
-        while(released==MESH_ERR_BUSY && monotonic_ms()<deadline) {
-            pump_access(f,access);
-            released=mesh_service_access_release_peer_v1(access[owner],remote);
-        }
-        check_equal(MESH_OK,released);
-        mesh_service_access_peer_info_v1_t gone={0};
-        check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_peer_query_v1(access[owner],remote,&gone));
+        reclaim_access_peer(f,access,owner,remote);
     }
     const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,4u,176u};
     const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
@@ -4362,15 +4457,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
      * application grants remain valid; the old management grant must not. */
     for(size_t k=0;k<2u;++k) {
         const uint8_t *remote=k?management->initiator_node_id:management->responder_node_id;
-        deadline=monotonic_ms()+5000u;
-        int released=MESH_ERR_BUSY;
-        while(released==MESH_ERR_BUSY && monotonic_ms()<deadline) {
-            pump_access(f,access);
-            released=mesh_service_access_release_peer_v1(access[k],remote);
-        }
-        check_equal(MESH_OK,released);
-        mesh_service_access_peer_info_v1_t gone={0};
-        check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_peer_query_v1(access[k],remote,&gone));
+        reclaim_access_peer(f,access,k,remote);
         check_equal(0u,mesh_service_authority_authorize_v1(auth[k],management));
         check_equal(grants[k][0],mesh_service_authority_authorize_v1(auth[k],&app[0]));
     }

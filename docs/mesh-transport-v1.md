@@ -767,3 +767,25 @@ grant generation under the original policy, then transfer and close
 another actual 1200-byte stream. Withdraw transit as before. No
 association-capacity policy changes or new tests outside the existing
 fixture. Workflow/run name T1b.3d.8c; exact-head native CI required.
+
+
+## T1b.3d.8d — Association pool capacity
+
+CI #250 passed exact `658b1c5`: Core/Data 25/25, Management 22/22,
+Compute 7/7, installed SDK 39/39, sanitizer groups 3/3, 25/25 and 3/3.
+Extend the same real routed fixture with a one-slot requester and
+two already installed independently authorized policies. Establish C
+by the actual DHT/Noise/MMP path, cancel the acquisition before the
+signed ticket is submitted and consume the request. Its now-idle peer
+still owns the only Access slot. B is independently authorized and
+listening; discovery of B must fail RESOURCE_EXHAUSTED with no B
+association or management grant created and no eviction or mutation
+of C's management grant/association. Explicitly release C on both
+owners, then submit B again. Observe the independently established
+B association and new grant; reclaim it explicitly. Recreate the
+fixture's two-slot Access composition and preserve the full original
+three-concurrent-stream and fourth-reacquired-stream payload gates.
+No new production API, polling owner, auto-eviction, retry, test
+executable or resize feature. This qualifies existing capacity
+semantics, not new transport behavior. Workflow/run name T1b.3d.8d.
+Exact-head CI required.

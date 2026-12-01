@@ -50,7 +50,10 @@ int mesh_service_access_create_v1(const mesh_service_access_config_v1_t *config,
 /* Admit a bounded request keyed by Stream ID/epoch/admission generation.
  * No target/address supplied by the application. Discovery queue time,
  * handshake and ticket acquisition share the original absolute deadline.
- * MESH_OK means queued, not an authorization or endpoint assertion. */
+ * MESH_OK means queued, not an authorization or endpoint assertion.
+ * After discovery, if the selected peer requires a new association
+ * and every pool slot is occupied, the request fails RESOURCE_EXHAUSTED.
+ * Query/take expose that terminal; even an idle peer is not evicted. */
 int mesh_service_access_start_v1(mesh_service_access_t *access,
     const mesh_stream_mgmt_ticket_request_v1_t *request,const mesh_stream_transport_config_v1_t *sender);
 /* Install a responder association for an independently trusted policy.
