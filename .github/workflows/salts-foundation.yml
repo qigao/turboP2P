@@ -1,5 +1,5 @@
-name: T1b.3d.10c
-run-name: T1b.3d.10c
+name: T1b.3d.10d
+run-name: T1b.3d.10d
 on:
   pull_request:
     branches: [master]

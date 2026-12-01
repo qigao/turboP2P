@@ -975,3 +975,24 @@ authoritative namespace snapshot. Raft compaction, power-loss recovery
 and quorum validation remain tracked by #88.
 
 Workflow and run name T1b.3d.10c. Exact-head CI required.
+
+## T1b.3d.10d — Verify the namespace checkpoint index
+
+CI #291 passed exact `4c79423`. The namespace uses one M3NSLOC1 codec
+for its file and checkpoint images. A startup restore takes the bytes
+and an authoritative nonzero index from the same Raft checkpoint.
+The owner validates the size, checksum and encoded index before it
+installs entries. A mismatched index or corrupt image leaves an empty
+target ready for another restore.
+
+Native tests compare the existing snapshot bytes, reject older, newer
+and damaged images, restore a manifest and a tombstone, then apply the
+first entry after the checkpoint. The read fence uses the restored
+index until the committed suffix advances the owner.
+
+TurboRaft 0.3.2 exposes the checkpoint source and index in its WAL
+recovery result. The older gateway uses the SQLite provider interface.
+The WAL integration, log compaction and live quorum tests remain part
+of #88. [TurboRaft WAL recovery](https://github.com/qigao/turboraft/blob/v0.3.2/raft/include/turboraft/raft_wal_storage.h)
+
+Workflow and run name T1b.3d.10d. Exact-head CI required.

@@ -154,6 +154,29 @@ m3_namespace_lookup_result_t m3_namespace_local_store_lookup_at_least_v1(
     m3_namespace_lookup_complete_cb complete_cb, void *user_data);
 
 /**
+ * Encode the current namespace and applied index as one M3NSLOC1 image.
+ * The exclusive owner holds the store through the call. On success the
+ * caller owns the bytes and releases them with
+ * m3_namespace_local_store_snapshot_bytes_free_v1(). Supplied outputs are
+ * cleared on failure.
+ */
+m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
+    const m3_namespace_local_store_v1_t *store, uint8_t **out_bytes, size_t *out_size);
+
+void m3_namespace_local_store_snapshot_bytes_free_v1(uint8_t *bytes);
+
+/**
+ * Restore a trusted checkpoint image into an open, empty namespace. The
+ * caller supplies its nonzero applied index from the same Raft checkpoint as
+ * the bytes. The image is borrowed for this call. A different encoded index
+ * returns CONFLICT. Invalid images return CORRUPT. A nonempty store returns
+ * INVALID_STATE. Failed validation or allocation preserves the empty store.
+ */
+m3_namespace_local_result_t m3_namespace_local_store_restore_snapshot_v1(
+    m3_namespace_local_store_v1_t *store, uint64_t expected_applied_index,
+    const uint8_t *bytes, size_t size);
+
+/**
  * Persist the current applied namespace to an absolute directory root.
  *
  * The root parent must already exist. Persistence is atomic (temp + rename)

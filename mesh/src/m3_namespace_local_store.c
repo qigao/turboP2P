@@ -49,8 +49,8 @@ static void retire_entry(m3_namespace_entry_undo_t previous, m3_namespace_entry_
 }
 
 /*
- * On-disk V1 snapshot layout (big-endian). A snapshot is owned by this module;
- * nothing outside the store may read it. The 64-byte header is followed by one
+ * V1 snapshot layout (big-endian), encoded and decoded by the namespace.
+ * The 64-byte header is followed by one
  * variable-length record per applied entry, written in entry-array order so a
  * persist/load round trip preserves list order.
  *
@@ -63,8 +63,7 @@ static void retire_entry(m3_namespace_entry_undo_t previous, m3_namespace_entry_
  *   [32..40)  max_bucket_bytes
  *   [40..48)  max_object_key_bytes
  *   [48..56)  max_manifest_bytes
- *   [56..64)  checksum (FNV-1a 64 over the header with the checksum field
- *             zeroed plus every record)
+ *   [56..64)  checksum (FNV-1a over the header before this field and the records)
  *
  * Record:
  *   [0..32)   tenant_id
@@ -176,6 +175,13 @@ static uint64_t fnv1a_bytes(const uint8_t *bytes, size_t size, uint64_t hash) {
     hash *= UINT64_C(1099511628211);
   }
   return hash;
+}
+
+static uint64_t snapshot_checksum(const uint8_t *bytes, size_t size) {
+  const uint64_t header = fnv1a_bytes(bytes, M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM,
+                                     UINT64_C(1469598103934665603));
+  return fnv1a_bytes(bytes + M3_NAMESPACE_LOCAL_HEADER_SIZE,
+                    size - M3_NAMESPACE_LOCAL_HEADER_SIZE, header);
 }
 
 static int u64_add_checked(uint64_t a, uint64_t b, uint64_t *out) {
@@ -646,22 +652,17 @@ m3_namespace_local_store_adapter_v1(m3_namespace_local_store_v1_t *store) {
   return adapter;
 }
 
-m3_namespace_local_result_t
-m3_namespace_local_store_persist_v1(m3_namespace_local_store_v1_t *store, const char *root) {
-  char state_path[SALTS_FS_MAX_PATH];
-  char temp_path[SALTS_FS_MAX_PATH];
-  uint8_t *bytes = NULL;
+m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
+    const m3_namespace_local_store_v1_t *store, uint8_t **out_bytes, size_t *out_size) {
   uint64_t total_size;
   size_t offset;
   size_t index;
   size_t count = 0u;
-  file_t file = SALTS_INVALID_FILE;
-  m3_namespace_local_result_t result;
-
-  if (!store || !store->open || !root || root[0] == '\0')
-    return M3_NAMESPACE_LOCAL_INVALID_ARG;
-  if (fs_path_join(state_path, sizeof(state_path), root, M3_NAMESPACE_LOCAL_STATE_FILE) != 0 ||
-      fs_path_join(temp_path, sizeof(temp_path), root, M3_NAMESPACE_LOCAL_TEMP_FILE) != 0)
+  if (out_bytes)
+    *out_bytes = NULL;
+  if (out_size)
+    *out_size = 0u;
+  if (!store || !store->open || !out_bytes || !out_size)
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
 
   total_size = M3_NAMESPACE_LOCAL_HEADER_SIZE;
@@ -681,7 +682,7 @@ m3_namespace_local_store_persist_v1(m3_namespace_local_store_v1_t *store, const 
   if (total_size > SIZE_MAX)
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
 
-  bytes = (uint8_t *)malloc((size_t)total_size);
+  uint8_t *bytes = malloc((size_t)total_size);
   if (!bytes)
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
   memset(bytes, 0, (size_t)total_size);
@@ -706,8 +707,8 @@ m3_namespace_local_store_persist_v1(m3_namespace_local_store_v1_t *store, const 
     if (!entry->occupied)
       continue;
     if (record_size(entry, &record_size_value) != 0) {
-      result = M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
-      goto cleanup;
+      free(bytes);
+      return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
     }
     record = bytes + offset;
     memcpy(record, entry->tenant_id, M3_CHUNK_CAPABILITY_TENANT_ID_SIZE);
@@ -727,21 +728,40 @@ m3_namespace_local_store_persist_v1(m3_namespace_local_store_v1_t *store, const 
     }
     offset += (size_t)record_size_value;
   }
-  {
-    uint64_t checksum =
-        fnv1a_bytes(bytes, M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM, UINT64_C(1469598103934665603));
-    checksum = fnv1a_bytes(bytes + M3_NAMESPACE_LOCAL_HEADER_SIZE,
-                           (size_t)total_size - M3_NAMESPACE_LOCAL_HEADER_SIZE, checksum);
-    write_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM, checksum);
-  }
+  write_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM,
+               snapshot_checksum(bytes, (size_t)total_size));
+  *out_bytes = bytes;
+  *out_size = (size_t)total_size;
+  return M3_NAMESPACE_LOCAL_OK;
+}
 
-  file = fs_open(temp_path, SALTS_FS_O_WRONLY | SALTS_FS_O_CREAT | SALTS_FS_O_TRUNC,
-                       M3_NAMESPACE_LOCAL_FILE_MODE);
+void m3_namespace_local_store_snapshot_bytes_free_v1(uint8_t *bytes) {
+  free(bytes);
+}
+
+m3_namespace_local_result_t
+m3_namespace_local_store_persist_v1(m3_namespace_local_store_v1_t *store, const char *root) {
+  char state_path[SALTS_FS_MAX_PATH];
+  char temp_path[SALTS_FS_MAX_PATH];
+  if (!store || !store->open || !root || root[0] == '\0')
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  if (fs_path_join(state_path, sizeof(state_path), root, M3_NAMESPACE_LOCAL_STATE_FILE) != 0 ||
+      fs_path_join(temp_path, sizeof(temp_path), root, M3_NAMESPACE_LOCAL_TEMP_FILE) != 0)
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+
+  uint8_t *bytes;
+  size_t size;
+  m3_namespace_local_result_t result =
+      m3_namespace_local_store_encode_snapshot_v1(store, &bytes, &size);
+  if (result != M3_NAMESPACE_LOCAL_OK)
+    return result;
+  file_t file = fs_open(temp_path, SALTS_FS_O_WRONLY | SALTS_FS_O_CREAT | SALTS_FS_O_TRUNC,
+                         M3_NAMESPACE_LOCAL_FILE_MODE);
   if (file == SALTS_INVALID_FILE) {
     result = M3_NAMESPACE_LOCAL_INVALID_STATE;
     goto cleanup;
   }
-  result = write_all(file, bytes, (size_t)total_size);
+  result = write_all(file, bytes, size);
   if (result != M3_NAMESPACE_LOCAL_OK)
     goto cleanup;
   if (fs_fsync(file) != 0) {
@@ -761,7 +781,7 @@ cleanup:
     (void)fs_close(file);
   if (result != M3_NAMESPACE_LOCAL_OK)
     (void)fs_unlink(temp_path);
-  free(bytes);
+  m3_namespace_local_store_snapshot_bytes_free_v1(bytes);
   return result;
 }
 
@@ -779,93 +799,51 @@ static int manifest_decodes(const m3_namespace_local_store_v1_t *store,
   return ok;
 }
 
-m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_store_v1_t *store,
-                                                             const char *root, size_t capacity) {
-  char state_path[SALTS_FS_MAX_PATH];
-  fs_stat_t stat;
-  file_t file = SALTS_INVALID_FILE;
-  uint8_t *bytes = NULL;
+static int snapshot_size_valid(const m3_namespace_local_store_v1_t *store, uint64_t size) {
+  uint64_t max_record = M3_NAMESPACE_LOCAL_RECORD_PAYLOAD_OFFSET;
+  uint64_t worst_total;
+  /* The initialized capacity and record limits bound every image. */
+  return size >= M3_NAMESPACE_LOCAL_HEADER_SIZE && size <= SIZE_MAX &&
+      u64_add_checked(max_record, (uint64_t)store->max_bucket_bytes, &max_record) == 0 &&
+      u64_add_checked(max_record, (uint64_t)store->max_object_key_bytes, &max_record) == 0 &&
+      u64_add_checked(max_record, (uint64_t)store->max_manifest_bytes, &max_record) == 0 &&
+      u64_mul_add_checked((uint64_t)store->capacity, max_record, M3_NAMESPACE_LOCAL_HEADER_SIZE,
+                          &worst_total) == 0 &&
+      size <= worst_total;
+}
+
+/* The callers validate the image size and hold an empty store exclusively. */
+static m3_namespace_local_result_t decode_snapshot(
+    m3_namespace_local_store_v1_t *store, const uint8_t *bytes, size_t size,
+    uint64_t expected_applied_index) {
   uint64_t applied_index;
   uint64_t entry_count;
-  size_t file_size;
   size_t offset;
   size_t index;
-  m3_namespace_local_result_t result;
-
-  if (!store || !store->open || !root || root[0] == '\0' || capacity == 0u ||
-      capacity != store->capacity)
-    return M3_NAMESPACE_LOCAL_INVALID_ARG;
-  if (store->count != 0u || store->applied_index != 0u)
-    return M3_NAMESPACE_LOCAL_INVALID_STATE;
-  if (fs_path_join(state_path, sizeof(state_path), root, M3_NAMESPACE_LOCAL_STATE_FILE) != 0)
-    return M3_NAMESPACE_LOCAL_INVALID_ARG;
-
-  const int stat_result = fs_stat(state_path, &stat);
-  if (stat_result == -ENOENT)
-    return M3_NAMESPACE_LOCAL_OK;
-  if (stat_result != 0)
-    return M3_NAMESPACE_LOCAL_CORRUPT;
-  if (!stat.is_file || stat.size < M3_NAMESPACE_LOCAL_HEADER_SIZE || stat.size > SIZE_MAX)
-    return M3_NAMESPACE_LOCAL_CORRUPT;
-
-  /*
-   * Bound the allocation before reading: a valid file holds at most capacity
-   * records, each bounded by the store's configured limits.
-   */
-  {
-    uint64_t max_record = M3_NAMESPACE_LOCAL_RECORD_PAYLOAD_OFFSET;
-    uint64_t worst_total;
-
-    if (u64_add_checked(max_record, (uint64_t)store->max_bucket_bytes, &max_record) != 0 ||
-        u64_add_checked(max_record, (uint64_t)store->max_object_key_bytes, &max_record) != 0 ||
-        u64_add_checked(max_record, (uint64_t)store->max_manifest_bytes, &max_record) != 0 ||
-        u64_mul_add_checked((uint64_t)store->capacity, max_record, M3_NAMESPACE_LOCAL_HEADER_SIZE,
-                            &worst_total) != 0)
-      return M3_NAMESPACE_LOCAL_CORRUPT;
-    if ((uint64_t)stat.size > worst_total)
-      return M3_NAMESPACE_LOCAL_CORRUPT;
-  }
-
-  file = fs_open(state_path, SALTS_FS_O_RDONLY, 0);
-  if (file == SALTS_INVALID_FILE)
-    return M3_NAMESPACE_LOCAL_CORRUPT;
-  bytes = (uint8_t *)malloc((size_t)stat.size);
-  if (!bytes) {
-    result = M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
-    goto cleanup;
-  }
-  if (read_exact(file, bytes, (size_t)stat.size) != 0) {
-    result = M3_NAMESPACE_LOCAL_CORRUPT;
-    goto cleanup;
-  }
-  if (fs_close(file) != 0) {
-    file = SALTS_INVALID_FILE;
-    result = M3_NAMESPACE_LOCAL_CORRUPT;
-    goto cleanup;
-  }
-  file = SALTS_INVALID_FILE;
-  file_size = (size_t)stat.size;
 
   if (memcmp(bytes, m3_namespace_local_magic, sizeof(m3_namespace_local_magic)) != 0 ||
       read_u32_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_VERSION) != M3_NAMESPACE_LOCAL_VERSION ||
       read_u32_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_RESERVED) != 0u) {
-    result = M3_NAMESPACE_LOCAL_CORRUPT;
-    goto cleanup;
+    return M3_NAMESPACE_LOCAL_CORRUPT;
   }
   applied_index = read_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_APPLIED_INDEX);
   entry_count = read_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_ENTRY_COUNT);
-  if (entry_count > capacity || (applied_index == 0u && entry_count != 0u) ||
+  if (entry_count > store->capacity || (applied_index == 0u && entry_count != 0u) ||
       read_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_MAX_BUCKET_BYTES) !=
           (uint64_t)store->max_bucket_bytes ||
       read_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_MAX_OBJECT_KEY_BYTES) !=
           (uint64_t)store->max_object_key_bytes ||
       read_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_MAX_MANIFEST_BYTES) !=
           (uint64_t)store->max_manifest_bytes) {
-    result = M3_NAMESPACE_LOCAL_CORRUPT;
-    goto cleanup;
+    return M3_NAMESPACE_LOCAL_CORRUPT;
   }
 
-  /* Validate every record's fields and the exact file shape before mutating. */
+  if (snapshot_checksum(bytes, size) != read_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM))
+    return M3_NAMESPACE_LOCAL_CORRUPT;
+  if (expected_applied_index && applied_index != expected_applied_index)
+    return M3_NAMESPACE_LOCAL_CONFLICT;
+
+  /* Validate every record and the exact image size before mutating. */
   offset = M3_NAMESPACE_LOCAL_HEADER_SIZE;
   for (index = 0u; index < (size_t)entry_count; index++) {
     const uint8_t *record;
@@ -875,9 +853,8 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
     uint8_t tombstoned;
     uint64_t record_size_value;
 
-    if ((uint64_t)file_size - (uint64_t)offset < M3_NAMESPACE_LOCAL_RECORD_PAYLOAD_OFFSET) {
-      result = M3_NAMESPACE_LOCAL_CORRUPT;
-      goto cleanup;
+    if ((uint64_t)size - (uint64_t)offset < M3_NAMESPACE_LOCAL_RECORD_PAYLOAD_OFFSET) {
+      return M3_NAMESPACE_LOCAL_CORRUPT;
     }
     record = bytes + offset;
     bucket_size = read_u32_be(record + M3_NAMESPACE_LOCAL_RECORD_OFFSET_BUCKET);
@@ -892,42 +869,27 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
         manifest_size > store->max_manifest_bytes ||
         (tombstoned != 0u ? manifest_size != 0u : manifest_size == 0u) ||
         bytes_are_zero(record, M3_CHUNK_CAPABILITY_TENANT_ID_SIZE)) {
-      result = M3_NAMESPACE_LOCAL_CORRUPT;
-      goto cleanup;
+      return M3_NAMESPACE_LOCAL_CORRUPT;
     }
     record_size_value = M3_NAMESPACE_LOCAL_RECORD_PAYLOAD_OFFSET;
     record_size_value += (uint64_t)bucket_size;
     record_size_value += (uint64_t)object_key_size;
     record_size_value += (uint64_t)manifest_size;
-    if (record_size_value > (uint64_t)file_size - (uint64_t)offset) {
-      result = M3_NAMESPACE_LOCAL_CORRUPT;
-      goto cleanup;
+    if (record_size_value > (uint64_t)size - (uint64_t)offset) {
+      return M3_NAMESPACE_LOCAL_CORRUPT;
     }
     if (tombstoned == 0u) {
       const uint8_t *manifest_bytes =
           record + M3_NAMESPACE_LOCAL_RECORD_PAYLOAD_OFFSET + bucket_size + object_key_size;
       if (!manifest_decodes(store, manifest_bytes, manifest_size)) {
-        result = M3_NAMESPACE_LOCAL_CORRUPT;
-        goto cleanup;
+        return M3_NAMESPACE_LOCAL_CORRUPT;
       }
     }
     offset += (size_t)record_size_value;
   }
-  if (offset != file_size) {
-    result = M3_NAMESPACE_LOCAL_CORRUPT;
-    goto cleanup;
+  if (offset != size) {
+    return M3_NAMESPACE_LOCAL_CORRUPT;
   }
-  {
-    uint64_t checksum =
-        fnv1a_bytes(bytes, M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM, UINT64_C(1469598103934665603));
-    checksum = fnv1a_bytes(bytes + M3_NAMESPACE_LOCAL_HEADER_SIZE,
-                           file_size - M3_NAMESPACE_LOCAL_HEADER_SIZE, checksum);
-    if (checksum != read_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM)) {
-      result = M3_NAMESPACE_LOCAL_CORRUPT;
-      goto cleanup;
-    }
-  }
-
   /* Second pass: commit the validated records into the empty store. */
   offset = M3_NAMESPACE_LOCAL_HEADER_SIZE;
   for (index = 0u; index < (size_t)entry_count; index++) {
@@ -949,8 +911,7 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
       free(key_copy);
       free(manifest_copy);
       clear_loaded_entries(store, index);
-      result = M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
-      goto cleanup;
+      return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
     }
     memcpy(bucket_copy, bucket_bytes, bucket_size);
     memcpy(key_copy, key_bytes, object_key_size);
@@ -972,11 +933,53 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
               (size_t)object_key_size + (size_t)manifest_size;
   }
   store->applied_index = applied_index;
-  result = M3_NAMESPACE_LOCAL_OK;
+  return M3_NAMESPACE_LOCAL_OK;
+}
 
-cleanup:
-  if (file != SALTS_INVALID_FILE)
+m3_namespace_local_result_t m3_namespace_local_store_restore_snapshot_v1(
+    m3_namespace_local_store_v1_t *store, uint64_t expected_applied_index,
+    const uint8_t *bytes, size_t size) {
+  if (!store || !store->open || !expected_applied_index || !bytes)
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  if (store->count != 0u || store->applied_index != 0u)
+    return M3_NAMESPACE_LOCAL_INVALID_STATE;
+  if (!snapshot_size_valid(store, size))
+    return M3_NAMESPACE_LOCAL_CORRUPT;
+  return decode_snapshot(store, bytes, size, expected_applied_index);
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_store_v1_t *store,
+                                                             const char *root, size_t capacity) {
+  char state_path[SALTS_FS_MAX_PATH];
+  fs_stat_t stat;
+  if (!store || !store->open || !root || !root[0] || capacity == 0u ||
+      capacity != store->capacity)
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  if (store->count != 0u || store->applied_index != 0u)
+    return M3_NAMESPACE_LOCAL_INVALID_STATE;
+  if (fs_path_join(state_path, sizeof(state_path), root, M3_NAMESPACE_LOCAL_STATE_FILE) != 0)
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+
+  const int stat_result = fs_stat(state_path, &stat);
+  if (stat_result == -ENOENT)
+    return M3_NAMESPACE_LOCAL_OK;
+  if (stat_result != 0 || !stat.is_file || !snapshot_size_valid(store, stat.size))
+    return M3_NAMESPACE_LOCAL_CORRUPT;
+
+  file_t file = fs_open(state_path, SALTS_FS_O_RDONLY, 0);
+  if (file == SALTS_INVALID_FILE)
+    return M3_NAMESPACE_LOCAL_CORRUPT;
+  const size_t size = (size_t)stat.size;
+  uint8_t *bytes = malloc(size);
+  if (!bytes) {
     (void)fs_close(file);
+    return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
+  }
+  const int read_result = read_exact(file, bytes, size);
+  const int close_result = fs_close(file);
+  m3_namespace_local_result_t result = M3_NAMESPACE_LOCAL_CORRUPT;
+  if (read_result == 0 && close_result == 0)
+    result = decode_snapshot(store, bytes, size, 0u);
   free(bytes);
   return result;
 }

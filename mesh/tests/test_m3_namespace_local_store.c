@@ -1090,6 +1090,98 @@ static void test_persisted_batch_resumes_at_saved_index(void) {
   free(root);
 }
 
+static void test_checkpoint_restore_requires_exact_index(void) {
+  static const uint8_t legacy_snapshot[] = {
+      'M', '3', 'N', 'S', 'L', 'O', 'C', '1',
+      [11] = 1u, [23] = 2u, [31] = 1u, [39] = 32u, [47] = 64u, [54] = 2u,
+      [56] = 0x55, 0x29, 0x0f, 0xc6, 0xdc, 0x61, 0x42, 0x17,
+      [64] = 9u, [99] = 3u, [103] = 7u, [108] = 1u,
+      [112] = 'b', 'k', 't', 'r', 'e', 't', 'i', 'r', 'e', 'd'
+  };
+  static const uint8_t retired[] = "retired", bucket[] = "bkt", live[] = "live";
+  const m3_namespace_lookup_request_v1_t request = {.tenant_id = {9u},
+      .bucket = bucket, .bucket_size = sizeof(bucket) - 1u,
+      .object_key = live, .object_key_size = sizeof(live) - 1u, .require_linearizable = 1u};
+  m3_namespace_local_store_v1_t source, restored;
+  init_store(&source, TEST_NAMESPACE_CAPACITY);
+  init_store(&restored, TEST_NAMESPACE_CAPACITY);
+  size_t manifest_size = 0u, image_size = 0u;
+  uint8_t *manifest = make_manifest(0x71u, &manifest_size);
+  uint8_t *image = NULL;
+
+  check_equal(m3_namespace_local_store_apply_put_v1(&source, 1u, request.tenant_id,
+      bucket, request.bucket_size, retired, sizeof(retired) - 1u, manifest, manifest_size),
+      M3_NAMESPACE_LOCAL_OK);
+  check_equal(m3_namespace_local_store_apply_tombstone_v1(&source, 2u, request.tenant_id,
+      bucket, request.bucket_size, retired, sizeof(retired) - 1u), M3_NAMESPACE_LOCAL_OK);
+  check_equal(m3_namespace_local_store_encode_snapshot_v1(&source, &image, &image_size),
+      M3_NAMESPACE_LOCAL_OK);
+  check_equal(image_size, sizeof(legacy_snapshot));
+  check_equal(image, legacy_snapshot, sizeof(legacy_snapshot));
+  check_equal(m3_namespace_local_store_restore_snapshot_v1(&restored, 3u,
+      legacy_snapshot, sizeof(legacy_snapshot)), M3_NAMESPACE_LOCAL_CONFLICT);
+  check_equal(restored.applied_index, 0u);
+  m3_namespace_local_store_snapshot_bytes_free_v1(image);
+
+  check_equal(m3_namespace_local_store_apply_put_v1(&source, 3u, request.tenant_id,
+      bucket, request.bucket_size, live, request.object_key_size, manifest, manifest_size),
+      M3_NAMESPACE_LOCAL_OK);
+  check_equal(m3_namespace_local_store_encode_snapshot_v1(&source, &image, &image_size),
+      M3_NAMESPACE_LOCAL_OK);
+  check_equal(m3_namespace_local_store_restore_snapshot_v1(&restored, 0u, image, image_size),
+      M3_NAMESPACE_LOCAL_INVALID_ARG);
+  check_equal(m3_namespace_local_store_restore_snapshot_v1(&restored, 2u, image, image_size),
+      M3_NAMESPACE_LOCAL_CONFLICT);
+  check_equal(m3_namespace_local_store_restore_snapshot_v1(&restored, 3u, image, SIZE_MAX),
+      M3_NAMESPACE_LOCAL_CORRUPT);
+  image[image_size - 1u] ^= 1u;
+  check_equal(m3_namespace_local_store_restore_snapshot_v1(&restored, 3u, image, image_size),
+      M3_NAMESPACE_LOCAL_CORRUPT);
+  check_equal(restored.applied_index, 0u);
+  check_equal(restored.count, 0u);
+  image[image_size - 1u] ^= 1u;
+  check_equal(m3_namespace_local_store_restore_snapshot_v1(&restored, 3u, image, image_size),
+      M3_NAMESPACE_LOCAL_OK);
+  check_equal(m3_namespace_local_store_restore_snapshot_v1(&restored, 3u, image, image_size),
+      M3_NAMESPACE_LOCAL_INVALID_STATE);
+  m3_namespace_local_store_snapshot_bytes_free_v1(image);
+  m3_namespace_local_store_destroy_v1(&source);
+
+  check_equal(restored.applied_index, 3u);
+  check_equal(restored.count, 2u);
+  namespace_lookup_capture_t captured = {0};
+  check_equal(m3_namespace_local_store_lookup_at_least_v1(&restored, 4u, &request,
+      capture_lookup, &captured), M3_NAMESPACE_LOOKUP_STALE);
+  check_equal(captured.calls, 0u);
+  check_equal(m3_namespace_local_store_lookup_at_least_v1(&restored, 3u, &request,
+      capture_lookup, &captured), M3_NAMESPACE_LOOKUP_OK);
+  check_equal(captured.result, M3_NAMESPACE_LOOKUP_OK);
+  check_equal(captured.applied_index, 3u);
+  check_equal(captured.manifest_size, manifest_size);
+  check_equal(captured.manifest, manifest, manifest_size);
+  captured = lookup(&restored, request.tenant_id, "bkt", "retired");
+  check_equal(captured.result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
+
+  const m3_namespace_raft_command_v1_t command = {
+      .type = M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE, .tenant_id = {9u},
+      .bucket = bucket, .bucket_size = request.bucket_size,
+      .object_key = live, .object_key_size = request.object_key_size
+  };
+  uint8_t frame[M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES];
+  size_t frame_size = 0u;
+  check_equal(m3_namespace_raft_command_encode_v1(&command, frame, sizeof(frame), &frame_size),
+      SALTS_OK);
+  check_equal(m3_namespace_raft_command_apply_v1(&restored, 3u, frame, frame_size),
+      M3_NAMESPACE_LOCAL_OUT_OF_ORDER);
+  check_equal(m3_namespace_raft_command_apply_v1(&restored, 4u, frame, frame_size),
+      M3_NAMESPACE_LOCAL_OK);
+  captured = lookup(&restored, request.tenant_id, "bkt", "live");
+  check_equal(captured.result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
+  check_equal(restored.applied_index, 4u);
+  m3_namespace_local_store_destroy_v1(&restored);
+  m3_object_manifest_bytes_free_v1(manifest);
+}
+
 static void test_raft_replay_read_index(void) {
   static const uint8_t payload[] = {0x19u, 0u, 0x86u, 0x04u};
   static const m3_namespace_lookup_request_v1_t request = {
@@ -1264,6 +1356,9 @@ spec("M3 local namespace committed state machine") {
   }
   it("restores the last committed batch after reopening the namespace") {
     test_persisted_batch_resumes_at_saved_index();
+  }
+  it("restores checkpoint state only at the authoritative applied index") {
+    test_checkpoint_restore_requires_exact_index();
   }
   it("bounds ReadIndex admission and fences results across owner restarts") {
     test_read_index_admission_and_close();
