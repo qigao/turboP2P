@@ -365,7 +365,6 @@ int mesh_mgmt_association_settle_closed_v1(mesh_mgmt_association_t *s) {
 }
 static int begin_noise(mesh_mgmt_association_t *s,const uint8_t id[16],uint64_t ingress_topology) {
     int rc=authorize_record(s); if(rc!=MESH_OK) return fail(s,rc);
-    const mesh_mgmt_association_config_v1_t *cfg=&s->config;
     const mesh_service_scope_v1_t *scope=&s->claim.service;
     mesh_delivery_target_v1_t target={0};
     memcpy(target.mesh_id,s->claim.mesh_id_hash,32u);
