@@ -1,5 +1,6 @@
 #include "m3_namespace_local_store.h"
 #include "m3_namespace_raft_command.h"
+#include "m3_namespace_read_index.h"
 #include "m3_object_manifest.h"
 #include "m3_object_transfer.h"
 
@@ -805,16 +806,82 @@ static void test_raft_command_wire_compatibility(void) {
 }
 
 typedef struct {
-  m3_namespace_local_store_v1_t *store;
-  uint64_t index;
+  uint64_t submitted_id;
+  m3_namespace_lookup_result_t result;
 } namespace_read_index_fixture_t;
 
-static m3_namespace_lookup_result_t start_at_read_index(void *context,
-    const m3_namespace_lookup_request_v1_t *request, m3_namespace_lookup_complete_cb complete,
-    void *user_data) {
+static m3_namespace_lookup_result_t submit_read_index(void *context, uint64_t request_id) {
   namespace_read_index_fixture_t *fixture = context;
-  return m3_namespace_local_store_lookup_at_least_v1(
-      fixture->store, fixture->index, request, complete, user_data);
+  fixture->submitted_id = request_id;
+  return fixture->result;
+}
+
+static void test_read_index_admission_and_close(void) {
+  m3_namespace_lookup_request_v1_t request = {
+    .tenant_id = {9u}, .bucket = (const uint8_t *)"bkt", .bucket_size = 3u,
+    .object_key = (const uint8_t *)"object", .object_key_size = 6u, .require_linearizable = 1u
+  };
+  m3_namespace_local_store_v1_t store;
+  init_store(&store, TEST_NAMESPACE_CAPACITY);
+  m3_namespace_read_index_v1_t reads = {0};
+  namespace_read_index_fixture_t provider = {0};
+  check_equal(SALTS_OK, m3_namespace_read_index_init_v1(&reads, &store, 1u, 1u,
+      submit_read_index, &provider));
+  const m3_namespace_lookup_adapter_v1_t adapter = m3_namespace_read_index_adapter_v1(&reads);
+  namespace_lookup_capture_t first = {0}, next = {0};
+  request.deadline_ms = monotonic_ms();
+  check_true(request.deadline_ms != 0u);
+  check_equal(M3_NAMESPACE_LOOKUP_TIMEOUT, adapter.start(adapter.context, &request,
+      capture_lookup, &first));
+  check_equal(0u, provider.submitted_id);
+
+  request.deadline_ms = 0u;
+  check_equal(M3_NAMESPACE_LOOKUP_OK, adapter.start(adapter.context, &request,
+      capture_lookup, &first));
+  const uint64_t closed_id = provider.submitted_id;
+  check_true(closed_id != 0u);
+  check_equal(M3_NAMESPACE_LOOKUP_RESOURCE_EXHAUSTED, adapter.start(adapter.context, &request,
+      capture_lookup, &next));
+  check_equal(closed_id, provider.submitted_id);
+  check_equal(0u, first.calls);
+  check_equal(SALTS_OK, m3_namespace_read_index_close_v1(&reads));
+  check_equal(1u, first.calls);
+  check_equal(M3_NAMESPACE_LOOKUP_UNAVAILABLE, first.result);
+  check_equal(0u, first.manifest_size);
+  check_equal(SALTS_OK, m3_namespace_read_index_close_v1(&reads));
+
+  check_equal(SALTS_OK, m3_namespace_read_index_init_v1(&reads, &store, 1u, 2u,
+      submit_read_index, &provider));
+  const m3_namespace_lookup_adapter_v1_t reopened = m3_namespace_read_index_adapter_v1(&reads);
+  request.deadline_ms = monotonic_ms() + 500u;
+  check_equal(M3_NAMESPACE_LOOKUP_OK, reopened.start(reopened.context, &request,
+      capture_lookup, &next));
+  const uint64_t next_id = provider.submitted_id;
+  check_true(next_id != closed_id);
+  check_equal(SALTS_ENOENT, m3_namespace_read_index_complete_v1(&reads, closed_id, 1u));
+  check_equal(1u, first.calls);
+  check_equal(0u, next.calls);
+  wait_for_deadline(request.deadline_ms);
+  check_equal(SALTS_OK, m3_namespace_read_index_complete_v1(&reads, next_id, 1u));
+  check_equal(1u, next.calls);
+  check_equal(M3_NAMESPACE_LOOKUP_TIMEOUT, next.result);
+  check_equal(0u, next.manifest_size);
+
+  request.deadline_ms = 0u;
+  provider.result = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+  check_equal(M3_NAMESPACE_LOOKUP_UNAVAILABLE, reopened.start(reopened.context, &request,
+      capture_lookup, &next));
+  const uint64_t rejected_id = provider.submitted_id;
+  provider.result = M3_NAMESPACE_LOOKUP_OK;
+  check_equal(M3_NAMESPACE_LOOKUP_OK, reopened.start(reopened.context, &request,
+      capture_lookup, &next));
+  check_equal(SALTS_ENOENT, m3_namespace_read_index_complete_v1(&reads, rejected_id, 1u));
+  check_equal(1u, next.calls);
+  check_equal(SALTS_OK, m3_namespace_read_index_complete_v1(&reads, provider.submitted_id, 1u));
+  check_equal(2u, next.calls);
+  check_equal(M3_NAMESPACE_LOOKUP_STALE, next.result);
+  check_equal(SALTS_OK, m3_namespace_read_index_close_v1(&reads));
+  m3_namespace_local_store_destroy_v1(&store);
 }
 
 static void test_raft_replay_read_index(void) {
@@ -859,13 +926,19 @@ static void test_raft_replay_read_index(void) {
       m3_namespace_raft_command_apply_v1(&store, 2u, frame, frame_size - 1u));
   check_equal(1u, store.applied_index);
 
-  namespace_read_index_fixture_t fence = {.store = &store, .index = 2u};
-  const m3_namespace_lookup_adapter_v1_t provider = {.context = &fence, .start = start_at_read_index};
+  m3_namespace_read_index_v1_t reads = {0};
+  namespace_read_index_fixture_t provider = {0};
+  check_equal(SALTS_OK, m3_namespace_read_index_init_v1(&reads, &store, 1u, 1u,
+      submit_read_index, &provider));
+  const m3_namespace_lookup_adapter_v1_t adapter = m3_namespace_read_index_adapter_v1(&reads);
   m3_object_transfer_v1_t task = {0};
-  const uint64_t deadline = monotonic_ms() + 5000u;
-  check_equal(M3_NAMESPACE_LOOKUP_STALE, m3_object_transfer_start_named_v1(
-      &task, &cas, &provider, &request, TEST_MAX_OBJECT_BYTES, deadline));
-  check_equal(M3_OBJECT_TRANSFER_EMPTY, task.state);
+  check_equal(M3_NAMESPACE_LOOKUP_OK, m3_object_transfer_start_named_v1(
+      &task, &cas, &adapter, &request, TEST_MAX_OBJECT_BYTES, monotonic_ms() + 5000u));
+  check_equal(M3_OBJECT_TRANSFER_LOOKUP_PENDING, task.state);
+  check_equal(SALTS_OK, m3_namespace_read_index_complete_v1(&reads, provider.submitted_id, 2u));
+  check_equal(M3_NAMESPACE_LOOKUP_STALE, task.lookup_result);
+  check_equal(M3_OBJECT_TRANSFER_LOOKUP_FAILED, m3_object_transfer_progress_v1(&task));
+  check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_destroy_v1(&task));
 
   m3_object_manifest_owned_v2_t decoded = {0};
   check_equal(M3_OBJECT_MANIFEST_OK, m3_object_manifest_decode_v2(manifest, manifest_size,
@@ -908,8 +981,31 @@ static void test_raft_replay_read_index(void) {
   m3_object_manifest_bytes_free_v2(updated);
   m3_object_manifest_owned_destroy_v2(&decoded);
 
+  const uint64_t deadline = monotonic_ms() + 500u;
   check_equal(M3_NAMESPACE_LOOKUP_OK, m3_object_transfer_start_named_v1(
-      &task, &cas, &provider, &request, TEST_MAX_OBJECT_BYTES, deadline));
+      &task, &cas, &adapter, &request, TEST_MAX_OBJECT_BYTES, deadline));
+  const uint64_t expired_id = provider.submitted_id;
+  check_equal(M3_OBJECT_TRANSFER_BUSY, m3_object_transfer_destroy_v1(&task));
+  wait_for_deadline(deadline);
+  size_t expired_count = 0u;
+  check_equal(SALTS_OK, m3_namespace_read_index_expire_v1(&reads, &expired_count));
+  check_equal(1u, expired_count);
+  check_equal(M3_NAMESPACE_LOOKUP_TIMEOUT, task.lookup_result);
+  check_equal(M3_OBJECT_TRANSFER_LOOKUP_FAILED, m3_object_transfer_progress_v1(&task));
+  check_true(!task.snapshot.bytes);
+  check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_destroy_v1(&task));
+
+  uint8_t bucket[] = "bkt", key[] = "object";
+  m3_namespace_lookup_request_v1_t borrowed = request;
+  borrowed.bucket = bucket;
+  borrowed.object_key = key;
+  check_equal(M3_NAMESPACE_LOOKUP_OK, m3_object_transfer_start_named_v1(
+      &task, &cas, &adapter, &borrowed, TEST_MAX_OBJECT_BYTES, monotonic_ms() + 5000u));
+  bucket[0] = key[0] = borrowed.tenant_id[0] = 0u;
+  check_true(provider.submitted_id != expired_id);
+  check_equal(SALTS_ENOENT, m3_namespace_read_index_complete_v1(&reads, expired_id, 2u));
+  check_equal(M3_OBJECT_TRANSFER_LOOKUP_PENDING, task.state);
+  check_equal(SALTS_OK, m3_namespace_read_index_complete_v1(&reads, provider.submitted_id, 2u));
   check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_progress_v1(&task));
   m3_object_snapshot_v1_t snapshot = {0};
   check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_take_v1(&task, &snapshot));
@@ -917,6 +1013,7 @@ static void test_raft_replay_read_index(void) {
   check_equal(payload, snapshot.bytes, sizeof(payload));
   m3_object_snapshot_destroy_v1(&snapshot);
   check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_destroy_v1(&task));
+  check_equal(SALTS_OK, m3_namespace_read_index_close_v1(&reads));
 
   command.type = M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE;
   command.manifest_bytes = NULL;
@@ -956,5 +1053,10 @@ spec("M3 local namespace committed state machine") {
     test_named_read_deadline_after_lookup();
   }
   it("keeps the legacy M3NS v1 layout and frame bound") { test_raft_command_wire_compatibility(); }
-  it("replays committed metadata and gates named reads by ReadIndex") { test_raft_replay_read_index(); }
+  it("bounds ReadIndex admission and fences results across owner restarts") {
+    test_read_index_admission_and_close();
+  }
+  it("retires expired named reads while gating successful reads by ReadIndex") {
+    test_raft_replay_read_index();
+  }
 }

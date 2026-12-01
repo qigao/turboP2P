@@ -912,3 +912,25 @@ The provider build and live quorum validation are tracked by #88.
 [TurboRaft 0.3.2 release](https://github.com/qigao/turboraft/releases/tag/v0.3.2)
 
 Workflow and run name T1b.3d.10. Exact-head CI required.
+
+## T1b.3d.10a — Namespace ReadIndex deadlines
+
+CI #288 passed exact `bb4cbb7`. Named Object reads give the namespace the
+original absolute monotonic deadline. The namespace holds a bounded copy
+of the name and the completion callback. The ReadIndex provider receives
+only a request ID.
+
+On the owner tick, an expired read completes once with TIMEOUT and
+releases its namespace slot. Shutdown seals admission and completes
+remaining reads with UNAVAILABLE. Exact IDs fence duplicate or delayed
+results after slot reuse. An owner that reuses a provider stream starts
+with a fresh generation. The provider owns its own pending capacity.
+
+The namespace tests cover withheld and late results, rejected
+admission, owner restart and a barrier ahead of local apply. They
+also verify that the next covered named read returns the committed
+CAS bytes after the caller changes its original name buffers. The
+legacy adapter delegates to the namespace owner. The live Raft
+provider build and quorum validation remain tracked by #88.
+
+Workflow and run name T1b.3d.10a. Exact-head CI required.

@@ -29,6 +29,7 @@ typedef struct {
   const uint8_t *object_key;
   size_t object_key_size;
   uint8_t require_linearizable;
+  uint64_t deadline_ms; /**< Absolute monotonic deadline. Zero omits a caller deadline. */
 } m3_namespace_lookup_request_v1_t;
 
 /** Bytes are borrowed and valid only during the completion callback. */

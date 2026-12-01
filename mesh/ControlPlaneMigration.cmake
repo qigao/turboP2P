@@ -662,6 +662,8 @@ set_property(TARGET mesh_task_execution_guard PROPERTY FOLDER "mesh/internal")
 if(TURBOP2P_BUILD_TURBORAFT_M3)
   # Dedicated metadata group: immutable chunks remain in the P2P data plane.
   add_library(m3_namespace_raft_adapter STATIC
+    src/m3_namespace_raft_command.c
+    src/m3_namespace_read_index.c
     src/m3_namespace_raft_adapter.c
     src/m3_namespace_raft_adapter.h)
   target_include_directories(m3_namespace_raft_adapter PUBLIC

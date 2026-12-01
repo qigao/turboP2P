@@ -126,7 +126,9 @@ m3_namespace_lookup_result_t m3_object_transfer_start_named_v1(m3_object_transfe
 
     *t=(m3_object_transfer_v1_t){.store=store,.max_bytes=max_bytes,.state=M3_OBJECT_TRANSFER_LOOKUP_PENDING,
         .deadline_ms=deadline_ms};
-    result=adapter->start(adapter->context,request,complete_lookup,t);
+    m3_namespace_lookup_request_v1_t timed_request=*request;
+    timed_request.deadline_ms=deadline_ms;
+    result=adapter->start(adapter->context,&timed_request,complete_lookup,t);
     if(result!=M3_NAMESPACE_LOOKUP_OK) memset(t,0,sizeof(*t));
     return result;
 }

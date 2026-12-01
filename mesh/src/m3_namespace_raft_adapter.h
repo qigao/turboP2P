@@ -2,6 +2,7 @@
 #define M3_NAMESPACE_RAFT_ADAPTER_H
 
 #include "m3_namespace_raft_command.h"
+#include "m3_namespace_read_index.h"
 
 #include <turboraft/raft_service.h>
 
@@ -12,7 +13,7 @@
 extern "C" {
 #endif
 
-#define M3_NAMESPACE_RAFT_MAX_PENDING_READS 1024u
+#define M3_NAMESPACE_RAFT_MAX_PENDING_READS M3_NAMESPACE_READ_INDEX_MAX_PENDING
 
 typedef struct m3_namespace_raft_adapter_s m3_namespace_raft_adapter_v1_t;
 
@@ -26,7 +27,8 @@ void m3_namespace_raft_adapter_destroy_v1(
 tr_raft_state_machine_t m3_namespace_raft_state_machine_v1(
     m3_namespace_raft_adapter_v1_t *adapter);
 
-/** The adapter must exclusively consume this dedicated service's read states. */
+/** Bind a fresh service using this adapter's state machine. The adapter
+ * exclusively consumes the service's read states. Destroy the service first. */
 int m3_namespace_raft_adapter_bind_service_v1(
     m3_namespace_raft_adapter_v1_t *adapter, tr_raft_service_t *service);
 
