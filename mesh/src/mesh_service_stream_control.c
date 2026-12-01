@@ -146,7 +146,16 @@ static uint64_t request_grant(mesh_service_stream_control_v1_t *c,const mesh_mgm
 }
 static int original_connection(mesh_service_stream_control_v1_t *c,const mesh_service_stream_transaction_t *s) {
     const mesh_mgmt_dispatcher_v1_t *d=target_dispatcher(c,s->target);
-    return d && !memcmp(d->session.config.connection_id,s->connection_id,16u);
+    if(!d) {
+        if(c->config.link.association) {
+            mesh_mgmt_association_info_v1_t info;
+            int rc=mesh_mgmt_association_query_v1(c->config.link.association,&info);
+            if(rc!=MESH_OK) return rc;
+            if(info.result) return info.result;
+        }
+        return MESH_ERR_CLOSED;
+    }
+    return memcmp(d->session.config.connection_id,s->connection_id,16u)?MESH_ERR_STALE_EPOCH:MESH_OK;
 }
 static void settle_control_close(mesh_service_stream_control_v1_t *c) {
     if(!c->config.link.association) return;
@@ -327,7 +336,10 @@ int mesh_service_stream_control_progress_v1(mesh_service_stream_control_v1_t *c)
     for(size_t i=0;i<c->capacity;++i) {
         mesh_service_stream_transaction_t *s=&c->slots[(c->cursor+i)%c->capacity];
         if(s->state==MESH_SERVICE_STREAM_EMPTY) continue;
-        if(s->state!=MESH_SERVICE_STREAM_FAILED && !original_connection(c,s)) fail_slot(s,MESH_ERR_CLOSED);
+        if(s->state!=MESH_SERVICE_STREAM_FAILED) {
+            int current=original_connection(c,s);
+            if(current!=MESH_OK) fail_slot(s,current);
+        }
         if(s->state==MESH_SERVICE_STREAM_WAITING) {
             if(s->initiator) progress_request(c,s,now,wall,&send_budget);
             else progress_reply(c,s,now,&send_budget);
@@ -367,7 +379,10 @@ int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *c,int 
     mesh_service_stream_transaction_t *s=find_slot(c,initiator,key);
     if(!s) return MESH_ERR_NOT_FOUND;
     settle_control_close(c);
-    if(s->state!=MESH_SERVICE_STREAM_FAILED && !original_connection(c,s)) fail_slot(s,MESH_ERR_CLOSED);
+    if(s->state!=MESH_SERVICE_STREAM_FAILED) {
+        int current=original_connection(c,s);
+        if(current!=MESH_OK) fail_slot(s,current);
+    }
     if(s->state==MESH_SERVICE_STREAM_WAITING) return MESH_ERR_BUSY;
     if(s->state==MESH_SERVICE_STREAM_AVAILABLE) {
         mesh_transport_endpoint_info_v1_t info;

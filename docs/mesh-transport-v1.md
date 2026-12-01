@@ -508,3 +508,16 @@ and interleaved OPEN/DATA/WINDOW_UPDATE/CLOSE carrying distinct exact
 isolated, as do the existing unauthorized and signed replay gates.
 No additional workflow, owner, wire format or retries. Actions name
 and run-name T1b.3d.6. Exact-head CI required.
+
+### T1b.3d.6 acceptance refinement
+
+The keyed incoming query may return NOT_FOUND before the verified request
+arrives; the direct fixture treats that exact absence as EMPTY during
+polling, while actual take and terminal assertions still require admission.
+Preserve the association's original terminal error (or explicit stale
+connection) when sealing unclaimed operations, rather than replacing every
+failure with CLOSED. Extend the same routed fixture to cancel only its
+queued second slot while the first native terminal remains retained, then
+revoke/regrant the queued scope and verify its original generation fences
+native admission. A new explicit request is required before the second
+successful data stream. No change to production timeouts or capacity.

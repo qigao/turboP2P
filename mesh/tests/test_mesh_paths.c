@@ -3800,8 +3800,27 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
     mesh_stream_mgmt_ticket_request_v1_t overflow=messages[0]; ++overflow.stream_epoch;
     mesh_stream_transport_config_v1_t overflow_config=config[0]; ++overflow_config.receiver.stream_epoch;
     check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_service_stream_control_start_v1(&control[0],target,&overflow,&overflow_config));
-    check_equal(MESH_ERR_BUSY,mesh_service_stream_control_take_v1(&control[0],1,&keys_by_stream[0],&h[0][0]));
+    /* Cancel a queued (not signed or natively admitted) operation and
+     * reuse only that slot. The first original native write stays owned. */
+    check_equal(MESH_OK,mesh_service_stream_control_cancel_v1(&control[0],1,&keys_by_stream[1]));
+    check_equal(MESH_ERR_CLOSED,mesh_service_stream_control_take_v1(&control[0],1,&keys_by_stream[1],&h[0][1]));
+    check_true(routed_control_info(&control[0],1,&keys_by_stream[0]).native_pending);
+    check_equal(MESH_OK,mesh_service_stream_control_start_v1(&control[0],target,&messages[1],&config[1]));
+    /* Regranting the same scope does not refresh an already queued
+     * transaction's captured generation. The signed prepare gate must
+     * reject it before native admission; the first request stays live. */
+    uint64_t previous_generation=grants[0][1];
+    check_equal(MESH_OK,mesh_service_authority_revoke_v1(&authority[0],previous_generation));
+    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority[0],&claims[1],backend,&grants[0][1]));
+    check_true(previous_generation!=grants[0][1]);
     uint64_t deadline=monotonic_ms()+5000u;
+    while(routed_control_info(&control[0],1,&keys_by_stream[1]).state!=MESH_SERVICE_STREAM_FAILED &&
+          monotonic_ms()<deadline) pump_service_control(f,control);
+    check_equal(MESH_SERVICE_STREAM_FAILED,routed_control_info(&control[0],1,&keys_by_stream[1]).state);
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_take_v1(&control[0],1,&keys_by_stream[1],&h[0][1]));
+    check_equal(1u,events[1].requests);
+    check_equal(MESH_OK,mesh_service_stream_control_start_v1(&control[0],target,&messages[1],&config[1]));
+    deadline=monotonic_ms()+5000u;
     for(size_t j=0;j<2u;++j) {
         for(size_t i=0;i<2u;++i) {
             int ready=MESH_ERR_BUSY;
