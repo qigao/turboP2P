@@ -77,7 +77,15 @@ int mesh_mgmt_association_create_v1(mesh_mgmt_association_registry_t *registry,
  * connection and session identifiers. Does not imply MMP establishment. */
 int mesh_mgmt_association_open_v1(mesh_mgmt_association_t *association,
     const uint8_t target_node_id[32]);
-/* Release only this slot after its original native terminal settles. */
+/* Exactly one Stream Control registry may borrow this association. The
+ * owner cookie identifies the real controller, not a remote credential.
+ * Acquisition requires its exact Network and Authority. Close is allowed
+ * while borrowed; checked destruction is not. Release only after every
+ * retained control transaction and native continuation has settled. */
+int mesh_mgmt_association_acquire_control_v1(mesh_mgmt_association_t *association,
+    mesh_network_t *network,mesh_service_authority_v1_t *authority,const void *owner);
+int mesh_mgmt_association_release_control_v1(mesh_mgmt_association_t *association,const void *owner);
+/* Release only this slot after its controller and original native terminal settle. */
 int mesh_mgmt_association_destroy_v1(mesh_mgmt_association_t *association);
 void mesh_mgmt_association_close_v1(mesh_mgmt_association_t *association);
 int mesh_mgmt_association_query_v1(const mesh_mgmt_association_t *association,

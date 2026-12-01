@@ -25,6 +25,7 @@ struct mesh_mgmt_association_registry_s {
 struct mesh_mgmt_association_s {
     mesh_mgmt_association_registry_t *registry;
     size_t slot;
+    const void *control_owner;
     mesh_mgmt_association_config_v1_t config;
     mesh_service_endpoint_binding_v1_t binding;
     mesh_record_carrier_t *record;
@@ -536,10 +537,27 @@ int mesh_mgmt_association_create_v1(mesh_mgmt_association_registry_t *r,
 bad:
     (void)mesh_mgmt_association_destroy_v1(s); return rc;
 }
+int mesh_mgmt_association_acquire_control_v1(mesh_mgmt_association_t *s,
+    mesh_network_t *network,mesh_service_authority_v1_t *authority,const void *owner) {
+    if(!s || !owner || !network || !authority) return MESH_ERR_INVALID_ARG;
+    if(s->registry->in_callback || s->registry->progressing) return MESH_ERR_BUSY;
+    if(s->state==MESH_MGMT_ASSOCIATION_CLOSED) return MESH_ERR_CLOSED;
+    if(s->registry->network!=network || s->registry->authority!=authority) return MESH_ERR_UNAUTHORIZED;
+    if(s->control_owner) return MESH_ERR_ALREADY_EXISTS;
+    s->control_owner=owner;
+    return MESH_OK;
+}
+int mesh_mgmt_association_release_control_v1(mesh_mgmt_association_t *s,const void *owner) {
+    if(!s || !owner) return MESH_ERR_INVALID_ARG;
+    if(s->registry->in_callback || s->registry->progressing) return MESH_ERR_BUSY;
+    if(s->control_owner!=owner) return MESH_ERR_UNAUTHORIZED;
+    s->control_owner=NULL;
+    return MESH_OK;
+}
 int mesh_mgmt_association_destroy_v1(mesh_mgmt_association_t *s) {
     if(!s) return MESH_OK;
     mesh_mgmt_association_registry_t *r=s->registry;
-    if(r->progressing || r->in_callback) return MESH_ERR_BUSY;
+    if(r->progressing || r->in_callback || s->control_owner) return MESH_ERR_BUSY;
     mesh_mgmt_association_close_v1(s);
     int rc=mesh_mgmt_association_settle_closed_v1(s);
     if(rc!=MESH_OK) return rc;

@@ -8,7 +8,8 @@ struct mesh_service_stream_transaction_s {
     mesh_service_stream_state_t state;
     int initiator,result;
     uint8_t target[32],connection_id[16];
-    uint64_t request_deadline,grant_generation;
+    uint64_t deadline_ms,grant_generation;
+    mesh_service_claim_v1_t claim;
     mesh_transport_endpoint_handle_v1_t endpoint;
     union {
         struct {
@@ -111,7 +112,7 @@ static int link_writable(mesh_service_stream_control_v1_t *c) {
 /* Bind the authenticated control principals to the same current data-plane
  * enrollment and exact explicit backend. Returns the original local grant. */
 static uint64_t control_binding(mesh_service_stream_control_v1_t *c,const mesh_mgmt_dispatcher_v1_t *d,
-    const mesh_stream_bind_claims_v1_t *claims,int initiator,uint64_t wall) {
+    const mesh_stream_bind_claims_v1_t *claims,int initiator,uint64_t wall,mesh_service_claim_v1_t *out_claim) {
     mesh_service_claim_v1_t claim;
     mesh_service_endpoint_binding_v1_t binding;
     if(!d || !mesh_stream_bind_service_claim_v1(claims,&claim) ||
@@ -122,16 +123,19 @@ static uint64_t control_binding(mesh_service_stream_control_v1_t *c,const mesh_m
     if(!hello || mesh_mgmt_certificate_verify_v1(hello->certificate,sizeof(hello->certificate),
         c->config.authority->trusted_issuer_key,claim.mesh_id_hash,wall,&local)!=MESH_MGMT_IDENTITY_OK) return 0u;
     const mesh_mgmt_certificate_v1_t *remote=&d->session.remote_certificate;
-    return local.principal_epoch==(initiator?binding.initiator_epoch:binding.responder_epoch) &&
+    int matches=local.principal_epoch==(initiator?binding.initiator_epoch:binding.responder_epoch) &&
         local.serial==(initiator?binding.initiator_serial:binding.responder_serial) &&
         !memcmp(local.transport_peer_id,initiator?binding.initiator_member:binding.responder_member,32u) &&
         remote->principal_epoch==(initiator?binding.responder_epoch:binding.initiator_epoch) &&
         remote->serial==(initiator?binding.responder_serial:binding.initiator_serial) &&
         !memcmp(remote->transport_peer_id,initiator?binding.responder_member:binding.initiator_member,32u)
-        ?binding.grant_generation:0u;
+        ;
+    if(!matches) return 0u;
+    if(out_claim) *out_claim=claim;
+    return binding.grant_generation;
 }
 static uint64_t request_grant(mesh_service_stream_control_v1_t *c,const mesh_mgmt_dispatcher_v1_t *d,
-    const mesh_stream_mgmt_ticket_request_v1_t *message,uint64_t wall) {
+    const mesh_stream_mgmt_ticket_request_v1_t *message,uint64_t wall,mesh_service_claim_v1_t *out_claim) {
     const mesh_mgmt_hello_v1_t *hello=mesh_service_control_local_hello_v1(&c->config.link);
     mesh_stream_bind_claims_v1_t claims={0};
     memcpy(claims.mesh_id_hash,d->session.config.expected_mesh_id_hash,32u);
@@ -142,7 +146,7 @@ static uint64_t request_grant(mesh_service_stream_control_v1_t *c,const mesh_mgm
     memcpy(claims.stream_id,message->stream_id,sizeof(claims.stream_id));
     claims.stream_epoch=message->stream_epoch; claims.admission_generation=message->admission_generation;
     claims.service=message->service;
-    return control_binding(c,d,&claims,1,wall);
+    return control_binding(c,d,&claims,1,wall,out_claim);
 }
 static int original_connection(mesh_service_stream_control_v1_t *c,const mesh_service_stream_transaction_t *s) {
     const mesh_mgmt_dispatcher_v1_t *d=target_dispatcher(c,s->target);
@@ -167,12 +171,11 @@ static void settle_control_close(mesh_service_stream_control_v1_t *c) {
 static void progress_request(mesh_service_stream_control_v1_t *c,mesh_service_stream_transaction_t *s,
     uint64_t now,uint64_t wall,int *send_budget) {
     mesh_service_control_request_v1_t *r=&s->operation.outgoing.transaction;
-    if(now>=s->request_deadline) { fail_slot(s,MESH_ERR_TIMEOUT); return; }
     if(r->state==MESH_SERVICE_REQUEST_EMPTY) {
         if(!*send_budget || !link_writable(c)) return;
         *send_budget=0;
         mesh_stream_mgmt_ticket_request_v1_t message=s->operation.outgoing.message;
-        message.ttl_ms=s->request_deadline-now; /* original deadline, never renewed by queueing */
+        message.ttl_ms=s->deadline_ms-now; /* original deadline, never renewed by queueing */
         mesh_service_authorizer_v1_t auth={mesh_service_authority_authorize_v1,c->config.authority};
         mesh_mgmt_agent_runtime_result_t rc=mesh_service_control_request_start_v1(r,
             &c->config.link,&auth,s->target,s->connection_id,s->grant_generation,&message,wall,now);
@@ -186,14 +189,16 @@ static void progress_request(mesh_service_stream_control_v1_t *c,mesh_service_st
     if(r->state!=MESH_SERVICE_REQUEST_READY) return;
     mesh_stream_bind_requester_ticket_v1_t delivery={0};
     int rc=ticket_error(mesh_service_control_request_take_v1(r,now,&delivery));
-    if(rc==MESH_OK) rc=provision(c,s,&delivery,&s->operation.outgoing.config,NULL,NULL);
+    if(rc==MESH_OK) {
+        s->deadline_ms=delivery.deadline_ms;
+        rc=provision(c,s,&delivery,&s->operation.outgoing.config,NULL,NULL);
+    }
     if(rc==MESH_OK) rc=mesh_transport_endpoint_activate_v1(c->config.endpoints,s->endpoint);
     if(rc!=MESH_OK) fail_slot(s,rc); else s->state=MESH_SERVICE_STREAM_AVAILABLE;
 }
 static void progress_reply(mesh_service_stream_control_v1_t *c,mesh_service_stream_transaction_t *s,
     uint64_t now,int *send_budget) {
     mesh_service_control_reply_v1_t *r=&s->operation.reply;
-    if(now>=r->ticket.expires_at_ms) { fail_slot(s,MESH_ERR_TIMEOUT); return; }
     if(r->state==MESH_SERVICE_REPLY_QUEUED) {
         if(!*send_budget || !link_writable(c)) return;
         *send_budget=0;
@@ -228,6 +233,10 @@ int mesh_service_stream_control_init_v1(mesh_service_stream_control_v1_t *c,
     if(c->initialized) return MESH_ERR_ALREADY_EXISTS;
     mesh_service_stream_transaction_t *slots=calloc(capacity,sizeof(*slots));
     if(!slots) return MESH_ERR_NO_MEMORY;
+    if(config->link.association) {
+        int rc=mesh_mgmt_association_acquire_control_v1(config->link.association,config->network,config->authority,c);
+        if(rc!=MESH_OK) { free(slots); return rc; }
+    }
     memset(c,0,sizeof(*c)); c->config=*config; c->capacity=capacity; c->slots=slots; c->initialized=1;
     return MESH_OK;
 }
@@ -250,14 +259,14 @@ int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *c,
     if(!now || !wall || now>UINT64_MAX-message->ttl_ms) return MESH_ERR_NETWORK;
     s->key=key; s->initiator=1; s->state=MESH_SERVICE_STREAM_WAITING;
     memcpy(s->target,target,32u);
-    s->request_deadline=now+message->ttl_ms;
+    s->deadline_ms=now+message->ttl_ms;
     s->operation.outgoing.message=*message; s->operation.outgoing.config=*config;
     const mesh_mgmt_dispatcher_v1_t *d=target_dispatcher(c,target);
     if(!d) { fail_slot(s,MESH_ERR_NOT_FOUND); return s->result; }
     if(!(d->session.negotiated.features&MESH_MGMT_FEATURE_STREAM_TICKET)) {
         fail_slot(s,MESH_ERR_UNSUPPORTED); return s->result;
     }
-    s->grant_generation=request_grant(c,d,message,wall);
+    s->grant_generation=request_grant(c,d,message,wall,&s->claim);
     if(!s->grant_generation) { fail_slot(s,MESH_ERR_UNAUTHORIZED); return s->result; }
     memcpy(s->connection_id,d->session.config.connection_id,16u);
     /* Do not bypass existing queued slots. If another transaction is
@@ -293,11 +302,13 @@ mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
         mesh_service_control_reply_v1_t *r=&s->operation.reply;
         rc=mesh_service_control_reply_prepare_v1(r,&c->config.link,c->config.store,peer,event,wall,now);
         if(rc!=MESH_STREAM_MGMT_TICKET_OK) { memset(s,0,sizeof(*s)); return rc; }
-        if(!control_binding(c,d,&r->ticket.claims,0,wall)) {
+        s->grant_generation=control_binding(c,d,&r->ticket.claims,0,wall,&s->claim);
+        if(!s->grant_generation) {
             (void)mesh_service_control_reply_reset_v1(r,now); memset(s,0,sizeof(*s));
             return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
         }
         s->key=key; s->state=MESH_SERVICE_STREAM_WAITING;
+        s->deadline_ms=r->ticket.expires_at_ms;
         memcpy(s->target,r->target,32u); memcpy(s->connection_id,r->connection_id,16u);
         return MESH_STREAM_MGMT_TICKET_OK;
     }
@@ -313,10 +324,10 @@ mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
             if(r->state!=MESH_SERVICE_REQUEST_WAITING || !r->pending.authorization_generation ||
                memcmp(correlation,r->pending.request_message_id,16u) ||
                memcmp(s->connection_id,d->session.config.connection_id,16u)) continue;
-            if(now>=s->request_deadline) { fail_slot(s,MESH_ERR_TIMEOUT); return MESH_STREAM_MGMT_TICKET_EXPIRED; }
+            if(now>=s->deadline_ms) { fail_slot(s,MESH_ERR_TIMEOUT); return MESH_STREAM_MGMT_TICKET_EXPIRED; }
             rc=mesh_service_control_request_receive_v1(r,peer,event,wall,now);
             if(rc!=MESH_STREAM_MGMT_TICKET_OK) return rc;
-            if(control_binding(c,d,&r->delivery.ticket.claims,1,wall)!=s->grant_generation) {
+            if(control_binding(c,d,&r->delivery.ticket.claims,1,wall,NULL)!=s->grant_generation) {
                 fail_slot(s,MESH_ERR_UNAUTHORIZED); return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
             }
             return MESH_STREAM_MGMT_TICKET_OK;
@@ -324,6 +335,27 @@ mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
         return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
     }
     return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
+}
+/* One owner-side lifecycle fence shared by progress and handoff. Keep the
+ * original authorization generation even before the first signed write
+ * and after ticket delivery. A later grant never resurrects this slot.
+ * Only unclaimed endpoints are inspected or retired here. */
+static int refresh_slot(mesh_service_stream_control_v1_t *c,mesh_service_stream_transaction_t *s,uint64_t now) {
+    if(s->state==MESH_SERVICE_STREAM_FAILED) return MESH_OK;
+    int rc=original_connection(c,s);
+    if(rc!=MESH_OK) { fail_slot(s,rc); return MESH_OK; }
+    if(now>=s->deadline_ms) { fail_slot(s,MESH_ERR_TIMEOUT); return MESH_OK; }
+    if(mesh_service_authority_authorize_v1(c->config.authority,&s->claim)!=s->grant_generation) {
+        fail_slot(s,MESH_ERR_UNAUTHORIZED); return MESH_OK;
+    }
+    if(s->state==MESH_SERVICE_STREAM_AVAILABLE) {
+        mesh_transport_endpoint_info_v1_t info;
+        rc=mesh_transport_endpoint_query_v1(c->config.endpoints,s->endpoint,&info);
+        if(rc!=MESH_OK) return rc;
+        if(info.secure_state==MESH_TRANSPORT_SECURE_CLOSED)
+            fail_slot(s,info.result?info.result:MESH_ERR_CLOSED);
+    }
+    return MESH_OK;
 }
 int mesh_service_stream_control_progress_v1(mesh_service_stream_control_v1_t *c) {
     if(!c || !c->initialized) return MESH_ERR_INVALID_ARG;
@@ -336,10 +368,8 @@ int mesh_service_stream_control_progress_v1(mesh_service_stream_control_v1_t *c)
     for(size_t i=0;i<c->capacity;++i) {
         mesh_service_stream_transaction_t *s=&c->slots[(c->cursor+i)%c->capacity];
         if(s->state==MESH_SERVICE_STREAM_EMPTY) continue;
-        if(s->state!=MESH_SERVICE_STREAM_FAILED) {
-            int current=original_connection(c,s);
-            if(current!=MESH_OK) fail_slot(s,current);
-        }
+        int current=refresh_slot(c,s,now);
+        if(current!=MESH_OK) { if(rc==MESH_OK) rc=current; continue; }
         if(s->state==MESH_SERVICE_STREAM_WAITING) {
             if(s->initiator) progress_request(c,s,now,wall,&send_budget);
             else progress_reply(c,s,now,&send_budget);
@@ -379,19 +409,11 @@ int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *c,int 
     mesh_service_stream_transaction_t *s=find_slot(c,initiator,key);
     if(!s) return MESH_ERR_NOT_FOUND;
     settle_control_close(c);
-    if(s->state!=MESH_SERVICE_STREAM_FAILED) {
-        int current=original_connection(c,s);
-        if(current!=MESH_OK) fail_slot(s,current);
-    }
-    if(s->state==MESH_SERVICE_STREAM_WAITING) return MESH_ERR_BUSY;
-    if(s->state==MESH_SERVICE_STREAM_AVAILABLE) {
-        mesh_transport_endpoint_info_v1_t info;
-        int rc=mesh_transport_endpoint_query_v1(c->config.endpoints,s->endpoint,&info);
-        if(rc!=MESH_OK) return rc;
-        if(info.secure_state==MESH_TRANSPORT_SECURE_CLOSED) fail_slot(s,info.result?info.result:MESH_ERR_CLOSED);
-    }
     uint64_t now=monotonic_ms();
     if(!now) return MESH_ERR_NETWORK;
+    int current=refresh_slot(c,s,now);
+    if(current!=MESH_OK) return current;
+    if(s->state==MESH_SERVICE_STREAM_WAITING) return MESH_ERR_BUSY;
     if(s->state==MESH_SERVICE_STREAM_FAILED) {
         int rc=cleanup_failed(c,s,now); if(rc!=MESH_OK) return rc;
     }
@@ -429,5 +451,9 @@ int mesh_service_stream_control_stop_v1(mesh_service_stream_control_v1_t *c) {
         if(rc!=MESH_OK && (result==MESH_OK || result==MESH_ERR_BUSY)) result=rc;
     }
     if(result!=MESH_OK) return result;
+    if(c->config.link.association) {
+        int rc=mesh_mgmt_association_release_control_v1(c->config.link.association,c);
+        if(rc!=MESH_OK) return rc;
+    }
     free(c->slots); memset(c,0,sizeof(*c)); return MESH_OK;
 }

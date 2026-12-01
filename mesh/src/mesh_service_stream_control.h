@@ -49,7 +49,9 @@ typedef struct mesh_service_stream_transaction_s mesh_service_stream_transaction
 /* One bounded transaction registry per explicitly selected control link.
  * Shared Endpoint Registry owns activated endpoints. Stable slots retain
  * request/reply native callback contexts until take or checked stop.
- * Caller zero-initializes and retains all borrowed owners. No additional
+ * Caller zero-initializes and retains all borrowed owners. Association links
+ * acquire an exclusive checked control borrow through successful stop.
+ * No additional
  * network poll, callback reentry or retransmission of signed requests.
  * Requests are keyed by direction, Stream ID, epoch, admission generation.
  * A queued request retains original connection and grant generation and
@@ -81,7 +83,8 @@ int mesh_service_stream_control_query_v1(const mesh_service_stream_control_v1_t 
 int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *control,
     int initiator,const mesh_service_stream_key_v1_t *key,mesh_transport_endpoint_handle_v1_t *out);
 /* Cancel only an exact unclaimed operation. The original callback slot
- * remains until take or stop; returned MESH_OK seals the operation. */
+ * remains until take or stop; returned MESH_OK seals the local operation.
+ * This API does not assert that a remote cancellation was delivered. */
 int mesh_service_stream_control_cancel_v1(mesh_service_stream_control_v1_t *control,
     int initiator,const mesh_service_stream_key_v1_t *key);
 /* Seal all unclaimed operations; BUSY retains native callback storage.

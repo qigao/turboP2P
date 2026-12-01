@@ -521,3 +521,37 @@ queued second slot while the first native terminal remains retained, then
 revoke/regrant the queued scope and verify its original generation fences
 native admission. A new explicit request is required before the second
 successful data stream. No change to production timeouts or capacity.
+
+## T1b.3d.7a — service lifecycle and management replacement
+
+CI #241 passed exact `d8dfdb1`. The association now has an exclusive
+checked control-owner borrow, requiring the same Network and Authority.
+Checked association destruction returns BUSY without closing it while a
+controller borrows it; close itself seals the association and revokes its
+management grant. Controller stop drains every original native terminal
+before releasing that borrow. No per-stream management reference remains
+after endpoint handoff. One common transaction lifecycle fence checks
+the original connection, original exact application grant generation
+and original monotonic deadline at progress and handoff, including
+queued or awaiting-response work. Incoming slots retain their verified
+grant and ticket expiry; accepted outgoing tickets tighten the deadline.
+Closed unclaimed endpoints are retired by progress rather than requiring
+a take call. No replacement connection or regrant revives an old slot.
+
+Extend the existing real A-B-C fixture: take both activated Stream pairs,
+send the first 600 bytes on each, then close the management association
+while a new request owns its native continuation. Seal/stop both control
+registries, release the original management association, verify both
+separate application grants remain current and finish both distinct
+1200-byte streams (including graceful CLOSE) with no management
+association. Explicitly grant and create a fresh management lifetime in
+the same registry; require different transcript and demux ID. Establish a
+third application stream on a recycled endpoint slot, revoke its own
+grant while management remains established, reject DATA, and verify
+regrant cannot revive the original closed endpoint. Keep the original
+DHT discovery, dual management association, duplicate, capacity,
+cancellation, signed replay and topology withdrawal gates. No new wire
+kind, workflow, timeout relaxation or parallel owner. Cancellation is
+local: a signed remote cancel/result protocol and automatic policy-based
+reopening remain separate future work. Actions name/run-name T1b.3d.7a.
+Exact-head native CI required.
