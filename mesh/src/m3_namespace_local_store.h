@@ -165,6 +165,14 @@ m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
 
 void m3_namespace_local_store_snapshot_bytes_free_v1(uint8_t *bytes);
 
+/** Encode into caller-owned storage. Returns RESOURCE_EXHAUSTED if the image
+ * exceeds capacity. On failure a supplied out_size receives zero. */
+m3_namespace_local_result_t m3_namespace_local_store_write_snapshot_v1(
+    const m3_namespace_local_store_v1_t *store, uint8_t *buffer, size_t capacity, size_t *out_size);
+
+/** Maximum addressable image size for this store, or zero for invalid bounds. */
+size_t m3_namespace_local_store_snapshot_limit_v1(const m3_namespace_local_store_v1_t *store);
+
 /** Check an image size against the open store's snapshot limits. */
 int m3_namespace_local_store_snapshot_size_valid_v1(
     const m3_namespace_local_store_v1_t *store, uint64_t size);

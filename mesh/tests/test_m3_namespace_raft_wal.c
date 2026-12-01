@@ -108,6 +108,64 @@ static int read_empty(void *context, uint64_t offset, uint8_t *output,
   return SALTS_OK;
 }
 
+static m3_namespace_raft_wal_config_v1_t checkpoint_config(const char *prefix) {
+  static const tr_raft_node_id_t voter = 1u;
+  return (m3_namespace_raft_wal_config_v1_t){
+      .wal = {.path_prefix = prefix, .create_if_missing = true, .max_log_entries = WAL_CAPACITY,
+          .segment_bytes = TR_RAFT_WAL_MIN_SEGMENT_BYTES, .max_live_segments = WAL_SEGMENTS,
+          .max_transaction_bytes = WAL_TRANSACTION_BYTES, .max_snapshot_bytes = SNAPSHOT_CAPACITY},
+      .core = {.self_id = voter, .voters = &voter, .voter_count = 1u, .heartbeat_ticks = 1u,
+          .election_min_ticks = 3u, .election_max_ticks = 5u, .initial_election_timeout_ticks = 3u,
+          .max_log_entries = WAL_CAPACITY},
+      .transport = {.enqueue = discard_message}, .max_pending_reads = 4u,
+      .snapshot_entry_threshold = 2u};
+}
+
+static tr_raft_service_t *elect_single_voter(wal_fixture_t *fixture) {
+  tr_raft_service_t *service = m3_namespace_raft_adapter_service_v1(fixture->namespace_adapter);
+  const tr_raft_tick_t election = {.elapsed_ticks = 3u, .next_election_timeout_ticks = 3u};
+  check_equal(tr_raft_service_tick(service, &election), SALTS_OK);
+  return service;
+}
+
+static int propose_manifest(wal_fixture_t *fixture, uint64_t id, const uint8_t *name,
+    size_t name_size, const uint8_t *bytes, size_t size) {
+  const m3_namespace_raft_command_v1_t command = {.type = M3_NAMESPACE_RAFT_COMMAND_PUT,
+      .tenant_id = {9u}, .bucket = bucket, .bucket_size = sizeof(bucket) - 1u,
+      .object_key = name, .object_key_size = name_size, .manifest_bytes = bytes, .manifest_size = size};
+  tr_raft_operation_status_t receipt;
+  return m3_namespace_raft_propose_v1(fixture->namespace_adapter, id, &command, &receipt);
+}
+
+static void verify_local(wal_fixture_t *fixture, uint64_t index, const uint8_t *name,
+    size_t name_size, const uint8_t *bytes, size_t size) {
+  const m3_namespace_lookup_request_v1_t request = {.tenant_id = {9u}, .bucket = bucket,
+      .bucket_size = sizeof(bucket) - 1u, .object_key = name, .object_key_size = name_size,
+      .require_linearizable = 1u};
+  lookup_expectation_t expected = {bytes, size, index, 0u};
+  check_equal(m3_namespace_local_store_lookup_at_least_v1(&fixture->restored, index,
+      &request, check_manifest, &expected), M3_NAMESPACE_LOOKUP_OK);
+  check_equal(expected.calls, 1u);
+}
+
+static void inspect_closed_checkpoint(wal_fixture_t *fixture, tr_raft_wal_storage_config_t *wal,
+    uint64_t snapshot_index, uint64_t commit_index) {
+  check_equal(m3_namespace_raft_adapter_close_v1(&fixture->namespace_adapter), SALTS_OK);
+  wal->create_if_missing = false;
+  check_equal(tr_raft_wal_storage_open(wal, &fixture->wal), SALTS_OK);
+  check_equal(tr_raft_wal_storage_load(fixture->wal, &fixture->recovery), SALTS_OK);
+  check_equal(fixture->recovery.snapshot_index, snapshot_index);
+  check_equal(fixture->recovery.commit_index, commit_index);
+  check_equal(fixture->recovery.entry_count, commit_index - snapshot_index);
+  check_true(fixture->recovery.has_snapshot_configuration);
+  tr_raft_wal_recovery_destroy(&fixture->recovery);
+  const int result = tr_raft_wal_storage_close(fixture->wal);
+  fixture->wal = NULL;
+  check_equal(result, SALTS_OK);
+  m3_namespace_local_store_destroy_v1(&fixture->restored);
+  init_namespace(&fixture->restored, NAMESPACE_CAPACITY);
+}
+
 spec("M3 namespace recovery from the TurboRaft WAL") {
   static wal_fixture_t fixture;
 
@@ -133,6 +191,94 @@ spec("M3 namespace recovery from the TurboRaft WAL") {
       check_equal(tt_remove_tree(fixture.directory), 0);
       free(fixture.directory);
     }
+  }
+
+  it("reclaims log capacity and recovers a checkpoint plus its committed suffix") {
+    char prefix[SALTS_FS_MAX_PATH];
+    check_equal(fs_path_join(prefix, sizeof(prefix), fixture.directory, "raft"), SALTS_OK);
+    m3_namespace_raft_wal_config_v1_t boot = checkpoint_config(prefix);
+    m3_namespace_raft_wal_config_v1_t unreachable = boot;
+    unreachable.wal.max_log_entries = 1u;
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &unreachable, &fixture.restored, &fixture.namespace_adapter), SALTS_EINVAL);
+    check_null(fixture.namespace_adapter);
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_OK);
+    tr_raft_service_t *service = elect_single_voter(&fixture);
+    fixture.original = make_manifest(0x41u, &fixture.original_size);
+    fixture.updated = make_manifest(0x42u, &fixture.updated_size);
+    const uint64_t base = 2u * WAL_CAPACITY;
+    for (uint64_t i = 1u; i <= base; ++i)
+      check_equal(propose_manifest(&fixture, i, key, sizeof(key) - 1u,
+          fixture.original, fixture.original_size), SALTS_OK);
+    check_equal(propose_manifest(&fixture, base + 1u, second_key, sizeof(second_key) - 1u,
+        fixture.updated, fixture.updated_size), SALTS_OK);
+    tr_raft_service_status_t status;
+    check_equal(tr_raft_service_status(service, &status), SALTS_OK);
+    check_equal(status.core.log_base_index, base);
+    check_equal(status.core.log_entry_count, 1u);
+    inspect_closed_checkpoint(&fixture, &boot.wal, base, base + 1u);
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_OK);
+    verify_local(&fixture, base + 1u, key, sizeof(key) - 1u, fixture.original, fixture.original_size);
+    verify_local(&fixture, base + 1u, second_key, sizeof(second_key) - 1u, fixture.updated, fixture.updated_size);
+
+    service = elect_single_voter(&fixture);
+    const tr_raft_node_id_t learner = 2u;
+    const tr_raft_membership_change_t change = {.transition_id = 7u, .voters = boot.core.voters,
+        .voter_count = 1u, .learners = &learner, .learner_count = 1u};
+    check_equal(tr_raft_service_change_membership(service, &change), SALTS_OK);
+    check_equal(tr_raft_service_status(service, &status), SALTS_OK);
+    check_equal(status.core.log_base_index, base + 2u);
+    verify_local(&fixture, base + 2u, key, sizeof(key) - 1u, fixture.original, fixture.original_size);
+    inspect_closed_checkpoint(&fixture, &boot.wal, base + 2u, base + 2u);
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_OK);
+    verify_local(&fixture, base + 2u, key, sizeof(key) - 1u, fixture.original, fixture.original_size);
+    check_equal(tr_raft_service_status(
+        m3_namespace_raft_adapter_service_v1(fixture.namespace_adapter), &status), SALTS_OK);
+    check_equal(status.core.learner_count, 1u);
+  }
+
+  it("recovers committed writes after the next checkpoint exceeds its byte limit") {
+    char prefix[SALTS_FS_MAX_PATH];
+    check_equal(fs_path_join(prefix, sizeof(prefix), fixture.directory, "raft"), SALTS_OK);
+    m3_namespace_raft_wal_config_v1_t boot = checkpoint_config(prefix);
+    fixture.original = make_manifest(0x41u, &fixture.original_size);
+    fixture.updated = make_manifest(0x42u, &fixture.updated_size);
+    const uint8_t tenant[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE] = {9u};
+    check_equal(m3_namespace_local_store_apply_put_v1(&fixture.source, 1u, tenant,
+        bucket, sizeof(bucket) - 1u, key, sizeof(key) - 1u, fixture.original, fixture.original_size),
+        M3_NAMESPACE_LOCAL_OK);
+    check_equal(m3_namespace_local_store_encode_snapshot_v1(&fixture.source,
+        &fixture.snapshot, &fixture.snapshot_size), M3_NAMESPACE_LOCAL_OK);
+    boot.wal.max_snapshot_bytes = fixture.snapshot_size;
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_OK);
+    tr_raft_service_t *service = elect_single_voter(&fixture);
+    for (uint64_t id = 1u; id <= 2u; ++id)
+      check_equal(propose_manifest(&fixture, id, key, sizeof(key) - 1u,
+          fixture.original, fixture.original_size), SALTS_OK);
+    check_equal(propose_manifest(&fixture, 3u, second_key, sizeof(second_key) - 1u,
+        fixture.updated, fixture.updated_size), SALTS_OK);
+    check_equal(propose_manifest(&fixture, 4u, second_key, sizeof(second_key) - 1u,
+        fixture.updated, fixture.updated_size), SALTS_ENOSPC);
+    tr_raft_service_status_t status;
+    check_equal(tr_raft_service_status(service, &status), SALTS_OK);
+    check_true(status.faulted);
+    check_equal(status.core.log_base_index, 2u);
+    inspect_closed_checkpoint(&fixture, &boot.wal, 2u, 4u);
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_ENOSPC);
+    check_null(fixture.namespace_adapter);
+    check_equal(fixture.restored.applied_index, 0u);
+    check_equal(fixture.restored.count, 0u);
+    boot.wal.max_snapshot_bytes = SNAPSHOT_CAPACITY;
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_OK);
+    verify_local(&fixture, 4u, key, sizeof(key) - 1u, fixture.original, fixture.original_size);
+    verify_local(&fixture, 4u, second_key, sizeof(second_key) - 1u, fixture.updated, fixture.updated_size);
+    inspect_closed_checkpoint(&fixture, &boot.wal, 4u, 4u);
   }
 
   it("publishes a complete recovery and releases the WAL on failure and shutdown") {

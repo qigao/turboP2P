@@ -652,8 +652,9 @@ m3_namespace_local_store_adapter_v1(m3_namespace_local_store_v1_t *store) {
   return adapter;
 }
 
-m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
-    const m3_namespace_local_store_v1_t *store, uint8_t **out_bytes, size_t *out_size) {
+static m3_namespace_local_result_t encode_snapshot(
+    const m3_namespace_local_store_v1_t *store, uint8_t *buffer, size_t capacity,
+    uint8_t **out_bytes, size_t *out_size) {
   uint64_t total_size;
   size_t offset;
   size_t index;
@@ -662,7 +663,7 @@ m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
     *out_bytes = NULL;
   if (out_size)
     *out_size = 0u;
-  if (!store || !store->open || !out_bytes || !out_size)
+  if (!store || !store->open || (!out_bytes && !buffer) || !out_size)
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
 
   total_size = M3_NAMESPACE_LOCAL_HEADER_SIZE;
@@ -679,10 +680,10 @@ m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
     total_size += record_size_value;
     count++;
   }
-  if (total_size > SIZE_MAX)
+  if (total_size > capacity)
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
 
-  uint8_t *bytes = malloc((size_t)total_size);
+  uint8_t *bytes = buffer ? buffer : malloc((size_t)total_size);
   if (!bytes)
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
   memset(bytes, 0, (size_t)total_size);
@@ -707,7 +708,8 @@ m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
     if (!entry->occupied)
       continue;
     if (record_size(entry, &record_size_value) != 0) {
-      free(bytes);
+      if (!buffer)
+        free(bytes);
       return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
     }
     record = bytes + offset;
@@ -730,9 +732,20 @@ m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
   }
   write_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM,
                snapshot_checksum(bytes, (size_t)total_size));
-  *out_bytes = bytes;
+  if (out_bytes)
+    *out_bytes = bytes;
   *out_size = (size_t)total_size;
   return M3_NAMESPACE_LOCAL_OK;
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
+    const m3_namespace_local_store_v1_t *store, uint8_t **out_bytes, size_t *out_size) {
+  return encode_snapshot(store, NULL, SIZE_MAX, out_bytes, out_size);
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_write_snapshot_v1(
+    const m3_namespace_local_store_v1_t *store, uint8_t *buffer, size_t capacity, size_t *out_size) {
+  return encode_snapshot(store, buffer, capacity, NULL, out_size);
 }
 
 void m3_namespace_local_store_snapshot_bytes_free_v1(uint8_t *bytes) {
@@ -799,18 +812,24 @@ static int manifest_decodes(const m3_namespace_local_store_v1_t *store,
   return ok;
 }
 
-int m3_namespace_local_store_snapshot_size_valid_v1(
-    const m3_namespace_local_store_v1_t *store, uint64_t size) {
+size_t m3_namespace_local_store_snapshot_limit_v1(const m3_namespace_local_store_v1_t *store) {
   uint64_t max_record = M3_NAMESPACE_LOCAL_RECORD_PAYLOAD_OFFSET;
   uint64_t worst_total;
   /* The initialized capacity and record limits bound every image. */
-  return store && store->open && size >= M3_NAMESPACE_LOCAL_HEADER_SIZE && size <= SIZE_MAX &&
-      u64_add_checked(max_record, (uint64_t)store->max_bucket_bytes, &max_record) == 0 &&
-      u64_add_checked(max_record, (uint64_t)store->max_object_key_bytes, &max_record) == 0 &&
-      u64_add_checked(max_record, (uint64_t)store->max_manifest_bytes, &max_record) == 0 &&
+  if (!store || !store->open ||
+      u64_add_checked(max_record, store->max_bucket_bytes, &max_record) != 0 ||
+      u64_add_checked(max_record, store->max_object_key_bytes, &max_record) != 0 ||
+      u64_add_checked(max_record, store->max_manifest_bytes, &max_record) != 0 ||
       u64_mul_add_checked((uint64_t)store->capacity, max_record, M3_NAMESPACE_LOCAL_HEADER_SIZE,
-                          &worst_total) == 0 &&
-      size <= worst_total;
+                          &worst_total) != 0)
+    return 0u;
+  return worst_total > SIZE_MAX ? SIZE_MAX : (size_t)worst_total;
+}
+
+int m3_namespace_local_store_snapshot_size_valid_v1(
+    const m3_namespace_local_store_v1_t *store, uint64_t size) {
+  return size >= M3_NAMESPACE_LOCAL_HEADER_SIZE &&
+      size <= m3_namespace_local_store_snapshot_limit_v1(store);
 }
 
 /* The callers validate the image size and hold an empty store exclusively. */

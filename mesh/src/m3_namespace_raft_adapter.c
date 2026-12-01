@@ -189,6 +189,30 @@ void m3_namespace_raft_adapter_destroy_v1(m3_namespace_raft_adapter_v1_t *adapte
   (void)m3_namespace_raft_adapter_close_v1(&adapter);
 }
 
+static int create_checkpoint(void *context, tr_raft_index_t applied_index,
+    uint8_t *buffer, size_t capacity, size_t *out_size) {
+  const m3_namespace_raft_adapter_v1_t *adapter = context;
+  /* Raft applies membership records internally. Its snapshot point covers
+   * every preceding application callback as well as those records. */
+  m3_namespace_local_store_v1_t view = *adapter->reads.store;
+  if (view.applied_index > applied_index)
+    return SALTS_EPROTO;
+  view.applied_index = applied_index;
+  const m3_namespace_local_result_t result =
+      m3_namespace_local_store_write_snapshot_v1(&view, buffer, capacity, out_size);
+  return result == M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED ? SALTS_ENOSPC : map_store_result(result);
+}
+
+static int store_checkpoint(void *context, tr_raft_index_t index, tr_raft_term_t term,
+    const tr_raft_conf_t *membership, const uint8_t *bytes, size_t size) {
+  m3_namespace_raft_adapter_v1_t *adapter = context;
+  const int result = tr_raft_wal_storage_store_snapshot(
+      adapter->wal, index, term, membership, bytes, size);
+  if (result == SALTS_OK)
+    adapter->reads.store->applied_index = index;
+  return result;
+}
+
 int m3_namespace_raft_adapter_open_wal_v1(
     const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
     m3_namespace_raft_adapter_v1_t **out_adapter) {
@@ -196,6 +220,8 @@ int m3_namespace_raft_adapter_open_wal_v1(
     return SALTS_EINVAL;
   *out_adapter = NULL;
   if (!config || !store || !store->open || store->count || store->applied_index)
+    return SALTS_EINVAL;
+  if (config->snapshot_entry_threshold > config->wal.max_log_entries)
     return SALTS_EINVAL;
 
   m3_namespace_local_store_v1_t staged = {0};
@@ -224,6 +250,17 @@ int m3_namespace_raft_adapter_open_wal_v1(
   if (result != SALTS_OK)
     goto finish;
   service.state_machine = m3_namespace_raft_state_machine_v1(adapter);
+  if (config->snapshot_entry_threshold) {
+    const uint64_t wal_limit = config->wal.max_snapshot_bytes
+        ? config->wal.max_snapshot_bytes : TR_RAFT_WAL_DEFAULT_MAX_SNAPSHOT_BYTES;
+    const size_t namespace_limit = m3_namespace_local_store_snapshot_limit_v1(store);
+    service.snapshot_policy = (tr_raft_snapshot_policy_t){
+        .applied_entry_threshold = config->snapshot_entry_threshold,
+        .max_snapshot_bytes = wal_limit,
+        .max_buffered_snapshot_bytes = namespace_limit < wal_limit ? namespace_limit : wal_limit,
+        .create = create_checkpoint, .create_context = adapter,
+        .store = store_checkpoint, .store_context = adapter};
+  }
   result = tr_raft_service_create(&service, &adapter->service);
   if (result != SALTS_OK)
     goto finish;

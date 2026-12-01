@@ -1083,3 +1083,32 @@ The production gateway, live transport and compaction remain tracked
 by #88.
 
 Workflow and run name T1b.3d.10g. Exact-head CI required.
+
+## T1b.3d.10h — Compact the local namespace WAL at an applied checkpoint
+
+CI #295 passed commit `57972c4`. The private WAL adapter enables local
+checkpoints when `snapshot_entry_threshold` is positive. Zero disables
+the policy. TurboRaft reserves one encoding buffer bounded by both the
+namespace capacity and the WAL snapshot byte limit. The namespace writes
+its existing M3NSLOC1 format directly into that buffer.
+
+The service supplies the applied index, term and membership for each
+checkpoint. A membership entry can advance this index without changing
+any object. Once the WAL stores the image and membership, the live
+namespace publishes that index and TurboRaft compacts its log prefix.
+Replicas falling behind the compacted prefix require snapshot delivery
+through the peer transport.
+
+The native WAL test writes beyond the configured log capacity, reopens
+the checkpoint with one committed entry left to replay, then reopens a
+checkpoint ending at a membership change. A second test fills the image
+buffer. The service reports ENOSPC after the triggering write has
+committed. Reopening with sufficient capacity replays the committed
+suffix and completes the checkpoint. Check the write's durable outcome
+before retrying after a snapshot error.
+
+Run `test_m3_namespace_raft_wal` in the opt-in native WAL build from
+T1b.3d.10e. Production gateway integration and remote snapshot delivery
+remain tracked by #88.
+
+Workflow and run name T1b.3d.10h. Exact-head CI required.

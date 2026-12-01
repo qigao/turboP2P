@@ -23,6 +23,10 @@ typedef struct {
   tr_raft_core_config_t core;
   tr_raft_transport_t transport;
   size_t max_pending_reads;
+  /** Applied entries between local checkpoints, bounded by the WAL and core
+   * log entry limits. Zero disables local checkpoints.
+   * Peers behind a compacted prefix require snapshot delivery via transport. */
+  tr_raft_index_t snapshot_entry_threshold;
 } m3_namespace_raft_wal_config_v1_t;
 
 /**

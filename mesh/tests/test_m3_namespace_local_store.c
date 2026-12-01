@@ -1118,6 +1118,15 @@ static void test_checkpoint_restore_requires_exact_index(void) {
       M3_NAMESPACE_LOCAL_OK);
   check_equal(image_size, sizeof(legacy_snapshot));
   check_equal(image, legacy_snapshot, sizeof(legacy_snapshot));
+  uint8_t buffer[sizeof(legacy_snapshot)] = {0};
+  size_t written = 0u;
+  check_equal(m3_namespace_local_store_write_snapshot_v1(&source, buffer, sizeof(buffer), &written),
+      M3_NAMESPACE_LOCAL_OK);
+  check_equal(written, sizeof(buffer));
+  check_equal(buffer, legacy_snapshot, sizeof(buffer));
+  check_equal(m3_namespace_local_store_write_snapshot_v1(&source, buffer, sizeof(buffer) - 1u, &written),
+      M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED);
+  check_equal(written, 0u);
   check_equal(m3_namespace_local_store_restore_snapshot_v1(&restored, 3u,
       legacy_snapshot, sizeof(legacy_snapshot)), M3_NAMESPACE_LOCAL_CONFLICT);
   check_equal(restored.applied_index, 0u);
