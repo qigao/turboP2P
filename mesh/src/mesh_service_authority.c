@@ -6,6 +6,7 @@
 
 struct mesh_service_identity_entry_s {
     mesh_mgmt_certificate_v1_t certificate;
+    uint8_t wire[MESH_MGMT_CERTIFICATE_V1_SIZE];
     int active;
 };
 struct mesh_service_grant_entry_s {
@@ -164,6 +165,7 @@ int mesh_service_authority_enroll_v1(mesh_service_authority_v1_t *a,
     }
     retire_identity(a,slot);
     a->identities[slot].certificate=candidate;
+    memcpy(a->identities[slot].wire,wire,MESH_MGMT_CERTIFICATE_V1_SIZE);
     a->identities[slot].active=1;
     return MESH_OK;
 }
@@ -186,6 +188,16 @@ int mesh_service_authority_get_identity_v1(mesh_service_authority_v1_t *a,
     if(slot==a->identity_capacity || !identity_current(a,slot,realtime_ms()))
         return MESH_ERR_UNAUTHORIZED;
     *out=a->identities[slot].certificate; return MESH_OK;
+}
+int mesh_service_authority_identity_at_v1(mesh_service_authority_v1_t *a,size_t slot,
+    mesh_mgmt_certificate_v1_t *out,uint8_t wire[MESH_MGMT_CERTIFICATE_V1_SIZE]) {
+    if(!a || !a->identities || !out || !wire || slot>=a->identity_capacity)
+        return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out)); memset(wire,0,MESH_MGMT_CERTIFICATE_V1_SIZE);
+    if(!identity_current(a,slot,realtime_ms())) return MESH_ERR_NOT_FOUND;
+    *out=a->identities[slot].certificate;
+    memcpy(wire,a->identities[slot].wire,MESH_MGMT_CERTIFICATE_V1_SIZE);
+    return MESH_OK;
 }
 int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *a,
     const mesh_service_claim_v1_t *c,const mesh_delivery_backend_v1_t *delivery,uint64_t *out_generation) {

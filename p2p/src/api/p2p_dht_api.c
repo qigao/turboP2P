@@ -232,46 +232,98 @@ static int p2p_dht_poll_owner(p2p_node_t *node) {
     return ret;
 }
 
-int p2p_dht_get(p2p_node_t *node, const char *key, void *buf, size_t *buf_len) {
+struct p2p_dht_query_s {
+    p2p_node_t *node;
+    const p2p_node_network_ops_t *ops;
+    kad_id_t key;
     uint64_t deadline_ms;
-    p2p_dht_lookup_t *lookup;
     uint32_t request_id;
-    kad_id_t kkey;
-    int ret;
+    int done;
+};
 
-    if (!node || !key || !buf || !buf_len) return P2P_ERR_INVALID_ARG;
-    kad_id_from_data(key, strlen(key), &kkey);
-    ret = p2p_try_get_local_dht_value(node, &kkey, buf, buf_len);
-    if (ret != P2P_ERR_NOT_FOUND) return ret;
-
-    /* Validate progress before sending a request: a callback may read cached
-     * values, but a miss must not recursively enter its network owner. */
-    ret = p2p_dht_poll_owner(node);
-    if (ret != P2P_OK) return ret;
-    ret = p2p_try_get_local_dht_value(node, &kkey, buf, buf_len);
-    if (ret != P2P_ERR_NOT_FOUND) return ret;
-
-    lookup = p2p_dht_lookup_start(node, kkey.bytes, P2P_MSG_DHT_GET);
-    if (!lookup) return node->network_ops ? P2P_ERR_NOT_FOUND : P2P_ERR_INVALID_STATE;
-    request_id = lookup->request_id;
-    deadline_ms = monotonic_ms();
-    deadline_ms = UINT64_MAX - deadline_ms < P2P_DHT_GET_TIMEOUT_MS
-        ? UINT64_MAX : deadline_ms + P2P_DHT_GET_TIMEOUT_MS;
-    for (;;) {
-        uint64_t now_ms;
-        ret = p2p_dht_poll_owner(node);
-        if (ret != P2P_OK) break;
-        ret = p2p_try_get_local_dht_value(node, &kkey, buf, buf_len);
-        if (ret != P2P_ERR_NOT_FOUND || !p2p_dht_lookup_is_active(node, request_id)) break;
-        now_ms = monotonic_ms();
-        if (now_ms >= deadline_ms) break;
-        sleep_ms((uint32_t)(deadline_ms - now_ms < P2P_DHT_POLL_INTERVAL_MS
-            ? deadline_ms - now_ms : P2P_DHT_POLL_INTERVAL_MS));
+static int query_finish(p2p_dht_query_t *query,int result) {
+    if(query->request_id) {
+        p2p_dht_lookup_cancel(query->node,query->request_id);
+        query->request_id=0u;
     }
-    /* Only this call's lookup is owned here. Completion/stop may already have
-     * detached it; cancellation by id remains safe in either case. */
-    p2p_dht_lookup_cancel(node, request_id);
-    return ret;
+    query->done=1;
+    return result;
+}
+
+int p2p_dht_query_begin_v1(p2p_node_t *node,const char *key,uint64_t deadline_ms,
+    p2p_dht_query_t **out) {
+    if(!out) return P2P_ERR_INVALID_ARG;
+    *out=NULL;
+    if(!node || !key || !key[0]) return P2P_ERR_INVALID_ARG;
+    uint64_t now=monotonic_ms();
+    if(!now) return P2P_ERR_NETWORK;
+    if(deadline_ms<=now) return P2P_ERR_TIMEOUT;
+    p2p_dht_query_t *q=calloc(1u,sizeof(*q));
+    if(!q) return P2P_ERR_NO_MEM;
+    q->node=node; q->ops=node->network_ops; q->deadline_ms=deadline_ms;
+    kad_id_from_data(key,strlen(key),&q->key);
+    uint8_t probe=0u; size_t capacity=0u;
+    int rc=p2p_try_get_local_dht_value(node,&q->key,&probe,&capacity);
+    if(rc==P2P_ERR_NOT_FOUND) {
+        if(!q->ops) { free(q); return P2P_ERR_INVALID_STATE; }
+        p2p_dht_lookup_t *lookup=p2p_dht_lookup_start(node,q->key.bytes,P2P_MSG_DHT_GET);
+        if(lookup) q->request_id=lookup->request_id;
+        /* No active lookup can also mean an immediately exhausted first
+         * wave. Read checks the original key cache before reporting miss. */
+    } else if(rc!=P2P_OK && rc!=P2P_ERR_RESOURCE_EXHAUSTED) {
+        free(q); return rc;
+    }
+    *out=q; return P2P_OK;
+}
+
+int p2p_dht_query_read_v1(p2p_dht_query_t *q,void *buf,size_t *buf_len) {
+    if(!q || !buf || !buf_len) return P2P_ERR_INVALID_ARG;
+    if(q->done) return P2P_ERR_INVALID_STATE;
+    if(q->request_id && q->ops!=q->node->network_ops)
+        return query_finish(q,P2P_ERR_INVALID_STATE);
+    uint64_t now=monotonic_ms();
+    if(!now) return query_finish(q,P2P_ERR_NETWORK);
+    if(now>=q->deadline_ms) return query_finish(q,P2P_ERR_TIMEOUT);
+    int rc=p2p_try_get_local_dht_value(q->node,&q->key,buf,buf_len);
+    if(rc!=P2P_ERR_NOT_FOUND) return query_finish(q,rc);
+    if(!q->request_id || !p2p_dht_lookup_is_active(q->node,q->request_id))
+        return query_finish(q,P2P_ERR_NOT_FOUND);
+    return P2P_DHT_QUERY_PENDING;
+}
+
+void p2p_dht_query_destroy_v1(p2p_dht_query_t *q) {
+    if(!q) return;
+    if(!q->done) (void)query_finish(q,P2P_ERR_INVALID_STATE);
+    free(q);
+}
+
+int p2p_dht_get(p2p_node_t *node, const char *key, void *buf, size_t *buf_len) {
+    if(!node || !key || !buf || !buf_len) return P2P_ERR_INVALID_ARG;
+    int rc=p2p_dht_get_cached(node,key,buf,buf_len);
+    if(rc!=P2P_ERR_NOT_FOUND) return rc;
+    /* The synchronous API alone drives the original owner. Reuse the same
+     * nonblocking lookup and cancellation implementation after admission. */
+    rc=p2p_dht_poll_owner(node);
+    if(rc!=P2P_OK) return rc;
+    uint64_t now=monotonic_ms();
+    if(!now) return P2P_ERR_NETWORK;
+    uint64_t deadline=UINT64_MAX-now<P2P_DHT_GET_TIMEOUT_MS
+        ?UINT64_MAX:now+P2P_DHT_GET_TIMEOUT_MS;
+    p2p_dht_query_t *q=NULL;
+    rc=p2p_dht_query_begin_v1(node,key,deadline,&q);
+    if(rc!=P2P_OK) return rc==P2P_ERR_TIMEOUT?P2P_ERR_NOT_FOUND:rc;
+    for(;;) {
+        rc=p2p_dht_query_read_v1(q,buf,buf_len);
+        if(rc!=P2P_DHT_QUERY_PENDING) break;
+        rc=p2p_dht_poll_owner(node);
+        if(rc!=P2P_OK) break;
+        now=monotonic_ms();
+        if(now<deadline)
+            sleep_ms((uint32_t)(deadline-now<P2P_DHT_POLL_INTERVAL_MS
+                ?deadline-now:P2P_DHT_POLL_INTERVAL_MS));
+    }
+    p2p_dht_query_destroy_v1(q);
+    return rc==P2P_ERR_TIMEOUT?P2P_ERR_NOT_FOUND:rc;
 }
 
 int p2p_dht_get_cached(p2p_node_t *node, const char *key, void *buf, size_t *buf_len) {

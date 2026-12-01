@@ -351,3 +351,34 @@ managed node. This qualifies publication and selection, NOT nonadjacent
 DHT dissemination or automatic management association discovery. Those
 remain T1b.3d.4b. Existing native workflow caption T1b.3d.4a; no additional
 workflow or polling owner.
+
+## T1b.3d.4b — distributed scoped-service lookup
+
+CI #235 passed exact `9d337a2`. The P2P DHT exposes one nonblocking GET
+owner with a copied key, original lookup ID, absolute monotonic deadline,
+read/terminal and cancellation. It uses the existing Kademlia lookup,
+cache and response handling; the synchronous GET now composes this same
+owner while retaining its original bounded-wait contract. No new thread,
+network polling loop or callback from asynchronous GET. Caller progresses
+the existing P2P/Fabric owner and destroys the query before owner teardown.
+
+The catalog borrows its exact Fabric Network and underlay node. A query
+by full scope snapshots up to 64 independently enrolled remote identities,
+including their original issuer-signed certificates; sorts candidates by
+managed node ID; and uses one DHT lookup at a time. Only a verified live
+catalog hit or the exact owner/scope signed record may satisfy the query.
+Invalid, stale or timed-out responses fail explicitly. Candidate exhaustion
+is NOT_FOUND. Query cancellation destroys only its original DHT lookup.
+Discovery never creates an enrollment, management association, grant,
+or physical dial address.
+
+The existing A-B-C fixture now publishes C's scoped record via the real
+DHT PUT to B, asserts A's cache miss, cancels an independent query, then
+runs the scope-only query on A while polling the three existing Fabric
+owners. A's actual DHT GET result enters the catalog without fixture
+injection, and the selected member drives the existing automatic Ticket
+and 1200-byte Stream path. Signature/owner/scope/replay and separate grant
+negative cases remain. This is owner-key lookup over a bounded enrolled
+candidate set, not arbitrary global indexing or automatic management
+association enrollment. CI caption/run-name T1b.3d.4b; exact-head gate
+required.

@@ -797,6 +797,20 @@ CXX_C_API int p2p_dht_put_cached(p2p_node_t *node, const char *key, const void *
  */
 CXX_C_API int p2p_dht_get(p2p_node_t *node, const char *key, void *buf, size_t *buf_len);
 
+/* Nonblocking read of one DHT key on the existing node owner. Start and
+ * read do not poll, sleep, create an owner or install a callback. Caller
+ * drives the original owner and destroys the query before node stop/destroy
+ * or owner replacement. Absolute monotonic deadline. A cache hit does not
+ * start a lookup. Read returns PENDING until terminal, then P2P_OK, NOT_FOUND,
+ * TIMEOUT or the actual error. Buffer/required-size contract matches get.
+ * Each terminal is consumed once; destroy cancels only this lookup ID. */
+typedef struct p2p_dht_query_s p2p_dht_query_t;
+enum { P2P_DHT_QUERY_PENDING = 1 };
+CXX_C_API int p2p_dht_query_begin_v1(p2p_node_t *node,const char *key,
+    uint64_t deadline_ms,p2p_dht_query_t **out);
+CXX_C_API int p2p_dht_query_read_v1(p2p_dht_query_t *query,void *buf,size_t *buf_len);
+CXX_C_API void p2p_dht_query_destroy_v1(p2p_dht_query_t *query);
+
 /**
  * Get a value already present in the local DHT cache without network waiting.
  * Buffer capacity/required-length behavior is the same as p2p_dht_get().

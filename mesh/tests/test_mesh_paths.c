@@ -3914,9 +3914,8 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     memcpy(request.service.network_uid,top->network_uid.bytes,16u);
     request.service.network_generation=top->network_generation; request.service.policy_epoch=top->policy_epoch;
     mesh_service_claim_v1_t application=claim; application.service=request.service;
-    /* Real publisher uses C's original Fabric P2P cache owner. The fixture
-     * explicitly supplies the signed cached bytes to A's directory; global
-     * nonadjacent DHT lookup is a distinct qualification. */
+    /* C publishes through its original underlay; B receives the real DHT
+     * replication, then A performs a nonblocking GET on its own Fabric owner. */
     p2p_node_t *publisher_node=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[2]));
     check_not_null(publisher_node);
     mesh_mgmt_service_publisher_v1_t publisher={0};
@@ -3931,22 +3930,52 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         application.mesh_id_hash,application.responder_node_id,&application.service,key,sizeof(key),&key_len));
     check_equal(MESH_MGMT_SCOPED_SERVICE_DHT_KEY_LENGTH,key_len);
     uint8_t advertisement[MESH_MGMT_SERVICE_FRAME_V1_MAX]; size_t advertisement_len=sizeof(advertisement);
-    check_equal(P2P_OK,p2p_dht_get_cached(publisher_node,key,advertisement,&advertisement_len));
+    p2p_node_t *relay_node=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[1]));
+    p2p_node_t *requester_node=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[0]));
+    check_not_null(relay_node); check_not_null(requester_node);
+    deadline=monotonic_ms()+5000u;
+    int cached=P2P_ERR_NOT_FOUND;
+    while(cached==P2P_ERR_NOT_FOUND && monotonic_ms()<deadline) {
+        routing_poll_three(f);
+        advertisement_len=sizeof(advertisement);
+        cached=p2p_dht_get_cached(relay_node,key,advertisement,&advertisement_len);
+    }
+    check_equal(P2P_OK,cached);
+    advertisement_len=sizeof(advertisement);
+    check_equal(P2P_ERR_NOT_FOUND,p2p_dht_get_cached(requester_node,key,advertisement,&advertisement_len));
     mesh_mgmt_service_catalog_t *catalog=NULL;
     check_equal(MESH_OK,mesh_mgmt_service_catalog_create_v1(&authority[0],n[0],4u,15000u,&catalog));
     mesh_mgmt_service_record_v1_t selected={0};
     check_equal(MESH_ERR_NOT_FOUND,mesh_mgmt_service_catalog_select_v1(catalog,&application.service,&selected));
+    mesh_service_scope_v1_t other=application.service; other.resource_digest[0]^=1u;
+    check_equal(MESH_OK,mesh_mgmt_service_catalog_query_start_v1(catalog,&other,monotonic_ms()+5000u));
+    check_equal(MESH_ERR_BUSY,mesh_mgmt_service_catalog_query_progress_v1(catalog,&selected));
+    mesh_mgmt_service_catalog_query_cancel_v1(catalog);
+    check_equal(MESH_ERR_NOT_FOUND,mesh_mgmt_service_catalog_query_progress_v1(catalog,&selected));
+    check_equal(MESH_OK,mesh_mgmt_service_catalog_query_start_v1(catalog,&application.service,monotonic_ms()+5000u));
+    check_equal(MESH_ERR_BUSY,mesh_mgmt_service_catalog_query_progress_v1(catalog,&selected));
+    deadline=monotonic_ms()+5000u;
+    int discovered=MESH_ERR_BUSY;
+    while(discovered==MESH_ERR_BUSY && monotonic_ms()<deadline) {
+        routing_poll_three(f);
+        discovered=mesh_mgmt_service_catalog_query_progress_v1(catalog,&selected);
+    }
+    check_equal(MESH_OK,discovered);
+    check_equal(application.responder_node_id,selected.owner_node_id,32u);
+    check_equal(ids[2],selected.publisher.transport_peer_id,32u);
+    check_true(!routing_ready(n[0],ids[2]));
+    /* Only the actual requester cache is used for the negative parser cases.
+     * The positive record above entered the catalog via DHT, not this fixture. */
+    advertisement_len=sizeof(advertisement);
+    check_equal(P2P_OK,p2p_dht_get_cached(requester_node,key,advertisement,&advertisement_len));
     advertisement[advertisement_len-1u]^=1u;
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_service_catalog_ingest_v1(catalog,application.responder_node_id,
         cert[1],sizeof(cert[1]),advertisement,advertisement_len));
     advertisement[advertisement_len-1u]^=1u;
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_service_catalog_ingest_v1(catalog,application.initiator_node_id,
         cert[1],sizeof(cert[1]),advertisement,advertisement_len));
-    check_equal(MESH_OK,mesh_mgmt_service_catalog_ingest_v1(catalog,application.responder_node_id,
-        cert[1],sizeof(cert[1]),advertisement,advertisement_len));
     check_equal(MESH_ERR_STALE_EPOCH,mesh_mgmt_service_catalog_ingest_v1(catalog,application.responder_node_id,
         cert[1],sizeof(cert[1]),advertisement,advertisement_len));
-    mesh_service_scope_v1_t other=application.service; other.resource_digest[0]^=1u;
     check_equal(MESH_ERR_NOT_FOUND,mesh_mgmt_service_catalog_select_v1(catalog,&other,&selected));
     check_equal(MESH_OK,mesh_mgmt_service_catalog_select_v1(catalog,&application.service,&selected));
     check_equal(application.responder_node_id,selected.owner_node_id,32u);
