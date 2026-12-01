@@ -30,8 +30,8 @@ static void make_receipt(m3_chunk_receipt_v1_t *receipt) {
   receipt->cid.size = 4096u;
   for (size_t i = 0u; i < sizeof(receipt->cid.digest); i++)
     receipt->cid.digest[i] = (uint8_t)(0xa0u + i);
-  for (size_t i = 0u; i < sizeof(receipt->request_id.bytes); i++)
-    receipt->request_id.bytes[i] = (uint8_t)(0x30u + i);
+  for (size_t i = 0u; i < sizeof(receipt->request_id); i++)
+    receipt->request_id[i] = (uint8_t)(0x30u + i);
   receipt->issued_at_ms = 1u * 1000u * 1000u;
 }
 
@@ -96,7 +96,7 @@ static void test_receipt_check_binding(void) {
   m3_chunk_receipt_v1_t receipt;
   uint8_t other_store[32];
   m3_chunk_cid_v1_t other_cid;
-  turbo_uuid_t other_request;
+  uuid_t other_request;
   uint64_t now_ms;
 
   make_receipt(&receipt);
@@ -106,12 +106,12 @@ static void test_receipt_check_binding(void) {
 
   check_int_eq(m3_chunk_receipt_check_binding_v1(
                    &receipt, receipt.store_node_id, &receipt.cid,
-                   &receipt.request_id, now_ms, 1000u * 1000u),
+                   receipt.request_id, now_ms, 1000u * 1000u),
                M3_CHUNK_RECEIPT_OK);
 
   fill_store_node_id(other_store, 0x40u);
   check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   &receipt, other_store, &receipt.cid, &receipt.request_id,
+                   &receipt, other_store, &receipt.cid, receipt.request_id,
                    now_ms, 1000u * 1000u),
                M3_CHUNK_RECEIPT_STORE_MISMATCH);
 
@@ -119,23 +119,23 @@ static void test_receipt_check_binding(void) {
   other_cid.digest[3] ^= 0x40u;
   check_int_eq(m3_chunk_receipt_check_binding_v1(
                    &receipt, receipt.store_node_id, &other_cid,
-                   &receipt.request_id, now_ms, 1000u * 1000u),
+                   receipt.request_id, now_ms, 1000u * 1000u),
                M3_CHUNK_RECEIPT_CID_MISMATCH);
 
-  other_request = receipt.request_id;
-  other_request.bytes[2] ^= 0x10u;
+  memcpy(other_request,receipt.request_id,sizeof(other_request));
+  other_request[2] ^= 0x10u;
   check_int_eq(m3_chunk_receipt_check_binding_v1(
                    &receipt, receipt.store_node_id, &receipt.cid,
-                   &other_request, now_ms, 1000u * 1000u),
+                   other_request, now_ms, 1000u * 1000u),
                M3_CHUNK_RECEIPT_REQUEST_MISMATCH);
 
   check_int_eq(m3_chunk_receipt_check_binding_v1(
                    &receipt, receipt.store_node_id, &receipt.cid,
-                   &receipt.request_id, now_ms + 2000u * 1000u, 1000u * 1000u),
+                   receipt.request_id, now_ms + 2000u * 1000u, 1000u * 1000u),
                M3_CHUNK_RECEIPT_EXPIRED);
   check_int_eq(m3_chunk_receipt_check_binding_v1(
                    &receipt, receipt.store_node_id, &receipt.cid,
-                   &receipt.request_id, now_ms, 0u),
+                   receipt.request_id, now_ms, 0u),
                M3_CHUNK_RECEIPT_OK);
 }
 
@@ -159,7 +159,7 @@ static void test_receipt_invalid_arguments(void) {
   check_int_eq(m3_chunk_receipt_digest_v1(&receipt, NULL),
                M3_CHUNK_RECEIPT_INVALID_ARG);
   check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   NULL, node_id, &cid, &receipt.request_id, 1u, 1u),
+                   NULL, node_id, &cid, receipt.request_id, 1u, 1u),
                M3_CHUNK_RECEIPT_INVALID_ARG);
 
   memset(receipt.store_node_id, 0, sizeof(receipt.store_node_id));

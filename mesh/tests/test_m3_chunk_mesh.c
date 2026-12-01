@@ -306,7 +306,7 @@ static void test_store_service_over_p2p(void) {
                m3_chunk_receipt_verify_v1(store_public_key, &receipt));
   check_int_eq(M3_CHUNK_RECEIPT_OK,
                m3_chunk_receipt_check_binding_v1(&receipt, store_node_id, &cid,
-                                                 &claims.request_id, g_now_ms(),
+                                                 claims.request_id.bytes, g_now_ms(),
                                                  TEST_POLICY.max_ttl_ms));
 
   /* GET returns the range bytes with full chunk verification on the store. */

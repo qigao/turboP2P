@@ -1,5 +1,6 @@
 #include "m3_chunk_stream.h"
 #include <turbo_mesh.h>
+#include <core/clock.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -80,7 +81,11 @@ static int consume(void *context,const mesh_stream_receive_event_v1_t *event) {
         if(a->state!=M3_CHUNK_STREAM_END || event->reason_code)
             return reject(a,MESH_ERR_CONFLICT);
         a->storage_result=m3_chunk_store_put_bytes_v1(a->store,&a->cid,a->bytes,a->received,&a->created);
-        if(a->storage_result==M3_CHUNK_STORE_OK) { a->state=M3_CHUNK_STREAM_COMMITTED; return MESH_OK; }
+        if(a->storage_result==M3_CHUNK_STORE_OK) {
+            a->committed_at_ms=realtime_ms();
+            a->state=M3_CHUNK_STREAM_COMMITTED;
+            return MESH_OK;
+        }
         if(a->storage_result==M3_CHUNK_STORE_COMMIT_UNKNOWN)
             return reject(a,MESH_ERR_UNKNOWN_COMMIT);
         if(a->storage_result==M3_CHUNK_STORE_DIGEST_MISMATCH || a->storage_result==M3_CHUNK_STORE_CORRUPT)
@@ -95,6 +100,50 @@ static int consume(void *context,const mesh_stream_receive_event_v1_t *event) {
         return reject(a,MESH_ERR_INVALID_ARG);
     }
 }
+int m3_chunk_stream_receipt_request_id_v1(const mesh_stream_bind_claims_v1_t *claims,uuid_t out) {
+    mesh_service_claim_v1_t claim;
+    if(!out || !mesh_stream_bind_service_claim_v1(claims,&claim)) return MESH_ERR_INVALID_ARG;
+    static const uint8_t domain[]="M3-CHUNK-RECEIPT-REQUEST-v1";
+    uint8_t bytes[sizeof(domain)-1u+5u*32u+MESH_SERVICE_SCOPE_WIRE_SIZE+MESH_STREAM_ID_SIZE+16u];
+    size_t n=sizeof(domain)-1u;
+    memcpy(bytes,domain,n);
+    memcpy(bytes+n,claim.mesh_id_hash,32u); n+=32u;
+    memcpy(bytes+n,claim.initiator_node_id,32u); n+=32u;
+    memcpy(bytes+n,claim.initiator_principal_key,32u); n+=32u;
+    memcpy(bytes+n,claim.responder_node_id,32u); n+=32u;
+    memcpy(bytes+n,claim.responder_principal_key,32u); n+=32u;
+    if(!mesh_service_scope_encode_v1(&claim.service,bytes+n)) return MESH_ERR_INVALID_ARG;
+    n+=MESH_SERVICE_SCOPE_WIRE_SIZE;
+    memcpy(bytes+n,claims->stream_id,MESH_STREAM_ID_SIZE); n+=MESH_STREAM_ID_SIZE;
+    for(size_t i=0;i<8u;++i) bytes[n++]=(uint8_t)(claims->stream_epoch>>(56u-8u*i));
+    for(size_t i=0;i<8u;++i) bytes[n++]=(uint8_t)(claims->admission_generation>>(56u-8u*i));
+    m3_chunk_cid_v1_t digest;
+    if(m3_chunk_cid_calculate_v1(bytes,n,&digest)!=M3_CHUNK_STORE_OK) return MESH_ERR_NETWORK;
+    memcpy(out,digest.digest,sizeof(uuid_t));
+    /* UUIDv8 custom application identifier in canonical byte order. */
+    out[6]=(uint8_t)((out[6]&0x0fu)|0x80u);
+    out[8]=(uint8_t)((out[8]&0x3fu)|0x80u);
+    return MESH_OK;
+}
+int m3_chunk_stream_import_receipt_v1(const m3_chunk_stream_import_v1_t *a,
+    const uint8_t principal_private_key[32],m3_chunk_receipt_v1_t *out) {
+    if(!a || !a->store || !principal_private_key || !out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    if(a->state==M3_CHUNK_STREAM_CANCELLED || a->state==M3_CHUNK_STREAM_FAILED) return MESH_ERR_CLOSED;
+    if(a->state!=M3_CHUNK_STREAM_COMMITTED) return MESH_ERR_BUSY;
+    if(!a->committed_at_ms) return MESH_ERR_NETWORK;
+    uint8_t key[32];
+    if(mesh_mgmt_ed25519_public_from_private(principal_private_key,key)!=MESH_MGMT_CRYPTO_OK)
+        return MESH_ERR_NETWORK;
+    if(!mesh_mgmt_crypto_equal_32(key,a->responder_principal_key)) return MESH_ERR_UNAUTHORIZED;
+    m3_chunk_receipt_v1_t receipt={.cid=a->cid,.issued_at_ms=a->committed_at_ms};
+    memcpy(receipt.store_node_id,a->responder_node_id,32u);
+    memcpy(receipt.request_id,a->receipt_request_id,sizeof(receipt.request_id));
+    if(m3_chunk_receipt_sign_v1(principal_private_key,&receipt)!=M3_CHUNK_RECEIPT_OK)
+        return MESH_ERR_NETWORK;
+    *out=receipt;
+    return MESH_OK;
+}
 int m3_chunk_stream_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
     m3_chunk_stream_import_v1_t *a=context;
@@ -104,6 +153,10 @@ int m3_chunk_stream_select_receiver_v1(void *context,const mesh_stream_bind_clai
        a->config.receiver.stream_epoch!=claims->stream_epoch ||
        a->admission_generation!=claims->admission_generation) return MESH_ERR_UNAUTHORIZED;
     if(a->claimed) return MESH_ERR_ALREADY_EXISTS;
+    int rc=m3_chunk_stream_receipt_request_id_v1(claims,a->receipt_request_id);
+    if(rc!=MESH_OK) return rc;
+    memcpy(a->responder_node_id,claims->responder_node_id,32u);
+    memcpy(a->responder_principal_key,claims->responder_principal_key,32u);
     a->claimed=1u;
     *config=a->config; *event=consume; *event_context=a;
     return MESH_OK;

@@ -155,7 +155,7 @@ if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MES
     src/mesh_release.c)
   target_link_libraries(mesh_object PRIVATE Salts::Core Salts::Crypto OpenSSL::Crypto)
   if(TARGET mesh_stream)
-    target_sources(mesh_object PRIVATE src/m3_chunk_stream.c)
+    target_sources(mesh_object PRIVATE src/m3_chunk_stream.c src/m3_chunk_receipt.c)
     target_link_libraries(mesh_object PRIVATE TurboP2P::MeshStream)
   endif()
   if(BUILD_TESTS)

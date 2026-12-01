@@ -875,3 +875,13 @@ fixture now exercises two Media streams and an independent Object
 chunk on B through the same Access pool. Native Object/Management
 composition uses the existing workflow and test_mesh_paths target.
 Actions name/run-name T1b.3d.9a; exact-head CI required.
+
+
+## T1b.3d.9b — Local Object commit evidence and negative native paths
+
+Reuse M3RCPT1 at the Object boundary. Qualify real CANCEL and incorrect
+CID bytes over acquired endpoints before successful import; test
+local signed receipt issuance only after original CAS completion.
+No changes to generic Transport, Record or Routing. Receipt delivery
+over a separately authorized application path is not yet implemented.
+Workflow/run name T1b.3d.9b; exact-head native CI required.

@@ -1,6 +1,7 @@
 #ifndef M3_CHUNK_STREAM_H
 #define M3_CHUNK_STREAM_H
 #include "m3_chunk_store.h"
+#include "m3_chunk_receipt.h"
 #include "mesh_stream_bind.h"
 #include "mesh_stream_transport.h"
 
@@ -40,6 +41,9 @@ typedef struct {
     size_t received;
     m3_chunk_stream_state_t state;
     m3_chunk_store_result_t storage_result;
+    uuid_t receipt_request_id;
+    uint8_t responder_node_id[32],responder_principal_key[32];
+    uint64_t committed_at_ms;
     uint8_t claimed,created;
 } m3_chunk_stream_import_v1_t;
 
@@ -52,6 +56,17 @@ int m3_chunk_stream_import_init_v1(m3_chunk_stream_import_v1_t *importer,
  * Only the matching already-authorized ticket claims can bind it. */
 int m3_chunk_stream_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *on_event,void **event_context);
+/* The 16-byte opaque request identifier binds the canonical verified
+ * Stream claims (full scope, identities, Stream ID/epoch/admission).
+ * Both peers derive it independently from the exact original request.
+ * The caller must not reuse the same complete acquisition key. */
+int m3_chunk_stream_receipt_request_id_v1(const mesh_stream_bind_claims_v1_t *claims,uuid_t out);
+/* Issue the existing signed receipt only after local successful CAS put,
+ * using the exact responder principal, not a caller-selected identity.
+ * The committed timestamp is immutable. No receipt for cancelled,
+ * failed or incomplete transfer. This is local issuance; no delivery. */
+int m3_chunk_stream_import_receipt_v1(const m3_chunk_stream_import_v1_t *importer,
+    const uint8_t principal_private_key[32],m3_chunk_receipt_v1_t *out);
 /* Call only after all borrowers have stopped. Discard partial bytes;
  * never remove a valid already-published CAS chunk. */
 void m3_chunk_stream_import_destroy_v1(m3_chunk_stream_import_v1_t *importer);

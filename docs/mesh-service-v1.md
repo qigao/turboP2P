@@ -85,3 +85,32 @@ The local CAS put is synchronous on its serialized owner in this
 slice; disk-worker scheduling is not yet qualified. A Record ACK
 cannot be interpreted as a durable remote Object receipt. Exact-head
 CI required before progressing.
+
+
+## T1b.3d.9b — Chunk integrity, cancellation and local durable receipt
+
+CI #256 passed exact `1eb986b`. Reuse the original M3RCPT1 176-byte
+signed receipt codec (no new receipt format), remove its dependency on
+the legacy Capability/UUID header and use the installed Salts UUID
+value type. An importer records the exact verified responder principal
+and node, and a request ID derived independently from the complete
+canonical Stream claims (domain, Fabric ID, ordered node and principal
+identities, scope, Stream ID, epoch and admission generation; SHA-256
+truncated to UUIDv8). The complete acquisition key must never be reused.
+A successful CAS put records its immutable realtime completion timestamp.
+Explicit local receipt issuance requires COMMITTED and the matching
+responder private key. No receipt for incomplete, cancelled, corrupt or
+unknown-commit imports. Reuse existing codec/signature/binding checks.
+
+Extend the same three-node fixture: first cancel after 600 bytes, then
+submit 1200 bytes with one incorrect byte and CLOSE. Both must leave the
+CID absent and produce no receipt. Reuse the same independently granted
+scope with distinct acquisition epochs, drain each endpoint before
+destroying its importer, and preserve the original concurrent successful
+CAS/Media transfers. Verify the success receipt canonical round trip,
+pinned signer, exact independently derived request binding, wrong epoch
+and tampering rejection. This proves local issuance and verification,
+NOT remote receipt delivery or crash-durable receipt journaling. The
+network sender must not treat a Record ACK as an Object commit.
+Existing CAS durability caveats (including deployment directory
+durability) remain. No new transport wire kind or CI executable.

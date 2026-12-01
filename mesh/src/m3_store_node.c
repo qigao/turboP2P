@@ -239,7 +239,7 @@ m3_store_node_result_t m3_store_node_put_chunk_v1(
   memcpy(out_receipt->store_node_id, node->config.node_id,
          sizeof(out_receipt->store_node_id));
   out_receipt->cid = access.cid;
-  out_receipt->request_id = access.request_id;
+  memcpy(out_receipt->request_id, access.request_id.bytes, sizeof(out_receipt->request_id));
   out_receipt->issued_at_ms = bound.now_ms;
   if (m3_chunk_receipt_sign_v1(node->config.signing_private_key,
                                out_receipt) != M3_CHUNK_RECEIPT_OK) {
