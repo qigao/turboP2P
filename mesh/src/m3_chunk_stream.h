@@ -1,0 +1,61 @@
+#ifndef M3_CHUNK_STREAM_H
+#define M3_CHUNK_STREAM_H
+#include "m3_chunk_store.h"
+#include "mesh_stream_bind.h"
+#include "mesh_stream_transport.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Application capability interpreted only by the configured Object service. */
+#define M3_CHUNK_STREAM_IMPORT_CAPABILITY UINT64_C(1)
+#define M3_CHUNK_STREAM_CONTENT_TYPE "application/octet-stream"
+
+/* Bind the configured service scope to one exact canonical CID (algorithm,
+ * size and digest). This constructs a scope, not an authorization. The
+ * trusted owner must separately enroll identities and grant the scope. */
+int m3_chunk_stream_scope_v1(mesh_service_scope_v1_t *scope,const m3_chunk_cid_v1_t *cid);
+
+typedef enum {
+    M3_CHUNK_STREAM_AWAIT_OPEN=0,
+    M3_CHUNK_STREAM_RECEIVING,
+    M3_CHUNK_STREAM_END,
+    M3_CHUNK_STREAM_COMMITTED,
+    M3_CHUNK_STREAM_CANCELLED,
+    M3_CHUNK_STREAM_FAILED
+} m3_chunk_stream_state_t;
+
+/* One explicitly provisioned bounded nonempty chunk import. No allocation
+ * or destination path selection from wire input. The owner retains store,
+ * buffer and context until the original endpoint/control owners drain.
+ * CAS result is a local publication fact, not a remote signed receipt. */
+typedef struct {
+    m3_chunk_store_v1_t *store;
+    mesh_service_scope_v1_t scope;
+    m3_chunk_cid_v1_t cid;
+    mesh_stream_transport_config_v1_t config;
+    uint64_t admission_generation;
+    uint8_t *bytes;
+    size_t received;
+    m3_chunk_stream_state_t state;
+    m3_chunk_store_result_t storage_result;
+    uint8_t claimed,created;
+} m3_chunk_stream_import_v1_t;
+
+int m3_chunk_stream_import_init_v1(m3_chunk_stream_import_v1_t *importer,
+    m3_chunk_store_v1_t *store,const mesh_service_scope_v1_t *scope,
+    const m3_chunk_cid_v1_t *cid,size_t max_bytes,
+    const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation);
+/* Exact trusted receiver selection callback for Service Access. The
+ * caller supplies a zero-initialized, preconfigured one-shot importer.
+ * Only the matching already-authorized ticket claims can bind it. */
+int m3_chunk_stream_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
+    mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *on_event,void **event_context);
+/* Call only after all borrowers have stopped. Discard partial bytes;
+ * never remove a valid already-published CAS chunk. */
+void m3_chunk_stream_import_destroy_v1(m3_chunk_stream_import_v1_t *importer);
+#ifdef __cplusplus
+}
+#endif
+#endif

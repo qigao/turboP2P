@@ -1,5 +1,5 @@
-name: T1b.3d.8f
-run-name: T1b.3d.8f
+name: T1b.3d.9a
+run-name: T1b.3d.9a
 on:
   pull_request:
     branches: [master]
@@ -43,7 +43,7 @@ jobs:
             -DTURBOP2P_BUILD_MESH_MEDIA=ON
           cmake --build build/native-mesh-core --parallel 2
           ctest --test-dir build/native-mesh-core --output-on-failure
-      - name: Build and test native Management without Compute
+      - name: Build and test native Management and Object without Compute
         shell: bash
         run: |
           set -euo pipefail
@@ -58,7 +58,7 @@ jobs:
             -DTURBOP2P_BUILD_MESH_MANAGEMENT=ON \
             -DTURBOP2P_BUILD_MESH_COMPUTE=OFF \
             -DTURBOP2P_BUILD_MESH_STREAM=ON \
-            -DTURBOP2P_BUILD_MESH_OBJECT=OFF \
+            -DTURBOP2P_BUILD_MESH_OBJECT=ON \
             -DTURBOP2P_BUILD_MESH_MEDIA=OFF
           cmake --build build/native-product --parallel 2
           ctest --test-dir build/native-product --output-on-failure \

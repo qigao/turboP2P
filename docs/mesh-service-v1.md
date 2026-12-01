@@ -45,3 +45,43 @@ and no additional Service session registry. Future File/Object, VPN,
 Compute and Media integrations should adopt these primitives rather
 than introduce another generic transport. This checkpoint covers
 unidirectional Stream sessions, not the complete MSP roadmap.
+
+
+## T1b.3d.9a — CID-scoped chunk transfer
+
+CI #255 passed exact `493e009`. First Object service slice: explicit
+push/import of a bounded nonempty immutable CAS chunk. The trusted
+application configures its service identity, protocol/version, import
+capability 1 and exact resource digest SHA-256("M3-CHUNK-IMPORT-v1" ||
+hash-algorithm u8 || size big-endian u64 || CID digest). The binding
+constructs a resource, never a grant. Publish/select the scope through
+existing Service Access, retain both endpoint principals and the exact
+Stream key. The receiver is preconfigured with a single expected CID
+and a bounded buffer before admission; a verified ticket selects only
+the corresponding receiver. No remote file path, ambient PUT, or
+wire-created policy. OPEN is BLOB with exact known size and
+application/octet-stream. DATA uses the existing Stream window. Publish
+through the original exclusive CAS put operation only on normal CLOSE
+after END_STREAM; it verifies the complete expected CID and uses its
+existing durable atomic publication. Preserve local storage result,
+including COMMIT_UNKNOWN, independently of transport completion.
+Cancellation or teardown discards unpublished bytes.
+
+The source reads verified bytes using the existing CAS API, then
+writes the acquired Endpoint handle; no duplicate fetch/download
+engine. The three-node native fixture interleaves two C Media streams
+and one actual B CAS import. Test absence before CLOSE, exact payload
+and reopened destination CAS after release, with B management policy
+already revoked. No new wire kind, path selection, native poll, generic
+session or test executable. Enable Object in the existing management
+configuration so the real combination is executed. Object-only builds
+retain their independent local CAS; Stream composition is available
+when both modules are selected.
+
+This is a one-shot bounded chunk sender/receiver composition, not a
+remote pull/fetch API, multi-chunk manifest transfer, signed durable
+remote receipt, resume, replication, or full File/Object migration.
+The local CAS put is synchronous on its serialized owner in this
+slice; disk-worker scheduling is not yet qualified. A Record ACK
+cannot be interpreted as a durable remote Object receipt. Exact-head
+CI required before progressing.

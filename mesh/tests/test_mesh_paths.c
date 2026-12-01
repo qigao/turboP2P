@@ -13,6 +13,9 @@
 #include "mesh_mgmt_service_publisher.h"
 #include "mesh_mgmt_service_catalog.h"
 #include "mesh_multi_network_internal.h"
+#ifdef MESH_TEST_ROUTED_OBJECT
+#include "m3_chunk_stream.h"
+#endif
 #endif
 #ifdef MESH_TEST_ROUTED_STREAM
 #include "mesh_transport_endpoint_registry.h"
@@ -3728,6 +3731,9 @@ static void pump_service_control(mesh_fabric_t *f[3],mesh_service_stream_control
 typedef struct {
     uint8_t stream_ids[2][MESH_STREAM_ID_SIZE];
     routed_stream_sink_t sinks[2];
+#ifdef MESH_TEST_ROUTED_OBJECT
+    m3_chunk_stream_import_v1_t *chunk;
+#endif
 } routed_service_sinks_t;
 static mesh_service_stream_key_v1_t routed_control_key(const mesh_stream_mgmt_ticket_request_v1_t *request) {
     mesh_service_stream_key_v1_t key={.stream_epoch=request->stream_epoch,.admission_generation=request->admission_generation};
@@ -3741,6 +3747,10 @@ static mesh_service_stream_info_v1_t routed_control_info(mesh_service_stream_con
 static int routed_service_receiver(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
     routed_service_sinks_t *sinks=context;
+#ifdef MESH_TEST_ROUTED_OBJECT
+    if(claims && sinks->chunk)
+        return m3_chunk_stream_select_receiver_v1(sinks->chunk,claims,config,event,event_context);
+#endif
     size_t index=0u;
     if(claims) {
         for(;index<2u;++index) if(!memcmp(claims->stream_id,sinks->stream_ids[index],MESH_STREAM_ID_SIZE)) break;
@@ -4226,6 +4236,23 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_access_take_v1(access[0],&denied_key,&h[0][0]));
     check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[0],&denied_key,&refused));
     /* A requests two C resources and one B resource in one pool. */
+#ifdef MESH_TEST_ROUTED_OBJECT
+    m3_chunk_store_v1_t source_store={0},destination_store={0};
+    m3_chunk_stream_import_v1_t importer={0};
+    m3_chunk_cid_v1_t chunk={0};
+    uint8_t source_bytes[1200],verified_bytes[1200],created=0u;
+    size_t verified_size=0u;
+    for(size_t i=0;i<sizeof(source_bytes);++i) source_bytes[i]=(uint8_t)((i+17u+53u*2u)%251u);
+    char *source_root=tt_make_temp_dir("mesh-chunk-source");
+    char *destination_root=tt_make_temp_dir("mesh-chunk-destination");
+    check_not_null(source_root); check_not_null(destination_root);
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_open_v1(&source_store,source_root,sizeof(source_bytes)));
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_open_v1(&destination_store,destination_root,sizeof(source_bytes)));
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_cid_calculate_v1(source_bytes,sizeof(source_bytes),&chunk));
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_put_bytes_v1(&source_store,&chunk,source_bytes,sizeof(source_bytes),&created));
+    check_equal(1u,created);
+    sinks[1].chunk=&importer;
+#endif
     const size_t receiver[3]={1u,1u,2u},sink_slot[3]={0u,1u,0u};
     const uint8_t mask[3]={0x20u,0x10u,0x08u};
     mesh_stream_mgmt_ticket_request_v1_t msg[3]={*request,*request,*request};
@@ -4237,11 +4264,25 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
         size_t k=receiver[q];
         msg[q].stream_id[0]^=mask[q];
         msg[q].service=application->service; msg[q].service.resource_digest[0]^=mask[q];
+#ifdef MESH_TEST_ROUTED_OBJECT
+        if(q==2u) {
+            msg[q].service.service_id[0]^=0x80u; /* explicit Object service identity */
+            msg[q].service.capabilities=M3_CHUNK_STREAM_IMPORT_CAPABILITY;
+            check_equal(MESH_OK,m3_chunk_stream_scope_v1(&msg[q].service,&chunk));
+        }
+#endif
         app[q].service=msg[q].service; stream_key[q]=routed_control_key(&msg[q]);
         memcpy(sinks[k-1u].stream_ids[sink_slot[q]],msg[q].stream_id,MESH_STREAM_ID_SIZE);
         check_equal(MESH_OK,routed_service_receiver(&sinks[k-1u],NULL,&sender[q],&callback,&context));
         memcpy(sender[q].receiver.stream_id,msg[q].stream_id,MESH_STREAM_ID_SIZE);
         sender[q].receiver.stream_epoch=msg[q].stream_epoch;
+#ifdef MESH_TEST_ROUTED_OBJECT
+        if(q==2u) {
+            sender[q].receiver.allowed_class_mask=MESH_STREAM_CLASS_BLOB_MASK;
+            check_equal(MESH_OK,m3_chunk_stream_import_init_v1(&importer,&destination_store,
+                &msg[q].service,&chunk,sizeof(source_bytes),&sender[q],msg[q].admission_generation));
+        }
+#endif
         publish_access_scope(f,k==1u?publisher:&middle_publisher,&app[q],k==1u);
         check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[0],&app[q],backend,&grants[0][q]));
         check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[k],&app[q],backend,&grants[1][q]));
@@ -4513,7 +4554,16 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     uint8_t payload[3][1200];
     for(size_t q=0;q<3u;++q) {
         for(size_t k=0;k<sizeof(payload[q]);++k) payload[q][k]=(uint8_t)((k+17u+53u*q)%251u);
-        check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(endpoints[0],h[0][q],&open));
+        mesh_stream_open_v1_t descriptor=open;
+#ifdef MESH_TEST_ROUTED_OBJECT
+        if(q==2u) {
+            check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(&source_store,&chunk,0u,sizeof(payload[q]),payload[q],&verified_size));
+            check_equal(sizeof(payload[q]),verified_size);
+            check_equal(source_bytes,payload[q],sizeof(source_bytes));
+            descriptor.stream_class=MESH_STREAM_CLASS_BLOB;
+        }
+#endif
+        check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(endpoints[0],h[0][q],&descriptor));
     }
     for(size_t q=0;q<3u;++q) routed_stream_wait_credit(f,endpoints[0],h[0][q],600u,0u);
     for(size_t q=0;q<3u;++q) {
@@ -4528,6 +4578,13 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
         while(routed_stream_info(endpoints[0],h[0][q]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED &&
               monotonic_ms()<deadline) routing_poll_three(f);
         check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(endpoints[0],h[0][q]).sender_state);
+#ifdef MESH_TEST_ROUTED_OBJECT
+        if(q==2u) {
+            check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(&destination_store,&chunk,0u,
+                sizeof(verified_bytes),verified_bytes,&verified_size));
+            check_equal(0u,verified_size);
+        }
+#endif
         check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(endpoints[0],h[0][q],0u));
     }
     deadline=monotonic_ms()+5000u;
@@ -4538,9 +4595,23 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
                monotonic_ms()<deadline) routing_poll_three(f);
         check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[0],h[0][q]).secure_state);
         check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[k],h[1][q]).secure_state);
-        routed_stream_sink_t *sink=&sinks[k-1u].sinks[sink_slot[q]];
-        check_equal(1u,sink->opens); check_equal(1u,sink->closes);
-        check_equal(sizeof(payload[q]),sink->size); check_equal(payload[q],sink->bytes,sizeof(payload[q]));
+#ifdef MESH_TEST_ROUTED_OBJECT
+        if(q==2u) {
+            check_equal(M3_CHUNK_STREAM_COMMITTED,importer.state);
+            check_equal(M3_CHUNK_STORE_OK,importer.storage_result);
+            check_equal(1u,importer.created);
+            check_equal(sizeof(payload[q]),importer.received);
+            check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(&destination_store,&chunk,0u,
+                sizeof(verified_bytes),verified_bytes,&verified_size));
+            check_equal(sizeof(payload[q]),verified_size);
+            check_equal(payload[q],verified_bytes,sizeof(payload[q]));
+        } else
+#endif
+        {
+            routed_stream_sink_t *sink=&sinks[k-1u].sinks[sink_slot[q]];
+            check_equal(1u,sink->opens); check_equal(1u,sink->closes);
+            check_equal(sizeof(payload[q]),sink->size); check_equal(payload[q],sink->bytes,sizeof(payload[q]));
+        }
         check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[0],h[0][q]));
         check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[k],h[1][q]));
         check_equal(grants[0][q],mesh_service_authority_authorize_v1(auth[0],&app[q]));
@@ -4637,6 +4708,19 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
         check_equal(MESH_OK,mesh_transport_endpoint_registry_destroy_v1(endpoints[k]));
         mesh_stream_bind_store_destroy_v1(&stores[k]);
     }
+#ifdef MESH_TEST_ROUTED_OBJECT
+    m3_chunk_stream_import_destroy_v1(&importer);
+    m3_chunk_store_close_v1(&source_store);
+    m3_chunk_store_close_v1(&destination_store);
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_open_v1(&destination_store,destination_root,sizeof(source_bytes)));
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(&destination_store,&chunk,0u,
+        sizeof(verified_bytes),verified_bytes,&verified_size));
+    check_equal(sizeof(source_bytes),verified_size);
+    check_equal(source_bytes,verified_bytes,sizeof(source_bytes));
+    m3_chunk_store_close_v1(&destination_store);
+    (void)tt_remove_tree(source_root); (void)tt_remove_tree(destination_root);
+    free(source_root); free(destination_root);
+#endif
     check_equal(MESH_OK,mesh_mgmt_association_registry_destroy_v1(middle_registry));
     mesh_service_authority_destroy_v1(&middle);
 }

@@ -864,3 +864,14 @@ held endpoint handoff, MTU 256 / four-fragment DATA record, pending
 terminal and committed-offset checks, exact 1200-byte payload, graceful
 CLOSE and resource release. No compatibility API, production change or
 new CI target. Keep T1b.3d.8f workflow/run name; require exact-head CI.
+
+
+## T1b.3d.9a — Object service application composition
+
+Use the existing acquired Stream endpoint API for a CID-scoped M3
+chunk import defined in mesh-service-v1.md. No change to Mesh Routing,
+MTS1 framing, Stream session or ticket format. The real three-node
+fixture now exercises two Media streams and an independent Object
+chunk on B through the same Access pool. Native Object/Management
+composition uses the existing workflow and test_mesh_paths target.
+Actions name/run-name T1b.3d.9a; exact-head CI required.
