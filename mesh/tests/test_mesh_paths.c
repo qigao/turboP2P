@@ -4371,13 +4371,13 @@ static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *ac
 }
 typedef struct {
     m3_chunk_stream_receipt_receiver_v1_t *receipt;
-    m3_chunk_pull_receiver_v1_t *pull;
+    m3_chunk_pull_server_v1_t *pull;
 } routed_object_receivers_t;
 static int routed_object_receiver(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
     routed_object_receivers_t *r=context;
     if(claims && claims->service.capabilities==M3_CHUNK_PULL_CAPABILITY)
-        return m3_chunk_pull_select_receiver_v1(r->pull,claims,config,event,event_context);
+        return m3_chunk_pull_server_select_receiver_v1(r->pull,claims,config,event,event_context);
     return m3_chunk_stream_select_receipt_receiver_v1(r->receipt,claims,config,event,event_context);
 }
 /* B asks A for one CID through a real reverse acquisition. The original
@@ -4386,9 +4386,9 @@ static int routed_object_receiver(void *context,const mesh_stream_bind_claims_v1
 static void request_remote_cid(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_transport_endpoint_registry_t *endpoints[3],mesh_service_authority_v1_t *auth[3],
     mesh_mgmt_association_registry_t *registries[3],mesh_mgmt_service_publisher_v1_t *publisher,
-    m3_chunk_pull_receiver_v1_t *receiver,const mesh_service_claim_v1_t *data,
-    const mesh_service_claim_v1_t *management,const m3_chunk_pull_request_v1_t *request,
-    m3_chunk_pull_request_v1_t *received,m3_object_pull_client_v1_t *client,
+    m3_chunk_pull_server_v1_t *receiver,const m3_chunk_store_v1_t *source,
+    const mesh_service_claim_v1_t *data,const mesh_service_claim_v1_t *management,
+    const m3_chunk_pull_request_v1_t *request,m3_object_pull_client_v1_t *client,
     m3_object_transfer_v1_t *task,m3_chunk_store_v1_t *destination,m3_chunk_stream_import_v1_t *importer,
     uint64_t client_timeout_ms) {
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
@@ -4406,8 +4406,8 @@ static void request_remote_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     stream.receiver.max_receive_window=M3_CHUNK_PULL_WIRE_SIZE/2u;
     stream.receiver.allowed_class_mask=MESH_STREAM_CLASS_BLOB_MASK;
     stream.window_update_threshold=1u; stream.receive_timeout_ms=5000u; stream.send_high_watermark=1024u;
-    check_equal(MESH_ERR_UNAUTHORIZED,m3_chunk_pull_receiver_init_v1(receiver,auth[0],data,&pull,1200u,
-        &stream,ticket.admission_generation));
+    check_equal(MESH_ERR_UNAUTHORIZED,m3_chunk_pull_server_init_v1(receiver,auth[0],access[0],
+        endpoints[0],source,data,&pull,1200u,&stream,ticket.admission_generation,monotonic_ms()+30000u));
     uint64_t grants[2]={0},policies[2]={0};
     for(size_t i=0;i<2u;++i) {
         size_t owner=i?2u:0u;
@@ -4415,9 +4415,11 @@ static void request_remote_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registries[owner],&reverse_management,
             backend,monotonic_ms()+60000u,&policies[i]));
     }
-    check_equal(MESH_OK,m3_chunk_pull_receiver_init_v1(receiver,auth[0],data,&pull,1200u,
-        &stream,ticket.admission_generation));
-    check_equal(MESH_ERR_BUSY,m3_chunk_pull_take_v1(receiver,received));
+    check_equal(MESH_OK,m3_chunk_pull_server_init_v1(receiver,auth[0],access[0],endpoints[0],
+        source,data,&pull,1200u,&stream,ticket.admission_generation,monotonic_ms()+30000u));
+    check_equal(MESH_ERR_BUSY,m3_chunk_pull_server_progress_v1(receiver));
+    check_equal(MESH_ERR_CONFLICT,m3_chunk_pull_server_begin_response_v1(receiver,&stream));
+    check_equal(MESH_ERR_BUSY,m3_chunk_pull_server_destroy_v1(receiver));
     uint64_t published=0u;
     check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_publish_scoped_cached_v1(
         publisher,&pull.service,&published));
@@ -4441,33 +4443,24 @@ static void request_remote_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     check_equal(MESH_OK,m3_object_pull_client_start_v1(client,task,access[2],endpoints[2],auth[2],
         destination,importer,data,request,&ticket,&stream,1200u,monotonic_ms()+client_timeout_ms));
     check_equal(MESH_ERR_BUSY,m3_object_pull_client_destroy_v1(client));
-    mesh_service_stream_key_v1_t key=routed_control_key(&ticket);
-    mesh_transport_endpoint_handle_v1_t endpoint={0};
-    int accepted=MESH_ERR_NOT_FOUND,terminal=MESH_ERR_BUSY;
     deadline=monotonic_ms()+5000u;
-    while((client->state==M3_OBJECT_PULL_REQUESTING || accepted!=MESH_OK) && monotonic_ms()<deadline) {
+    while((client->state==M3_OBJECT_PULL_REQUESTING ||
+           receiver->state==M3_CHUNK_PULL_SERVER_REQUESTING) && monotonic_ms()<deadline) {
         pump_access(f,access);
-        if(accepted!=MESH_OK) {
-            accepted=mesh_service_access_accept_v1(access[0],pull.initiator_node_id,&key,&endpoint);
-            check_true(accepted==MESH_OK || accepted==MESH_ERR_BUSY || accepted==MESH_ERR_NOT_FOUND);
-        }
-        terminal=m3_object_pull_client_progress_v1(client);
-        check_equal(MESH_ERR_BUSY,terminal);
+        check_equal(MESH_ERR_BUSY,m3_chunk_pull_server_progress_v1(receiver));
+        check_equal(MESH_ERR_BUSY,m3_object_pull_client_progress_v1(client));
     }
     check_equal(M3_OBJECT_PULL_AWAIT_RESPONSE_POLICY,client->state);
-    check_equal(MESH_OK,accepted);
+    check_equal(M3_CHUNK_PULL_SERVER_AWAIT_RESPONSE_POLICY,receiver->state);
+    check_equal(M3_CHUNK_PULL_READY,receiver->request_state);
     check_equal(M3_CHUNK_PULL_WIRE_SIZE,client->request_sender.sent_offset);
-    deadline=monotonic_ms()+5000u;
-    while(routed_stream_info(endpoints[0],endpoint).secure_state!=MESH_TRANSPORT_SECURE_CLOSED &&
-          monotonic_ms()<deadline) routing_poll_three(f);
-    check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[0],endpoint).secure_state);
-    check_equal(MESH_OK,m3_chunk_pull_take_v1(receiver,received));
-    m3_chunk_pull_request_v1_t duplicate={0};
-    check_equal(MESH_ERR_NOT_FOUND,m3_chunk_pull_take_v1(receiver,&duplicate));
-    check_equal(request->cid.digest,received->cid.digest,32u);
-    check_equal(request->cid.size,received->cid.size);
-    check_equal(request->delivery.stream_epoch,received->delivery.stream_epoch);
-    check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[0],endpoint));
+    check_equal(M3_CHUNK_PULL_WIRE_SIZE,receiver->received);
+    check_equal(request->cid.digest,receiver->request.cid.digest,32u);
+    check_equal(request->cid.size,receiver->request.cid.size);
+    check_equal(request->delivery.stream_id,receiver->request.delivery.stream_id,MESH_STREAM_ID_SIZE);
+    check_equal(request->delivery.stream_epoch,receiver->request.delivery.stream_epoch);
+    check_equal(request->delivery.admission_generation,receiver->request.delivery.admission_generation);
+    check_equal(MESH_ERR_BUSY,m3_chunk_pull_server_destroy_v1(receiver));
     check_equal(MESH_OK,m3_chunk_stream_sender_destroy_v1(&sender));
     reclaim_access_peer(f,access,0u,pull.initiator_node_id);
     reclaim_access_peer(f,access,2u,pull.responder_node_id);
@@ -4546,7 +4539,7 @@ typedef enum {
 static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_transport_endpoint_registry_t *endpoints[3],mesh_service_authority_v1_t *auth[3],
     mesh_mgmt_association_registry_t *registries[3],mesh_mgmt_service_publisher_v1_t *publisher,
-    mesh_mgmt_service_publisher_v1_t *pull_publisher,m3_chunk_pull_receiver_v1_t *pull_receiver,
+    mesh_mgmt_service_publisher_v1_t *pull_publisher,m3_chunk_pull_server_v1_t *pull_receiver,
     const mesh_service_claim_v1_t *management,m3_chunk_stream_import_v1_t *importer,
     m3_chunk_store_v1_t *source,m3_chunk_store_v1_t *destination,
     const m3_chunk_cid_v1_t *cid,const mesh_service_claim_v1_t *original,
@@ -4580,11 +4573,11 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     publish_access_scope(f,publisher,&claim,0);
     mesh_stream_mgmt_ticket_request_v1_t msg=*original_request;
     msg.service=claim.service; msg.stream_epoch=epoch;
-    m3_chunk_pull_request_v1_t pull={.cid=*cid,.delivery=msg},received={0};
+    m3_chunk_pull_request_v1_t pull={.cid=*cid,.delivery=msg};
     m3_chunk_stream_import_destroy_v1(importer);
     m3_object_pull_client_v1_t client={0};
-    request_remote_cid(f,access,endpoints,auth,registries,pull_publisher,pull_receiver,
-        &claim,management,&pull,&received,&client,task,destination,importer,
+    request_remote_cid(f,access,endpoints,auth,registries,pull_publisher,pull_receiver,source,
+        &claim,management,&pull,&client,task,destination,importer,
         lifetime==OBJECT_LIFETIME_DEADLINE?5000u:late_close?10000u:15000u);
     if(lifetime==OBJECT_LIFETIME_REGRANT || lifetime==OBJECT_LIFETIME_DEADLINE) {
         /* Request delivered, both reverse owners reclaimed. The original
@@ -4599,14 +4592,17 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
                 check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[owner],&claim,backend,&grants[i]));
                 check_true(old!=grants[i]);
             }
-            m3_chunk_stream_sender_v1_t rejected={0};
             mesh_stream_transport_config_v1_t config={0};
-            check_equal(MESH_ERR_UNAUTHORIZED,m3_chunk_pull_response_start_v1(pull_receiver,&rejected,
-                source,access[0],endpoints[0],&config));
-            check_equal(M3_CHUNK_SENDER_EMPTY,rejected.state);
+            check_equal(MESH_ERR_UNAUTHORIZED,m3_chunk_pull_server_begin_response_v1(pull_receiver,&config));
+            check_equal(M3_CHUNK_SENDER_EMPTY,pull_receiver->sender.state);
+            check_equal(MESH_ERR_UNAUTHORIZED,m3_chunk_pull_server_progress_v1(pull_receiver));
         } else {
             while(monotonic_ms()<client.deadline_ms) pump_access(f,access);
+            check_equal(MESH_ERR_BUSY,m3_chunk_pull_server_cancel_v1(pull_receiver));
+            check_equal(MESH_ERR_CLOSED,m3_chunk_pull_server_progress_v1(pull_receiver));
         }
+        check_equal(M3_CHUNK_PULL_SERVER_DONE,pull_receiver->state);
+        check_equal(MESH_OK,m3_chunk_pull_server_destroy_v1(pull_receiver));
         check_equal(expected,m3_object_pull_client_progress_v1(&client));
         check_equal(M3_OBJECT_PULL_DONE,client.state);
         check_equal(M3_OBJECT_TRANSFER_DELIVERY_FAILED,client.task_result);
@@ -4636,15 +4632,19 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
      * the late-CLOSE case; do not modify either clock or deadline. */
     sender.receive_timeout_ms=late_close?20000u:5000u; sender.send_high_watermark=1024u;
     check_equal(MESH_OK,m3_object_pull_client_begin_response_v1(&client,&sender));
-    m3_chunk_stream_sender_v1_t driver={0};
-    check_equal(MESH_OK,m3_chunk_pull_response_start_v1(pull_receiver,&driver,source,
-        access[0],endpoints[0],&sender));
-    m3_chunk_stream_sender_v1_t duplicate={0};
-    check_equal(MESH_ERR_CONFLICT,m3_chunk_pull_response_start_v1(pull_receiver,&duplicate,source,
-        access[0],endpoints[0],&sender));
-    check_equal(M3_CHUNK_SENDER_ACQUIRING,driver.state);
-    check_equal(source_result,driver.storage_result);
-    check_equal(MESH_ERR_BUSY,m3_chunk_stream_sender_destroy_v1(&driver));
+    /* Response configuration is a policy template: the source owner
+     * binds it to the actual verified wire request, not local test data. */
+    mesh_stream_transport_config_v1_t response_template=sender;
+    memset(response_template.receiver.stream_id,0,MESH_STREAM_ID_SIZE);
+    response_template.receiver.stream_epoch=0u;
+    response_template.receiver.max_total_size=0u;
+    check_equal(MESH_OK,m3_chunk_pull_server_begin_response_v1(pull_receiver,&response_template));
+    check_equal(MESH_ERR_CONFLICT,m3_chunk_pull_server_begin_response_v1(pull_receiver,&response_template));
+    m3_chunk_stream_sender_v1_t *driver=&pull_receiver->sender;
+    check_equal(M3_CHUNK_PULL_SERVER_RESPONDING,pull_receiver->state);
+    check_equal(M3_CHUNK_SENDER_ACQUIRING,driver->state);
+    check_equal(source_result,driver->storage_result);
+    check_equal(MESH_ERR_BUSY,m3_chunk_pull_server_destroy_v1(pull_receiver));
     int terminal=MESH_ERR_BUSY,client_terminal=MESH_ERR_BUSY,cancelled=0,local_cancelled=0;
     int interrupted_at_end=0,close_rejected_by_callback=0;
     int storage_armed=0;
@@ -4652,8 +4652,8 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     while((terminal==MESH_ERR_BUSY || client_terminal==MESH_ERR_BUSY) && monotonic_ms()<deadline) {
         pump_access(f,access);
 #if defined(__linux__)
-        if(storage_failure && !storage_armed && driver.state==M3_CHUNK_SENDER_STREAMING) {
-            mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver.endpoint);
+        if(storage_failure && !storage_armed && driver->state==M3_CHUNK_SENDER_STREAMING) {
+            mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver->endpoint);
             if(!info.pending && info.sender_state==MESH_STREAM_SESSION_END_RECEIVED &&
                importer->state==M3_CHUNK_STREAM_END) {
                 check_true(client.accepted);
@@ -4667,8 +4667,8 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
             }
         }
 #endif
-        if(interrupted && !interrupted_at_end && driver.state==M3_CHUNK_SENDER_STREAMING) {
-            mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver.endpoint);
+        if(interrupted && !interrupted_at_end && driver->state==M3_CHUNK_SENDER_STREAMING) {
+            mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver->endpoint);
             if(!info.pending && info.sender_state==MESH_STREAM_SESSION_END_RECEIVED &&
                importer->state==M3_CHUNK_STREAM_END) {
                 check_true(client.accepted);
@@ -4695,7 +4695,7 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
                     /* Direct typed operation must reject the original
                      * endpoint before a new CLOSE can enter the wire. */
                     check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_endpoint_finish_v1(
-                        endpoints[0],driver.endpoint,0u));
+                        endpoints[0],driver->endpoint,0u));
                 } else {
                     check_true(monotonic_ms()<client.deadline_ms);
                     /* Progress the real Fabric and Access owners without
@@ -4706,10 +4706,10 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
                     check_equal(grants[0],mesh_service_authority_authorize_v1(auth[0],&claim));
                     check_equal(grants[1],mesh_service_authority_authorize_v1(auth[2],&claim));
                     check_equal(MESH_TRANSPORT_SECURE_READY,
-                        routed_stream_info(endpoints[0],driver.endpoint).secure_state);
+                        routed_stream_info(endpoints[0],driver->endpoint).secure_state);
                     check_equal(MESH_TRANSPORT_SECURE_READY,
                         routed_stream_info(endpoints[2],client.response).secure_state);
-                    check_equal(MESH_ERR_BUSY,m3_chunk_stream_sender_progress_v1(&driver));
+                    check_equal(MESH_ERR_BUSY,m3_chunk_pull_server_progress_v1(pull_receiver));
                     while(importer->state==M3_CHUNK_STREAM_END && monotonic_ms()<deadline)
                         pump_access(f,access);
                     check_equal(M3_CHUNK_STREAM_FAILED,importer->state);
@@ -4730,10 +4730,10 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         }
         /* Preserve the original real peer CANCEL gate. The local client
          * observes it and cancels the Object task before terminal handoff. */
-        if(cancel && !cancelled && driver.state==M3_CHUNK_SENDER_STREAMING) {
-            mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver.endpoint);
+        if(cancel && !cancelled && driver->state==M3_CHUNK_SENDER_STREAMING) {
+            mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver->endpoint);
             if(!info.pending && info.sent_offset==first && info.send_limit==length) {
-                check_equal(MESH_ERR_BUSY,m3_chunk_stream_sender_cancel_v1(&driver,7u));
+                check_equal(MESH_ERR_BUSY,m3_chunk_pull_server_cancel_v1(pull_receiver));
                 cancelled=1;
             }
         }
@@ -4748,23 +4748,25 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
             check_true(client_terminal==MESH_ERR_BUSY || client_terminal==expected_result);
         }
         if(terminal==MESH_ERR_BUSY) {
-            terminal=m3_chunk_stream_sender_progress_v1(&driver);
+            terminal=m3_chunk_pull_server_progress_v1(pull_receiver);
             if(late_close || storage_failure) {
                 /* A Record ACK may precede application rejection. Only
                  * DONE is a terminal here; it cannot prove a CAS commit. */
-                check_true(terminal==MESH_ERR_BUSY || driver.state==M3_CHUNK_SENDER_DONE);
+                check_true(terminal==MESH_ERR_BUSY || driver->state==M3_CHUNK_SENDER_DONE);
             } else check_true(terminal==MESH_ERR_BUSY || terminal==expected_result);
         }
     }
     if(!late_close && !storage_failure) check_equal(expected_result,terminal);
     check_equal(expected_result,client_terminal);
-    check_equal(M3_CHUNK_SENDER_DONE,driver.state);
+    check_equal(M3_CHUNK_SENDER_DONE,driver->state);
+    check_equal(M3_CHUNK_PULL_SERVER_DONE,pull_receiver->state);
+    check_equal(terminal,m3_chunk_pull_server_progress_v1(pull_receiver));
     check_equal(M3_OBJECT_PULL_DONE,client.state);
     check_equal(storage_failure?M3_OBJECT_TRANSFER_STORAGE_FAILED:
         interrupted || source_result!=M3_CHUNK_STORE_OK?M3_OBJECT_TRANSFER_DELIVERY_FAILED:
         cancel?M3_OBJECT_TRANSFER_CANCELLED:M3_OBJECT_TRANSFER_OK,client.task_result);
     check_equal(expected_storage,task->storage_result);
-    check_equal(source_result!=M3_CHUNK_STORE_OK?0u:cancel?first:length,driver.sent_offset);
+    check_equal(source_result!=M3_CHUNK_STORE_OK?0u:cancel?first:length,driver->sent_offset);
     check_equal(cancel,cancelled);
     check_equal(cancel,local_cancelled);
     check_equal(interrupted,interrupted_at_end);
@@ -4786,7 +4788,7 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         check_equal(length,importer->received);
         check_equal(0u,importer->created);
         check_equal(0u,importer->committed_at_ms);
-        check_equal(0u,driver.source_failure_sent);
+        check_equal(0u,driver->source_failure_sent);
         m3_chunk_receipt_v1_t receipt={0};
         check_equal(MESH_ERR_CLOSED,m3_chunk_stream_import_receipt_v1(importer,
             publisher->signer.private_key,&receipt));
@@ -4801,7 +4803,7 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         check_equal(0u,importer->created);
         check_equal(0u,importer->committed_at_ms);
         check_true(importer->state!=M3_CHUNK_STREAM_COMMITTED);
-        check_equal(0u,driver.source_failure_sent);
+        check_equal(0u,driver->source_failure_sent);
         check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,cid,0u,0u,NULL,&got));
         check_equal(0u,got);
         check_equal(expected_result,task->delivery_result);
@@ -4809,8 +4811,8 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     } else if(source_result!=M3_CHUNK_STORE_OK) {
         const uint16_t reason=source_result==M3_CHUNK_STORE_NOT_FOUND?
             M3_CHUNK_CANCEL_SOURCE_NOT_FOUND:M3_CHUNK_CANCEL_SOURCE_INTEGRITY;
-        check_equal(1u,driver.source_failure_sent);
-        check_equal(reason,driver.source_failure_reason);
+        check_equal(1u,driver->source_failure_sent);
+        check_equal(reason,driver->source_failure_reason);
         check_equal(reason,importer->cancel_reason);
         check_equal(M3_CHUNK_STREAM_CANCELLED,importer->state);
         check_equal(0u,importer->received);
@@ -4819,7 +4821,7 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,cid,0u,0u,NULL,&got));
         check_equal(0u,got);
     } else if(cancel) {
-        check_equal(0u,driver.source_failure_sent);
+        check_equal(0u,driver->source_failure_sent);
         check_equal(M3_CHUNK_STREAM_CANCELLED,importer->state);
         check_equal(first,importer->received);
         check_equal(0u,importer->created);
@@ -4832,7 +4834,7 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         check_equal(length,got); check_equal(bytes,verified,length);
     }
     check_equal(MESH_OK,m3_object_pull_client_destroy_v1(&client));
-    check_equal(MESH_OK,m3_chunk_stream_sender_destroy_v1(&driver));
+    check_equal(MESH_OK,m3_chunk_pull_server_destroy_v1(pull_receiver));
     reclaim_access_peer(f,access,0u,management->responder_node_id);
     reclaim_access_peer(f,access,2u,management->initiator_node_id);
     for(size_t i=0;i<2u;++i)
@@ -4855,7 +4857,7 @@ static int request_object_cid(void *context,const m3_chunk_cid_v1_t *cid) {
 static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_transport_endpoint_registry_t *endpoints[3],mesh_service_authority_v1_t *auth[3],
     mesh_mgmt_association_registry_t *registries[3],mesh_mgmt_service_publisher_v1_t *publisher,
-    mesh_mgmt_service_publisher_v1_t *pull_publisher,m3_chunk_pull_receiver_v1_t *pull_receiver,
+    mesh_mgmt_service_publisher_v1_t *pull_publisher,m3_chunk_pull_server_v1_t *pull_receiver,
     m3_chunk_stream_import_v1_t *importer,m3_chunk_store_v1_t *source,m3_chunk_store_v1_t *destination,
     const char *destination_root,const m3_chunk_cid_v1_t *first_cid,const uint8_t first_bytes[1200],
     const mesh_service_claim_v1_t *original,const mesh_stream_mgmt_ticket_request_v1_t *original_request,
@@ -5131,7 +5133,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     routed_service_sinks_t sinks[2]={0};
 #ifdef MESH_TEST_ROUTED_OBJECT
     m3_chunk_stream_receipt_receiver_v1_t receipt_receiver={0};
-    m3_chunk_pull_receiver_v1_t pull_receiver={0};
+    m3_chunk_pull_server_v1_t pull_receiver={0};
     routed_object_receivers_t object_receivers={&receipt_receiver,&pull_receiver};
 #endif
     for(size_t k=0;k<3u;++k) {

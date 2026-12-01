@@ -87,53 +87,72 @@ typedef enum {
     M3_CHUNK_PULL_END,
     M3_CHUNK_PULL_READY,
     M3_CHUNK_PULL_FAILED,
-    M3_CHUNK_PULL_CANCELLED,
-    M3_CHUNK_PULL_TAKEN,
-    M3_CHUNK_PULL_RESPONDED
+    M3_CHUNK_PULL_CANCELLED
 } m3_chunk_pull_state_t;
 
-/* One source-side request receiver. Both claims are trusted policy inputs.
- * A fresh pull scope commits to the complete response request. The source
- * must hold its own current data grant before accepting the request;
- * receiving a request cannot grant read or push authority. */
+typedef enum {
+    M3_CHUNK_PULL_SERVER_EMPTY=0,
+    M3_CHUNK_PULL_SERVER_REQUESTING,
+    M3_CHUNK_PULL_SERVER_AWAIT_RESPONSE_POLICY,
+    M3_CHUNK_PULL_SERVER_RESPONDING,
+    M3_CHUNK_PULL_SERVER_DONE
+} m3_chunk_pull_server_state_t;
+
+/* One explicitly provisioned source-side Object Pull owner. Owns the
+ * incoming request handoff, bounded decoder and original response sender.
+ * The trusted application installs both exact grants, advertises the
+ * request scope and arranges the directional management association.
+ * The server never derives permission from wire traffic. All borrowed
+ * owners and this stable callback context outlive checked destroy. */
 typedef struct {
     mesh_service_authority_v1_t *authority;
+    mesh_service_access_t *access;
+    mesh_transport_endpoint_registry_t *endpoints;
+    const m3_chunk_store_v1_t *source;
     mesh_service_claim_v1_t data_claim,pull_claim;
     mesh_stream_transport_config_v1_t config;
-    uint64_t data_grant,pull_grant,admission_generation;
+    mesh_service_stream_key_v1_t request_key;
+    mesh_transport_endpoint_handle_v1_t request_endpoint;
+    m3_chunk_stream_sender_v1_t sender;
+    uint64_t data_grant,pull_grant,deadline_ms;
     size_t max_bytes,received;
     uint8_t bytes[M3_CHUNK_PULL_WIRE_SIZE];
     m3_chunk_pull_request_v1_t request;
-    m3_chunk_pull_state_t state;
-    int result,claimed;
-} m3_chunk_pull_receiver_v1_t;
+    m3_chunk_pull_state_t request_state;
+    m3_chunk_pull_server_state_t state;
+    int request_result,result,abort_result;
+    uint8_t claimed,accepted;
+} m3_chunk_pull_server_v1_t;
 
-/* Initialize before admitting the exact request ticket. Reinitialize only
- * after its original borrowers have drained. No allocation or wire policy. */
-int m3_chunk_pull_receiver_init_v1(m3_chunk_pull_receiver_v1_t *receiver,
-    mesh_service_authority_v1_t *authority,const mesh_service_claim_v1_t *data_claim,
-    const mesh_service_claim_v1_t *pull_claim,size_t max_bytes,
-    const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation);
-int m3_chunk_pull_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
+/* Supply a stable zero-initialized owner before listening. Capture both
+ * original grants, the exact request key and a trusted local absolute
+ * monotonic deadline. No ticket, grant, or peer is installed by init. */
+int m3_chunk_pull_server_init_v1(m3_chunk_pull_server_v1_t *server,
+    mesh_service_authority_v1_t *authority,mesh_service_access_t *access,
+    mesh_transport_endpoint_registry_t *endpoints,const m3_chunk_store_v1_t *source,
+    const mesh_service_claim_v1_t *data_claim,const mesh_service_claim_v1_t *pull_claim,
+    size_t max_bytes,const mesh_stream_transport_config_v1_t *config,
+    uint64_t admission_generation,uint64_t deadline_ms);
+int m3_chunk_pull_server_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context);
-/* Consume once, only after complete authenticated request and normal CLOSE.
- * Revalidate the original independent grants before returning the response
- * request. The source can then use the existing CID sender. No auto-redial. */
-int m3_chunk_pull_take_v1(m3_chunk_pull_receiver_v1_t *receiver,m3_chunk_pull_request_v1_t *out);
-/* Start the response from the retained authenticated request after take,
- * once the trusted owner has arranged the data direction. Revalidate the
- * original data grant (the request grant may now be retired). One attempt,
- * including on admission failure; the caller cannot replace the CID/key.
- * If source CAS preparation fails for an authorized request, admit the
- * same response endpoint with an Object-layer CANCEL reason and no DATA.
- * DONE returns the mapped source error after the CANCEL record terminal,
- * or the actual transport failure if that terminal could not be sent.
- * storage_result retains the original CAS result. No retry of failed
- * acquisition and no error delivery under a revoked data grant. */
-int m3_chunk_pull_response_start_v1(m3_chunk_pull_receiver_v1_t *receiver,
-    m3_chunk_stream_sender_v1_t *sender,const m3_chunk_store_v1_t *source,
-    mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
+/* Drive after the existing Fabric and Access progress. On a valid normal
+ * request CLOSE and checked endpoint release, enter AWAIT_RESPONSE_POLICY.
+ * Only there is request a verified, immutable response request for the
+ * trusted policy owner. BUSY retains the original child; DONE reports its
+ * local terminal, not remote publication or a signed success receipt. */
+int m3_chunk_pull_server_progress_v1(m3_chunk_pull_server_v1_t *server);
+/* Explicit one-shot response-policy barrier. The trusted owner arranges
+ * the data direction, then calls begin_response. Bind the transport
+ * template to the retained decoded CID/key; recheck the original data
+ * grant, even if the request grant has been retired. Source storage
+ * errors use the same authenticated CANCEL terminal, no retry. */
+int m3_chunk_pull_server_begin_response_v1(m3_chunk_pull_server_v1_t *server,
     const mesh_stream_transport_config_v1_t *stream);
+/* Seal future request selection, cancel/drain only the original incoming
+ * endpoint or outgoing sender. Does not revoke shared grants, close the
+ * management association or roll back a destination CAS publication. */
+int m3_chunk_pull_server_cancel_v1(m3_chunk_pull_server_v1_t *server);
+int m3_chunk_pull_server_destroy_v1(m3_chunk_pull_server_v1_t *server);
 
 #ifdef __cplusplus
 }

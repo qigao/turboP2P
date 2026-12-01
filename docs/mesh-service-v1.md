@@ -506,3 +506,41 @@ build. Keep the actual native qualification for push, authenticated
 pull, resume, grant/deadline fences and storage errors unchanged.
 No new test executable, no old installer/consumer build. Exact-head
 CI required; workflow/run name T1b.3d.9m.
+
+
+## T1b.3d.9n — Source Object Pull owner
+
+CI #270 passed exact 811b48b. Replace the former public request
+receiver init/select/take/response-start combination with one formal
+m3_chunk_pull_server owner. The same stable callback context owns
+the original incoming key, accepted request endpoint, bounded
+canonical decoder and existing production response sender. Drive
+after Fabric/Access progress; no background loop. Pin both request
+and data grants plus a trusted local absolute deadline. Reject late
+selection or input when sealed/expired; drain the exact retained
+incoming child before exposing the verified request. A normal
+request CLOSE and checked endpoint release are required before
+AWAIT_RESPONSE_POLICY. The trusted policy owner still installs
+grants, advertises services, and arranges the explicit directional
+management barrier. It can then begin the one response; derive
+Stream ID, epoch, size and class from the retained authenticated
+request, not the caller's template. Revalidate the original data
+grant across this barrier and through the existing sender. A
+source-side terminal reports local outcome only, not remote commit.
+Cancel/deadline/revocation seals and drains the original child.
+Checked destruction requires EMPTY or DONE. Remove superseded
+take/response-start APIs; no facade or duplicate sender.
+
+Migrate the original real three-node test: both request and
+response phases progress through the formal source owner and
+destination client, including no-grant rejection, early/duplicate
+response denial, source-side barrier revocation and explicit
+cancellation after the client's no-response deadline. Keep the
+existing real DATA/END/CLOSE, missing/corrupt, storage and recovery
+gates. Test code observes the native sender only to arrange those
+causal fault points. Still single provisioned request per source
+owner, not an unrestricted listener or a multi-client registry;
+trusted policy/provisioning, association direction change, and
+client object-level scheduling remain external. No new CI/test
+executable or transport protocol. Exact-head CI required.
+Workflow/run name T1b.3d.9n.

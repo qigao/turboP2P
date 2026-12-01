@@ -991,3 +991,12 @@ not an alternative transfer engine. Use the qualified Object
 Scheduler / Pull Client / Chunk Stream Sender / CAS for actual
 Object transfer; dormant gateway and repair integrations are a
 separate migration, not automatic compatibility consumers.
+
+
+## T1b.3d.9n — Source-side Object owner
+
+A single source owner accepts and drains the original request, then
+starts the existing authenticated CID response from the verified
+decoded request under its original data grant. Explicit trusted
+management direction change remains outside the Object service.
+No new Transport frame or network progress loop.

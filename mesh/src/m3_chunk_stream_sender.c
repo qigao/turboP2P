@@ -1,4 +1,5 @@
 #include "m3_chunk_stream_sender.h"
+#include <core/clock.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -298,11 +299,25 @@ int m3_chunk_pull_sender_start_v1(m3_chunk_stream_sender_v1_t *s,
     return start_payload(s,bytes,M3_CHUNK_PULL_WIRE_SIZE,0u,access,endpoints,
         claim.responder_node_id,ticket,stream);
 }
-int m3_chunk_pull_receiver_init_v1(m3_chunk_pull_receiver_v1_t *r,
-    mesh_service_authority_v1_t *authority,const mesh_service_claim_v1_t *data_claim,
-    const mesh_service_claim_v1_t *pull_claim,size_t max_bytes,
-    const mesh_stream_transport_config_v1_t *config,uint64_t generation) {
-    if(!r || !authority || !data_claim || !pull_claim || !max_bytes || !config || !generation ||
+static int server_current(const m3_chunk_pull_server_v1_t *r,int request_phase) {
+    if(r->abort_result) return r->abort_result;
+    uint64_t now=monotonic_ms();
+    if(!now) return MESH_ERR_NETWORK;
+    if(now>=r->deadline_ms) return MESH_ERR_TIMEOUT;
+    if(mesh_service_authority_authorize_v1(r->authority,&r->data_claim)!=r->data_grant ||
+       (request_phase && mesh_service_authority_authorize_v1(r->authority,&r->pull_claim)!=r->pull_grant))
+        return MESH_ERR_UNAUTHORIZED;
+    return MESH_OK;
+}
+int m3_chunk_pull_server_init_v1(m3_chunk_pull_server_v1_t *r,
+    mesh_service_authority_v1_t *authority,mesh_service_access_t *access,
+    mesh_transport_endpoint_registry_t *endpoints,const m3_chunk_store_v1_t *source,
+    const mesh_service_claim_v1_t *data_claim,const mesh_service_claim_v1_t *pull_claim,
+    size_t max_bytes,const mesh_stream_transport_config_v1_t *config,
+    uint64_t generation,uint64_t deadline_ms) {
+    if(!r || r->state!=M3_CHUNK_PULL_SERVER_EMPTY || !authority || !access || !endpoints ||
+       !source || !source->open || !data_claim || !pull_claim || !max_bytes || !config || !generation ||
+       !config->receiver.stream_epoch ||
        pull_claim->service.capabilities!=M3_CHUNK_PULL_CAPABILITY ||
        data_claim->service.capabilities!=M3_CHUNK_STREAM_IMPORT_CAPABILITY ||
        memcmp(data_claim->mesh_id_hash,pull_claim->mesh_id_hash,32u) ||
@@ -311,6 +326,9 @@ int m3_chunk_pull_receiver_init_v1(m3_chunk_pull_receiver_v1_t *r,
        memcmp(data_claim->initiator_principal_key,pull_claim->responder_principal_key,32u) ||
        memcmp(data_claim->responder_principal_key,pull_claim->initiator_principal_key,32u))
         return MESH_ERR_INVALID_ARG;
+    uint64_t now=monotonic_ms();
+    if(!now) return MESH_ERR_NETWORK;
+    if(now>=deadline_ms) return MESH_ERR_TIMEOUT;
     uint64_t data=mesh_service_authority_authorize_v1(authority,data_claim);
     uint64_t pull=mesh_service_authority_authorize_v1(authority,pull_claim);
     if(!data || !pull) return MESH_ERR_UNAUTHORIZED;
@@ -318,42 +336,43 @@ int m3_chunk_pull_receiver_init_v1(m3_chunk_pull_receiver_v1_t *r,
     stream.receiver.max_total_size=M3_CHUNK_PULL_WIRE_SIZE;
     stream.receiver.allowed_class_mask=MESH_STREAM_CLASS_BLOB_MASK;
     stream.receiver.allow_unknown_total_size=0u;
-    *r=(m3_chunk_pull_receiver_v1_t){.authority=authority,.data_claim=*data_claim,
-        .pull_claim=*pull_claim,.config=stream,.data_grant=data,.pull_grant=pull,
-        .admission_generation=generation,.max_bytes=max_bytes};
+    *r=(m3_chunk_pull_server_v1_t){.authority=authority,.access=access,.endpoints=endpoints,
+        .source=source,.data_claim=*data_claim,.pull_claim=*pull_claim,.config=stream,
+        .data_grant=data,.pull_grant=pull,.deadline_ms=deadline_ms,.max_bytes=max_bytes,
+        .state=M3_CHUNK_PULL_SERVER_REQUESTING};
+    memcpy(r->request_key.stream_id,stream.receiver.stream_id,MESH_STREAM_ID_SIZE);
+    r->request_key.stream_epoch=stream.receiver.stream_epoch;
+    r->request_key.admission_generation=generation;
     return MESH_OK;
 }
-static int pull_current(const m3_chunk_pull_receiver_v1_t *r) {
-    return mesh_service_authority_authorize_v1(r->authority,&r->data_claim)==r->data_grant &&
-        mesh_service_authority_authorize_v1(r->authority,&r->pull_claim)==r->pull_grant;
-}
-static int pull_failed(m3_chunk_pull_receiver_v1_t *r,int rc) {
-    r->state=M3_CHUNK_PULL_FAILED; r->result=rc;
+static int pull_failed(m3_chunk_pull_server_v1_t *r,int rc) {
+    r->request_state=M3_CHUNK_PULL_FAILED; r->request_result=rc;
     return rc;
 }
 static int consume_pull(void *context,const mesh_stream_receive_event_v1_t *event) {
-    m3_chunk_pull_receiver_v1_t *r=context;
-    if(!pull_current(r)) return pull_failed(r,MESH_ERR_UNAUTHORIZED);
+    m3_chunk_pull_server_v1_t *r=context;
+    int current=server_current(r,1);
+    if(current!=MESH_OK) return pull_failed(r,current);
     switch(event->frame.type) {
     case MESH_STREAM_FRAME_OPEN:
-        if(r->state!=M3_CHUNK_PULL_AWAIT_OPEN || event->open.stream_class!=MESH_STREAM_CLASS_BLOB ||
+        if(r->request_state!=M3_CHUNK_PULL_AWAIT_OPEN || event->open.stream_class!=MESH_STREAM_CLASS_BLOB ||
            !event->open.total_size_known || event->open.total_size!=sizeof(r->bytes) ||
            event->open.content_type_len!=sizeof(M3_CHUNK_STREAM_CONTENT_TYPE)-1u ||
            memcmp(event->open.content_type,M3_CHUNK_STREAM_CONTENT_TYPE,sizeof(M3_CHUNK_STREAM_CONTENT_TYPE)-1u))
             return pull_failed(r,MESH_ERR_INVALID_ARG);
-        r->state=M3_CHUNK_PULL_RECEIVING; return MESH_OK;
+        r->request_state=M3_CHUNK_PULL_RECEIVING; return MESH_OK;
     case MESH_STREAM_FRAME_DATA:
-        if(r->state!=M3_CHUNK_PULL_RECEIVING || event->frame.payload_len>sizeof(r->bytes)-r->received)
+        if(r->request_state!=M3_CHUNK_PULL_RECEIVING || event->frame.payload_len>sizeof(r->bytes)-r->received)
             return pull_failed(r,MESH_ERR_INVALID_ARG);
         if(event->frame.payload_len) memcpy(r->bytes+r->received,event->frame.payload,event->frame.payload_len);
         r->received+=event->frame.payload_len;
         if(event->frame.flags&MESH_STREAM_FLAG_END_STREAM) {
             if(r->received!=sizeof(r->bytes)) return pull_failed(r,MESH_ERR_INVALID_ARG);
-            r->state=M3_CHUNK_PULL_END;
+            r->request_state=M3_CHUNK_PULL_END;
         }
         return MESH_OK;
     case MESH_STREAM_FRAME_CLOSE: {
-        if(r->state!=M3_CHUNK_PULL_END || event->reason_code)
+        if(r->request_state!=M3_CHUNK_PULL_END || event->reason_code)
             return pull_failed(r,MESH_ERR_INVALID_ARG);
         m3_chunk_pull_request_v1_t request;
         int rc=decode_pull(r->bytes,&request);
@@ -363,55 +382,133 @@ static int consume_pull(void *context,const mesh_stream_receive_event_v1_t *even
         rc=m3_chunk_pull_claim_v1(&r->data_claim,&request,&expected);
         if(rc!=MESH_OK) return pull_failed(r,rc);
         if(!mesh_service_claim_equal_v1(&expected,&r->pull_claim)) return pull_failed(r,MESH_ERR_UNAUTHORIZED);
-        r->request=request; r->state=M3_CHUNK_PULL_READY; return MESH_OK;
+        r->request=request; r->request_state=M3_CHUNK_PULL_READY; return MESH_OK;
     }
     case MESH_STREAM_FRAME_CANCEL:
-        r->state=M3_CHUNK_PULL_CANCELLED; r->result=MESH_ERR_CLOSED; return MESH_OK;
+        r->request_state=M3_CHUNK_PULL_CANCELLED; r->request_result=MESH_ERR_CLOSED; return MESH_OK;
     default: return pull_failed(r,MESH_ERR_INVALID_ARG);
     }
 }
-int m3_chunk_pull_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
+int m3_chunk_pull_server_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
-    m3_chunk_pull_receiver_v1_t *r=context;
+    m3_chunk_pull_server_v1_t *r=context;
     mesh_service_claim_v1_t actual;
     if(!r || !r->authority || !config || !event || !event_context ||
        !mesh_stream_bind_service_claim_v1(claims,&actual)) return MESH_ERR_INVALID_ARG;
-    if(!mesh_service_claim_equal_v1(&actual,&r->pull_claim) || !pull_current(r) ||
-       memcmp(r->config.receiver.stream_id,claims->stream_id,MESH_STREAM_ID_SIZE) ||
-       r->config.receiver.stream_epoch!=claims->stream_epoch ||
-       r->admission_generation!=claims->admission_generation)
+    if(r->state!=M3_CHUNK_PULL_SERVER_REQUESTING) return MESH_ERR_CLOSED;
+    if(!mesh_service_claim_equal_v1(&actual,&r->pull_claim) ||
+       memcmp(r->request_key.stream_id,claims->stream_id,MESH_STREAM_ID_SIZE) ||
+       r->request_key.stream_epoch!=claims->stream_epoch ||
+       r->request_key.admission_generation!=claims->admission_generation)
         return MESH_ERR_UNAUTHORIZED;
+    int current=server_current(r,1);
+    if(current!=MESH_OK) return current;
     if(r->claimed) return MESH_ERR_ALREADY_EXISTS;
-    r->claimed=1;
+    r->claimed=1u;
     *config=r->config; *event=consume_pull; *event_context=r;
     return MESH_OK;
 }
-int m3_chunk_pull_take_v1(m3_chunk_pull_receiver_v1_t *r,m3_chunk_pull_request_v1_t *out) {
-    if(!r || !out || !r->authority) return MESH_ERR_INVALID_ARG;
-    memset(out,0,sizeof(*out));
-    if(r->state==M3_CHUNK_PULL_FAILED || r->state==M3_CHUNK_PULL_CANCELLED) return r->result;
-    if(r->state==M3_CHUNK_PULL_TAKEN || r->state==M3_CHUNK_PULL_RESPONDED) return MESH_ERR_NOT_FOUND;
-    if(r->state!=M3_CHUNK_PULL_READY) return MESH_ERR_BUSY;
-    if(!pull_current(r)) return pull_failed(r,MESH_ERR_UNAUTHORIZED);
-    *out=r->request; r->state=M3_CHUNK_PULL_TAKEN; return MESH_OK;
-}
-
-int m3_chunk_pull_response_start_v1(m3_chunk_pull_receiver_v1_t *r,
-    m3_chunk_stream_sender_v1_t *sender,const m3_chunk_store_v1_t *source,
-    mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
-    const mesh_stream_transport_config_v1_t *stream) {
-    if(!r || !r->authority || !sender || !source || !access || !endpoints || !stream)
-        return MESH_ERR_INVALID_ARG;
-    if(r->state!=M3_CHUNK_PULL_TAKEN) return MESH_ERR_CONFLICT;
-    r->state=M3_CHUNK_PULL_RESPONDED;
-    if(mesh_service_authority_authorize_v1(r->authority,&r->data_claim)!=r->data_grant)
-        return MESH_ERR_UNAUTHORIZED;
-    int rc=start_cid(sender,source,&r->request.cid,r->max_bytes,
-        access,endpoints,r->data_claim.responder_node_id,&r->request.delivery,stream,1);
-    if(rc==MESH_OK) {
-        sender->response_authority=r->authority;
-        sender->response_claim=r->data_claim;
-        sender->response_grant=r->data_grant;
-    }
+static int server_done(m3_chunk_pull_server_v1_t *r,int rc) {
+    r->result=rc;
+    r->state=M3_CHUNK_PULL_SERVER_DONE;
     return rc;
+}
+static void server_seal(m3_chunk_pull_server_v1_t *r,int rc) {
+    if(!r->abort_result) r->abort_result=rc;
+}
+static int server_receive(m3_chunk_pull_server_v1_t *r) {
+    const uint8_t *remote=r->pull_claim.initiator_node_id;
+    if(!r->accepted) {
+        mesh_service_stream_info_v1_t pending;
+        int observed=mesh_service_access_incoming_query_v1(r->access,remote,&r->request_key,&pending);
+        if(observed==MESH_ERR_NOT_FOUND)
+            return r->abort_result?server_done(r,r->abort_result):MESH_ERR_BUSY;
+        if(observed!=MESH_OK) return observed;
+        int rc=mesh_service_access_accept_v1(r->access,remote,&r->request_key,&r->request_endpoint);
+        if(rc==MESH_ERR_BUSY) return rc;
+        if(rc!=MESH_OK) {
+            observed=mesh_service_access_incoming_query_v1(r->access,remote,&r->request_key,&pending);
+            if(observed==MESH_OK) return MESH_ERR_BUSY;
+            if(observed!=MESH_ERR_NOT_FOUND) return observed;
+            server_seal(r,rc);
+            return server_done(r,r->abort_result);
+        }
+        r->accepted=1u;
+    }
+    mesh_transport_endpoint_info_v1_t info;
+    int rc=mesh_transport_endpoint_query_v1(r->endpoints,r->request_endpoint,&info);
+    if(rc!=MESH_OK) return rc;
+    if(info.secure_state!=MESH_TRANSPORT_SECURE_CLOSED) {
+        if(r->abort_result && info.secure_state!=MESH_TRANSPORT_SECURE_DRAINING) {
+            rc=mesh_transport_endpoint_close_v1(r->endpoints,r->request_endpoint);
+            if(rc!=MESH_OK) return rc;
+        }
+        return MESH_ERR_BUSY;
+    }
+    int result=r->abort_result;
+    if(!result) {
+        if(r->request_result) result=r->request_result;
+        else if(info.receiver.last_application_result) result=info.receiver.last_application_result;
+        else if(info.result) result=info.result;
+        else if(r->request_state!=M3_CHUNK_PULL_READY) result=MESH_ERR_CLOSED;
+    }
+    rc=mesh_transport_endpoint_release_v1(r->endpoints,r->request_endpoint);
+    if(rc!=MESH_OK) return rc;
+    if(result!=MESH_OK) return server_done(r,result);
+    r->state=M3_CHUNK_PULL_SERVER_AWAIT_RESPONSE_POLICY;
+    return MESH_ERR_BUSY;
+}
+int m3_chunk_pull_server_begin_response_v1(m3_chunk_pull_server_v1_t *r,
+    const mesh_stream_transport_config_v1_t *stream) {
+    if(!r || !stream) return MESH_ERR_INVALID_ARG;
+    if(r->state!=M3_CHUNK_PULL_SERVER_AWAIT_RESPONSE_POLICY) return MESH_ERR_CONFLICT;
+    int current=server_current(r,0);
+    if(current!=MESH_OK) return server_done(r,current);
+    mesh_stream_transport_config_v1_t response=*stream;
+    memcpy(response.receiver.stream_id,r->request.delivery.stream_id,MESH_STREAM_ID_SIZE);
+    response.receiver.stream_epoch=r->request.delivery.stream_epoch;
+    response.receiver.max_total_size=r->request.cid.size;
+    response.receiver.allowed_class_mask=MESH_STREAM_CLASS_BLOB_MASK;
+    response.receiver.allow_unknown_total_size=0u;
+    int rc=start_cid(&r->sender,r->source,&r->request.cid,r->max_bytes,r->access,r->endpoints,
+        r->data_claim.responder_node_id,&r->request.delivery,&response,1);
+    if(rc!=MESH_OK) return server_done(r,rc);
+    r->sender.response_authority=r->authority;
+    r->sender.response_claim=r->data_claim;
+    r->sender.response_grant=r->data_grant;
+    r->state=M3_CHUNK_PULL_SERVER_RESPONDING;
+    return MESH_OK;
+}
+int m3_chunk_pull_server_progress_v1(m3_chunk_pull_server_v1_t *r) {
+    if(!r || r->state==M3_CHUNK_PULL_SERVER_EMPTY) return MESH_ERR_INVALID_ARG;
+    if(r->state==M3_CHUNK_PULL_SERVER_DONE) return r->result;
+    int current=server_current(r,r->state==M3_CHUNK_PULL_SERVER_REQUESTING);
+    if(current!=MESH_OK) server_seal(r,current);
+    switch(r->state) {
+    case M3_CHUNK_PULL_SERVER_REQUESTING: return server_receive(r);
+    case M3_CHUNK_PULL_SERVER_AWAIT_RESPONSE_POLICY:
+        return r->abort_result?server_done(r,r->abort_result):MESH_ERR_BUSY;
+    case M3_CHUNK_PULL_SERVER_RESPONDING: {
+        if(r->abort_result) (void)m3_chunk_stream_sender_cancel_v1(&r->sender,7u);
+        int rc=m3_chunk_stream_sender_progress_v1(&r->sender);
+        if(r->sender.state!=M3_CHUNK_SENDER_DONE) return rc;
+        return server_done(r,r->abort_result?r->abort_result:rc);
+    }
+    default: return MESH_ERR_INVALID_ARG;
+    }
+}
+int m3_chunk_pull_server_cancel_v1(m3_chunk_pull_server_v1_t *r) {
+    if(!r || r->state==M3_CHUNK_PULL_SERVER_EMPTY) return MESH_ERR_INVALID_ARG;
+    if(r->state==M3_CHUNK_PULL_SERVER_DONE) return r->result;
+    server_seal(r,MESH_ERR_CLOSED);
+    return MESH_ERR_BUSY;
+}
+int m3_chunk_pull_server_destroy_v1(m3_chunk_pull_server_v1_t *r) {
+    if(!r) return MESH_ERR_INVALID_ARG;
+    if(r->state!=M3_CHUNK_PULL_SERVER_EMPTY && r->state!=M3_CHUNK_PULL_SERVER_DONE)
+        return MESH_ERR_BUSY;
+    int rc=m3_chunk_stream_sender_destroy_v1(&r->sender);
+    if(rc!=MESH_OK) return rc;
+    memset(r,0,sizeof(*r));
+    return MESH_OK;
 }
