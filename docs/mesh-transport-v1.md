@@ -913,3 +913,13 @@ the task accepts one explicitly admitted child terminal at a time and
 rechecks the local CAS before advancing. Cancellation drains the child.
 Resume rebuilds the missing plan from persisted CIDs without retaining
 the original cursor or network lifetime. No Transport changes.
+
+
+## T1b.3d.9f — Object CID source-side driver
+
+The application sender now drives a real Access request and its exact
+handed-off endpoint through existing OPEN/DATA/CLOSE/CANCEL primitives.
+Its bounded CAS buffer and original endpoint remain owned until checked
+terminal release. The scheduler's local CAS verification and remote
+signed receipt semantics remain separate from sender delivery. No
+generic Transport, Management or Routing change.

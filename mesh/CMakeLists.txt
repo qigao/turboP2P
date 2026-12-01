@@ -274,6 +274,12 @@ if(TARGET mesh_stream)
   target_link_libraries(mesh_service_control PUBLIC
     TurboP2P::MeshManagement TurboP2P::MeshStream
     PRIVATE Salts::Core Salts::CNet CMeta::CSTL)
+  if(TARGET mesh_object)
+    # Optional application composition; base CAS/Stream/Management owners
+    # remain independently usable. No dependency from ServiceControl to Object.
+    target_sources(mesh_object PRIVATE src/m3_chunk_stream_sender.c)
+    target_link_libraries(mesh_object PRIVATE TurboP2P::MeshServiceControl Salts::CNet CMeta::CSTL)
+  endif()
 endif()
 
 if(BUILD_TESTS)

@@ -214,3 +214,35 @@ remote pull protocol, crash-injected process restart, partial-chunk
 journal or concurrent downloader. Legacy non-built swarm download
 sources are outside this slice. Existing workflow/run name T1b.3d.9e;
 exact-head native CI required.
+
+
+## T1b.3d.9f — Production CID sender on Service Access
+
+CI #260 passed exact `959f356`. Move the source-side native transfer
+driver out of the fixture into MeshObject's optional ServiceControl
+composition. One sender reads the exact bounded CID through the
+original CAS verifier, owns that immutable buffer and one Access
+request/handed-off endpoint. It requires the independently supplied
+scope and expected selected NODE; scope construction is not a grant.
+The original Access and Fabric owners are progressed by the caller.
+OPEN/DATA/END/CLOSE use the existing typed endpoint operations.
+DATA size is limited by committed sender offset, peer credit, canonical
+frame limit and high-watermark. A BUSY admission does not advance
+the application; no independent sequence, window, network queue or
+transport retry. Cancellation seals new DATA, cancels the original
+acquisition or sends CANCEL on the existing active Stream, and retains
+ownership through the original terminal and checked release. Before
+OPEN, local abort is explicit. A late cancellation cannot undo a
+remote commit. A successful sender terminal is not a receipt.
+
+Replace the manual source wire loop in the existing real three-chunk
+scheduler fixture with the production driver, including the actual
+half-chunk cancellation and resumed transfer. The destination still
+selects its independently trusted Chunk importer, consumes the
+endpoint and reports the local CAS fact after checked release; the
+Object scheduler independently verifies the exact CID before advancing.
+The test's policy composition and request mailbox remain explicit;
+no general remote request/pull protocol or automatic receipt scheduling
+is introduced. The optional sender is compiled only when Object and
+ServiceControl are both present; no new library, CI file or test target.
+Workflow/run name T1b.3d.9f; exact-head native CI required.

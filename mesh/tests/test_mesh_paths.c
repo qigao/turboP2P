@@ -17,6 +17,7 @@
 #include "m3_chunk_stream.h"
 #include "m3_object_snapshot.h"
 #include "m3_object_transfer.h"
+#include "m3_chunk_stream_sender.h"
 #endif
 #endif
 #ifdef MESH_TEST_ROUTED_STREAM
@@ -4391,58 +4392,46 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     check_equal(MESH_OK,m3_chunk_stream_import_init_v1(importer,destination,&claim.service,cid,
         1200u,&sender,msg.admission_generation));
     mesh_service_stream_key_v1_t key=routed_control_key(&msg);
-    check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&msg,&sender));
+    m3_chunk_stream_sender_v1_t driver={0};
+    check_equal(MESH_OK,m3_chunk_stream_sender_start_v1(&driver,source,cid,1200u,
+        access[0],endpoints[0],claim.responder_node_id,&msg,&sender));
+    check_equal(M3_CHUNK_SENDER_ACQUIRING,driver.state);
+    check_equal(MESH_ERR_BUSY,m3_chunk_stream_sender_destroy_v1(&driver));
+    mesh_transport_endpoint_handle_v1_t receiver={0};
+    int accepted=MESH_ERR_NOT_FOUND,terminal=MESH_ERR_BUSY,cancelled=0;
     uint64_t deadline=monotonic_ms()+5000u;
-    for(;;) {
-        mesh_service_access_info_v1_t info=access_info(access[0],&key);
-        check_equal(MESH_OK,info.result);
-        if(info.state==MESH_SERVICE_ACCESS_AVAILABLE) {
-            check_equal(claim.responder_node_id,info.selected_owner,32u);
-            break;
+    while((terminal==MESH_ERR_BUSY || accepted!=MESH_OK) && monotonic_ms()<deadline) {
+        pump_access(f,access);
+        if(accepted!=MESH_OK) {
+            accepted=mesh_service_access_accept_v1(access[2],claim.initiator_node_id,&key,&receiver);
+            check_true(accepted==MESH_OK || accepted==MESH_ERR_BUSY || accepted==MESH_ERR_NOT_FOUND);
         }
-        check_true(monotonic_ms()<deadline);
-        pump_access(f,access);
-    }
-    mesh_transport_endpoint_handle_v1_t h[2]={0};
-    check_equal(MESH_OK,mesh_service_access_take_v1(access[0],&key,&h[0]));
-    int accepted=MESH_ERR_BUSY; deadline=monotonic_ms()+5000u;
-    while((accepted==MESH_ERR_BUSY || accepted==MESH_ERR_NOT_FOUND) && monotonic_ms()<deadline) {
-        pump_access(f,access);
-        accepted=mesh_service_access_accept_v1(access[2],claim.initiator_node_id,&key,&h[1]);
+        /* The scheduler and sender both retain their original children.
+         * Request cancellation at the first actual committed DATA boundary
+         * before the driver is allowed to admit the remaining bytes. */
+        if(cancel && !cancelled && driver.state==M3_CHUNK_SENDER_STREAMING) {
+            mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver.endpoint);
+            if(!info.pending && info.sent_offset==first && info.send_limit==length) {
+                check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_cancel_v1(task));
+                check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_destroy_v1(task));
+                check_equal(MESH_ERR_BUSY,m3_chunk_stream_sender_cancel_v1(&driver,7u));
+                cancelled=1;
+            }
+        }
+        if(terminal==MESH_ERR_BUSY) {
+            terminal=m3_chunk_stream_sender_progress_v1(&driver);
+            check_true(terminal==MESH_ERR_BUSY || terminal==(cancel?MESH_ERR_CLOSED:MESH_OK));
+        }
     }
     check_equal(MESH_OK,accepted);
+    check_equal(cancel?MESH_ERR_CLOSED:MESH_OK,terminal);
+    check_equal(M3_CHUNK_SENDER_DONE,driver.state);
+    check_equal(cancel?first:length,driver.sent_offset);
+    check_equal(cancel,cancelled);
     deadline=monotonic_ms()+5000u;
-    while((routed_stream_info(endpoints[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_READY ||
-           routed_stream_info(endpoints[2],h[1]).receiver.state!=MESH_STREAM_CHANNEL_READY) &&
-          monotonic_ms()<deadline) pump_access(f,access);
-    check_equal(MESH_TRANSPORT_SECURE_READY,routed_stream_info(endpoints[0],h[0]).secure_state);
-    check_equal(MESH_STREAM_CHANNEL_READY,routed_stream_info(endpoints[2],h[1]).receiver.state);
-    const mesh_stream_open_v1_t open={.stream_class=MESH_STREAM_CLASS_BLOB,.total_size_known=1u,
-        .total_size=length,.content_type_len=sizeof(M3_CHUNK_STREAM_CONTENT_TYPE)-1u,
-        .content_type=M3_CHUNK_STREAM_CONTENT_TYPE};
-    check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(endpoints[0],h[0],&open));
-    routed_stream_wait_credit(f,endpoints[0],h[0],first,0u);
-    check_equal(MESH_OK,mesh_transport_endpoint_write_v1(endpoints[0],h[0],bytes,first,0u));
-    routed_stream_wait_credit(f,endpoints[0],h[0],length,first);
-    if(cancel) {
-        check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_cancel_v1(task));
-        check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_destroy_v1(task));
-        check_equal(MESH_OK,mesh_transport_endpoint_cancel_stream_v1(endpoints[0],h[0],7u));
-    } else {
-    check_equal(MESH_OK,mesh_transport_endpoint_write_v1(endpoints[0],h[0],bytes+first,length-first,1u));
-    deadline=monotonic_ms()+5000u;
-    while(routed_stream_info(endpoints[0],h[0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED &&
+    while(routed_stream_info(endpoints[2],receiver).secure_state!=MESH_TRANSPORT_SECURE_CLOSED &&
           monotonic_ms()<deadline) routing_poll_three(f);
-    check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(endpoints[0],h[0]).sender_state);
-    check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,cid,0u,0u,NULL,&got));
-    check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(endpoints[0],h[0],0u));
-    }
-    deadline=monotonic_ms()+5000u;
-    while((routed_stream_info(endpoints[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
-           routed_stream_info(endpoints[2],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) &&
-          monotonic_ms()<deadline) routing_poll_three(f);
-    check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[0],h[0]).secure_state);
-    check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[2],h[1]).secure_state);
+    check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[2],receiver).secure_state);
     if(cancel) {
         check_equal(M3_CHUNK_STREAM_CANCELLED,importer->state);
         check_equal(first,importer->received);
@@ -4455,8 +4444,8 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(destination,cid,0u,length,verified,&got));
         check_equal(length,got); check_equal(bytes,verified,length);
     }
-    check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[0],h[0]));
-    check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[2],h[1]));
+    check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[2],receiver));
+    check_equal(MESH_OK,m3_chunk_stream_sender_destroy_v1(&driver));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[0],grants[0]));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[2],grants[1]));
     m3_chunk_stream_import_destroy_v1(importer);
