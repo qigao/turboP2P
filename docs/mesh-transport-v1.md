@@ -839,3 +839,16 @@ Retain all previous real transfers and revocation gates. This is the
 first application-facing Stream session surface, not a File, VPN, Media,
 Compute, message or datagram service implementation. Workflow/run name
 T1b.3d.8f; exact-head native CI required.
+
+
+### T1b.3d.8f — Direct/CNet native caller migration correction
+
+CI #253 failed compiling `test_mesh_stream_cnet_registry.c:464` against
+the intentionally removed raw endpoint send API. Migrate its five
+call sites to typed open_stream/write/finish. Preserve held responder
+activation, BUSY before activation, original pending write and
+committed offset, over-credit rejection, three 4-byte writes, graceful
+CLOSE, exact payload, consumed ticket and stale handle assertions.
+Do not restore the retired API or add a compatibility wrapper.
+No production implementation or CI topology change. Retain workflow
+name and run-name T1b.3d.8f. Exact-head native CI required.

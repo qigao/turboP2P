@@ -455,13 +455,9 @@ static void qualify_registered_secure_stream(live_service_t *live,const mesh_str
         check_equal(MESH_ERR_ALREADY_EXISTS,mesh_transport_endpoint_provision_v1(r[i],&sec,key,principal,
             &config,i?consume_mts_stream:NULL,&events,&duplicate));
     }
-    const uint8_t metadata[]={0u,1u,0u,1u,MESH_STREAM_CLASS_MEDIA,
-        0u,2u,0u,8u,0u,0u,0u,0u,0u,0u,0u,12u};
-    mesh_stream_frame_input_t frame={0};
-    memcpy(frame.stream_id,claims->stream_id,MESH_STREAM_ID_SIZE);
-    frame.stream_epoch=claims->stream_epoch; frame.type=MESH_STREAM_FRAME_OPEN;
-    frame.metadata=metadata; frame.metadata_len=sizeof(metadata);
-    check_equal(MESH_ERR_BUSY,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    const mesh_stream_open_v1_t open={.stream_class=MESH_STREAM_CLASS_MEDIA,
+        .total_size_known=1u,.total_size=12u};
+    check_equal(MESH_ERR_BUSY,mesh_transport_endpoint_open_stream_v1(r[0],h[0],&open));
     check_equal(MESH_OK,mesh_transport_endpoint_activate_v1(r[0],h[0]));
     /* The initiator's first flight reaches a provisioned but held responder.
      * Progress both Fabric owners; the responder cannot advance until release. */
@@ -475,19 +471,15 @@ static void qualify_registered_secure_stream(live_service_t *live,const mesh_str
           mts_query(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_READY) {
         check_true(monotonic_ms()<deadline); mts_poll(live);
     }
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_equal(MESH_OK,mesh_transport_endpoint_open_stream_v1(r[0],h[0],&open));
     check_true(mts_query(r[0],h[0]).pending);
     check_equal(MESH_STREAM_SESSION_AWAIT_OPEN,mts_query(r[0],h[0]).sender_state);
     mts_wait_credit(live,r[0],h[0],4u,0u);
     check_equal(1u,events.opens);
     const uint8_t payload[]={1u,0u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u};
-    frame.type=MESH_STREAM_FRAME_DATA; frame.metadata=NULL; frame.metadata_len=0u;
-    frame.sequence=1u; frame.payload=payload; frame.payload_len=5u;
-    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,mesh_transport_endpoint_write_v1(r[0],h[0],payload,5u,0u));
     for(size_t i=0;i<3u;++i) {
-        frame.sequence=i+1u; frame.offset=i*4u; frame.payload=payload+i*4u; frame.payload_len=4u;
-        frame.flags=i==2u?MESH_STREAM_FLAG_END_STREAM:0u;
-        check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+        check_equal(MESH_OK,mesh_transport_endpoint_write_v1(r[0],h[0],payload+i*4u,4u,i==2u));
         check_equal(i*4u,mts_query(r[0],h[0]).sent_offset);
         if(i<2u) mts_wait_credit(live,r[0],h[0],(i+2u)*4u,(i+1u)*4u);
     }
@@ -495,10 +487,7 @@ static void qualify_registered_secure_stream(live_service_t *live,const mesh_str
     while(mts_query(r[0],h[0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED) {
         check_true(monotonic_ms()<deadline); mts_poll(live);
     }
-    const uint8_t reason[]={0u,1u,0u,2u,0u,0u};
-    frame.type=MESH_STREAM_FRAME_CLOSE; frame.flags=0u; frame.sequence=4u; frame.offset=12u;
-    frame.payload=NULL; frame.payload_len=0u; frame.metadata=reason; frame.metadata_len=sizeof(reason);
-    check_equal(MESH_OK,mesh_transport_endpoint_send_v1(r[0],h[0],&frame));
+    check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(r[0],h[0],0u));
     deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
     while(mts_query(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
           mts_query(r[1],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
