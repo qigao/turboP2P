@@ -146,3 +146,34 @@ Keep C's independent association and previous data gates. The
 application explicitly sends the receipt after commit; no automatic
 reverse authorization, reconnect, resend or durable receipt journal.
 Exact-head CI required. Workflow/run name T1b.3d.9c.
+
+
+## T1b.3d.9d — Bounded multi-chunk Object import
+
+CI #258 passed exact `b1d4698`. Transfer the canonical manifest itself
+as an independently CID-scoped CAS chunk using the existing application
+Stream, then resolve the manifest from verified local CAS bytes with
+the trusted expected manifest CID and whole-object CID. Use the existing
+V2 decoder and hard object/chunk/placement bounds; no new manifest
+codec or namespace authority. The caller-owned missing cursor skips
+only verified existing chunks; NOT_FOUND selects the next missing
+CID and corruption, capacity or storage failure is returned unchanged.
+For each missing item the trusted composition grants and publishes the
+exact chunk scope. No implicit grant, alternate source or background
+fetch. Once all chunks exist, the original snapshot loader verifies
+every chunk in manifest order and the complete object SHA-256 before
+exposing bytes. The missing cursor alone does not prove object integrity.
+
+Extend the existing real A-B-C test after the signed receipt and
+reacquired C stream gates: prepare a 2400-byte, two-chunk Object in
+A's CAS, with the previously transferred 1200-byte B chunk as its
+first chunk. Send the actual manifest through Service Access, reject
+a mismatched expected object CID, confirm the first chunk is already
+present and snapshot is unavailable until the second chunk arrives.
+Send only the missing second 1200-byte chunk. Reopen B's CAS and
+reconstruct the complete verified object. Explicitly size the Access
+catalog and retained ticket store for the two new scoped acquisitions.
+No new test executable, transport or CI file. This slice uses an
+explicit application-owned transfer sequence, not a complete remote
+pull scheduler, durable object-level receipt, or filesystem download.
+Workflow/run name T1b.3d.9d; exact-head native CI required.

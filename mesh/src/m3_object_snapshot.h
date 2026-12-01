@@ -31,6 +31,27 @@ typedef struct {
   uint8_t initialized;
 } m3_object_snapshot_v1_t;
 
+/* Load a verified manifest CID from the local CAS and decode using the
+ * existing canonical manifest codec. Both expected identities and limits
+ * are trusted application inputs, not grants created from received bytes.
+ * out is zero-initialized and unchanged on failure. No new allocation is
+ * published before the expected whole-object CID matches. */
+m3_chunk_store_result_t m3_object_manifest_load_cas_v2(
+    const m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *expected_manifest,
+    const m3_chunk_cid_v1_t *expected_object,size_t max_object_bytes,
+    m3_object_manifest_owned_v2_t *out);
+
+/* From an already validated manifest, advance the caller-owned cursor
+ * across verified CAS chunks. OK means cursor is the first missing
+ * index, or chunk_count when all are present. Only NOT_FOUND is a
+ * missing chunk; corruption and storage errors propagate unchanged.
+ * Import the missing CID through the existing scoped Chunk service,
+ * then resume at the same index. No implicit fetch or authorization.
+ * Completeness is not whole-object integrity: load the snapshot below. */
+m3_chunk_store_result_t m3_object_manifest_next_missing_v2(
+    const m3_chunk_store_v1_t *store,const m3_object_manifest_v2_t *manifest,
+    size_t *cursor);
+
 /* Run only on the disk/management owner, with serialized CAS access.
  * Reconstruct in manifest order; verify every complete chunk and the final
  * whole-object SHA-256 before making bytes visible. No partial publication.

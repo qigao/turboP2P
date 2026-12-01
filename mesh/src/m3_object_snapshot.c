@@ -8,6 +8,61 @@ static int cid_equal(const m3_chunk_cid_v1_t *a,const m3_chunk_cid_v1_t *b) {
       CRYPTO_memcmp(a->digest,b->digest,32u)==0;
 }
 
+m3_chunk_store_result_t m3_object_manifest_load_cas_v2(
+    const m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *expected_manifest,
+    const m3_chunk_cid_v1_t *expected_object,size_t max_object_bytes,
+    m3_object_manifest_owned_v2_t *out) {
+  if (!store || !store->open || !expected_manifest || !expected_object || !out ||
+      out->manifest.version || out->owned_chunks || out->owned_placements ||
+      !max_object_bytes || expected_manifest->hash_algorithm!=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256 ||
+      expected_object->hash_algorithm!=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256 ||
+      !expected_manifest->size)
+    return M3_CHUNK_STORE_INVALID_ARG;
+  if (max_object_bytes>M3_OBJECT_SNAPSHOT_MAX_BYTES)
+    max_object_bytes=M3_OBJECT_SNAPSHOT_MAX_BYTES;
+  const size_t max_manifest=m3_object_manifest_encoded_size_v2(
+      M3_OBJECT_SNAPSHOT_MAX_CHUNKS,M3_OBJECT_SNAPSHOT_MAX_PLACEMENTS);
+  if (expected_object->size>max_object_bytes || expected_manifest->size>max_manifest ||
+      expected_manifest->size>store->max_chunk_bytes)
+    return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+  const size_t length=(size_t)expected_manifest->size;
+  uint8_t *bytes=malloc(length);
+  if (!bytes) return M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+  size_t read=0u;
+  m3_chunk_store_result_t rc=m3_chunk_store_read_range_v1(
+      store,expected_manifest,0u,length,bytes,&read);
+  m3_object_manifest_owned_v2_t decoded={0};
+  if (rc==M3_CHUNK_STORE_OK) {
+    m3_object_manifest_result_t mr=m3_object_manifest_decode_v2(bytes,read,max_object_bytes,
+        M3_OBJECT_SNAPSHOT_MAX_CHUNKS,M3_OBJECT_SNAPSHOT_MAX_PLACEMENTS,&decoded);
+    if (mr!=M3_OBJECT_MANIFEST_OK)
+      rc=mr==M3_OBJECT_MANIFEST_RESOURCE_EXHAUSTED?M3_CHUNK_STORE_RESOURCE_EXHAUSTED:
+          mr==M3_OBJECT_MANIFEST_CRYPTO_FAILED?M3_CHUNK_STORE_IO:M3_CHUNK_STORE_CORRUPT;
+    else if (!cid_equal(expected_object,&decoded.manifest.object_cid))
+      rc=M3_CHUNK_STORE_DIGEST_MISMATCH;
+  }
+  free(bytes);
+  if (rc==M3_CHUNK_STORE_OK) *out=decoded;
+  else m3_object_manifest_owned_destroy_v2(&decoded);
+  return rc;
+}
+
+m3_chunk_store_result_t m3_object_manifest_next_missing_v2(
+    const m3_chunk_store_v1_t *store,const m3_object_manifest_v2_t *manifest,size_t *cursor) {
+  if (!store || !store->open || !manifest || !cursor || *cursor>manifest->chunk_count ||
+      (manifest->chunk_count && !manifest->chunks))
+    return M3_CHUNK_STORE_INVALID_ARG;
+  while (*cursor<manifest->chunk_count) {
+    const m3_chunk_cid_v1_t *cid=&manifest->chunks[*cursor];
+    size_t verified=0u;
+    m3_chunk_store_result_t rc=m3_chunk_store_read_range_v1(store,cid,0u,0u,NULL,&verified);
+    if (rc==M3_CHUNK_STORE_NOT_FOUND) return M3_CHUNK_STORE_OK;
+    if (rc!=M3_CHUNK_STORE_OK) return rc;
+    ++*cursor;
+  }
+  return M3_CHUNK_STORE_OK;
+}
+
 m3_object_snapshot_result_t m3_object_snapshot_load_v1(
     const m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *expected,
     const m3_object_manifest_v2_t *manifest,size_t max_bytes,

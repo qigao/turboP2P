@@ -895,3 +895,11 @@ existing OPEN/DATA/CLOSE path. The original sender's Object receiver
 verifies the exact signer and original request before exposing evidence.
 The native fixture exercises corrupted then valid remote receipts,
 while preserving independent C management and Media gates.
+
+
+## T1b.3d.9d — Multi-chunk Object composition
+
+Manifest and missing chunks use the existing CID-scoped application
+Stream. Object completion is the original verified CAS snapshot, not
+a Record or per-chunk transfer terminal. Preserve all prior concurrent
+Media, cancellation and reverse receipt gates. No wire change.
