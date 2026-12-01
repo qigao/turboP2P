@@ -50,6 +50,14 @@ static uint64_t get64(const uint8_t *p) {
 static uint32_t get32(const uint8_t *p) {
     uint32_t v=0u; for(size_t i=0;i<4u;++i) v=(v<<8u)|p[i]; return v;
 }
+int mesh_record_carrier_initial_v1(const uint8_t magic[4],const uint8_t *wire,
+    size_t length,unsigned kind,size_t body_size) {
+    return magic && wire && body_size && body_size<=MESH_RECORD_BODY_MAX &&
+        kind>=1u && kind<=MESH_RECORD_DATA_KINDS &&
+        length==HEADER+body_size && !memcmp(wire,magic,4u) &&
+        nonzero(wire+4u,16u) && wire[20]==kind && !nonzero(wire+21u,3u) &&
+        get64(wire+24u)==1u && get32(wire+32u)==body_size && !get32(wire+36u);
+}
 static int same_path(const mesh_delivery_path_v1_t *a,const mesh_delivery_path_v1_t *b) {
     const mesh_fabric_member_link_v1_t *x=&a->first_hop,*y=&b->first_hop;
     return a->mode==b->mode && a->route_generation==b->route_generation &&

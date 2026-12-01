@@ -382,3 +382,37 @@ negative cases remain. This is owner-key lookup over a bounded enrolled
 candidate set, not arbitrary global indexing or automatic management
 association enrollment. CI caption/run-name T1b.3d.4b; exact-head gate
 required.
+
+## T1b.3d.4c — discover, open authorized management association, then Stream
+
+CI #236 passed exact `6cfc8e5`. Replace the manually shared association
+ID in the management service grant with a canonical admission-policy scope
+for the exact ordered enrolled pair, Network/policy generation, backend
+and permitted MMP features. The existing Service Authority still grants
+that scope explicitly on each endpoint; this is not an application grant.
+Management 4/1.1 binds a fresh 128-bit association demux ID into its domain-
+separated Noise XX prologue alongside the original identities, epochs,
+serials and scope. Local MMP connection/session IDs are independently
+generated at open. The original single-use registered owner starts IDLE.
+The initiator explicitly opens against the selected managed node, which
+must match the independently granted remote principal. The responder
+does not allocate a Record or Noise session until the exact authenticated
+source sends a complete canonical sequence-one Noise XX first flight.
+Only one bounded 72-byte candidate is copied in ingress. The original
+Fabric progress revalidates grant, route and topology, creates the shared
+Record and Noise objects and ingests the saved bytes. No new protocol
+registry, bootstrap ARQ, listener thread or grant created by a packet.
+Close revokes the original management admission grant; the idle or active
+owner cannot automatically reopen and must be destroyed before replacement.
+
+The actual A-B-C fixture now performs signed DHT service discovery before
+either management Noise session exists. It verifies both owners remain
+IDLE, rejects a wrong target and responder-originated open, then opens
+only A using the selected Node ID. C automatically learns the fresh ID
+through MeshRouting; both establish real Noise / MMP, share transcript
+and association ID but have separate local connection IDs. The existing
+automatic Ticket and exact 1200-byte Stream plus replay gates follow.
+Explicit preauthorization of one ordered pair and one single-use owner
+per Network remains required. This is not unrestricted auto-enrollment,
+a multiple-association registry, or a global discovery permission.
+Actions name and run-name: T1b.3d.4c. Exact-head CI required.

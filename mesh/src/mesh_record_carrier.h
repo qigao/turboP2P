@@ -68,6 +68,11 @@ int mesh_record_carrier_get_terminal_v1(const mesh_record_carrier_t *carrier,
  * peek borrows one complete record outside dispatch after ACK scheduling.
  * consume is called once after successful upper processing of that borrow;
  * neither operation advances a Noise counter or application state itself. */
+/* Inspect only a complete, canonical sequence-one initial record with the
+ * requested kind and body size. No admission, ACK, allocation or state
+ * change; the authenticated protocol owner must check source and scope. */
+int mesh_record_carrier_initial_v1(const uint8_t magic[4],const uint8_t *wire,
+    size_t length,unsigned kind,size_t body_size);
 int mesh_record_carrier_ingress_v1(mesh_record_carrier_t *carrier,mesh_network_t *network,
     const uint8_t authenticated_source[32],const uint8_t *wire,size_t length);
 int mesh_record_carrier_receive_ready_v1(const mesh_record_carrier_t *carrier);

@@ -7,24 +7,26 @@
 extern "C" {
 #endif
 #define MESH_MGMT_ASSOCIATION_MAJOR 1u
-#define MESH_MGMT_ASSOCIATION_MINOR 0u
+#define MESH_MGMT_ASSOCIATION_MINOR 1u
 
 typedef struct mesh_mgmt_association_s mesh_mgmt_association_t;
 typedef enum {
-    MESH_MGMT_ASSOCIATION_NOISE=1,
+    MESH_MGMT_ASSOCIATION_IDLE=1,
+    MESH_MGMT_ASSOCIATION_NOISE,
     MESH_MGMT_ASSOCIATION_NEGOTIATING,
     MESH_MGMT_ASSOCIATION_ESTABLISHED,
     MESH_MGMT_ASSOCIATION_CLOSED
 } mesh_mgmt_association_state_t;
 
-/* A management capability is a separate exact service claim with reserved
- * protocol, service ID, allowed MMP features and a fresh 32-byte association
- * ID as resource digest. The trusted policy owner provisions both endpoints
- * and grants this exact scope before creation. Never reuse an association
- * ID for a new lifetime. This scope cannot authorize a Stream ticket. */
+/* Management admission is a separate exact pair grant for this canonical
+ * Network / policy / feature scope. Its resource identifies the admission
+ * policy, not an individual association. A grant is consumed by a single
+ * local association owner and revoked on close. No Stream authorization.
+ * The live association ID is independently generated at open, then bound
+ * into the real Noise transcript. No common session ID is provisioned. */
 int mesh_mgmt_association_scope_v1(const uint8_t network_uid[16],
     uint64_t network_generation,uint64_t policy_epoch,uint64_t features,
-    const uint8_t association_id[32],mesh_service_scope_v1_t *out);
+    mesh_service_scope_v1_t *out);
 
 typedef struct {
     mesh_network_t *network;
@@ -44,18 +46,26 @@ typedef struct {
     int result,pending;
     mesh_mgmt_dispatch_result_t last_dispatch;
     uint64_t completed_writes;
+    uint8_t association_id[16]; /* public demultiplexer, not a credential */
 } mesh_mgmt_association_info_v1_t;
 
-/* First composition: one independently provisioned management association
- * per Network. No auto-dial or unsolicited allocation. Registered Fabric
- * progress drives it. Exact grant/backend and both certified keys checked;
- * real Noise transcript injected into the existing MMP signer/session.
- * Config copied, Network/authority/backend/event context borrowed.
- * Close revokes this association's grant only. Destroy may return BUSY
- * until original native callbacks drain; caller retains all borrowed owners.
- * No calls from the event callback except borrowing dispatcher for inspection. */
+/* Register one single-use authorized association owner per Network, IDLE.
+ * The trusted caller must already hold the exact management admission grant
+ * for both enrolled principals, selected backend and feature mask.
+ * Initiator opens against the selected managed target. Responder waits for
+ * the exact authenticated member's first Noise XX Record, copying only a
+ * bounded initial flight; the original Fabric progress creates its Record
+ * and Noise session. No wire request installs grants or enrollment. No
+ * automatic reopening or route/backend change. Config and member key are
+ * copied; Network/authority/backend/context borrowed through checked destroy.
+ * Close seals the owner and revokes its management grant only. */
 int mesh_mgmt_association_create_v1(const mesh_mgmt_association_config_v1_t *config,
     const uint8_t member_private[32],mesh_mgmt_association_t **out);
+/* Explicit request from the initiator after discovery; target must match
+ * the independently granted principal. Generates fresh association, local
+ * connection and session identifiers. Does not imply MMP establishment. */
+int mesh_mgmt_association_open_v1(mesh_mgmt_association_t *association,
+    const uint8_t target_node_id[32]);
 int mesh_mgmt_association_destroy_v1(mesh_mgmt_association_t *association);
 void mesh_mgmt_association_close_v1(mesh_mgmt_association_t *association);
 int mesh_mgmt_association_query_v1(const mesh_mgmt_association_t *association,

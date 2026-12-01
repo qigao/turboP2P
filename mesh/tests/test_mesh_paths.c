@@ -3828,14 +3828,14 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
 }
 static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],mesh_routing_t *router[3],
     uint8_t keys[3][32],uint8_t ids[3][32],mesh_routing_topology_v1_t *top,const uint8_t issuer[32]) {
-    static const uint8_t principal[2][32]={{0xa1},{0xa2}},cert_seed[32]={0xa7},association_id[32]={0x63};
+    static const uint8_t principal[2][32]={{0xa1},{0xa2}},cert_seed[32]={0xa7};
     mesh_service_claim_v1_t claim={0};
     memcpy(claim.mesh_id_hash,top->mesh_id,32u);
     memset(claim.initiator_node_id,0x31,32u); memset(claim.responder_node_id,0x33,32u);
     check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(principal[0],claim.initiator_principal_key));
     check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(principal[1],claim.responder_principal_key));
     check_equal(MESH_OK,mesh_mgmt_association_scope_v1(top->network_uid.bytes,top->network_generation,
-        top->policy_epoch,MESH_MGMT_FEATURE_STREAM_TICKET,association_id,&claim.service));
+        top->policy_epoch,MESH_MGMT_FEATURE_STREAM_TICKET,&claim.service));
     uint8_t cert[2][MESH_MGMT_CERTIFICATE_V1_SIZE],cert_pub[32],issuer_hash[32];
     check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(cert_seed,cert_pub));
     check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_blake2b_256(cert_pub,32u,issuer_hash));
@@ -3885,20 +3885,13 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         check_equal(MESH_OK,mesh_mgmt_association_create_v1(&cfg,keys[k],&s[i]));
         if(i==1u) publish_signer=cfg.signer;
     }
-    uint64_t deadline=monotonic_ms()+5000u;
-    while(monotonic_ms()<deadline &&
-          (association_info(s[0]).state!=MESH_MGMT_ASSOCIATION_ESTABLISHED ||
-           association_info(s[1]).state!=MESH_MGMT_ASSOCIATION_ESTABLISHED)) {
-        check_equal(MESH_OK,association_info(s[0]).result); check_equal(MESH_OK,association_info(s[1]).result);
-        routing_poll_three(f);
-    }
-    const mesh_mgmt_dispatcher_v1_t *a=mesh_mgmt_association_dispatcher_v1(s[0]);
-    const mesh_mgmt_dispatcher_v1_t *b=mesh_mgmt_association_dispatcher_v1(s[1]);
-    check_not_null(a); check_not_null(b);
-    check_equal(a->session.config.channel_binding,b->session.config.channel_binding,32u);
-    check_equal(ids[2],a->session.remote_certificate.transport_peer_id,32u);
-    check_equal(ids[0],b->session.remote_certificate.transport_peer_id,32u);
-    check_equal(MESH_MGMT_FEATURE_STREAM_TICKET,a->session.negotiated.features);
+    uint64_t deadline=0u;
+    check_equal(MESH_MGMT_ASSOCIATION_IDLE,association_info(s[0]).state);
+    check_equal(MESH_MGMT_ASSOCIATION_IDLE,association_info(s[1]).state);
+    check_equal(0u,association_info(s[0]).completed_writes);
+    check_equal(0u,association_info(s[1]).completed_writes);
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_open_v1(s[0],claim.initiator_node_id));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_open_v1(s[1],claim.initiator_node_id));
     /* Management grant cannot be converted into a Stream grant. */
     mesh_stream_bind_claims_v1_t forbidden={0}; mesh_service_claim_v1_t projected;
     memcpy(forbidden.mesh_id_hash,claim.mesh_id_hash,32u);
@@ -3981,6 +3974,34 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     check_equal(application.responder_node_id,selected.owner_node_id,32u);
     check_equal(ids[2],selected.publisher.transport_peer_id,32u);
     check_equal(0u,mesh_service_authority_authorize_v1(&authority[0],&application));
+    /* Discovery took place with no Noise session on either endpoint. Open
+     * only A's independently authorized owner; C learns the random ID
+     * from the actual first routed Noise flight, without a shared fixture ID. */
+    check_equal(MESH_MGMT_ASSOCIATION_IDLE,association_info(s[0]).state);
+    check_equal(MESH_MGMT_ASSOCIATION_IDLE,association_info(s[1]).state);
+    check_equal(MESH_OK,mesh_mgmt_association_open_v1(s[0],selected.owner_node_id));
+    check_equal(MESH_MGMT_ASSOCIATION_NOISE,association_info(s[0]).state);
+    check_equal(MESH_MGMT_ASSOCIATION_IDLE,association_info(s[1]).state);
+    check_equal(MESH_ERR_BUSY,mesh_mgmt_association_open_v1(s[0],selected.owner_node_id));
+    deadline=monotonic_ms()+5000u;
+    while(monotonic_ms()<deadline &&
+          (association_info(s[0]).state!=MESH_MGMT_ASSOCIATION_ESTABLISHED ||
+           association_info(s[1]).state!=MESH_MGMT_ASSOCIATION_ESTABLISHED)) {
+        check_equal(MESH_OK,association_info(s[0]).result); check_equal(MESH_OK,association_info(s[1]).result);
+        routing_poll_three(f);
+    }
+    const mesh_mgmt_dispatcher_v1_t *a=mesh_mgmt_association_dispatcher_v1(s[0]);
+    const mesh_mgmt_dispatcher_v1_t *b=mesh_mgmt_association_dispatcher_v1(s[1]);
+    check_not_null(a); check_not_null(b);
+    check_equal(a->session.config.channel_binding,b->session.config.channel_binding,32u);
+    check_equal(ids[2],a->session.remote_certificate.transport_peer_id,32u);
+    check_equal(ids[0],b->session.remote_certificate.transport_peer_id,32u);
+    check_equal(MESH_MGMT_FEATURE_STREAM_TICKET,a->session.negotiated.features);
+    mesh_mgmt_association_info_v1_t left=association_info(s[0]),right=association_info(s[1]);
+    const uint8_t zero_id[16]={0};
+    check_true(memcmp(zero_id,left.association_id,sizeof(zero_id))!=0);
+    check_equal(left.association_id,right.association_id,sizeof(left.association_id));
+    check_true(memcmp(a->session.config.connection_id,b->session.config.connection_id,16u)!=0);
     qualify_automatic_ticket(f,n,s,authority,&application,&request,selected.owner_node_id,keys,principal,events);
     mesh_mgmt_service_publisher_destroy_v1(&publisher);
     mesh_mgmt_service_catalog_destroy_v1(catalog);

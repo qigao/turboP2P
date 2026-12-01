@@ -3,10 +3,13 @@
 #include "turbo_mesh_routing.h"
 #include "../../p2p/src/security/p2p_noise_backend.h"
 #include <core/clock.h>
+#include <core/platform.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define HANDSHAKE_MAX 128u
+#define INITIAL_BODY_SIZE 32u
+#define INITIAL_WIRE_SIZE (MESH_RECORD_HEADER_SIZE+INITIAL_BODY_SIZE)
 #define DATA_KIND 4u
 #define BODY_LIMIT (MESH_MGMT_FRAME_MAX+P2P_NOISE_TAG_SIZE)
 
@@ -19,6 +22,10 @@ struct mesh_mgmt_association_s {
     mesh_mgmt_peer_signer_v1_t signer;
     mesh_mgmt_peer_v1_t peer;
     uint8_t transcript[32],plain[BODY_LIMIT];
+    uint8_t member_private[32],association_id[16];
+    uint8_t initial_wire[INITIAL_WIRE_SIZE];
+    uint64_t initial_topology;
+    int initial_pending;
     size_t plain_size,pending_bytes;
     uint64_t pending_token,completed_writes;
     mesh_mgmt_association_terminal_fn complete;
@@ -36,17 +43,18 @@ static void put64(uint8_t *p,uint64_t v) {
     for(size_t i=0;i<8u;++i) p[i]=(uint8_t)(v>>(56u-8u*i));
 }
 int mesh_mgmt_association_scope_v1(const uint8_t uid[16],uint64_t generation,uint64_t epoch,
-    uint64_t features,const uint8_t id[32],mesh_service_scope_v1_t *out) {
+    uint64_t features,mesh_service_scope_v1_t *out) {
     static const uint8_t service_id[32]="mesh-management-association-v1";
+    static const uint8_t admission_resource[32]="mesh-management-admission-v1";
     if(!out) return MESH_ERR_INVALID_ARG;
     memset(out,0,sizeof(*out));
-    if(!uid || !id || !nonzero(id,16u) || !features ||
+    if(!uid || !features ||
        (features&~(uint64_t)MESH_MGMT_FEATURE_KNOWN_MASK)) return MESH_ERR_INVALID_ARG;
     memcpy(out->network_uid,uid,16u); memcpy(out->service_id,service_id,32u);
     out->protocol_id=MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID;
     out->protocol_major=MESH_MGMT_ASSOCIATION_MAJOR; out->protocol_minor=MESH_MGMT_ASSOCIATION_MINOR;
     out->network_generation=generation; out->policy_epoch=epoch; out->capabilities=features;
-    memcpy(out->resource_digest,id,32u);
+    memcpy(out->resource_digest,admission_resource,32u);
     return mesh_service_scope_valid_v1(out)?MESH_OK:MESH_ERR_INVALID_ARG;
 }
 static const uint8_t *local_member(const mesh_mgmt_association_t *s) {
@@ -87,6 +95,8 @@ static int fail(mesh_mgmt_association_t *s,int rc) {
     p2p_noise_backend_session_destroy(&s->cipher);
     mesh_mgmt_crypto_wipe(s->transcript,sizeof(s->transcript));
     mesh_mgmt_crypto_wipe(s->config.signer.private_key,32u);
+    mesh_mgmt_crypto_wipe(s->member_private,sizeof(s->member_private));
+    mesh_mgmt_crypto_wipe(s->initial_wire,sizeof(s->initial_wire)); s->initial_pending=0;
     /* Do not destroy the MMP peer while its IO callback is on stack.
      * The closed owner retains the peer and carrier until checked destroy. */
     return rc;
@@ -97,11 +107,12 @@ void mesh_mgmt_association_close_v1(mesh_mgmt_association_t *s) {
 }
 
 static size_t prologue(const mesh_mgmt_association_t *s,uint8_t *out) {
-    static const uint8_t domain[]="TurboMesh-MMP-Noise-XX-v1";
+    static const uint8_t domain[]="TurboMesh-MMP-Noise-XX-v1.1";
     const mesh_service_claim_v1_t *c=&s->config.claim;
     const mesh_service_endpoint_binding_v1_t *b=&s->binding;
     size_t n=sizeof(domain)-1u;
     memcpy(out,domain,n); out[n++]=(uint8_t)s->config.delivery->mode;
+    memcpy(out+n,s->association_id,sizeof(s->association_id)); n+=sizeof(s->association_id);
     memcpy(out+n,c->mesh_id_hash,32u); n+=32u;
     memcpy(out+n,c->initiator_node_id,32u); n+=32u;
     memcpy(out+n,c->initiator_principal_key,32u); n+=32u;
@@ -236,11 +247,72 @@ int mesh_mgmt_association_settle_closed_v1(mesh_mgmt_association_t *s) {
     }
     return MESH_OK;
 }
+static int begin_noise(mesh_mgmt_association_t *s,const uint8_t id[16],uint64_t ingress_topology) {
+    int rc=authorize_record(s); if(rc!=MESH_OK) return fail(s,rc);
+    const mesh_mgmt_association_config_v1_t *cfg=&s->config;
+    const mesh_service_scope_v1_t *scope=&cfg->claim.service;
+    mesh_delivery_target_v1_t target={0};
+    memcpy(target.mesh_id,cfg->claim.mesh_id_hash,32u);
+    memcpy(target.network_uid.bytes,scope->network_uid,16u);
+    memcpy(target.member_id,remote_member(s),32u);
+    target.protocol_id=scope->protocol_id; target.major=scope->protocol_major; target.minor=scope->protocol_minor;
+    mesh_delivery_path_v1_t path;
+    rc=cfg->delivery->resolve(cfg->network,&target,&path);
+    if(rc!=MESH_OK) return fail(s,rc);
+    if(memcmp(path.source_member_id,local_member(s),32u) ||
+       path.first_hop.network_generation!=scope->network_generation ||
+       path.first_hop.policy_epoch!=scope->policy_epoch ||
+       (!cfg->initiator && path.route_generation!=ingress_topology)) return fail(s,MESH_ERR_STALE_EPOCH);
+    memcpy(s->association_id,id,sizeof(s->association_id));
+    mesh_record_carrier_config_v1_t record={0};
+    record.network=cfg->network; record.delivery=cfg->delivery; record.path=path;
+    memcpy(record.magic,"MMA1",4u); memcpy(record.association_prefix,s->association_id,16u);
+    record.body_limit=BODY_LIMIT;
+    record.min_body[0]=INITIAL_BODY_SIZE; record.max_body[0]=INITIAL_BODY_SIZE;
+    for(size_t i=1u;i<3u;++i) { record.min_body[i]=1u; record.max_body[i]=HANDSHAKE_MAX; }
+    record.min_body[3]=P2P_NOISE_TAG_SIZE+1u; record.max_body[3]=BODY_LIMIT;
+    record.authorize=authorize_record; record.on_failed=record_failed; record.context=s;
+    rc=mesh_record_carrier_create_v1(&record,&s->record);
+    if(rc!=MESH_OK) return fail(s,rc);
+    /* Local MMP identifiers are per lifetime, independent of the shared
+     * association demux ID and independent of other record publishers. */
+    if(secure_random(s->config.signer.session_id,16u)!=0 ||
+       secure_random(s->config.signer.hello.connection_id,16u)!=0 ||
+       !nonzero(s->config.signer.session_id,16u) ||
+       !nonzero(s->config.signer.hello.connection_id,16u)) return fail(s,MESH_ERR_NETWORK);
+    memcpy(s->config.dispatch.session.connection_id,s->config.signer.hello.connection_id,16u);
+    uint8_t prologue_bytes[640]; size_t n=prologue(s,prologue_bytes);
+    if(!n || p2p_noise_backend_init(&s->handshake,cfg->initiator,s->member_private,prologue_bytes,n)!=P2P_OK)
+        return fail(s,MESH_ERR_NETWORK);
+    mesh_mgmt_crypto_wipe(s->member_private,sizeof(s->member_private));
+    s->state=MESH_MGMT_ASSOCIATION_NOISE; s->step=1u;
+    return MESH_OK;
+}
+int mesh_mgmt_association_open_v1(mesh_mgmt_association_t *s,const uint8_t target[32]) {
+    if(!s || !target || s->in_event) return MESH_ERR_INVALID_ARG;
+    if(!s->config.initiator || memcmp(target,remote_node(s),32u)) return MESH_ERR_UNAUTHORIZED;
+    if(s->state!=MESH_MGMT_ASSOCIATION_IDLE) return MESH_ERR_BUSY;
+    uint8_t id[16];
+    if(secure_random(id,sizeof(id))!=0 || !nonzero(id,sizeof(id))) return fail(s,MESH_ERR_NETWORK);
+    return begin_noise(s,id,0u);
+}
 static void progress(mesh_network_t *network,void *context) {
     mesh_mgmt_association_t *s=context;
     (void)network;
     if(s->state==MESH_MGMT_ASSOCIATION_CLOSED) {
         (void)mesh_mgmt_association_settle_closed_v1(s); return;
+    }
+    if(s->state==MESH_MGMT_ASSOCIATION_IDLE) {
+        int current=authorize_record(s);
+        if(current!=MESH_OK) { (void)fail(s,current); return; }
+        if(!s->initial_pending) return;
+        int opened=begin_noise(s,s->initial_wire+4u,s->initial_topology);
+        if(opened!=MESH_OK) return;
+        int received=mesh_record_carrier_ingress_v1(s->record,s->config.network,
+            remote_member(s),s->initial_wire,sizeof(s->initial_wire));
+        mesh_mgmt_crypto_wipe(s->initial_wire,sizeof(s->initial_wire)); s->initial_pending=0;
+        if(received!=MESH_OK) (void)fail(s,received);
+        return;
     }
     int rc=mesh_record_carrier_progress_v1(s->record);
     if(rc!=MESH_OK) { (void)fail(s,rc); return; }
@@ -267,23 +339,47 @@ static void progress(mesh_network_t *network,void *context) {
     if(s->peer.connection.dispatcher.session.state==MESH_MGMT_SESSION_ESTABLISHED)
         s->state=MESH_MGMT_ASSOCIATION_ESTABLISHED;
 }
-static int match(const mesh_mgmt_association_t *s,mesh_network_t *network,
+static int match_source(const mesh_mgmt_association_t *s,mesh_network_t *network,
     const uint8_t member[32],const uint8_t *wire,size_t length,mesh_delivery_mode_v1_t mode) {
     return s->registered && s->state!=MESH_MGMT_ASSOCIATION_CLOSED && network==s->config.network &&
         s->config.delivery->mode==mode && member && wire && length>=20u &&
-        !memcmp(member,remote_member(s),32u) && !memcmp(wire,"MMA1",4u) &&
-        !memcmp(wire+4u,s->config.claim.service.resource_digest,16u);
+        !memcmp(member,remote_member(s),32u) && !memcmp(wire,"MMA1",4u);
+}
+static int match_initial(const mesh_mgmt_association_t *s,const uint8_t *wire,size_t length) {
+    static const uint8_t magic[4]={'M','M','A','1'};
+    return s->state==MESH_MGMT_ASSOCIATION_IDLE && !s->config.initiator &&
+        mesh_record_carrier_initial_v1(magic,wire,length,1u,INITIAL_BODY_SIZE);
+}
+static int match_active(const mesh_mgmt_association_t *s,const uint8_t *wire) {
+    return s->record && !memcmp(wire+4u,s->association_id,16u);
+}
+static void accept_wire(mesh_mgmt_association_t *s,mesh_network_t *network,
+    const uint8_t remote[32],const uint8_t *wire,size_t length,uint64_t topology) {
+    if(match_initial(s,wire,length)) {
+        /* No allocation, grant change, crypto or send in ingress. The
+         * original owner processes only the first bounded candidate. */
+        if(!s->initial_pending) {
+            memcpy(s->initial_wire,wire,sizeof(s->initial_wire));
+            s->initial_topology=topology; s->initial_pending=1;
+        }
+        return;
+    }
+    if(match_active(s,wire) &&
+       topology==mesh_record_carrier_path_v1(s->record)->route_generation)
+        (void)mesh_record_carrier_ingress_v1(s->record,network,remote,wire,length);
 }
 static int authorize(mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
     const uint8_t remote[32],const uint8_t *wire,size_t length,void *context) {
     mesh_mgmt_association_t *s=context;
-    return match(s,network,remote,wire,length,MESH_DELIVERY_DIRECT) &&
+    if(!match_source(s,network,remote,wire,length,MESH_DELIVERY_DIRECT)) return 0;
+    if(direction!=MESH_NETWORK_PACKET_OUT && match_initial(s,wire,length)) return 1;
+    return match_active(s,wire) &&
         (direction!=MESH_NETWORK_PACKET_OUT || length<=mesh_record_carrier_wire_limit_v1(s->record));
 }
 static void receive(mesh_network_t *network,const uint8_t remote[32],const uint8_t *wire,size_t length,void *context) {
     mesh_mgmt_association_t *s=context;
-    if(match(s,network,remote,wire,length,MESH_DELIVERY_DIRECT))
-        (void)mesh_record_carrier_ingress_v1(s->record,network,remote,wire,length);
+    if(match_source(s,network,remote,wire,length,MESH_DELIVERY_DIRECT))
+        accept_wire(s,network,remote,wire,length,0u);
 }
 void mesh_mgmt_association_routed_receive_v1(const struct mesh_routing_data_view_v1_s *view,void *context) {
     mesh_network_t *network=context;
@@ -293,11 +389,10 @@ void mesh_mgmt_association_routed_receive_v1(const struct mesh_routing_data_view
     if(mesh_network_get_protocol_v1(network,MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID,&p)!=MESH_OK ||
        p.authorize!=authorize || p.receive!=receive || p.progress!=progress || !p.context) return;
     mesh_mgmt_association_t *s=p.context;
-    if(!match(s,network,view->source,view->payload,view->payload_length,MESH_DELIVERY_ROUTED) ||
+    if(!match_source(s,network,view->source,view->payload,view->payload_length,MESH_DELIVERY_ROUTED) ||
        memcmp(view->destination,local_member(s),32u) || memcmp(view->mesh_id,s->config.claim.mesh_id_hash,32u) ||
-       memcmp(view->network_uid.bytes,s->config.claim.service.network_uid,16u) ||
-       view->topology_sequence!=mesh_record_carrier_path_v1(s->record)->route_generation) return;
-    (void)mesh_record_carrier_ingress_v1(s->record,network,view->source,view->payload,view->payload_length);
+       memcmp(view->network_uid.bytes,s->config.claim.service.network_uid,16u)) return;
+    accept_wire(s,network,view->source,view->payload,view->payload_length,view->topology_sequence);
 }
 static void retire(mesh_network_t *network,void *context) {
     mesh_mgmt_association_t *s=context; (void)network;
@@ -312,7 +407,7 @@ int mesh_mgmt_association_create_v1(const mesh_mgmt_association_config_v1_t *cfg
         return MESH_ERR_INVALID_ARG;
     mesh_service_scope_v1_t scope;
     if(mesh_mgmt_association_scope_v1(cfg->claim.service.network_uid,cfg->claim.service.network_generation,
-        cfg->claim.service.policy_epoch,cfg->signer.hello.features,cfg->claim.service.resource_digest,&scope)!=MESH_OK ||
+        cfg->claim.service.policy_epoch,cfg->signer.hello.features,&scope)!=MESH_OK ||
        !mesh_service_scope_equal_v1(&scope,&cfg->claim.service) ||
        cfg->dispatch.session.features!=scope.capabilities ||
        memcmp(cfg->signer.trusted_issuer_key,cfg->authority->trusted_issuer_key,32u) ||
@@ -323,7 +418,7 @@ int mesh_mgmt_association_create_v1(const mesh_mgmt_association_config_v1_t *cfg
        cfg->signer.hello.max_frame>MESH_MGMT_FRAME_MAX) return MESH_ERR_INVALID_ARG;
     mesh_mgmt_association_t *s=calloc(1u,sizeof(*s));
     if(!s) return MESH_ERR_NO_MEMORY;
-    s->config=*cfg; s->state=MESH_MGMT_ASSOCIATION_NOISE; s->step=1u;
+    s->config=*cfg; s->state=MESH_MGMT_ASSOCIATION_IDLE;
     int rc=mesh_service_authority_get_binding_v1(cfg->authority,&cfg->claim,&s->binding);
     if(rc!=MESH_OK) goto bad;
     rc=MESH_ERR_UNAUTHORIZED;
@@ -337,38 +432,15 @@ int mesh_mgmt_association_create_v1(const mesh_mgmt_association_config_v1_t *cfg
        !certificate_matches(s,&cert,cfg->initiator) ||
        mesh_mgmt_ed25519_public_from_private(cfg->signer.private_key,pub)!=MESH_MGMT_CRYPTO_OK ||
        memcmp(pub,cert.management_key,32u)) goto bad;
-    mesh_delivery_target_v1_t target={0};
-    memcpy(target.mesh_id,cfg->claim.mesh_id_hash,32u);
-    memcpy(target.network_uid.bytes,scope.network_uid,16u); memcpy(target.member_id,remote_member(s),32u);
-    target.protocol_id=scope.protocol_id; target.major=scope.protocol_major; target.minor=scope.protocol_minor;
-    /* Register before Direct resolve; no progress is possible until the
-     * serialized create returns. Failed registration cannot revoke a grant
-     * belonging to the already-live association. */
-    mesh_fabric_protocol_v1_t p={.protocol_id=target.protocol_id,.major=target.major,.minor=target.minor,
+    /* Registration belongs to the idle single-use owner, not a particular
+     * remote first packet. Never register/unregister from Fabric progress. */
+    mesh_fabric_protocol_v1_t p={.protocol_id=scope.protocol_id,.major=scope.protocol_major,.minor=scope.protocol_minor,
         .authorize=authorize,.receive=receive,.context=s,.progress=progress,.retire=retire};
     rc=mesh_network_register_protocol_v1(cfg->network,&p);
     if(rc!=MESH_OK) goto bad;
-    s->registered=1;
-    mesh_delivery_path_v1_t path;
-    rc=cfg->delivery->resolve(cfg->network,&target,&path);
-    if(rc!=MESH_OK) goto bad;
-    if(memcmp(path.source_member_id,local_member(s),32u) ||
-       path.first_hop.network_generation!=scope.network_generation ||
-       path.first_hop.policy_epoch!=scope.policy_epoch) { rc=MESH_ERR_UNAUTHORIZED; goto bad; }
-    mesh_record_carrier_config_v1_t record={0};
-    record.network=cfg->network; record.delivery=cfg->delivery; record.path=path;
-    memcpy(record.magic,"MMA1",4u); memcpy(record.association_prefix,scope.resource_digest,16u);
-    record.body_limit=BODY_LIMIT;
-    for(size_t i=0;i<3u;++i) { record.min_body[i]=1u; record.max_body[i]=HANDSHAKE_MAX; }
-    record.min_body[3]=P2P_NOISE_TAG_SIZE+1u; record.max_body[3]=BODY_LIMIT;
-    record.authorize=authorize_record; record.on_failed=record_failed; record.context=s;
-    rc=mesh_record_carrier_create_v1(&record,&s->record);
-    if(rc!=MESH_OK) goto bad;
-    uint8_t prologue_bytes[640]; size_t n=prologue(s,prologue_bytes);
-    if(!n || p2p_noise_backend_init(&s->handshake,cfg->initiator,key,prologue_bytes,n)!=P2P_OK) {
-        rc=MESH_ERR_NETWORK; goto bad;
-    }
-    s->owns_grant=1; *out=s; return MESH_OK;
+    s->registered=1; s->owns_grant=1;
+    memcpy(s->member_private,key,sizeof(s->member_private));
+    *out=s; return MESH_OK;
 bad:
     (void)mesh_mgmt_association_destroy_v1(s); return rc;
 }
@@ -391,9 +463,10 @@ int mesh_mgmt_association_destroy_v1(mesh_mgmt_association_t *s) {
 }
 int mesh_mgmt_association_query_v1(const mesh_mgmt_association_t *s,mesh_mgmt_association_info_v1_t *out) {
     if(!s || !out) return MESH_ERR_INVALID_ARG;
-    *out=(mesh_mgmt_association_info_v1_t){s->state,s->result,
-        mesh_record_carrier_pending_v1(s->record) || s->pending_token,
-        s->peer.connection.last_dispatch_result,s->completed_writes};
+    *out=(mesh_mgmt_association_info_v1_t){.state=s->state,.result=s->result,
+        .pending=mesh_record_carrier_pending_v1(s->record) || s->pending_token || s->initial_pending,
+        .last_dispatch=s->peer.connection.last_dispatch_result,.completed_writes=s->completed_writes};
+    memcpy(out->association_id,s->association_id,sizeof(out->association_id));
     return MESH_OK;
 }
 const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_association_dispatcher_v1(const mesh_mgmt_association_t *s) {
