@@ -19,6 +19,8 @@ extern "C" {
  * issuing a ticket. The owner must revoke channels when that fact changes.
  */
 #define MESH_SERVICE_SCOPE_WIRE_SIZE 112u
+/* Reserved for independently authorized MMP associations, not Stream tickets. */
+#define MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID 4u
 typedef struct {
     uint8_t network_uid[16];
     uint8_t service_id[32];

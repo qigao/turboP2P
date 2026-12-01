@@ -73,7 +73,8 @@ static int bytes_are_nonzero(const uint8_t *bytes, size_t length) {
 
 static int claims_are_valid(const mesh_stream_bind_claims_v1_t *claims) {
   if (!claims || claims->stream_epoch == 0 || claims->admission_generation == 0 ||
-      !mesh_service_scope_valid_v1(&claims->service)) {
+      !mesh_service_scope_valid_v1(&claims->service) ||
+      claims->service.protocol_id==MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID) {
     return 0;
   }
   if (!bytes_are_nonzero(claims->mesh_id_hash, sizeof(claims->mesh_id_hash)) ||

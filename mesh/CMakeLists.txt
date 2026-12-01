@@ -88,10 +88,14 @@ if(TURBOP2P_BUILD_MESH_VPN OR TURBOP2P_BUILD_MESH_MANAGEMENT OR TURBOP2P_BUILD_M
   endif()
 endif()
 
-if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
+if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA OR
+   TURBOP2P_BUILD_MESH_MANAGEMENT OR TURBOP2P_BUILD_MESH_COMPUTE)
   # Shared reliable Record owner; no Stream or Management dependency.
   turbop2p_add_mesh_data_library(mesh_record MeshRecord src/mesh_record_carrier.c)
   target_link_libraries(mesh_record PUBLIC TurboP2P::Mesh PRIVATE Salts::Core)
+endif()
+
+if(TURBOP2P_BUILD_MESH_STREAM OR TURBOP2P_BUILD_MESH_MEDIA)
   turbop2p_add_mesh_data_library(mesh_stream MeshStream
     src/mesh_stream_bind.c
     src/mesh_transport_secure.c
@@ -204,6 +208,7 @@ turbop2p_add_mesh_data_library(mesh_management MeshManagement
   src/mesh_mgmt_connection.c
   src/mesh_mgmt_peer.c
   src/mesh_mgmt_peer_signer.c
+  src/mesh_mgmt_association.c
   src/mesh_mgmt_cnet_peer.c
   src/mesh_control_primitives.c
   src/mesh_control_agent_sync.c
@@ -246,7 +251,7 @@ target_include_directories(mesh_management PRIVATE
   ${PROJECT_SOURCE_DIR}/vendor/uthash/src
   ${PROJECT_SOURCE_DIR}/vendor/croar)
 target_link_libraries(mesh_management PUBLIC TurboP2P::Mesh
-  PRIVATE TurboP2P::MeshVpn Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
+  PRIVATE TurboP2P::MeshVpn TurboP2P::MeshRecord Salts::Core Salts::CNet Salts::Crypto CMeta::CMeta CMeta::CSTL
           OpenSSL::Crypto monocypher CHttp::Client CHttp::App)
 if(WIN32)
   target_link_libraries(mesh_management PRIVATE ws2_32)
@@ -288,6 +293,10 @@ if(BUILD_TESTS)
   # with the Stream TLS fixture. Link both actual production libraries;
   # neither production library acquires a dependency on the other.
   if(TARGET mesh_stream)
+    if(TARGET mesh_routing)
+      target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshServiceControl)
+      target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTED_MANAGEMENT=1)
+    endif()
     turbop2p_add_mesh_native_test(test_mesh_stream_mgmt_ticket TurboP2P::MeshServiceControl)
     target_link_libraries(test_mesh_stream_mgmt_ticket PRIVATE Salts::CNet CMeta::CSTL)
     turbop2p_add_mesh_native_test(test_mesh_mgmt_cnet_tls_policy TurboP2P::MeshManagement)

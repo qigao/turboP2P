@@ -230,3 +230,25 @@ qualifies extraction through the existing loss/duplicate/replay, Direct
 MMP-to-Stream and signed three-node routed Stream native fixtures. A future
 management association will compose this same carrier, not a new one.
 Exact-head CI required.
+
+## T1b.3d.2 — independent MMP Noise association
+
+CI #228 passed exact `3c90ec4`. Management now composes MeshRecord directly
+(including Management-only builds), not Stream or a new ARQ. Reserve protocol
+4/1.0 (MMA1 Record magic). Trusted local policy provisions a fresh full
+association ID and explicitly grants the canonical management scope for the
+ordered enrolled endpoints, exact Network/epochs and negotiated feature cap.
+The resource digest is that association ID. Application Stream claims cannot
+use the reserved management protocol. No incoming packet creates a grant or
+association; one provisioned association per Network in this checkpoint.
+Noise XX prologue binds the full ID, both certificates' principal/member
+identities and epochs/serials, exact scope and chosen backend. The actual
+Noise handshake hash is injected into the original MMP Signer/Peer/Dispatcher
+HELLO/ACK, never an artificial established session. The existing async
+MMP IO token completes only after the original MeshRecord terminal; checked
+destroy retains callbacks. Closure revokes only that management grant.
+MRP callbacks use verified original source/destination and topology sequence;
+relay has no application or management keys. Existing three-node fixture
+adds actual MMP handshake, signed ticket-request event and repeated signed
+envelope in a new Noise record (replay gate, not Record dedup). No ticket
+issuance or discovery integration yet. Exact-head CI required.

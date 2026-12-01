@@ -1,0 +1,83 @@
+#ifndef TURBO_MESH_MGMT_ASSOCIATION_H
+#define TURBO_MESH_MGMT_ASSOCIATION_H
+#include "mesh_service_authority.h"
+#include "mesh_mgmt_peer_signer.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define MESH_MGMT_ASSOCIATION_MAJOR 1u
+#define MESH_MGMT_ASSOCIATION_MINOR 0u
+
+typedef struct mesh_mgmt_association_s mesh_mgmt_association_t;
+typedef enum {
+    MESH_MGMT_ASSOCIATION_NOISE=1,
+    MESH_MGMT_ASSOCIATION_NEGOTIATING,
+    MESH_MGMT_ASSOCIATION_ESTABLISHED,
+    MESH_MGMT_ASSOCIATION_CLOSED
+} mesh_mgmt_association_state_t;
+
+/* A management capability is a separate exact service claim with reserved
+ * protocol, service ID, allowed MMP features and a fresh 32-byte association
+ * ID as resource digest. The trusted policy owner provisions both endpoints
+ * and grants this exact scope before creation. Never reuse an association
+ * ID for a new lifetime. This scope cannot authorize a Stream ticket. */
+int mesh_mgmt_association_scope_v1(const uint8_t network_uid[16],
+    uint64_t network_generation,uint64_t policy_epoch,uint64_t features,
+    const uint8_t association_id[32],mesh_service_scope_v1_t *out);
+
+typedef struct {
+    mesh_network_t *network;
+    mesh_service_authority_v1_t *authority;
+    const mesh_delivery_backend_v1_t *delivery;
+    mesh_service_claim_v1_t claim;
+    uint64_t deadline_ms; /* absolute local monotonic deadline */
+    int initiator;
+    mesh_mgmt_peer_signer_config_v1_t signer;
+    mesh_mgmt_dispatch_config_v1_t dispatch;
+    mesh_mgmt_connection_event_fn on_event;
+    void *event_context;
+} mesh_mgmt_association_config_v1_t;
+
+typedef struct {
+    mesh_mgmt_association_state_t state;
+    int result,pending;
+    mesh_mgmt_dispatch_result_t last_dispatch;
+    uint64_t completed_writes;
+} mesh_mgmt_association_info_v1_t;
+
+/* First composition: one independently provisioned management association
+ * per Network. No auto-dial or unsolicited allocation. Registered Fabric
+ * progress drives it. Exact grant/backend and both certified keys checked;
+ * real Noise transcript injected into the existing MMP signer/session.
+ * Config copied, Network/authority/backend/event context borrowed.
+ * Close revokes this association's grant only. Destroy may return BUSY
+ * until original native callbacks drain; caller retains all borrowed owners.
+ * No calls from the event callback except borrowing dispatcher for inspection. */
+int mesh_mgmt_association_create_v1(const mesh_mgmt_association_config_v1_t *config,
+    const uint8_t member_private[32],mesh_mgmt_association_t **out);
+int mesh_mgmt_association_destroy_v1(mesh_mgmt_association_t *association);
+void mesh_mgmt_association_close_v1(mesh_mgmt_association_t *association);
+int mesh_mgmt_association_query_v1(const mesh_mgmt_association_t *association,
+    mesh_mgmt_association_info_v1_t *out);
+const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_association_dispatcher_v1(
+    const mesh_mgmt_association_t *association);
+
+/* Build with original signer; returned bytes borrowed until next build.
+ * Send only that signed frame, through existing Connection preflight and
+ * async transport. MESH_OK admits one logical write; completion observed
+ * through query, not a remote event or application receipt. */
+int mesh_mgmt_association_build_v1(mesh_mgmt_association_t *association,
+    uint8_t kind,const uint8_t *payload,size_t length,const uint8_t **frame,size_t *frame_len);
+int mesh_mgmt_association_send_v1(mesh_mgmt_association_t *association,
+    const uint8_t *frame,size_t frame_len);
+
+/* Install as verified MeshRouting endpoint, context = original Network. */
+struct mesh_routing_data_view_v1_s;
+void mesh_mgmt_association_routed_receive_v1(const struct mesh_routing_data_view_v1_s *view,
+    void *network_context);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
