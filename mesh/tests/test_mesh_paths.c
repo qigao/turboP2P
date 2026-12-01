@@ -1,3 +1,6 @@
+#if defined(__linux__) && defined(MESH_TEST_ROUTED_OBJECT) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <tinytest.h>
 #include <turbo_mesh.h>
 #include <turbo_mesh_multi_network.h>
@@ -19,6 +22,13 @@
 #include "m3_object_transfer.h"
 #include "m3_chunk_stream_sender.h"
 #include "m3_object_pull_client.h"
+#if defined(__linux__)
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #endif
 #endif
 #ifdef MESH_TEST_ROUTED_STREAM
@@ -4467,12 +4477,70 @@ static void request_remote_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[owner],grants[i]));
     }
 }
+#if defined(__linux__)
+/* Linux-only syscall-boundary fault injection in this existing test
+ * executable. Do not replace Salts durable replace or the CAS API.
+ * Only the armed owner thread's exact staging file or destination shard
+ * is affected; every other fsync executes the real syscall. */
+typedef struct {
+    char staging_prefix[M3_CHUNK_STORE_PATH_MAX+68u];
+    char shard[M3_CHUNK_STORE_PATH_MAX+4u];
+    char published[M3_CHUNK_STORE_PATH_MAX+72u];
+    char hit_path[M3_CHUNK_STORE_PATH_MAX+72u];
+    int armed,after_rename,hits,published_at_fault;
+} object_sync_fault_t;
+static _Thread_local object_sync_fault_t object_sync_fault;
+__attribute__((visibility("default"))) int fsync(int fd) {
+    object_sync_fault_t *fault=&object_sync_fault;
+    if(fault->armed && !fault->hits) {
+        char descriptor[64],path[M3_CHUNK_STORE_PATH_MAX+72u];
+        (void)snprintf(descriptor,sizeof(descriptor),"/proc/self/fd/%d",fd);
+        ssize_t n=readlink(descriptor,path,sizeof(path)-1u);
+        if(n>0) {
+            path[n]='\0';
+            size_t prefix=strlen(fault->staging_prefix);
+            int match=fault->after_rename?!strcmp(path,fault->shard):
+                !strncmp(path,fault->staging_prefix,prefix) &&
+                strlen(path)==prefix+32u+4u && !strcmp(path+prefix+32u,".tmp");
+            if(match) {
+                struct stat st;
+                fault->published_at_fault=stat(fault->published,&st)==0 && S_ISREG(st.st_mode);
+                memcpy(fault->hit_path,path,(size_t)n+1u);
+                ++fault->hits;
+                errno=EIO;
+                return -1;
+            }
+        }
+    }
+    return (int)syscall(SYS_fsync,fd);
+}
+static void arm_object_sync_fault(const m3_chunk_store_v1_t *store,
+    const m3_chunk_cid_v1_t *cid,int after_rename) {
+    object_sync_fault_t *fault=&object_sync_fault;
+    check_true(!fault->armed);
+    memset(fault,0,sizeof(*fault));
+    char hex[65],tmp[M3_CHUNK_STORE_PATH_MAX],chunks[M3_CHUNK_STORE_PATH_MAX];
+    mesh_test_bytes_to_hex(cid->digest,32u,hex,sizeof(hex));
+    check_not_null(realpath(store->temp_path,tmp));
+    check_not_null(realpath(store->chunks_path,chunks));
+    int n=snprintf(fault->staging_prefix,sizeof(fault->staging_prefix),"%s/%s-",tmp,hex);
+    check_true(n>0 && (size_t)n<sizeof(fault->staging_prefix));
+    n=snprintf(fault->shard,sizeof(fault->shard),"%s/%.2s",chunks,hex);
+    check_true(n>0 && (size_t)n<sizeof(fault->shard));
+    n=snprintf(fault->published,sizeof(fault->published),"%s/%s.chunk",fault->shard,hex+2u);
+    check_true(n>0 && (size_t)n<sizeof(fault->published));
+    fault->after_rename=after_rename;
+    fault->armed=1;
+}
+#endif
 typedef enum {
     OBJECT_LIFETIME_NORMAL=0,
     OBJECT_LIFETIME_REGRANT,
     OBJECT_LIFETIME_DEADLINE,
     OBJECT_LIFETIME_END_REGRANT,
-    OBJECT_LIFETIME_LATE_CLOSE
+    OBJECT_LIFETIME_LATE_CLOSE,
+    OBJECT_LIFETIME_STORAGE_IO,
+    OBJECT_LIFETIME_STORAGE_UNKNOWN
 } object_lifetime_case_t;
 /* Transfer a response only after the authenticated remote request. */
 static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
@@ -4493,7 +4561,12 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     const int end_regrant=lifetime==OBJECT_LIFETIME_END_REGRANT;
     const int late_close=lifetime==OBJECT_LIFETIME_LATE_CLOSE;
     const int interrupted=end_regrant || late_close;
-    const int expected_result=end_regrant?MESH_ERR_UNAUTHORIZED:late_close?MESH_ERR_TIMEOUT:
+    const int storage_unknown=lifetime==OBJECT_LIFETIME_STORAGE_UNKNOWN;
+    const int storage_failure=storage_unknown || lifetime==OBJECT_LIFETIME_STORAGE_IO;
+    const m3_chunk_store_result_t expected_storage=storage_unknown?M3_CHUNK_STORE_COMMIT_UNKNOWN:
+        storage_failure?M3_CHUNK_STORE_IO:M3_CHUNK_STORE_OK;
+    const int expected_result=storage_unknown?MESH_ERR_UNKNOWN_COMMIT:storage_failure?MESH_ERR_NETWORK:
+        end_regrant?MESH_ERR_UNAUTHORIZED:late_close?MESH_ERR_TIMEOUT:
         source_result==M3_CHUNK_STORE_NOT_FOUND?MESH_ERR_NOT_FOUND:
         source_result==M3_CHUNK_STORE_CORRUPT?MESH_ERR_CONFLICT:cancel?MESH_ERR_CLOSED:MESH_OK;
     check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,cid,0u,0u,NULL,&got));
@@ -4574,9 +4647,26 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     check_equal(MESH_ERR_BUSY,m3_chunk_stream_sender_destroy_v1(&driver));
     int terminal=MESH_ERR_BUSY,client_terminal=MESH_ERR_BUSY,cancelled=0,local_cancelled=0;
     int interrupted_at_end=0,close_rejected_by_callback=0;
+    int storage_armed=0;
     uint64_t deadline=late_close?client.deadline_ms+5000u:monotonic_ms()+5000u;
     while((terminal==MESH_ERR_BUSY || client_terminal==MESH_ERR_BUSY) && monotonic_ms()<deadline) {
         pump_access(f,access);
+#if defined(__linux__)
+        if(storage_failure && !storage_armed && driver.state==M3_CHUNK_SENDER_STREAMING) {
+            mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver.endpoint);
+            if(!info.pending && info.sender_state==MESH_STREAM_SESSION_END_RECEIVED &&
+               importer->state==M3_CHUNK_STREAM_END) {
+                check_true(client.accepted);
+                check_equal(length,info.sent_offset);
+                check_equal(length,importer->received);
+                check_equal(0u,importer->created);
+                check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(
+                    destination,cid,0u,0u,NULL,&got));
+                arm_object_sync_fault(destination,cid,storage_unknown);
+                storage_armed=1;
+            }
+        }
+#endif
         if(interrupted && !interrupted_at_end && driver.state==M3_CHUNK_SENDER_STREAMING) {
             mesh_transport_endpoint_info_v1_t info=routed_stream_info(endpoints[0],driver.endpoint);
             if(!info.pending && info.sender_state==MESH_STREAM_SESSION_END_RECEIVED &&
@@ -4659,25 +4749,54 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
         }
         if(terminal==MESH_ERR_BUSY) {
             terminal=m3_chunk_stream_sender_progress_v1(&driver);
-            if(late_close) {
+            if(late_close || storage_failure) {
                 /* A Record ACK may precede application rejection. Only
                  * DONE is a terminal here; it cannot prove a CAS commit. */
                 check_true(terminal==MESH_ERR_BUSY || driver.state==M3_CHUNK_SENDER_DONE);
             } else check_true(terminal==MESH_ERR_BUSY || terminal==expected_result);
         }
     }
-    if(!late_close) check_equal(expected_result,terminal);
+    if(!late_close && !storage_failure) check_equal(expected_result,terminal);
     check_equal(expected_result,client_terminal);
     check_equal(M3_CHUNK_SENDER_DONE,driver.state);
     check_equal(M3_OBJECT_PULL_DONE,client.state);
-    check_equal(interrupted || source_result!=M3_CHUNK_STORE_OK?M3_OBJECT_TRANSFER_DELIVERY_FAILED:
+    check_equal(storage_failure?M3_OBJECT_TRANSFER_STORAGE_FAILED:
+        interrupted || source_result!=M3_CHUNK_STORE_OK?M3_OBJECT_TRANSFER_DELIVERY_FAILED:
         cancel?M3_OBJECT_TRANSFER_CANCELLED:M3_OBJECT_TRANSFER_OK,client.task_result);
+    check_equal(expected_storage,task->storage_result);
     check_equal(source_result!=M3_CHUNK_STORE_OK?0u:cancel?first:length,driver.sent_offset);
     check_equal(cancel,cancelled);
     check_equal(cancel,local_cancelled);
     check_equal(interrupted,interrupted_at_end);
     check_equal(late_close,close_rejected_by_callback);
-    if(interrupted) {
+    check_equal(storage_failure,storage_armed);
+    if(storage_failure) {
+#if defined(__linux__)
+        object_sync_fault.armed=0;
+        check_equal(1,object_sync_fault.hits);
+        check_equal(storage_unknown,object_sync_fault.published_at_fault);
+        if(!storage_unknown) {
+            struct stat staging;
+            check_equal(-1,stat(object_sync_fault.hit_path,&staging));
+            check_equal(ENOENT,errno);
+        }
+#endif
+        check_equal(M3_CHUNK_STREAM_FAILED,importer->state);
+        check_equal(expected_storage,importer->storage_result);
+        check_equal(length,importer->received);
+        check_equal(0u,importer->created);
+        check_equal(0u,importer->committed_at_ms);
+        check_equal(0u,driver.source_failure_sent);
+        m3_chunk_receipt_v1_t receipt={0};
+        check_equal(MESH_ERR_CLOSED,m3_chunk_stream_import_receipt_v1(importer,
+            publisher->signer.private_key,&receipt));
+        check_equal(storage_unknown?1u:0u,destination->faulted);
+        check_equal(storage_unknown?M3_CHUNK_STORE_COMMIT_UNKNOWN:M3_CHUNK_STORE_NOT_FOUND,
+            m3_chunk_store_read_range_v1(destination,cid,0u,0u,NULL,&got));
+        check_equal(0u,got);
+        check_equal(expected_result,task->delivery_result);
+        check_equal(expected_result,m3_object_pull_client_progress_v1(&client));
+    } else if(interrupted) {
         check_equal(length,importer->received);
         check_equal(0u,importer->created);
         check_equal(0u,importer->committed_at_ms);
@@ -4765,7 +4884,7 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     check_equal(1u,requests.submitted);
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_take_v1(&task,&snapshot));
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_destroy_v1(&task));
-    check_equal(M3_OBJECT_TRANSFER_INVALID_ARG,m3_object_transfer_complete_v1(&task,&second_cid,MESH_OK));
+    check_equal(M3_OBJECT_TRANSFER_INVALID_ARG,m3_object_transfer_complete_v1(&task,&second_cid,MESH_OK,M3_CHUNK_STORE_OK));
     int delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
         management,importer,source,destination,
         &requests.cid,original,original_request,4u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
@@ -4856,9 +4975,17 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_put_bytes_v1(source,&third_cid,bytes+2400u,1200u,&restored));
     check_equal(1u,restored);
     const object_lifetime_case_t cases[]={OBJECT_LIFETIME_REGRANT,OBJECT_LIFETIME_DEADLINE,
-        OBJECT_LIFETIME_END_REGRANT,OBJECT_LIFETIME_LATE_CLOSE};
+        OBJECT_LIFETIME_END_REGRANT,OBJECT_LIFETIME_LATE_CLOSE
+#if defined(__linux__)
+        ,OBJECT_LIFETIME_STORAGE_IO
+#endif
+    };
     const int terminal_errors[]={MESH_ERR_UNAUTHORIZED,MESH_ERR_TIMEOUT,
-        MESH_ERR_UNAUTHORIZED,MESH_ERR_TIMEOUT};
+        MESH_ERR_UNAUTHORIZED,MESH_ERR_TIMEOUT
+#if defined(__linux__)
+        ,MESH_ERR_NETWORK
+#endif
+    };
     for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
         object_requests_t failed={0};
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
@@ -4874,8 +5001,10 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
         check_equal(terminal_errors[i],task.delivery_result);
         check_equal(M3_OBJECT_TRANSFER_FAILED,task.state);
         check_equal(2u,task.cursor);
-        check_equal(M3_OBJECT_TRANSFER_DELIVERY_FAILED,m3_object_transfer_progress_v1(&task));
-        check_equal(M3_OBJECT_TRANSFER_DELIVERY_FAILED,m3_object_transfer_take_v1(&task,&snapshot));
+        const m3_object_transfer_result_t failure=cases[i]==OBJECT_LIFETIME_STORAGE_IO?
+            M3_OBJECT_TRANSFER_STORAGE_FAILED:M3_OBJECT_TRANSFER_DELIVERY_FAILED;
+        check_equal(failure,m3_object_transfer_progress_v1(&task));
+        check_equal(failure,m3_object_transfer_take_v1(&task,&snapshot));
         check_true(!snapshot.initialized && !snapshot.bytes);
         check_equal(1u,failed.submitted);
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
@@ -4889,7 +5018,7 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     check_equal(third_cid.digest,resumed.cid.digest,32u);
     delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
         management,importer,source,destination,
-        &resumed.cid,original,original_request,13u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
+        &resumed.cid,original,original_request,14u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
     check_equal(MESH_OK,delivered);
     check_equal(M3_OBJECT_TRANSFER_SCANNING,task.state);
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_progress_v1(&task));
@@ -4898,6 +5027,57 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     check_equal(sizeof(bytes),snapshot.size); check_equal(bytes,snapshot.bytes,sizeof(bytes));
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
     m3_object_snapshot_destroy_v1(&snapshot);
+#if defined(__linux__)
+    /* Explicit fixture eviction creates one missing chunk after the
+     * successful recovery gate. Fail the actual destination directory
+     * fsync after rename. The file exists but the old CAS owner is fenced. */
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_delete_v1(destination,&third_cid));
+    object_requests_t unknown={0};
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
+        &object_cid,sizeof(bytes),request_object_cid,&unknown));
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+    check_equal(1u,unknown.submitted);
+    check_equal(2u,task.cursor);
+    delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
+        management,importer,source,destination,
+        &unknown.cid,original,original_request,15u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_STORAGE_UNKNOWN,&task);
+    check_equal(MESH_ERR_UNKNOWN_COMMIT,delivered);
+    check_equal(M3_CHUNK_STORE_COMMIT_UNKNOWN,task.storage_result);
+    check_equal(MESH_ERR_UNKNOWN_COMMIT,task.delivery_result);
+    check_equal(M3_OBJECT_TRANSFER_FAILED,task.state);
+    check_equal(2u,task.cursor);
+    check_equal(M3_OBJECT_TRANSFER_STORAGE_FAILED,m3_object_transfer_progress_v1(&task));
+    check_equal(M3_OBJECT_TRANSFER_STORAGE_FAILED,m3_object_transfer_take_v1(&task,&snapshot));
+    check_true(!snapshot.initialized && !snapshot.bytes);
+    check_equal(1u,unknown.submitted);
+    size_t fenced_read=0u;
+    uint8_t fenced_created=0u;
+    check_equal(M3_CHUNK_STORE_COMMIT_UNKNOWN,m3_chunk_store_read_range_v1(destination,
+        first_cid,0u,0u,NULL,&fenced_read));
+    check_equal(M3_CHUNK_STORE_COMMIT_UNKNOWN,m3_chunk_store_put_bytes_v1(destination,
+        &third_cid,bytes+2400u,1200u,&fenced_created));
+    check_equal(0u,fenced_created);
+    check_equal(M3_CHUNK_STORE_COMMIT_UNKNOWN,m3_chunk_store_delete_v1(destination,&third_cid));
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
+    /* Explicit administrative reconciliation, not an implicit retry.
+     * The staging file was flushed before rename. Complete the actual
+     * destination directory flush, close/reopen the exclusive CAS, and
+     * independently revalidate the persisted bytes via a fresh task.
+     * This is not a crash/power-loss simulation. */
+    m3_chunk_store_close_v1(destination);
+    int dir=open(object_sync_fault.shard,O_RDONLY|O_DIRECTORY);
+    check_true(dir>=0);
+    check_equal(0,fsync(dir));
+    check_equal(0,close(dir));
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_open_v1(destination,destination_root,1200u));
+    check_equal(0u,destination->faulted);
+    uint8_t recovered[1200];
+    size_t recovered_size=0u;
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(destination,&third_cid,
+        0u,sizeof(recovered),recovered,&recovered_size));
+    check_equal(sizeof(recovered),recovered_size);
+    check_equal(bytes+2400u,recovered,sizeof(recovered));
+#endif
     /* A completely cached object admits no transfer on a fresh task. */
     object_requests_t cached={0};
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
@@ -4955,7 +5135,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     routed_object_receivers_t object_receivers={&receipt_receiver,&pull_receiver};
 #endif
     for(size_t k=0;k<3u;++k) {
-        mesh_stream_bind_store_config_v1_t store_cfg={k==1u?4u:20u,30000u,{mesh_service_authority_authorize_v1,auth[k]}};
+        mesh_stream_bind_store_config_v1_t store_cfg={k==1u?4u:24u,30000u,{mesh_service_authority_authorize_v1,auth[k]}};
         mesh_stream_registry_config_v1_t endpoint_cfg={3u,2u,3u+k};
         check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&stores[k],&store_cfg));
         check_equal(MESH_OK,mesh_transport_endpoint_registry_create_v1(n[node[k]],&endpoint_cfg,&endpoints[k]));
@@ -4967,7 +5147,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
             .signer=k==2u?middle_signer:templates[k].signer,
             .dispatch=k==2u?side_template->dispatch:templates[k].dispatch,
             .association_capacity=1u,.request_capacity=3u,.control_capacity=2u,
-            .catalog_capacity=k==1u?4u:16u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=120000u};
+            .catalog_capacity=k==1u?4u:20u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=120000u};
 #ifdef MESH_TEST_ROUTED_OBJECT
         if(k==0u) {
             cfg.stream.receiver=routed_object_receiver;

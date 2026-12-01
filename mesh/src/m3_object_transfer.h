@@ -68,10 +68,13 @@ m3_object_transfer_result_t m3_object_transfer_init_v1(m3_object_transfer_v1_t *
  * A terminal error remains terminal; no automatic re-admission. */
 m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1_t *task);
 /* Success from the child is not proof of durable data: independently
- * verify the exact CID in local CAS before advancing. Errors are recorded
- * in the original delivery/storage domains. No unrelated CID completion. */
+ * verify the exact CID in local CAS before advancing. Pass the actual
+ * local import storage result (OK if no local storage failure occurred).
+ * Remote source/transport failures belong to delivery_result; local
+ * CAS failures retain their original domain and stop this task.
+ * No unrelated CID completion or implicit retry. */
 m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1_t *task,
-    const m3_chunk_cid_v1_t *cid,int delivery_result);
+    const m3_chunk_cid_v1_t *cid,int delivery_result,m3_chunk_store_result_t storage_result);
 /* Stop scheduling. BUSY means the caller must cancel/drain the admitted
  * child and deliver its terminal. Already committed CAS chunks remain. */
 m3_object_transfer_result_t m3_object_transfer_cancel_v1(m3_object_transfer_v1_t *task);

@@ -7,7 +7,9 @@ static int same_cid(const m3_chunk_cid_v1_t *a,const m3_chunk_cid_v1_t *b) {
         !memcmp(a->digest,b->digest,sizeof(a->digest));
 }
 static int finish(m3_object_pull_client_v1_t *c,int rc) {
-    c->task_result=m3_object_transfer_complete_v1(c->task,&c->request.cid,rc);
+    const m3_chunk_store_result_t storage=c->owns_importer?
+        c->importer->storage_result:M3_CHUNK_STORE_OK;
+    c->task_result=m3_object_transfer_complete_v1(c->task,&c->request.cid,rc,storage);
     c->result=rc;
     if(rc==MESH_OK && c->task_result!=M3_OBJECT_TRANSFER_OK)
         c->result=MESH_ERR_CONFLICT;

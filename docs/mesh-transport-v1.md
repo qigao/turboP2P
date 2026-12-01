@@ -972,3 +972,12 @@ cannot admit CLOSE after grant replacement, and that a genuine late
 CLOSE with live transport grants is rejected at the Object application
 callback before CAS publication, independently of client progress.
 No transport wire or production API change.
+
+
+## T1b.3d.9l — Storage terminal is separate from Record ACK
+
+A complete authenticated Stream may still fail local CAS publication.
+Preserve actual importer IO/COMMIT_UNKNOWN in the Object scheduler,
+not as a successful delivery. Test real staging and destination-parent
+fsync errors on Linux without changing Transport wire or production
+storage code. The ambiguous owner is fenced until explicit reconciliation.

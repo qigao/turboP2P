@@ -60,17 +60,19 @@ m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1
     return M3_OBJECT_TRANSFER_OK;
 }
 m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1_t *t,
-    const m3_chunk_cid_v1_t *cid,int delivery_result) {
+    const m3_chunk_cid_v1_t *cid,int delivery_result,m3_chunk_store_result_t storage_result) {
     if(!t || !cid) return M3_OBJECT_TRANSFER_INVALID_ARG;
     if(t->state!=M3_OBJECT_TRANSFER_WAITING && t->state!=M3_OBJECT_TRANSFER_CANCELLING)
         return M3_OBJECT_TRANSFER_INVALID_STATE;
     if(!same_cid(cid,&t->pending_cid)) return M3_OBJECT_TRANSFER_INVALID_ARG;
     t->delivery_result=delivery_result;
+    t->storage_result=storage_result;
     if(t->state==M3_OBJECT_TRANSFER_CANCELLING) {
         t->state=M3_OBJECT_TRANSFER_STOPPED;
         t->result=M3_OBJECT_TRANSFER_CANCELLED;
         return t->result;
     }
+    if(storage_result!=M3_CHUNK_STORE_OK) return fail(t,M3_OBJECT_TRANSFER_STORAGE_FAILED);
     if(delivery_result!=0) return fail(t,M3_OBJECT_TRANSFER_DELIVERY_FAILED);
     if(!t->manifest.manifest.version) t->storage_result=load_manifest(t);
     else {

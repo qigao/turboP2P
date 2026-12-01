@@ -451,3 +451,36 @@ secure state, exact endpoint error and original application TIMEOUT
 separately. Preserve the no-CAS-publication and scheduler terminal
 assertions. Do not change the production error mapping, the success-only
 helper, deadlines, authorization, or test selection. Exact-head CI required.
+
+
+## T1b.3d.9l — Real destination storage failure qualification
+
+CI #268 passed exact 9b17c2a. Preserve the original local CAS result
+in the scheduler's single completion API, separate from the source
+or transport error. A local import storage error stops as
+STORAGE_FAILED with the exact storage_result and delivery_result;
+the original cancellation priority is retained. Migrate the callers,
+no compatibility API. A network terminal alone still cannot advance
+a CID. The client passes the actual importer result after checked drain.
+
+Use the existing native Linux three-node test, with a narrowly armed
+thread-local fsync interposer in the test executable only. All
+unmatched fsync calls use the actual kernel syscall. The pinned
+SaltsBase v0.1.11 durable replace remains in production: staging
+fsync, rename, destination-parent fsync. At the real END boundary,
+before CLOSE, inject EIO on the exact CID's staging file. Require
+one hit, no publication, staging cleanup, exact IO and STORAGE_FAILED,
+no receipt, unchanged scheduler cursor, and explicit fresh successful
+transfer. Then explicitly evict the completed third CID and repeat
+with EIO on the exact destination shard directory after rename:
+require the namespace file was present at the fault, COMMIT_UNKNOWN,
+zero created/commit timestamp, no receipt, a fenced store rejecting
+read/put/delete, no scheduler advance or snapshot publication.
+Perform an explicit real directory fsync and reopen the exclusive
+store, verify the existing CID and reconstruct the whole object
+without another transfer. This is same-process error injection and
+explicit administrative reconciliation, not a power-loss recovery
+or cross-platform durability proof. No production test switch,
+substitute durable-replace implementation, extra executable or CI
+file. Linux syscall gates only; ordinary Object tests remain enabled
+elsewhere. Exact-head CI required; workflow/run name T1b.3d.9l.

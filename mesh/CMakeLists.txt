@@ -315,6 +315,11 @@ if(BUILD_TESTS)
       if(TARGET mesh_object)
         target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshObject)
         target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTED_OBJECT=1)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+          # Export only the test executable's narrowly scoped fsync fault
+          # injector to the real shared SDK / MeshObject calls.
+          target_link_options(test_mesh_paths PRIVATE "LINKER:--export-dynamic-symbol=fsync")
+        endif()
       endif()
     endif()
     turbop2p_add_mesh_native_test(test_mesh_stream_mgmt_ticket TurboP2P::MeshServiceControl)
