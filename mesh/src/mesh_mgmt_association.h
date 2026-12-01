@@ -10,6 +10,8 @@ extern "C" {
 #define MESH_MGMT_ASSOCIATION_MINOR 1u
 
 typedef struct mesh_mgmt_association_s mesh_mgmt_association_t;
+typedef struct mesh_mgmt_association_registry_s mesh_mgmt_association_registry_t;
+#define MESH_MGMT_ASSOCIATION_REGISTRY_LIMIT 64u
 typedef enum {
     MESH_MGMT_ASSOCIATION_IDLE=1,
     MESH_MGMT_ASSOCIATION_NOISE,
@@ -29,8 +31,6 @@ int mesh_mgmt_association_scope_v1(const uint8_t network_uid[16],
     mesh_service_scope_v1_t *out);
 
 typedef struct {
-    mesh_network_t *network;
-    mesh_service_authority_v1_t *authority;
     const mesh_delivery_backend_v1_t *delivery;
     mesh_service_claim_v1_t claim;
     uint64_t deadline_ms; /* absolute local monotonic deadline */
@@ -49,23 +49,35 @@ typedef struct {
     uint8_t association_id[16]; /* public demultiplexer, not a credential */
 } mesh_mgmt_association_info_v1_t;
 
-/* Register one single-use authorized association owner per Network, IDLE.
- * The trusted caller must already hold the exact management admission grant
- * for both enrolled principals, selected backend and feature mask.
- * Initiator opens against the selected managed target. Responder waits for
- * the exact authenticated member's first Noise XX Record, copying only a
- * bounded initial flight; the original Fabric progress creates its Record
- * and Noise session. No wire request installs grants or enrollment. No
- * automatic reopening or route/backend change. Config and member key are
- * copied; Network/authority/backend/context borrowed through checked destroy.
- * Close seals the owner and revokes its management grant only. */
-int mesh_mgmt_association_create_v1(const mesh_mgmt_association_config_v1_t *config,
+/* One registry owns the single MMA1 Fabric registration and a bounded
+ * set of independently authorized associations on the exact Network.
+ * Authority and Network outlive it through retirement. No registration
+ * from ingress, no extra poll owner, no automatic allocation on the wire.
+ * Registry destruction returns BUSY while any slot is retained. Release
+ * each child first, after its controllers have stopped borrowing it. */
+int mesh_mgmt_association_registry_create_v1(mesh_network_t *network,
+    mesh_service_authority_v1_t *authority,size_t capacity,
+    mesh_mgmt_association_registry_t **out);
+int mesh_mgmt_association_registry_destroy_v1(mesh_mgmt_association_registry_t *registry);
+
+/* Admit one single-use IDLE association into an existing registry. Exact
+ * management grant must already exist. One retained slot per remote
+ * authenticated member, regardless of feature mask or backend: the first
+ * Noise flight does not carry a policy selector. Distinct remote members
+ * can progress simultaneously. Capacity exhaustion and duplicates fail
+ * without consuming another grant. The returned pointer is stable until
+ * checked destroy; never use a released pointer. No structural mutation
+ * or cross-association send/open from any registry event callback.
+ * Close revokes this slot's management grant only. */
+int mesh_mgmt_association_create_v1(mesh_mgmt_association_registry_t *registry,
+    const mesh_mgmt_association_config_v1_t *config,
     const uint8_t member_private[32],mesh_mgmt_association_t **out);
 /* Explicit request from the initiator after discovery; target must match
  * the independently granted principal. Generates fresh association, local
  * connection and session identifiers. Does not imply MMP establishment. */
 int mesh_mgmt_association_open_v1(mesh_mgmt_association_t *association,
     const uint8_t target_node_id[32]);
+/* Release only this slot after its original native terminal settles. */
 int mesh_mgmt_association_destroy_v1(mesh_mgmt_association_t *association);
 void mesh_mgmt_association_close_v1(mesh_mgmt_association_t *association);
 int mesh_mgmt_association_query_v1(const mesh_mgmt_association_t *association,

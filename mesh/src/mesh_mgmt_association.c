@@ -1,5 +1,6 @@
 #include "mesh_mgmt_association.h"
 #include "mesh_record_carrier.h"
+#include "mesh_multi_network_internal.h"
 #include "turbo_mesh_routing.h"
 #include "../../p2p/src/security/p2p_noise_backend.h"
 #include <core/clock.h>
@@ -13,7 +14,17 @@
 #define DATA_KIND 4u
 #define BODY_LIMIT (MESH_MGMT_FRAME_MAX+P2P_NOISE_TAG_SIZE)
 
+struct mesh_mgmt_association_registry_s {
+    mesh_network_t *network;
+    mesh_service_authority_v1_t *authority;
+    size_t capacity,count,cursor;
+    int registered,progressing,in_callback;
+    mesh_mgmt_association_t *slots[];
+};
+
 struct mesh_mgmt_association_s {
+    mesh_mgmt_association_registry_t *registry;
+    size_t slot;
     mesh_mgmt_association_config_v1_t config;
     mesh_service_endpoint_binding_v1_t binding;
     mesh_record_carrier_t *record;
@@ -33,7 +44,7 @@ struct mesh_mgmt_association_s {
     const mesh_mgmt_dispatch_event_v1_t *active_event;
     unsigned step;
     mesh_mgmt_association_state_t state;
-    int result,registered,owns_grant,peer_initialized,in_event;
+    int result,owns_grant,peer_initialized,in_event;
 };
 
 static int nonzero(const uint8_t *p,size_t n) {
@@ -80,7 +91,7 @@ static int authorize_record(void *context) {
     if(s->state==MESH_MGMT_ASSOCIATION_CLOSED) return MESH_ERR_CLOSED;
     uint64_t now=monotonic_ms();
     if(!now || now>=s->config.deadline_ms) return MESH_ERR_TIMEOUT;
-    return mesh_service_authority_authorize_v1(s->config.authority,&s->config.claim)==s->binding.grant_generation
+    return mesh_service_authority_authorize_v1(s->registry->authority,&s->config.claim)==s->binding.grant_generation
         ?MESH_OK:MESH_ERR_UNAUTHORIZED;
 }
 static int fail(mesh_mgmt_association_t *s,int rc) {
@@ -88,7 +99,7 @@ static int fail(mesh_mgmt_association_t *s,int rc) {
     s->state=MESH_MGMT_ASSOCIATION_CLOSED; s->result=rc;
     mesh_record_carrier_close_v1(s->record,rc?rc:MESH_ERR_CLOSED);
     if(s->owns_grant) {
-        (void)mesh_service_authority_revoke_v1(s->config.authority,s->binding.grant_generation);
+        (void)mesh_service_authority_revoke_v1(s->registry->authority,s->binding.grant_generation);
         s->owns_grant=0;
     }
     p2p_noise_backend_handshake_destroy(&s->handshake);
@@ -103,7 +114,7 @@ static int fail(mesh_mgmt_association_t *s,int rc) {
 }
 static void record_failed(void *context,int rc) { (void)fail(context,rc); }
 void mesh_mgmt_association_close_v1(mesh_mgmt_association_t *s) {
-    if(s && !s->in_event) (void)fail(s,MESH_OK);
+    if(s && !s->registry->in_callback) (void)fail(s,MESH_OK);
 }
 
 static size_t prologue(const mesh_mgmt_association_t *s,uint8_t *out) {
@@ -179,9 +190,9 @@ static int on_event(void *context,const mesh_mgmt_dispatch_event_v1_t *event) {
     const mesh_mgmt_session_v1_t *session=&s->peer.connection.dispatcher.session;
     if(!certificate_matches(s,&session->remote_certificate,!s->config.initiator))
         return MESH_ERR_UNAUTHORIZED;
-    s->in_event=1; s->active_event=event;
+    s->in_event=1; s->registry->in_callback=1; s->active_event=event;
     int rc=s->config.on_event(s->config.event_context,event);
-    s->active_event=NULL; s->in_event=0;
+    s->active_event=NULL; s->registry->in_callback=0; s->in_event=0;
     return rc;
 }
 static int start_mmp(mesh_mgmt_association_t *s) {
@@ -230,13 +241,13 @@ static void notify_terminal(mesh_mgmt_association_t *s,uint64_t ticket,int statu
     void *context=s->complete_context;
     s->complete=NULL; s->complete_context=NULL;
     if(complete) {
-        s->in_event=1;
+        s->in_event=1; s->registry->in_callback=1;
         complete(context,ticket,status);
-        s->in_event=0;
+        s->registry->in_callback=0; s->in_event=0;
     }
 }
 int mesh_mgmt_association_settle_closed_v1(mesh_mgmt_association_t *s) {
-    if(!s || s->in_event) return MESH_ERR_INVALID_ARG;
+    if(!s || s->registry->in_callback) return MESH_ERR_INVALID_ARG;
     if(s->state!=MESH_MGMT_ASSOCIATION_CLOSED) return MESH_ERR_BUSY;
     if(mesh_record_carrier_pending_v1(s->record)) return MESH_ERR_BUSY;
     if(s->pending_token) {
@@ -257,7 +268,7 @@ static int begin_noise(mesh_mgmt_association_t *s,const uint8_t id[16],uint64_t 
     memcpy(target.member_id,remote_member(s),32u);
     target.protocol_id=scope->protocol_id; target.major=scope->protocol_major; target.minor=scope->protocol_minor;
     mesh_delivery_path_v1_t path;
-    rc=cfg->delivery->resolve(cfg->network,&target,&path);
+    rc=cfg->delivery->resolve(s->registry->network,&target,&path);
     if(rc!=MESH_OK) return fail(s,rc);
     if(memcmp(path.source_member_id,local_member(s),32u) ||
        path.first_hop.network_generation!=scope->network_generation ||
@@ -265,7 +276,7 @@ static int begin_noise(mesh_mgmt_association_t *s,const uint8_t id[16],uint64_t 
        (!cfg->initiator && path.route_generation!=ingress_topology)) return fail(s,MESH_ERR_STALE_EPOCH);
     memcpy(s->association_id,id,sizeof(s->association_id));
     mesh_record_carrier_config_v1_t record={0};
-    record.network=cfg->network; record.delivery=cfg->delivery; record.path=path;
+    record.network=s->registry->network; record.delivery=cfg->delivery; record.path=path;
     memcpy(record.magic,"MMA1",4u); memcpy(record.association_prefix,s->association_id,16u);
     record.body_limit=BODY_LIMIT;
     record.min_body[0]=INITIAL_BODY_SIZE; record.max_body[0]=INITIAL_BODY_SIZE;
@@ -289,16 +300,14 @@ static int begin_noise(mesh_mgmt_association_t *s,const uint8_t id[16],uint64_t 
     return MESH_OK;
 }
 int mesh_mgmt_association_open_v1(mesh_mgmt_association_t *s,const uint8_t target[32]) {
-    if(!s || !target || s->in_event) return MESH_ERR_INVALID_ARG;
+    if(!s || !target || s->registry->in_callback) return MESH_ERR_INVALID_ARG;
     if(!s->config.initiator || memcmp(target,remote_node(s),32u)) return MESH_ERR_UNAUTHORIZED;
     if(s->state!=MESH_MGMT_ASSOCIATION_IDLE) return MESH_ERR_BUSY;
     uint8_t id[16];
     if(secure_random(id,sizeof(id))!=0 || !nonzero(id,sizeof(id))) return fail(s,MESH_ERR_NETWORK);
     return begin_noise(s,id,0u);
 }
-static void progress(mesh_network_t *network,void *context) {
-    mesh_mgmt_association_t *s=context;
-    (void)network;
+static void progress_association(mesh_mgmt_association_t *s) {
     if(s->state==MESH_MGMT_ASSOCIATION_CLOSED) {
         (void)mesh_mgmt_association_settle_closed_v1(s); return;
     }
@@ -308,7 +317,7 @@ static void progress(mesh_network_t *network,void *context) {
         if(!s->initial_pending) return;
         int opened=begin_noise(s,s->initial_wire+4u,s->initial_topology);
         if(opened!=MESH_OK) return;
-        int received=mesh_record_carrier_ingress_v1(s->record,s->config.network,
+        int received=mesh_record_carrier_ingress_v1(s->record,s->registry->network,
             remote_member(s),s->initial_wire,sizeof(s->initial_wire));
         mesh_mgmt_crypto_wipe(s->initial_wire,sizeof(s->initial_wire)); s->initial_pending=0;
         if(received!=MESH_OK) (void)fail(s,received);
@@ -341,7 +350,7 @@ static void progress(mesh_network_t *network,void *context) {
 }
 static int match_source(const mesh_mgmt_association_t *s,mesh_network_t *network,
     const uint8_t member[32],const uint8_t *wire,size_t length,mesh_delivery_mode_v1_t mode) {
-    return s->registered && s->state!=MESH_MGMT_ASSOCIATION_CLOSED && network==s->config.network &&
+    return s->registry->registered && s->state!=MESH_MGMT_ASSOCIATION_CLOSED && network==s->registry->network &&
         s->config.delivery->mode==mode && member && wire && length>=20u &&
         !memcmp(member,remote_member(s),32u) && !memcmp(wire,"MMA1",4u);
 }
@@ -368,18 +377,44 @@ static void accept_wire(mesh_mgmt_association_t *s,mesh_network_t *network,
        topology==mesh_record_carrier_path_v1(s->record)->route_generation)
         (void)mesh_record_carrier_ingress_v1(s->record,network,remote,wire,length);
 }
+/* All children share this registration, but only an exact authenticated
+ * remote member and original mode may choose a slot. Active demux still
+ * requires the association prefix. No routing or policy fallback. */
+static mesh_mgmt_association_t *find_source(mesh_mgmt_association_registry_t *r,
+    mesh_network_t *network,const uint8_t remote[32],const uint8_t *wire,size_t length,
+    mesh_delivery_mode_v1_t mode) {
+    for(size_t i=0;i<r->capacity;++i) {
+        mesh_mgmt_association_t *s=r->slots[i];
+        if(s && match_source(s,network,remote,wire,length,mode)) return s;
+    }
+    return NULL;
+}
 static int authorize(mesh_network_t *network,mesh_network_packet_direction_v2_t direction,
     const uint8_t remote[32],const uint8_t *wire,size_t length,void *context) {
-    mesh_mgmt_association_t *s=context;
-    if(!match_source(s,network,remote,wire,length,MESH_DELIVERY_DIRECT)) return 0;
+    mesh_mgmt_association_registry_t *r=context;
+    mesh_mgmt_association_t *s=find_source(r,network,remote,wire,length,MESH_DELIVERY_DIRECT);
+    if(!s) return 0;
     if(direction!=MESH_NETWORK_PACKET_OUT && match_initial(s,wire,length)) return 1;
     return match_active(s,wire) &&
         (direction!=MESH_NETWORK_PACKET_OUT || length<=mesh_record_carrier_wire_limit_v1(s->record));
 }
 static void receive(mesh_network_t *network,const uint8_t remote[32],const uint8_t *wire,size_t length,void *context) {
-    mesh_mgmt_association_t *s=context;
-    if(match_source(s,network,remote,wire,length,MESH_DELIVERY_DIRECT))
-        accept_wire(s,network,remote,wire,length,0u);
+    mesh_mgmt_association_t *s=find_source(context,network,remote,wire,length,MESH_DELIVERY_DIRECT);
+    if(s) accept_wire(s,network,remote,wire,length,0u);
+}
+static void progress(mesh_network_t *network,void *context) {
+    mesh_mgmt_association_registry_t *r=context;
+    (void)network;
+    r->progressing=1;
+    /* Rotate the first eligible slot each turn. Each child gets only its
+     * original bounded progress step and competes for the shared send
+     * budget; no child loops until completion. */
+    for(size_t i=0;i<r->capacity;++i) {
+        size_t index=(r->cursor+i)%r->capacity;
+        if(r->slots[index]) progress_association(r->slots[index]);
+    }
+    r->cursor=(r->cursor+1u)%r->capacity;
+    r->progressing=0;
 }
 void mesh_mgmt_association_routed_receive_v1(const struct mesh_routing_data_view_v1_s *view,void *context) {
     mesh_network_t *network=context;
@@ -388,38 +423,78 @@ void mesh_mgmt_association_routed_receive_v1(const struct mesh_routing_data_view
     mesh_fabric_protocol_v1_t p;
     if(mesh_network_get_protocol_v1(network,MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID,&p)!=MESH_OK ||
        p.authorize!=authorize || p.receive!=receive || p.progress!=progress || !p.context) return;
-    mesh_mgmt_association_t *s=p.context;
-    if(!match_source(s,network,view->source,view->payload,view->payload_length,MESH_DELIVERY_ROUTED) ||
-       memcmp(view->destination,local_member(s),32u) || memcmp(view->mesh_id,s->config.claim.mesh_id_hash,32u) ||
+    mesh_mgmt_association_t *s=find_source(p.context,network,view->source,view->payload,
+        view->payload_length,MESH_DELIVERY_ROUTED);
+    if(!s || memcmp(view->destination,local_member(s),32u) ||
+       memcmp(view->mesh_id,s->config.claim.mesh_id_hash,32u) ||
        memcmp(view->network_uid.bytes,s->config.claim.service.network_uid,16u)) return;
     accept_wire(s,network,view->source,view->payload,view->payload_length,view->topology_sequence);
 }
 static void retire(mesh_network_t *network,void *context) {
-    mesh_mgmt_association_t *s=context; (void)network;
-    s->registered=0; (void)fail(s,MESH_ERR_CLOSED);
+    mesh_mgmt_association_registry_t *r=context;
+    (void)network;
+    r->registered=0;
+    for(size_t i=0;i<r->capacity;++i)
+        if(r->slots[i]) (void)fail(r->slots[i],MESH_ERR_CLOSED);
 }
-int mesh_mgmt_association_create_v1(const mesh_mgmt_association_config_v1_t *cfg,
-    const uint8_t key[32],mesh_mgmt_association_t **out) {
+int mesh_mgmt_association_registry_create_v1(mesh_network_t *network,
+    mesh_service_authority_v1_t *authority,size_t capacity,
+    mesh_mgmt_association_registry_t **out) {
     if(!out) return MESH_ERR_INVALID_ARG;
     *out=NULL;
-    if(!cfg || !key || !cfg->network || !cfg->authority || !cfg->delivery || !cfg->on_event ||
+    if(!network || !authority || !authority->fabric || !capacity ||
+       capacity>MESH_MGMT_ASSOCIATION_REGISTRY_LIMIT) return MESH_ERR_INVALID_ARG;
+    mesh_fabric_membership_proof_v1_t local;
+    int rc=mesh_network_get_local_proof_v1(network,&local);
+    if(rc!=MESH_OK) return rc;
+    if(memcmp(local.member.mesh_id,authority->mesh_id_hash,32u) ||
+       mesh_fabric_service_network_v1(authority->fabric,authority->mesh_id_hash,
+         local.member.network_uid.bytes,local.member.network_generation,local.member.policy_epoch)!=network)
+        return MESH_ERR_UNAUTHORIZED;
+    mesh_mgmt_association_registry_t *r=calloc(1u,sizeof(*r)+capacity*sizeof(r->slots[0]));
+    if(!r) return MESH_ERR_NO_MEMORY;
+    r->network=network; r->authority=authority; r->capacity=capacity;
+    mesh_fabric_protocol_v1_t p={.protocol_id=MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID,
+        .major=MESH_MGMT_ASSOCIATION_MAJOR,.minor=MESH_MGMT_ASSOCIATION_MINOR,
+        .authorize=authorize,.receive=receive,.context=r,.progress=progress,.retire=retire};
+    rc=mesh_network_register_protocol_v1(network,&p);
+    if(rc!=MESH_OK) { free(r); return rc; }
+    r->registered=1; *out=r; return MESH_OK;
+}
+int mesh_mgmt_association_registry_destroy_v1(mesh_mgmt_association_registry_t *r) {
+    if(!r) return MESH_OK;
+    if(r->count || r->progressing || r->in_callback) return MESH_ERR_BUSY;
+    if(r->registered) {
+        int rc=mesh_network_unregister_protocol_v1(r->network,MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID);
+        if(rc!=MESH_OK) return rc;
+    }
+    free(r); return MESH_OK;
+}
+int mesh_mgmt_association_create_v1(mesh_mgmt_association_registry_t *r,
+    const mesh_mgmt_association_config_v1_t *cfg,const uint8_t key[32],mesh_mgmt_association_t **out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    *out=NULL;
+    if(!r || !cfg || !key || !cfg->delivery || !cfg->on_event ||
        (cfg->initiator!=0 && cfg->initiator!=1) || cfg->deadline_ms<=monotonic_ms())
         return MESH_ERR_INVALID_ARG;
+    if(r->progressing || r->in_callback) return MESH_ERR_BUSY;
+    if(!r->registered) return MESH_ERR_CLOSED;
     mesh_service_scope_v1_t scope;
     if(mesh_mgmt_association_scope_v1(cfg->claim.service.network_uid,cfg->claim.service.network_generation,
         cfg->claim.service.policy_epoch,cfg->signer.hello.features,&scope)!=MESH_OK ||
        !mesh_service_scope_equal_v1(&scope,&cfg->claim.service) ||
        cfg->dispatch.session.features!=scope.capabilities ||
-       memcmp(cfg->signer.trusted_issuer_key,cfg->authority->trusted_issuer_key,32u) ||
-       memcmp(cfg->dispatch.session.trusted_issuer_key,cfg->authority->trusted_issuer_key,32u) ||
+       memcmp(cfg->signer.trusted_issuer_key,r->authority->trusted_issuer_key,32u) ||
+       memcmp(cfg->dispatch.session.trusted_issuer_key,r->authority->trusted_issuer_key,32u) ||
        memcmp(cfg->signer.expected_mesh_id_hash,cfg->claim.mesh_id_hash,32u) ||
        memcmp(cfg->dispatch.session.expected_mesh_id_hash,cfg->claim.mesh_id_hash,32u) ||
        cfg->signer.hello.max_frame<MESH_MGMT_SESSION_MIN_FRAME ||
        cfg->signer.hello.max_frame>MESH_MGMT_FRAME_MAX) return MESH_ERR_INVALID_ARG;
     mesh_mgmt_association_t *s=calloc(1u,sizeof(*s));
     if(!s) return MESH_ERR_NO_MEMORY;
+    s->registry=r; s->slot=SIZE_MAX;
     s->config=*cfg; s->state=MESH_MGMT_ASSOCIATION_IDLE;
-    int rc=mesh_service_authority_get_binding_v1(cfg->authority,&cfg->claim,&s->binding);
+    int rc=mesh_service_authority_get_binding_v1(r->authority,&cfg->claim,&s->binding);
     if(rc!=MESH_OK) goto bad;
     rc=MESH_ERR_UNAUTHORIZED;
     mesh_mgmt_certificate_v1_t cert;
@@ -428,30 +503,44 @@ int mesh_mgmt_association_create_v1(const mesh_mgmt_association_config_v1_t *cfg
        p2p_public_key_from_private_key(key,pub)!=P2P_OK || memcmp(pub,local_member(s),32u) ||
        memcmp(pub,cfg->signer.local_transport_peer_id,32u) ||
        mesh_mgmt_certificate_verify_v1(cfg->signer.hello.certificate,sizeof(cfg->signer.hello.certificate),
-          cfg->authority->trusted_issuer_key,cfg->claim.mesh_id_hash,realtime_ms(),&cert)!=MESH_MGMT_IDENTITY_OK ||
+          r->authority->trusted_issuer_key,cfg->claim.mesh_id_hash,realtime_ms(),&cert)!=MESH_MGMT_IDENTITY_OK ||
        !certificate_matches(s,&cert,cfg->initiator) ||
        mesh_mgmt_ed25519_public_from_private(cfg->signer.private_key,pub)!=MESH_MGMT_CRYPTO_OK ||
        memcmp(pub,cert.management_key,32u)) goto bad;
-    /* Registration belongs to the idle single-use owner, not a particular
-     * remote first packet. Never register/unregister from Fabric progress. */
-    mesh_fabric_protocol_v1_t p={.protocol_id=scope.protocol_id,.major=scope.protocol_major,.minor=scope.protocol_minor,
-        .authorize=authorize,.receive=receive,.context=s,.progress=progress,.retire=retire};
-    rc=mesh_network_register_protocol_v1(cfg->network,&p);
+    /* The local owner must be the actual member of this registry's
+     * exact current Network, not merely a valid member elsewhere. */
+    mesh_fabric_membership_proof_v1_t local;
+    rc=mesh_network_get_local_proof_v1(r->network,&local);
     if(rc!=MESH_OK) goto bad;
-    s->registered=1; s->owns_grant=1;
+    if(memcmp(local.member.mesh_id,cfg->claim.mesh_id_hash,32u) ||
+       memcmp(local.member.network_uid.bytes,scope.network_uid,16u) ||
+       local.member.network_generation!=scope.network_generation ||
+       local.member.policy_epoch!=scope.policy_epoch ||
+       memcmp(local.member.managed_node_id,local_member(s),32u)) {
+        rc=MESH_ERR_UNAUTHORIZED; goto bad;
+    }
+    size_t slot=SIZE_MAX;
+    for(size_t i=0;i<r->capacity;++i) {
+        mesh_mgmt_association_t *existing=r->slots[i];
+        if(existing) {
+            if(!memcmp(remote_member(existing),remote_member(s),32u)) {
+                rc=MESH_ERR_ALREADY_EXISTS; goto bad;
+            }
+        } else if(slot==SIZE_MAX) slot=i;
+    }
+    if(slot==SIZE_MAX) { rc=MESH_ERR_RESOURCE_EXHAUSTED; goto bad; }
+    s->slot=slot; s->owns_grant=1;
     memcpy(s->member_private,key,sizeof(s->member_private));
+    r->slots[slot]=s; ++r->count;
     *out=s; return MESH_OK;
 bad:
     (void)mesh_mgmt_association_destroy_v1(s); return rc;
 }
 int mesh_mgmt_association_destroy_v1(mesh_mgmt_association_t *s) {
     if(!s) return MESH_OK;
-    if(s->in_event) return MESH_ERR_BUSY;
+    mesh_mgmt_association_registry_t *r=s->registry;
+    if(r->progressing || r->in_callback) return MESH_ERR_BUSY;
     mesh_mgmt_association_close_v1(s);
-    if(s->registered) {
-        int rc=mesh_network_unregister_protocol_v1(s->config.network,MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID);
-        if(rc!=MESH_OK) return rc;
-    }
     int rc=mesh_mgmt_association_settle_closed_v1(s);
     if(rc!=MESH_OK) return rc;
     rc=mesh_record_carrier_destroy_v1(s->record);
@@ -459,6 +548,9 @@ int mesh_mgmt_association_destroy_v1(mesh_mgmt_association_t *s) {
     if(s->peer_initialized) mesh_mgmt_peer_destroy_v1(&s->peer);
     mesh_mgmt_peer_signer_destroy_v1(&s->signer);
     mesh_mgmt_crypto_wipe(s->plain,sizeof(s->plain));
+    if(s->slot!=SIZE_MAX) {
+        r->slots[s->slot]=NULL; --r->count;
+    }
     free(s); return MESH_OK;
 }
 int mesh_mgmt_association_query_v1(const mesh_mgmt_association_t *s,mesh_mgmt_association_info_v1_t *out) {
@@ -488,7 +580,7 @@ uint64_t mesh_mgmt_association_signer_now_v1(const mesh_mgmt_association_t *s) {
 }
 int mesh_mgmt_association_build_v1(mesh_mgmt_association_t *s,uint8_t kind,const uint8_t *payload,
     size_t len,const uint8_t **frame,size_t *frame_len) {
-    if(!s || !frame || !frame_len || s->in_event) return MESH_ERR_INVALID_ARG;
+    if(!s || !frame || !frame_len || s->registry->in_callback) return MESH_ERR_INVALID_ARG;
     *frame=NULL; *frame_len=0u;
     if(s->state!=MESH_MGMT_ASSOCIATION_ESTABLISHED) return MESH_ERR_BUSY;
     int rc=mesh_record_carrier_revalidate_v1(s->record); if(rc!=MESH_OK) return rc;
@@ -502,7 +594,7 @@ int mesh_mgmt_association_send_v1(mesh_mgmt_association_t *s,const uint8_t *fram
     mesh_mgmt_association_terminal_fn complete,void *context,uint64_t *out_ticket) {
     if(!out_ticket) return MESH_ERR_INVALID_ARG;
     *out_ticket=0u;
-    if(!s || s->in_event || !frame || frame!=s->signer.frame || frame_len!=s->signer.frame_len)
+    if(!s || s->registry->in_callback || !frame || frame!=s->signer.frame || frame_len!=s->signer.frame_len)
         return MESH_ERR_INVALID_ARG;
     if(s->state!=MESH_MGMT_ASSOCIATION_ESTABLISHED || s->pending_token ||
        mesh_record_carrier_pending_v1(s->record)) return MESH_ERR_BUSY;

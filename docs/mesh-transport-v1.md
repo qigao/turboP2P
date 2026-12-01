@@ -416,3 +416,42 @@ Explicit preauthorization of one ordered pair and one single-use owner
 per Network remains required. This is not unrestricted auto-enrollment,
 a multiple-association registry, or a global discovery permission.
 Actions name and run-name: T1b.3d.4c. Exact-head CI required.
+
+## T1b.3d.5 — Management Association Registry
+
+CI #237 passed exact `ba0db3c`. Replace the per-association MMA1 Fabric
+registration with one bounded registry per exact Network, with one
+Authority and a fixed capacity up to 64 slots. Each slot keeps its
+independent grant, backend, original delivery path, Noise handshake,
+Record carrier, MMP signer/dispatcher, deadlines and retained send
+terminal. A stable slot pointer is borrowed through checked release.
+No new wire protocol or record layout; demux uses exact authenticated
+source, delivery mode and active random association ID. Since the
+initial flight has no policy selector, at most one retained association
+per remote member is admitted, including closed slots not yet released.
+Duplicates and exhaustion never consume a second grant. Ingress only
+copies the original bounded first record; each existing Fabric progress
+turn advances each admitted child at most once with rotating first slot.
+The original shared send budget remains authoritative. No cross-slot
+reentrant mutation from a management event or terminal callback.
+
+Closing a child revokes only its own management grant and seals its
+record; checked destroy retains original native callback storage until
+settled, then releases only that slot. Network retirement closes all
+children without freeing application-borrowed objects. Registry destroy
+returns BUSY until every child has been released; then unregisters the
+single protocol. No compatibility registration or duplicate owner loop.
+
+The actual A-B-C native fixture retains scoped discovery to C, admits
+a distinct independently certified B on A's same registry, opens A-B
+and A-C concurrently, and checks distinct Noise transcripts, association
+IDs and verified remote principals. One signed A-B request overlaps
+the existing A-C automatic ticket and exact 1200-byte Stream. Both
+dispatchers receive only their intended requests. Closing and releasing
+A-B leaves A-C established and its grant current; B's role as a
+destination is separate from its later opaque transit-only forwarding.
+Duplicate admission and registry-destroy BUSY are checked. Existing
+signed MMP replay and topology revocation gates remain. Actual
+multiple associations to the same remote member and automatic pool
+replenishment are not supported by this checkpoint. Actions name and
+run-name T1b.3d.5. Exact-head CI required.
