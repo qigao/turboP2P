@@ -1,6 +1,7 @@
 #include "m3_namespace_raft_adapter.h"
 #include "m3_object_manifest.h"
 
+#include <core/error_codes.h>
 #include <tinytest.h>
 #include <turbo_error.h>
 
@@ -171,14 +172,14 @@ static void test_codec_is_canonical_and_bounded(void) {
 
   bytes[0] ^= 1u;
   check_int_eq(m3_namespace_raft_command_decode_v1(bytes, size, &decoded),
-               TURBO_EPROTO);
+               SALTS_EPROTO);
   bytes[0] ^= 1u;
   check_int_eq(m3_namespace_raft_command_decode_v1(bytes, size - 1u, &decoded),
-               TURBO_EPROTO);
+               SALTS_EPROTO);
   command.type = M3_NAMESPACE_RAFT_COMMAND_PUT;
   check_int_eq(m3_namespace_raft_command_encode_v1(
                    &command, bytes, sizeof(bytes), &size),
-               TURBO_EINVAL);
+               SALTS_EINVAL);
 }
 
 static void test_service_applies_and_reads_with_quorum_fence(void) {

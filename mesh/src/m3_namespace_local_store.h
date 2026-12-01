@@ -79,7 +79,7 @@ m3_namespace_local_result_t m3_namespace_local_store_commit_put_v1(
  * existing object version with a manifest that carries more durable receipts
  * (repair). The incoming manifest must decode and its object CID must match
  * the stored version exactly, otherwise the update is CONFLICT. Missing
- * objects are NOT_FOUND. applied_index still advances.
+ * objects are NOT_FOUND. Only a successful update advances applied_index.
  */
 m3_namespace_local_result_t m3_namespace_local_store_apply_update_placement_v1(
     m3_namespace_local_store_v1_t *store, uint64_t committed_index,
@@ -99,6 +99,17 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_tombstone_v1(
 /** Return an inline, single-owner linearizable lookup adapter. */
 m3_namespace_lookup_adapter_v1_t
 m3_namespace_local_store_adapter_v1(m3_namespace_local_store_v1_t *store);
+
+/**
+ * Read the current namespace on its owner after the caller has obtained a
+ * trusted nonzero ReadIndex for this replica. If the store is behind, return
+ * STALE without borrowing the callback context or reporting absence.
+ * Success calls back inline with the actual local applied index.
+ */
+m3_namespace_lookup_result_t m3_namespace_local_store_lookup_at_least_v1(
+    m3_namespace_local_store_v1_t *store, uint64_t read_index,
+    const m3_namespace_lookup_request_v1_t *request,
+    m3_namespace_lookup_complete_cb complete_cb, void *user_data);
 
 /**
  * Persist the current applied namespace to an absolute directory root.

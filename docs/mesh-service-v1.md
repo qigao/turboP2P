@@ -888,3 +888,27 @@ native read keeps its independent receipt and the two reads produce
 one CAS publication. The gateway TLS suite also checks timeout,
 sealed admission, slot retention and checked close. Workflow and run
 name T1b.3d.9z. Exact-head CI required.
+
+## T1b.3d.10 — Namespace replay and ReadIndex fencing
+
+CI #287 passed exact `d11be3a`. MeshObject builds the existing M3NS
+v1 command codec and applies committed PUT, tombstone and placement
+updates through the local namespace owner. The encoded layout and
+512-byte frame bound are preserved. Invalid frames and rejected
+namespace mutations preserve the applied index and prior entries.
+
+After receiving a trusted ReadIndex, the reader checks that the
+namespace has actually applied through that index. A lagging store
+returns STALE before invoking a callback. A covered read returns the
+current namespace and its own applied index. The Raft adapter uses
+this shared check and forwards the actual applied index to Object.
+
+Native tests compare a legacy frame byte for byte, exercise the
+frame bound, replay committed changes and start a named Object read
+before and after the namespace reaches the barrier. The latter
+returns verified CAS bytes and a subsequent tombstone hides the name.
+The published TurboRaft SDK uses a different set of split Salts inputs.
+The provider build and live quorum validation are tracked by #88.
+[TurboRaft 0.3.2 release](https://github.com/qigao/turboraft/releases/tag/v0.3.2)
+
+Workflow and run name T1b.3d.10. Exact-head CI required.

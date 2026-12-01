@@ -1,10 +1,12 @@
 #include "m3_namespace_local_store.h"
+#include "m3_namespace_raft_command.h"
 #include "m3_object_manifest.h"
 #include "m3_object_transfer.h"
 
 #include "tinytest.h"
 
 #include <core/clock.h>
+#include <core/error_codes.h>
 #include <threads/threads.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -753,6 +755,186 @@ static void test_named_read_deadline_after_lookup(void) {
   free(root);
 }
 
+static void test_raft_command_wire_compatibility(void) {
+  static const uint8_t legacy[] = {
+    'M', '3', 'N', 'S', 1u, 2u, 0u, 3u, 0u, 4u, 0u, 0u,
+    [12] = 7u, [44] = 'b', 'k', 't', 'n', 'a', 'm', 'e'
+  };
+  const m3_namespace_lookup_request_v1_t request = {
+    .tenant_id = {7u}, .bucket = (const uint8_t *)"bkt", .bucket_size = 3u,
+    .object_key = (const uint8_t *)"name", .object_key_size = 4u, .require_linearizable = 1u
+  };
+  m3_namespace_raft_command_v1_t command = {
+    .type = M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE, .tenant_id = {7u},
+    .bucket = request.bucket, .bucket_size = request.bucket_size,
+    .object_key = request.object_key, .object_key_size = request.object_key_size
+  };
+  uint8_t bytes[M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES + 1u] = {0};
+  size_t size = 0u;
+  check_equal(SALTS_OK, m3_namespace_raft_command_encode_v1(
+      &command, bytes, sizeof(bytes), &size));
+  check_equal(sizeof(legacy), size);
+  check_equal(legacy, bytes, sizeof(legacy));
+  m3_namespace_raft_command_v1_t decoded = {0};
+  check_equal(SALTS_OK, m3_namespace_raft_command_decode_v1(legacy, sizeof(legacy), &decoded));
+  check_equal(command.type, decoded.type);
+  check_equal(command.tenant_id, decoded.tenant_id, sizeof(command.tenant_id));
+  check_true(decoded.bucket == legacy + 44u && decoded.object_key == legacy + 47u);
+  check_true(decoded.manifest_bytes == NULL && decoded.manifest_size == 0u);
+  check_equal(SALTS_EPROTO, m3_namespace_raft_command_decode_v1(bytes, size - 1u, &decoded));
+  check_equal(SALTS_EPROTO, m3_namespace_raft_command_decode_v1(bytes, size + 1u, &decoded));
+  check_true(decoded.object_key == legacy + 47u);
+  check_equal(SALTS_EINVAL, m3_namespace_raft_command_encode_v1(
+      &command, bytes, sizeof(legacy) - 1u, &size));
+  check_equal(0u, size);
+
+  uint8_t payload[M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES - sizeof(legacy) + 1u] = {0};
+  command.type = M3_NAMESPACE_RAFT_COMMAND_PUT;
+  command.manifest_bytes = payload;
+  command.manifest_size = sizeof(payload) - 1u;
+  check_equal(SALTS_OK, m3_namespace_raft_command_encode_v1(
+      &command, bytes, sizeof(bytes), &size));
+  check_equal(M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES, size);
+  check_equal(SALTS_OK, m3_namespace_raft_command_decode_v1(bytes, size, &decoded));
+  check_equal(command.manifest_size, decoded.manifest_size);
+  check_equal(SALTS_EPROTO, m3_namespace_raft_command_decode_v1(bytes, sizeof(bytes), &decoded));
+  command.manifest_size = sizeof(payload);
+  check_equal(SALTS_EINVAL, m3_namespace_raft_command_encode_v1(
+      &command, bytes, sizeof(bytes), &size));
+  check_equal(0u, size);
+}
+
+typedef struct {
+  m3_namespace_local_store_v1_t *store;
+  uint64_t index;
+} namespace_read_index_fixture_t;
+
+static m3_namespace_lookup_result_t start_at_read_index(void *context,
+    const m3_namespace_lookup_request_v1_t *request, m3_namespace_lookup_complete_cb complete,
+    void *user_data) {
+  namespace_read_index_fixture_t *fixture = context;
+  return m3_namespace_local_store_lookup_at_least_v1(
+      fixture->store, fixture->index, request, complete, user_data);
+}
+
+static void test_raft_replay_read_index(void) {
+  static const uint8_t payload[] = {0x19u, 0u, 0x86u, 0x04u};
+  static const m3_namespace_lookup_request_v1_t request = {
+    .tenant_id = {9u}, .bucket = (const uint8_t *)"bkt", .bucket_size = 3u,
+    .object_key = (const uint8_t *)"object", .object_key_size = 6u, .require_linearizable = 1u
+  };
+  char *root = tt_make_temp_dir("m3-raft-replay");
+  check_not_null(root);
+  m3_chunk_store_v1_t cas = {0};
+  check_equal(M3_CHUNK_STORE_OK, m3_chunk_store_open_v1(&cas, root, TEST_MAX_OBJECT_BYTES));
+  m3_chunk_cid_v1_t cid = {0}, manifest_cid = {0};
+  check_equal(M3_CHUNK_STORE_OK, m3_chunk_cid_calculate_v1(payload, sizeof(payload), &cid));
+  check_equal(M3_CHUNK_STORE_OK, m3_object_prepare_local_v1(&cas, &cid, payload, sizeof(payload),
+      TEST_MAX_OBJECT_BYTES, sizeof(payload), NULL, &manifest_cid));
+  uint8_t manifest[TEST_MAX_MANIFEST_BYTES], frame[M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES];
+  size_t manifest_size = 0u, frame_size = 0u;
+  check_equal(M3_CHUNK_STORE_OK, m3_chunk_store_read_range_v1(&cas, &manifest_cid, 0u,
+      (size_t)manifest_cid.size, manifest, &manifest_size));
+
+  m3_namespace_local_store_v1_t store;
+  init_store(&store, TEST_NAMESPACE_CAPACITY);
+  namespace_lookup_capture_t captured = {0};
+  check_equal(M3_NAMESPACE_LOOKUP_INVALID_ARG, m3_namespace_local_store_lookup_at_least_v1(
+      &store, 0u, &request, capture_lookup, &captured));
+  check_equal(M3_NAMESPACE_LOOKUP_STALE, m3_namespace_local_store_lookup_at_least_v1(
+      &store, 1u, &request, capture_lookup, &captured));
+  check_equal(0u, captured.calls);
+
+  m3_namespace_raft_command_v1_t command = {
+    .type = M3_NAMESPACE_RAFT_COMMAND_PUT, .tenant_id = {9u},
+    .bucket = request.bucket, .bucket_size = request.bucket_size,
+    .object_key = request.object_key, .object_key_size = request.object_key_size,
+    .manifest_bytes = manifest, .manifest_size = manifest_size
+  };
+  check_equal(SALTS_OK, m3_namespace_raft_command_encode_v1(&command, frame, sizeof(frame), &frame_size));
+  check_equal(M3_NAMESPACE_LOCAL_OK, m3_namespace_raft_command_apply_v1(&store, 1u, frame, frame_size));
+  check_equal(M3_NAMESPACE_LOCAL_OUT_OF_ORDER,
+      m3_namespace_raft_command_apply_v1(&store, 1u, frame, frame_size));
+  check_equal(M3_NAMESPACE_LOCAL_CORRUPT,
+      m3_namespace_raft_command_apply_v1(&store, 2u, frame, frame_size - 1u));
+  check_equal(1u, store.applied_index);
+
+  namespace_read_index_fixture_t fence = {.store = &store, .index = 2u};
+  const m3_namespace_lookup_adapter_v1_t provider = {.context = &fence, .start = start_at_read_index};
+  m3_object_transfer_v1_t task = {0};
+  const uint64_t deadline = monotonic_ms() + 5000u;
+  check_equal(M3_NAMESPACE_LOOKUP_STALE, m3_object_transfer_start_named_v1(
+      &task, &cas, &provider, &request, TEST_MAX_OBJECT_BYTES, deadline));
+  check_equal(M3_OBJECT_TRANSFER_EMPTY, task.state);
+
+  m3_object_manifest_owned_v2_t decoded = {0};
+  check_equal(M3_OBJECT_MANIFEST_OK, m3_object_manifest_decode_v2(manifest, manifest_size,
+      TEST_MAX_OBJECT_BYTES, TEST_MAX_CHUNKS, 4u, &decoded));
+  const m3_object_manifest_placement_v1_t placement = {
+    .chunk_index = 0u, .store_node_id = {1u}, .receipt_digest = {2u}
+  };
+  decoded.manifest.placements = &placement;
+  decoded.manifest.placement_count = 1u;
+  decoded.manifest.object_cid.digest[0] ^= 1u;
+  uint8_t *updated = NULL;
+  size_t updated_size = 0u;
+  check_equal(M3_OBJECT_MANIFEST_OK, m3_object_manifest_encode_v2(&decoded.manifest,
+      TEST_MAX_OBJECT_BYTES, TEST_MAX_CHUNKS, 4u, &updated, &updated_size));
+  command.type = M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT;
+  command.manifest_bytes = updated;
+  command.manifest_size = updated_size;
+  check_equal(SALTS_OK, m3_namespace_raft_command_encode_v1(&command, frame, sizeof(frame), &frame_size));
+  check_equal(M3_NAMESPACE_LOCAL_CONFLICT,
+      m3_namespace_raft_command_apply_v1(&store, 2u, frame, frame_size));
+  check_equal(1u, store.applied_index);
+  m3_object_manifest_bytes_free_v2(updated);
+
+  decoded.manifest.object_cid = cid;
+  updated = NULL;
+  check_equal(M3_OBJECT_MANIFEST_OK, m3_object_manifest_encode_v2(&decoded.manifest,
+      TEST_MAX_OBJECT_BYTES, TEST_MAX_CHUNKS, 4u, &updated, &updated_size));
+  command.manifest_bytes = updated;
+  command.manifest_size = updated_size;
+  check_equal(SALTS_OK, m3_namespace_raft_command_encode_v1(&command, frame, sizeof(frame), &frame_size));
+  check_equal(M3_NAMESPACE_LOCAL_OK, m3_namespace_raft_command_apply_v1(&store, 2u, frame, frame_size));
+  check_equal(M3_NAMESPACE_LOOKUP_OK, m3_namespace_local_store_lookup_at_least_v1(
+      &store, 1u, &request, capture_lookup, &captured));
+  check_equal(1u, captured.calls);
+  check_equal(2u, captured.applied_index);
+  check_equal(M3_NAMESPACE_LOOKUP_OK, captured.result);
+  check_true(captured.linearizable);
+  check_equal(updated_size, captured.manifest_size);
+  check_equal(updated, captured.manifest, updated_size);
+  m3_object_manifest_bytes_free_v2(updated);
+  m3_object_manifest_owned_destroy_v2(&decoded);
+
+  check_equal(M3_NAMESPACE_LOOKUP_OK, m3_object_transfer_start_named_v1(
+      &task, &cas, &provider, &request, TEST_MAX_OBJECT_BYTES, deadline));
+  check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_progress_v1(&task));
+  m3_object_snapshot_v1_t snapshot = {0};
+  check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_take_v1(&task, &snapshot));
+  check_equal(sizeof(payload), snapshot.size);
+  check_equal(payload, snapshot.bytes, sizeof(payload));
+  m3_object_snapshot_destroy_v1(&snapshot);
+  check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_destroy_v1(&task));
+
+  command.type = M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE;
+  command.manifest_bytes = NULL;
+  command.manifest_size = 0u;
+  check_equal(SALTS_OK, m3_namespace_raft_command_encode_v1(&command, frame, sizeof(frame), &frame_size));
+  check_equal(M3_NAMESPACE_LOCAL_OK, m3_namespace_raft_command_apply_v1(&store, 3u, frame, frame_size));
+  captured = (namespace_lookup_capture_t){0};
+  check_equal(M3_NAMESPACE_LOOKUP_OK, m3_namespace_local_store_lookup_at_least_v1(
+      &store, 2u, &request, capture_lookup, &captured));
+  check_equal(1u, captured.calls);
+  check_equal(M3_NAMESPACE_LOOKUP_NOT_FOUND, captured.result);
+  check_equal(0u, captured.manifest_size);
+  m3_namespace_local_store_destroy_v1(&store);
+  m3_chunk_store_close_v1(&cas);
+  check_equal(0, tt_remove_tree(root));
+  free(root);
+}
+
 spec("M3 local namespace committed state machine") {
   it("replays PUT and tombstone deterministically with index fencing") {
     test_replay_is_deterministic_and_fenced();
@@ -773,4 +955,6 @@ spec("M3 local namespace committed state machine") {
   it("expires a named read through snapshot handoff") {
     test_named_read_deadline_after_lookup();
   }
+  it("keeps the legacy M3NS v1 layout and frame bound") { test_raft_command_wire_compatibility(); }
+  it("replays committed metadata and gates named reads by ReadIndex") { test_raft_replay_read_index(); }
 }

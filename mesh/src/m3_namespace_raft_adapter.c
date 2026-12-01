@@ -1,24 +1,14 @@
 #include "m3_namespace_raft_adapter.h"
 
+#include <core/error_codes.h>
 #include <turbo_error.h>
 
-#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum {
-  COMMAND_MAGIC_SIZE = 4,
-  COMMAND_VERSION_OFFSET = 4,
-  COMMAND_TYPE_OFFSET = 5,
-  COMMAND_BUCKET_SIZE_OFFSET = 6,
-  COMMAND_KEY_SIZE_OFFSET = 8,
-  COMMAND_MANIFEST_SIZE_OFFSET = 10,
-  COMMAND_TENANT_OFFSET = 12,
-  COMMAND_HEADER_SIZE = COMMAND_TENANT_OFFSET +
-                        M3_CHUNK_CAPABILITY_TENANT_ID_SIZE,
-};
+_Static_assert(M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES <= TR_RAFT_MAX_ENTRY_BYTES,
+               "Raft entries must hold a complete M3NS v1 command");
 
-static const uint8_t COMMAND_MAGIC[COMMAND_MAGIC_SIZE] = {'M', '3', 'N', 'S'};
 static const uint64_t READ_CONTEXT_PREFIX = UINT64_C(0x4d33000000000000);
 static const uint64_t READ_CONTEXT_SEQUENCE_MASK = UINT64_C(0x0000ffffffffffff);
 
@@ -42,132 +32,6 @@ struct m3_namespace_raft_adapter_s {
   uint64_t next_read_sequence;
   uint8_t open;
 };
-
-static void write_u16(uint8_t *output, uint16_t value) {
-  output[0] = (uint8_t)(value >> 8u);
-  output[1] = (uint8_t)value;
-}
-
-static uint16_t read_u16(const uint8_t *input) {
-  return (uint16_t)(((uint16_t)input[0] << 8u) | input[1]);
-}
-
-static int checked_frame_size(size_t bucket_size, size_t object_key_size,
-                              size_t manifest_size, size_t *out_size) {
-  size_t size = COMMAND_HEADER_SIZE;
-
-  if (!out_size || bucket_size == 0u || object_key_size == 0u ||
-      bucket_size > UINT16_MAX || object_key_size > UINT16_MAX ||
-      manifest_size > UINT16_MAX || bucket_size > SIZE_MAX - size) {
-    return TURBO_EINVAL;
-  }
-  size += bucket_size;
-  if (object_key_size > SIZE_MAX - size) {
-    return TURBO_EINVAL;
-  }
-  size += object_key_size;
-  if (manifest_size > SIZE_MAX - size) {
-    return TURBO_EINVAL;
-  }
-  size += manifest_size;
-  if (size > TR_RAFT_MAX_ENTRY_BYTES) {
-    return TURBO_EINVAL;
-  }
-  *out_size = size;
-  return TURBO_OK;
-}
-
-int m3_namespace_raft_command_encode_v1(
-    const m3_namespace_raft_command_v1_t *command, uint8_t *output,
-    size_t output_capacity, size_t *out_size) {
-  size_t size;
-  uint8_t *cursor;
-
-  if (!out_size) {
-    return TURBO_EINVAL;
-  }
-  *out_size = 0u;
-  if (!command || !output || !command->bucket || !command->object_key ||
-      (command->type != M3_NAMESPACE_RAFT_COMMAND_PUT &&
-       command->type != M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE &&
-       command->type != M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT) ||
-      ((command->type == M3_NAMESPACE_RAFT_COMMAND_PUT ||
-        command->type == M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT) &&
-       (!command->manifest_bytes || command->manifest_size == 0u)) ||
-      (command->type == M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE &&
-       (command->manifest_bytes || command->manifest_size != 0u))) {
-    return TURBO_EINVAL;
-  }
-  if (checked_frame_size(command->bucket_size, command->object_key_size,
-                         command->manifest_size, &size) != TURBO_OK ||
-      output_capacity < size) {
-    return TURBO_EINVAL;
-  }
-
-  memcpy(output, COMMAND_MAGIC, sizeof(COMMAND_MAGIC));
-  output[COMMAND_VERSION_OFFSET] = M3_NAMESPACE_RAFT_COMMAND_VERSION;
-  output[COMMAND_TYPE_OFFSET] = (uint8_t)command->type;
-  write_u16(output + COMMAND_BUCKET_SIZE_OFFSET,
-            (uint16_t)command->bucket_size);
-  write_u16(output + COMMAND_KEY_SIZE_OFFSET,
-            (uint16_t)command->object_key_size);
-  write_u16(output + COMMAND_MANIFEST_SIZE_OFFSET,
-            (uint16_t)command->manifest_size);
-  memcpy(output + COMMAND_TENANT_OFFSET, command->tenant_id,
-         sizeof(command->tenant_id));
-  cursor = output + COMMAND_HEADER_SIZE;
-  memcpy(cursor, command->bucket, command->bucket_size);
-  cursor += command->bucket_size;
-  memcpy(cursor, command->object_key, command->object_key_size);
-  cursor += command->object_key_size;
-  if (command->manifest_size != 0u) {
-    memcpy(cursor, command->manifest_bytes, command->manifest_size);
-  }
-  *out_size = size;
-  return TURBO_OK;
-}
-
-int m3_namespace_raft_command_decode_v1(
-    const uint8_t *bytes, size_t size,
-    m3_namespace_raft_command_v1_t *out_command) {
-  m3_namespace_raft_command_v1_t decoded;
-  size_t expected_size;
-
-  if (!bytes || !out_command || size < COMMAND_HEADER_SIZE ||
-      size > TR_RAFT_MAX_ENTRY_BYTES ||
-      memcmp(bytes, COMMAND_MAGIC, sizeof(COMMAND_MAGIC)) != 0 ||
-      bytes[COMMAND_VERSION_OFFSET] != M3_NAMESPACE_RAFT_COMMAND_VERSION) {
-    return TURBO_EPROTO;
-  }
-  memset(&decoded, 0, sizeof(decoded));
-  decoded.type = (m3_namespace_raft_command_type_t)bytes[COMMAND_TYPE_OFFSET];
-  decoded.bucket_size = read_u16(bytes + COMMAND_BUCKET_SIZE_OFFSET);
-  decoded.object_key_size = read_u16(bytes + COMMAND_KEY_SIZE_OFFSET);
-  decoded.manifest_size = read_u16(bytes + COMMAND_MANIFEST_SIZE_OFFSET);
-  if ((decoded.type != M3_NAMESPACE_RAFT_COMMAND_PUT &&
-       decoded.type != M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE &&
-       decoded.type != M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT) ||
-      ((decoded.type == M3_NAMESPACE_RAFT_COMMAND_PUT ||
-        decoded.type == M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT) &&
-       decoded.manifest_size == 0u) ||
-      (decoded.type == M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE &&
-       decoded.manifest_size != 0u) ||
-      checked_frame_size(decoded.bucket_size, decoded.object_key_size,
-                         decoded.manifest_size, &expected_size) != TURBO_OK ||
-      expected_size != size) {
-    return TURBO_EPROTO;
-  }
-
-  memcpy(decoded.tenant_id, bytes + COMMAND_TENANT_OFFSET,
-         sizeof(decoded.tenant_id));
-  decoded.bucket = bytes + COMMAND_HEADER_SIZE;
-  decoded.object_key = decoded.bucket + decoded.bucket_size;
-  decoded.manifest_bytes = decoded.manifest_size == 0u
-                               ? NULL
-                               : decoded.object_key + decoded.object_key_size;
-  *out_command = decoded;
-  return TURBO_OK;
-}
 
 static int map_store_result(m3_namespace_local_result_t result) {
   switch (result) {
@@ -195,29 +59,8 @@ static int apply_batch(void *context, const tr_raft_entry_t *entries,
     return TURBO_EINVAL;
   }
   for (size_t i = 0u; i < entry_count; ++i) {
-    m3_namespace_raft_command_v1_t command;
-    m3_namespace_local_result_t result;
-    int decode_result = m3_namespace_raft_command_decode_v1(
-        entries[i].data, entries[i].data_length, &command);
-
-    if (decode_result != TURBO_OK) {
-      return decode_result;
-    }
-    if (command.type == M3_NAMESPACE_RAFT_COMMAND_PUT) {
-      result = m3_namespace_local_store_apply_put_v1(
-          adapter->store, entries[i].index, command.tenant_id, command.bucket,
-          command.bucket_size, command.object_key, command.object_key_size,
-          command.manifest_bytes, command.manifest_size);
-    } else if (command.type == M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT) {
-      result = m3_namespace_local_store_apply_update_placement_v1(
-          adapter->store, entries[i].index, command.tenant_id, command.bucket,
-          command.bucket_size, command.object_key, command.object_key_size,
-          command.manifest_bytes, command.manifest_size);
-    } else {
-      result = m3_namespace_local_store_apply_tombstone_v1(
-          adapter->store, entries[i].index, command.tenant_id, command.bucket,
-          command.bucket_size, command.object_key, command.object_key_size);
-    }
+    const m3_namespace_local_result_t result = m3_namespace_raft_command_apply_v1(
+        adapter->store, entries[i].index, entries[i].data, entries[i].data_length);
     if (result != M3_NAMESPACE_LOCAL_OK) {
       return map_store_result(result);
     }
@@ -390,7 +233,6 @@ m3_namespace_lookup_adapter_v1_t m3_namespace_raft_lookup_adapter_v1(
 typedef struct {
   m3_namespace_raft_adapter_v1_t *adapter;
   m3_namespace_pending_read_v1_t *pending;
-  uint64_t safe_index;
   uint8_t called;
 } lookup_bridge_v1_t;
 
@@ -400,19 +242,11 @@ static void complete_linearizable_lookup(
   lookup_bridge_v1_t *bridge = (lookup_bridge_v1_t *)user_data;
   m3_namespace_lookup_complete_cb complete_cb = bridge->pending->complete_cb;
   void *complete_user_data = bridge->pending->user_data;
-  m3_namespace_lookup_response_v1_t safe_response;
 
   bridge->called = 1u;
   memset(bridge->pending, 0, sizeof(*bridge->pending));
   --bridge->adapter->pending_count;
-  if (result != M3_NAMESPACE_LOOKUP_OK || !response) {
-    complete_cb(result, NULL, complete_user_data);
-    return;
-  }
-  safe_response = *response;
-  safe_response.applied_index = bridge->safe_index;
-  safe_response.linearizable = 1u;
-  complete_cb(M3_NAMESPACE_LOOKUP_OK, &safe_response, complete_user_data);
+  complete_cb(result, response, complete_user_data);
 }
 
 int m3_namespace_raft_adapter_poll_v1(
@@ -430,7 +264,6 @@ int m3_namespace_raft_adapter_poll_v1(
     tr_raft_read_state_t read_state;
     m3_namespace_pending_read_v1_t *pending;
     m3_namespace_lookup_request_v1_t request;
-    m3_namespace_lookup_adapter_v1_t local_lookup;
     lookup_bridge_v1_t bridge;
     m3_namespace_lookup_result_t lookup_result;
     m3_namespace_lookup_complete_cb failed_cb;
@@ -458,11 +291,9 @@ int m3_namespace_raft_adapter_poll_v1(
     request.require_linearizable = 1u;
     bridge.adapter = adapter;
     bridge.pending = pending;
-    bridge.safe_index = read_state.index;
     bridge.called = 0u;
-    local_lookup = m3_namespace_local_store_adapter_v1(adapter->store);
-    lookup_result = local_lookup.start(local_lookup.context, &request,
-                                       complete_linearizable_lookup, &bridge);
+    lookup_result = m3_namespace_local_store_lookup_at_least_v1(
+        adapter->store, read_state.index, &request, complete_linearizable_lookup, &bridge);
     if (lookup_result != M3_NAMESPACE_LOOKUP_OK) {
       failed_cb = pending->complete_cb;
       failed_user_data = pending->user_data;
@@ -491,8 +322,8 @@ int m3_namespace_raft_propose_v1(
   }
   result = m3_namespace_raft_command_encode_v1(command, bytes, sizeof(bytes),
                                                &size);
-  if (result != TURBO_OK) {
-    return result;
+  if (result != SALTS_OK) {
+    return TURBO_EINVAL;
   }
   proposal.command_id = command_id;
   proposal.data = bytes;

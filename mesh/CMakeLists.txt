@@ -152,6 +152,7 @@ if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MES
     src/m3_object_manifest.c
     src/m3_chunk_store.c
     src/m3_namespace_local_store.c
+    src/m3_namespace_raft_command.c
     src/m3_object_snapshot.c
     src/m3_object_transfer.c
     src/mesh_release.c)

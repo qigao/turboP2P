@@ -470,19 +470,22 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_tombstone_v1(
 }
 
 static m3_namespace_lookup_result_t
-local_lookup_start(void *context, const m3_namespace_lookup_request_v1_t *request,
-                   m3_namespace_lookup_complete_cb complete_cb, void *user_data) {
-  m3_namespace_local_store_v1_t *store = (m3_namespace_local_store_v1_t *)context;
+local_lookup_at_least(m3_namespace_local_store_v1_t *store, uint64_t read_index,
+                      const m3_namespace_lookup_request_v1_t *request,
+                      m3_namespace_lookup_complete_cb complete_cb, void *user_data) {
   m3_namespace_local_entry_t *entry;
   m3_namespace_lookup_response_v1_t response = {0};
 
   if (!store || !store->open || !request || !complete_cb || !request->require_linearizable ||
-      store->applied_index == 0u ||
+      (read_index == 0u && store->applied_index == 0u) ||
       bytes_are_zero(request->tenant_id, M3_CHUNK_CAPABILITY_TENANT_ID_SIZE) ||
       !key_is_valid(request->bucket, request->bucket_size, store->max_bucket_bytes) ||
       !key_is_valid(request->object_key, request->object_key_size, store->max_object_key_bytes)) {
     return M3_NAMESPACE_LOOKUP_INVALID_ARG;
   }
+  if (store->applied_index < read_index)
+    return M3_NAMESPACE_LOOKUP_STALE;
+
   entry = find_entry(store, request->tenant_id, request->bucket, request->bucket_size,
                      request->object_key, request->object_key_size);
   if (!entry || entry->tombstoned) {
@@ -495,6 +498,21 @@ local_lookup_start(void *context, const m3_namespace_lookup_request_v1_t *reques
   response.linearizable = 1u;
   complete_cb(M3_NAMESPACE_LOOKUP_OK, &response, user_data);
   return M3_NAMESPACE_LOOKUP_OK;
+}
+
+static m3_namespace_lookup_result_t
+local_lookup_start(void *context, const m3_namespace_lookup_request_v1_t *request,
+                   m3_namespace_lookup_complete_cb complete_cb, void *user_data) {
+  return local_lookup_at_least(context, 0u, request, complete_cb, user_data);
+}
+
+m3_namespace_lookup_result_t m3_namespace_local_store_lookup_at_least_v1(
+    m3_namespace_local_store_v1_t *store, uint64_t read_index,
+    const m3_namespace_lookup_request_v1_t *request,
+    m3_namespace_lookup_complete_cb complete_cb, void *user_data) {
+  if (read_index == 0u)
+    return M3_NAMESPACE_LOOKUP_INVALID_ARG;
+  return local_lookup_at_least(store, read_index, request, complete_cb, user_data);
 }
 
 m3_namespace_lookup_adapter_v1_t
