@@ -159,6 +159,32 @@ int mesh_mgmt_association_policy_install_v1(mesh_mgmt_association_registry_t *r,
     candidate.generation=++r->next_policy_generation;
     *slot=candidate; *out_generation=candidate.generation; return MESH_OK;
 }
+int mesh_mgmt_association_policy_select_v1(mesh_mgmt_association_registry_t *r,
+    mesh_network_t *network,mesh_service_authority_v1_t *authority,
+    const uint8_t remote[32],int initiator,uint64_t features,
+    mesh_mgmt_association_policy_selection_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    if(!r || !network || !authority || !remote || (initiator!=0 && initiator!=1) || !features)
+        return MESH_ERR_INVALID_ARG;
+    if(r->progressing || r->in_callback) return MESH_ERR_BUSY;
+    if(!r->registered) return MESH_ERR_CLOSED;
+    if(r->network!=network || r->authority!=authority) return MESH_ERR_UNAUTHORIZED;
+    uint64_t now=monotonic_ms();
+    if(!now) return MESH_ERR_NETWORK;
+    for(size_t i=0;i<r->capacity;++i) {
+        const admission_policy_t *p=&r->policies[i];
+        if(!p->generation || p->initiator!=initiator ||
+           memcmp(remote,initiator?p->claim.responder_node_id:p->claim.initiator_node_id,32u))
+            continue;
+        if(p->claim.service.capabilities!=features) return MESH_ERR_UNAUTHORIZED;
+        if(now>=p->deadline_ms) return MESH_ERR_TIMEOUT;
+        *out=(mesh_mgmt_association_policy_selection_v1_t){
+            .generation=p->generation,.deadline_ms=p->deadline_ms,.claim=p->claim};
+        return MESH_OK;
+    }
+    return MESH_ERR_UNAUTHORIZED;
+}
 static const uint8_t *local_member(const mesh_mgmt_association_t *s) {
     return s->initiator?s->binding.initiator_member:s->binding.responder_member;
 }

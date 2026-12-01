@@ -264,7 +264,8 @@ if(TARGET mesh_stream)
   turbop2p_add_mesh_data_library(mesh_service_control MeshServiceControl
     src/mesh_stream_mgmt_ticket.c
     src/mesh_service_control_runtime.c
-    src/mesh_service_stream_control.c)
+    src/mesh_service_stream_control.c
+    src/mesh_service_access.c)
   target_link_libraries(mesh_service_control PUBLIC
     TurboP2P::MeshManagement TurboP2P::MeshStream
     PRIVATE Salts::Core Salts::CNet CMeta::CSTL)

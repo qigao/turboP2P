@@ -68,9 +68,12 @@ typedef struct {
 
 int mesh_service_stream_control_init_v1(mesh_service_stream_control_v1_t *control,
     const mesh_service_stream_config_v1_t *config,size_t capacity);
+/* The caller supplies its original absolute monotonic deadline; it may
+ * be shorter than the wire request's TTL cap, never longer. Discovery,
+ * queueing and handshakes cannot silently refresh this deadline. */
 int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *control,
     const uint8_t target[32],const mesh_stream_mgmt_ticket_request_v1_t *request,
-    const mesh_stream_transport_config_v1_t *sender_config);
+    const mesh_stream_transport_config_v1_t *sender_config,uint64_t deadline_ms);
 /* Only the original verified callback, no send or receiver policy here.
  * Match ISSUED by signed request correlation and original connection. */
 mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(

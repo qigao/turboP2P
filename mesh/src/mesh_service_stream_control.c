@@ -322,7 +322,7 @@ int mesh_service_stream_control_init_v1(mesh_service_stream_control_v1_t *c,
 }
 int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *c,
     const uint8_t target[32],const mesh_stream_mgmt_ticket_request_v1_t *message,
-    const mesh_stream_transport_config_v1_t *config) {
+    const mesh_stream_transport_config_v1_t *config,uint64_t deadline_ms) {
     if(!c || !c->initialized || !target || !message || !config ||
        memcmp(message->stream_id,config->receiver.stream_id,MESH_STREAM_ID_SIZE) ||
        message->stream_epoch!=config->receiver.stream_epoch) return MESH_ERR_INVALID_ARG;
@@ -336,10 +336,12 @@ int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *c,
     mesh_service_stream_transaction_t *s=free_slot(c);
     if(!s) return MESH_ERR_RESOURCE_EXHAUSTED;
     uint64_t now=monotonic_ms(),wall=realtime_ms();
-    if(!now || !wall || now>UINT64_MAX-message->ttl_ms) return MESH_ERR_NETWORK;
+    if(!now || !wall) return MESH_ERR_NETWORK;
+    if(deadline_ms<=now) return MESH_ERR_TIMEOUT;
+    if(deadline_ms-now>message->ttl_ms) return MESH_ERR_INVALID_ARG;
     s->key=key; s->initiator=1; s->state=MESH_SERVICE_STREAM_WAITING;
     memcpy(s->target,target,32u);
-    s->deadline_ms=now+message->ttl_ms;
+    s->deadline_ms=deadline_ms;
     s->operation.outgoing.message=*message; s->operation.outgoing.config=*config;
     const mesh_mgmt_dispatcher_v1_t *d=target_dispatcher(c,target);
     if(!d) { fail_slot(s,MESH_ERR_NOT_FOUND); return s->result; }

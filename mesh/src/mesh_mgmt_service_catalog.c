@@ -143,6 +143,26 @@ int mesh_mgmt_service_catalog_select_v1(mesh_mgmt_service_catalog_t *c,
     *out=best->record; return MESH_OK;
 }
 
+int mesh_mgmt_service_catalog_selection_current_v1(mesh_mgmt_service_catalog_t *c,
+    const mesh_mgmt_service_record_v1_t *selected) {
+    if(!c || !selected) return MESH_ERR_INVALID_ARG;
+    if(!network_current(c) || !scope_current(c,&selected->scope)) return MESH_ERR_STALE_EPOCH;
+    uint64_t wall=realtime_ms(),mono=monotonic_ms();
+    if(!wall || !mono) return MESH_ERR_NETWORK;
+    for(size_t i=0;i<c->count;++i) {
+        catalog_entry_t *e=&c->entries[i];
+        if(memcmp(e->record.owner_node_id,selected->owner_node_id,32u) ||
+           !mesh_service_scope_equal_v1(&e->record.scope,&selected->scope)) continue;
+        if(e->record.record_epoch!=selected->record_epoch ||
+           memcmp(e->record.publisher.issuer_signature,selected->publisher.issuer_signature,64u))
+            return MESH_ERR_STALE_EPOCH;
+        if(wall>=e->record.expires_at_ms || mono>=e->deadline_ms) {
+            e->retired=1; return MESH_ERR_TIMEOUT;
+        }
+        return entry_live(c,e,wall,mono)?MESH_OK:MESH_ERR_UNAUTHORIZED;
+    }
+    return MESH_ERR_NOT_FOUND;
+}
 static int candidate_order(const void *x,const void *y) {
     const catalog_candidate_t *a=x,*b=y;
     return memcmp(a->owner,b->owner,32u);

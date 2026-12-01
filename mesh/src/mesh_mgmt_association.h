@@ -72,6 +72,18 @@ int mesh_mgmt_association_policy_install_v1(mesh_mgmt_association_registry_t *re
     uint64_t deadline_ms,uint64_t *out_generation);
 int mesh_mgmt_association_policy_revoke_v1(mesh_mgmt_association_registry_t *registry,
     uint64_t generation);
+/* Select the already installed policy for this exact local composition,
+ * remote managed NODE, direction and complete management feature mask.
+ * Selection creates no authorization. Create still validates live identities
+ * and delivery and issues the independent grant. */
+typedef struct {
+    uint64_t generation,deadline_ms;
+    mesh_service_claim_v1_t claim;
+} mesh_mgmt_association_policy_selection_v1_t;
+int mesh_mgmt_association_policy_select_v1(mesh_mgmt_association_registry_t *registry,
+    mesh_network_t *network,mesh_service_authority_v1_t *authority,
+    const uint8_t remote_node[32],int initiator,uint64_t features,
+    mesh_mgmt_association_policy_selection_v1_t *out);
 
 /* Admit one single-use IDLE association under the installed policy.
  * Revalidate exact enrollment, Network epoch and policy deadline, then

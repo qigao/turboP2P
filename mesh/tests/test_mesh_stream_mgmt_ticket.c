@@ -507,7 +507,7 @@ static void test_real_mmp_to_mts_stream(void) {
     mesh_service_stream_key_v1_t key=control_key(&message);
     /* Policy rejection happens before any signed reply admission. */
     sink.deny=1;
-    check_equal(MESH_OK,mesh_service_stream_control_start_v1(&ep[0].stream_control,target,&message,&config));
+    check_equal(MESH_OK,mesh_service_stream_control_start_v1(&ep[0].stream_control,target,&message,&config,monotonic_ms()+message.ttl_ms));
     deadline=monotonic_ms()+5000u;
     while((control_info(&ep[1].stream_control,0,&key).state!=MESH_SERVICE_STREAM_FAILED ||
            control_info(&ep[1].stream_control,0,&key).terminal_pending ||
@@ -533,7 +533,7 @@ static void test_real_mmp_to_mts_stream(void) {
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_take_v1(&ep[0].stream_control,1,&key,&denied));
     sink.deny=0; ++message.stream_epoch; config.receiver.stream_epoch=message.stream_epoch;
     key=control_key(&message);
-    check_equal(MESH_OK,mesh_service_stream_control_start_v1(&ep[0].stream_control,target,&message,&config));
+    check_equal(MESH_OK,mesh_service_stream_control_start_v1(&ep[0].stream_control,target,&message,&config,monotonic_ms()+message.ttl_ms));
     deadline=monotonic_ms()+5000u;
     while((control_info(&ep[0].stream_control,1,&key).state!=MESH_SERVICE_STREAM_AVAILABLE ||
            control_info(&ep[1].stream_control,0,&key).state!=MESH_SERVICE_STREAM_AVAILABLE) && monotonic_ms()<deadline)

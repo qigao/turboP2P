@@ -33,6 +33,10 @@ int mesh_mgmt_service_catalog_ingest_v1(mesh_mgmt_service_catalog_t *catalog,
  * create a management association or grant a Ticket. */
 int mesh_mgmt_service_catalog_select_v1(mesh_mgmt_service_catalog_t *catalog,
     const mesh_service_scope_v1_t *scope,mesh_mgmt_service_record_v1_t *out);
+/* Check the exact already selected verified record, including original
+ * epoch, identity and monotonic expiry. No re-selection or TTL refresh. */
+int mesh_mgmt_service_catalog_selection_current_v1(mesh_mgmt_service_catalog_t *catalog,
+    const mesh_mgmt_service_record_v1_t *selected);
 /* Discover by full scope, without an owner ID from the caller. Snapshot the
  * currently enrolled remote candidates (at most LIMIT), order by node ID,
  * use the original Fabric owner's nonblocking DHT GET, and stop at the first

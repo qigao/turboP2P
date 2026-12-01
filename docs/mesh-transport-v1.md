@@ -645,3 +645,41 @@ payload, regrant, signed replay and topology revocation gates. Policy and
 association capacity remain bounded; expired/revoked enrollment policies
 require explicit removal, not silent eviction. Actions name/run-name
 T1b.3d.7c. Exact-head CI required.
+
+## T1b.3d.8a — Unified Service Access acquisition owner
+
+CI #246 passed exact `d51579d`. MeshServiceControl now includes a real
+single-acquisition composition owner. Trusted composition supplies the
+existing Association Registry, Authority, explicit data backend, Ticket
+Store, Endpoint Registry, signer and receiver policy. Client start takes
+only the full Service Scope/request and sender configuration; it drives
+one original catalog DHT query, selects the already installed matching
+management policy, independently checks the application grant and
+publisher's enrolled identity, then creates and opens the actual
+association and exclusive Stream Control registry. Responder listen is
+an explicit trusted policy operation; no wire-created policy or grant.
+One request deadline covers discovery, handshake and ticket acquisition.
+The exact selected announcement and original application generation must
+remain current until ticket submission. No alternate candidate, endpoint,
+connection or grant fallback. The existing ticket controller owns actual
+signed request, terminal/cancel and endpoint handoff. Owner progress never
+polls Fabric. Checked destroy cancels discovery and closes/drains the
+original control link, not handed-off endpoints. This checkpoint is a
+single acquisition/association owner, not a multi-target session pool.
+The receiver's incoming key names its existing verified transaction.
+Actions name/run-name T1b.3d.8a; exact-head CI required.
+
+The composed A-B-C fixture uses two fresh scoped advertisements in the
+real relay DHT cache, verifies the requester cache misses, and first
+rejects a discovered resource lacking its independent app grant before
+creating any local management grant. The second scope is authorized by
+the trusted owner on both endpoints. The responder listens under its
+already installed policy; the requester starts with scope/Stream only.
+Acquire/accept the real activated endpoints, send and close an exact
+1200-byte Stream, then withdraw transit and verify the live management
+association and application grant are retired. Original replay and
+lifecycle checks remain. The existing controller start now receives an
+absolute monotonic deadline rather than resampling a relative TTL at
+handoff from discovery; migrate all existing callers. The new owner
+reports the last authenticated event's controller result. No separate
+CI or data-plane protocol was introduced.
