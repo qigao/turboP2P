@@ -721,3 +721,21 @@ streams, including graceful CLOSE, while C retains its association.
 Finally withdraw signed transit and verify C grants retire. The A
 authority has room for two management plus three application grants;
 B's one native send-slot limit and existing acceptance gates remain.
+
+### T1b.3d.8b — qualify B as both local Stream destination and transit
+
+CI #248 at `e6c95ce` compiled both native configurations and passed
+25/25 Core/Data targets and 21/22 Management targets. The composed
+three-node regression reported MESH_ERR_TIMEOUT at the shared endpoint
+query assertion (test_mesh_paths.c:3552). Source inspection found the
+actual topology fixture still registered only the first routing endpoint
+(MMA1) on B, inherited from the earlier management-only destination
+checkpoint. The pool now requests a real local MTS1 destination on B as
+well as A-C transit. Register both explicit endpoint descriptors on all
+three nodes for the composed management fixture; preserve the separate
+pure-relay Stream fixture and B's one-slot Fabric capacity. MRP admits
+local destinations only through their registered endpoint callbacks, so
+without MTS1 B cannot acknowledge the corresponding Noise Record. No
+production retry, queue, timeout, authorization or protocol change.
+Keep all three acquisition and exact payload assertions; exact-head CI
+must confirm the complete regression. Workflow/run name T1b.3d.8b.

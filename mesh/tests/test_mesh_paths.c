@@ -4759,9 +4759,12 @@ static void test_routing_real_three(int stream_only) {
             .major=MESH_MGMT_ASSOCIATION_MAJOR,.minor=MESH_MGMT_ASSOCIATION_MINOR,
             .receive=mesh_mgmt_association_routed_receive_v1,.context=n[i]};
         if(stream_only==2) {
+            /* A, B and C are all management AND application destinations.
+             * B also forwards A-C traffic; transit permission does not
+             * register the local MTS1 destination callback. */
             mesh_routing_endpoint_v1_t endpoints[]={management_endpoint,stream_endpoint};
             check_equal(MESH_OK,mesh_routing_create_v1(n[i],signing[i],endpoints,
-                i==1u?1u:2u,&r[i]));
+                sizeof(endpoints)/sizeof(endpoints[0]),&r[i]));
         } else
 #endif
         if(stream_only) {
