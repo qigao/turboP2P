@@ -21,6 +21,29 @@ typedef enum {
   M3_NAMESPACE_LOCAL_CONFLICT = -7,
 } m3_namespace_local_result_t;
 
+typedef enum {
+  M3_NAMESPACE_CHANGE_PUT = 1,
+  M3_NAMESPACE_CHANGE_TOMBSTONE = 2,
+  M3_NAMESPACE_CHANGE_UPDATE_PLACEMENT = 3,
+} m3_namespace_change_type_t;
+
+/** The namespace borrows the key and manifest bytes during application. */
+typedef struct {
+  m3_namespace_change_type_t type;
+  uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE];
+  const uint8_t *bucket;
+  size_t bucket_size;
+  const uint8_t *object_key;
+  size_t object_key_size;
+  const uint8_t *manifest_bytes;
+  size_t manifest_size;
+} m3_namespace_change_v1_t;
+
+typedef struct {
+  uint64_t index;
+  m3_namespace_change_v1_t change;
+} m3_namespace_committed_change_v1_t;
+
 typedef struct m3_namespace_local_entry_s m3_namespace_local_entry_t;
 
 /**
@@ -50,6 +73,15 @@ m3_namespace_local_store_init_v1(m3_namespace_local_store_v1_t *store, size_t ca
                                  size_t max_chunks);
 
 void m3_namespace_local_store_destroy_v1(m3_namespace_local_store_v1_t *store);
+
+/**
+ * Apply a nonempty batch in increasing index order on the exclusive owner.
+ * Success publishes all entries and the final applied index. Any error
+ * restores the original entries, count and applied index in memory.
+ */
+m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
+    size_t entry_count);
 
 /**
  * Apply one already-committed object version. committed_index must advance

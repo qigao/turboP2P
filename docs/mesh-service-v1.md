@@ -934,3 +934,24 @@ legacy adapter delegates to the namespace owner. The live Raft
 provider build and quorum validation remain tracked by #88.
 
 Workflow and run name T1b.3d.10a. Exact-head CI required.
+
+## T1b.3d.10b — Atomic namespace batch replay
+
+CI #289 passed exact `0b53065`. The Raft adapter passes a complete
+committed batch of M3NS frames to the namespace owner. The owner reuses
+the existing PUT, tombstone and placement checks in increasing index
+order. It retains the previous entry for each mutation until the batch
+finishes. The frames stay borrowed for the call and the scratch storage
+is bounded by the number of entries in the batch.
+
+A rejected suffix restores entries in reverse order, including repeated
+changes to the same key. The namespace also restores the previous count
+and applied index. Only a complete batch advances the visible ReadIndex
+fence. The native namespace test checks malformed frames, placement
+conflicts, duplicate indexes, capacity exhaustion and a subsequent
+successful replay that starts at the original index.
+
+This checkpoint covers failure atomicity of the in-memory namespace.
+Durable recovery and live quorum validation remain part of #88.
+
+Workflow and run name T1b.3d.10b. Exact-head CI required.

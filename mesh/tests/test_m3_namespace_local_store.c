@@ -884,6 +884,117 @@ static void test_read_index_admission_and_close(void) {
   m3_namespace_local_store_destroy_v1(&store);
 }
 
+static void test_raft_replay_batch_rollback(void) {
+  static const uint8_t bucket[] = "bkt", primary[] = "primary", secondary[] = "secondary";
+  static const uint8_t overflow[] = "overflow";
+  size_t old_size = 0u, replacement_size = 0u, new_size = 0u;
+  uint8_t *old_manifest = make_manifest(0x21u, &old_size);
+  uint8_t *replacement = make_manifest(0x31u, &replacement_size);
+  uint8_t *new_manifest = make_manifest(0x41u, &new_size);
+  m3_namespace_raft_command_v1_t replace = {
+    .type = M3_NAMESPACE_RAFT_COMMAND_PUT, .tenant_id = {9u},
+    .bucket = bucket, .bucket_size = sizeof(bucket) - 1u,
+    .object_key = primary, .object_key_size = sizeof(primary) - 1u,
+    .manifest_bytes = replacement, .manifest_size = replacement_size
+  };
+  m3_namespace_local_store_v1_t store;
+  init_store(&store, TEST_NAMESPACE_CAPACITY);
+  check_equal(m3_namespace_local_store_apply_put_v1(&store, 1u, replace.tenant_id, bucket,
+      replace.bucket_size, primary, replace.object_key_size, old_manifest, old_size),
+      M3_NAMESPACE_LOCAL_OK);
+
+  m3_namespace_raft_command_v1_t insert = replace;
+  insert.object_key = secondary;
+  insert.object_key_size = sizeof(secondary) - 1u;
+  insert.manifest_bytes = new_manifest;
+  insert.manifest_size = new_size;
+  m3_namespace_raft_command_v1_t place = insert;
+  place.type = M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT;
+  m3_namespace_raft_command_v1_t erase = replace;
+  erase.type = M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE;
+  erase.manifest_bytes = NULL;
+  erase.manifest_size = 0u;
+  m3_namespace_raft_command_v1_t conflict = place;
+  conflict.manifest_bytes = replacement;
+  conflict.manifest_size = replacement_size;
+
+  enum { BATCH_SIZE = 5, PREFIX_SIZE = BATCH_SIZE - 1 };
+  const m3_namespace_raft_command_v1_t commands[BATCH_SIZE] = {
+    replace, insert, place, erase, conflict
+  };
+  uint8_t bytes[BATCH_SIZE][M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES];
+  m3_namespace_raft_entry_v1_t entries[BATCH_SIZE];
+  for (size_t i = 0u; i < BATCH_SIZE; ++i) {
+    size_t size = 0u;
+    check_equal(m3_namespace_raft_command_encode_v1(&commands[i], bytes[i], sizeof(bytes[i]),
+        &size), SALTS_OK);
+    entries[i] = (m3_namespace_raft_entry_v1_t){.index = 3u + i, .bytes = bytes[i], .size = size};
+  }
+  check_equal(m3_namespace_raft_command_apply_batch_v1(&store, entries, 0u),
+      M3_NAMESPACE_LOCAL_INVALID_ARG);
+  check_equal(m3_namespace_raft_command_apply_batch_v1(&store, entries, SIZE_MAX),
+      M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED);
+  check_equal(m3_namespace_raft_command_apply_batch_v1(&store, entries, BATCH_SIZE),
+      M3_NAMESPACE_LOCAL_CONFLICT);
+  check_equal(store.applied_index, 1u);
+  check_equal(store.count, 1u);
+
+  --entries[PREFIX_SIZE].size;
+  check_equal(m3_namespace_raft_command_apply_batch_v1(&store, entries, BATCH_SIZE),
+      M3_NAMESPACE_LOCAL_CORRUPT);
+  check_equal(store.applied_index, 1u);
+  check_equal(store.count, 1u);
+  ++entries[PREFIX_SIZE].size;
+  const uint64_t last_index = entries[PREFIX_SIZE].index;
+  entries[PREFIX_SIZE].index = entries[PREFIX_SIZE - 1u].index;
+  check_equal(m3_namespace_raft_command_apply_batch_v1(&store, entries, BATCH_SIZE),
+      M3_NAMESPACE_LOCAL_OUT_OF_ORDER);
+  check_equal(store.applied_index, 1u);
+  check_equal(store.count, 1u);
+  entries[PREFIX_SIZE].index = last_index;
+
+  insert.object_key = overflow;
+  insert.object_key_size = sizeof(overflow) - 1u;
+  check_equal(m3_namespace_raft_command_encode_v1(&insert, bytes[PREFIX_SIZE],
+      sizeof(bytes[PREFIX_SIZE]), &entries[PREFIX_SIZE].size), SALTS_OK);
+  check_equal(m3_namespace_raft_command_apply_batch_v1(&store, entries, BATCH_SIZE),
+      M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED);
+  check_equal(store.applied_index, 1u);
+  check_equal(store.count, 1u);
+
+  const m3_namespace_lookup_request_v1_t request = {.tenant_id = {9u},
+      .bucket = bucket, .bucket_size = sizeof(bucket) - 1u,
+      .object_key = primary, .object_key_size = sizeof(primary) - 1u,
+      .require_linearizable = 1u};
+  namespace_lookup_capture_t current = {0};
+  check_equal(m3_namespace_local_store_lookup_at_least_v1(&store, entries[0].index, &request,
+      capture_lookup, &current), M3_NAMESPACE_LOOKUP_STALE);
+  check_equal(current.calls, 0u);
+  current = lookup(&store, replace.tenant_id, "bkt", "primary");
+  check_equal(current.result, M3_NAMESPACE_LOOKUP_OK);
+  check_equal(current.manifest_size, old_size);
+  check_equal(current.manifest, old_manifest, old_size);
+  current = lookup(&store, replace.tenant_id, "bkt", "secondary");
+  check_equal(current.result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
+
+  check_equal(m3_namespace_raft_command_apply_batch_v1(&store, entries, PREFIX_SIZE),
+      M3_NAMESPACE_LOCAL_OK);
+  check_equal(store.count, 2u);
+  check_equal(store.applied_index, entries[PREFIX_SIZE - 1u].index);
+  current = lookup(&store, replace.tenant_id, "bkt", "primary");
+  check_equal(current.result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
+  current = lookup(&store, replace.tenant_id, "bkt", "secondary");
+  check_equal(current.result, M3_NAMESPACE_LOOKUP_OK);
+  check_equal(current.applied_index, store.applied_index);
+  check_equal(current.manifest_size, new_size);
+  check_equal(current.manifest, new_manifest, new_size);
+
+  m3_namespace_local_store_destroy_v1(&store);
+  m3_object_manifest_bytes_free_v1(old_manifest);
+  m3_object_manifest_bytes_free_v1(replacement);
+  m3_object_manifest_bytes_free_v1(new_manifest);
+}
+
 static void test_raft_replay_read_index(void) {
   static const uint8_t payload[] = {0x19u, 0u, 0x86u, 0x04u};
   static const m3_namespace_lookup_request_v1_t request = {
@@ -1053,6 +1164,9 @@ spec("M3 local namespace committed state machine") {
     test_named_read_deadline_after_lookup();
   }
   it("keeps the legacy M3NS v1 layout and frame bound") { test_raft_command_wire_compatibility(); }
+  it("rolls back committed batches and replays their prefix from the same index") {
+    test_raft_replay_batch_rollback();
+  }
   it("bounds ReadIndex admission and fences results across owner restarts") {
     test_read_index_admission_and_close();
   }

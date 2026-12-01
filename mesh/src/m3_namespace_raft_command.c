@@ -1,6 +1,7 @@
 #include "m3_namespace_raft_command.h"
 
 #include <core/error_codes.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -146,29 +147,42 @@ int m3_namespace_raft_command_decode_v1(
 m3_namespace_local_result_t m3_namespace_raft_command_apply_v1(
     m3_namespace_local_store_v1_t *store, uint64_t committed_index,
     const uint8_t *bytes, size_t size) {
-  if (!store || !store->open || committed_index == 0u)
+  const m3_namespace_raft_entry_v1_t entry = {
+      .index = committed_index, .bytes = bytes, .size = size};
+  return m3_namespace_raft_command_apply_batch_v1(store, &entry, 1u);
+}
+
+m3_namespace_local_result_t m3_namespace_raft_command_apply_batch_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_raft_entry_v1_t *entries,
+    size_t entry_count) {
+  if (!store || !store->open || !entries || !entry_count)
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  if (entry_count > SIZE_MAX / sizeof(*entries) ||
+      entry_count > SIZE_MAX / sizeof(m3_namespace_committed_change_v1_t))
+    return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
 
-  m3_namespace_raft_command_v1_t command;
-  if (m3_namespace_raft_command_decode_v1(bytes, size, &command) != SALTS_OK)
-    return M3_NAMESPACE_LOCAL_CORRUPT;
+  m3_namespace_committed_change_v1_t single;
+  m3_namespace_committed_change_v1_t *changes = entry_count == 1u
+      ? &single : malloc(entry_count * sizeof(*changes));
+  if (!changes)
+    return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
 
-  switch (command.type) {
-  case M3_NAMESPACE_RAFT_COMMAND_PUT:
-    return m3_namespace_local_store_apply_put_v1(
-        store, committed_index, command.tenant_id, command.bucket, command.bucket_size,
-        command.object_key, command.object_key_size, command.manifest_bytes,
-        command.manifest_size);
-  case M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE:
-    return m3_namespace_local_store_apply_tombstone_v1(
-        store, committed_index, command.tenant_id, command.bucket, command.bucket_size,
-        command.object_key, command.object_key_size);
-  case M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT:
-    return m3_namespace_local_store_apply_update_placement_v1(
-        store, committed_index, command.tenant_id, command.bucket, command.bucket_size,
-        command.object_key, command.object_key_size, command.manifest_bytes,
-        command.manifest_size);
-  default:
-    return M3_NAMESPACE_LOCAL_CORRUPT;
+  m3_namespace_local_result_t result = M3_NAMESPACE_LOCAL_OK;
+  for (size_t i = 0u; i < entry_count; ++i) {
+    if (entries[i].index == 0u) {
+      result = M3_NAMESPACE_LOCAL_INVALID_ARG;
+      break;
+    }
+    if (m3_namespace_raft_command_decode_v1(entries[i].bytes, entries[i].size,
+          &changes[i].change) != SALTS_OK) {
+      result = M3_NAMESPACE_LOCAL_CORRUPT;
+      break;
+    }
+    changes[i].index = entries[i].index;
   }
+  if (result == M3_NAMESPACE_LOCAL_OK)
+    result = m3_namespace_local_store_apply_batch_v1(store, changes, entry_count);
+  if (changes != &single)
+    free(changes);
+  return result;
 }

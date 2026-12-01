@@ -10,23 +10,20 @@ extern "C" {
 #define M3_NAMESPACE_RAFT_COMMAND_VERSION 1u
 #define M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES 512u
 
-typedef enum {
-  M3_NAMESPACE_RAFT_COMMAND_PUT = 1,
-  M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE = 2,
-  M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT = 3,
-} m3_namespace_raft_command_type_t;
+/* These operation codes are part of the M3NS v1 wire format. */
+typedef m3_namespace_change_type_t m3_namespace_raft_command_type_t;
+#define M3_NAMESPACE_RAFT_COMMAND_PUT M3_NAMESPACE_CHANGE_PUT
+#define M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE M3_NAMESPACE_CHANGE_TOMBSTONE
+#define M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT M3_NAMESPACE_CHANGE_UPDATE_PLACEMENT
 
 /** Borrowed command view. The canonical encoder copies all bytes. */
+typedef m3_namespace_change_v1_t m3_namespace_raft_command_v1_t;
+
 typedef struct {
-  m3_namespace_raft_command_type_t type;
-  uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE];
-  const uint8_t *bucket;
-  size_t bucket_size;
-  const uint8_t *object_key;
-  size_t object_key_size;
-  const uint8_t *manifest_bytes;
-  size_t manifest_size;
-} m3_namespace_raft_command_v1_t;
+  uint64_t index;
+  const uint8_t *bytes;
+  size_t size;
+} m3_namespace_raft_entry_v1_t;
 
 /** Write the canonical M3NS v1 frame within its 512-byte entry bound.
  * Returns SALTS_OK or SALTS_EINVAL. On error out_size is zero when supplied. */
@@ -46,6 +43,15 @@ int m3_namespace_raft_command_decode_v1(
 m3_namespace_local_result_t m3_namespace_raft_command_apply_v1(
     m3_namespace_local_store_v1_t *store, uint64_t committed_index,
     const uint8_t *bytes, size_t size);
+
+/**
+ * Decode a nonempty batch of committed frames and apply it as one namespace
+ * update on the exclusive owner. Frames are borrowed until return.
+ * Malformed frames return CORRUPT. Store errors propagate after rollback.
+ */
+m3_namespace_local_result_t m3_namespace_raft_command_apply_batch_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_raft_entry_v1_t *entries,
+    size_t entry_count);
 
 #ifdef __cplusplus
 }

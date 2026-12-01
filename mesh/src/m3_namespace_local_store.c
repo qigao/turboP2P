@@ -24,6 +24,30 @@ struct m3_namespace_local_entry_s {
   uint64_t committed_index;
 };
 
+typedef struct {
+  m3_namespace_local_entry_t *entry;
+  m3_namespace_local_entry_t before;
+} m3_namespace_entry_undo_t;
+
+static void restore_entry(const m3_namespace_entry_undo_t *undo) {
+  m3_namespace_local_entry_t *entry = undo->entry;
+  free(entry->manifest_bytes);
+  if (!undo->before.occupied) {
+    free(entry->bucket);
+    free(entry->object_key);
+  }
+  *entry = undo->before;
+}
+
+/* Preserve the previous manifest until the batch's outcome is known. */
+static void retire_entry(m3_namespace_entry_undo_t previous, m3_namespace_entry_undo_t *undo) {
+  if (undo) {
+    *undo = previous;
+  } else {
+    free(previous.before.manifest_bytes);
+  }
+}
+
 /*
  * On-disk V1 snapshot layout (big-endian). A snapshot is owned by this module;
  * nothing outside the store may read it. The 64-byte header is followed by one
@@ -273,7 +297,7 @@ static m3_namespace_local_result_t namespace_put(
     m3_namespace_local_store_v1_t *store, uint64_t committed_index, const char *root,
     const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
     size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
-    const uint8_t *manifest_bytes, size_t manifest_size) {
+    const uint8_t *manifest_bytes, size_t manifest_size, m3_namespace_entry_undo_t *undo) {
   m3_namespace_local_entry_t *entry;
   m3_object_manifest_owned_v2_t manifest = {0};
   uint8_t *bucket_copy = NULL;
@@ -318,7 +342,7 @@ static m3_namespace_local_result_t namespace_put(
     goto failed;
   memcpy(manifest_copy, manifest_bytes, manifest_size);
 
-  const m3_namespace_local_entry_t previous = *entry;
+  const m3_namespace_entry_undo_t previous = {.entry = entry, .before = *entry};
   const uint64_t previous_index = store->applied_index;
   if (is_new) {
     memcpy(entry->tenant_id, tenant_id, sizeof(entry->tenant_id));
@@ -338,14 +362,14 @@ static m3_namespace_local_result_t namespace_put(
     /* The exclusive owner can serialize the staged state without exposing it. */
     failure = m3_namespace_local_store_persist_v1(store, root);
     if (failure != M3_NAMESPACE_LOCAL_OK) {
-      *entry = previous;
+      restore_entry(&previous);
       store->applied_index = previous_index;
       if (is_new)
         store->count--;
-      goto failed;
+      return failure;
     }
   }
-  free(previous.manifest_bytes);
+  retire_entry(previous, undo);
   return M3_NAMESPACE_LOCAL_OK;
 
 failed:
@@ -361,7 +385,7 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
     size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
     const uint8_t *manifest_bytes, size_t manifest_size) {
   return namespace_put(store, committed_index, NULL, tenant_id, bucket, bucket_size,
-                       object_key, object_key_size, manifest_bytes, manifest_size);
+                       object_key, object_key_size, manifest_bytes, manifest_size, NULL);
 }
 
 m3_namespace_local_result_t m3_namespace_local_store_commit_put_v1(
@@ -374,14 +398,15 @@ m3_namespace_local_result_t m3_namespace_local_store_commit_put_v1(
   if (store->applied_index == UINT64_MAX)
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
   return namespace_put(store, store->applied_index + 1u, root, tenant_id, bucket, bucket_size,
-                       object_key, object_key_size, manifest_bytes, manifest_size);
+                       object_key, object_key_size, manifest_bytes, manifest_size, NULL);
 }
 
-m3_namespace_local_result_t m3_namespace_local_store_apply_update_placement_v1(
+static m3_namespace_local_result_t namespace_update_placement(
     m3_namespace_local_store_v1_t *store, uint64_t committed_index,
     const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE],
     const uint8_t *bucket, size_t bucket_size, const uint8_t *object_key,
-    size_t object_key_size, const uint8_t *manifest_bytes, size_t manifest_size) {
+    size_t object_key_size, const uint8_t *manifest_bytes, size_t manifest_size,
+    m3_namespace_entry_undo_t *undo) {
   m3_object_manifest_owned_v2_t incoming = {0};
   m3_object_manifest_owned_v2_t stored = {0};
   m3_namespace_local_entry_t *entry;
@@ -432,19 +457,29 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_update_placement_v1(
   if (!manifest_copy)
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
   memcpy(manifest_copy, manifest_bytes, manifest_size);
-  free(entry->manifest_bytes);
+  const m3_namespace_entry_undo_t previous = {.entry = entry, .before = *entry};
   entry->manifest_bytes = manifest_copy;
   entry->manifest_size = manifest_size;
   entry->committed_index = committed_index;
   entry->tombstoned = 0u;
   store->applied_index = committed_index;
+  retire_entry(previous, undo);
   return M3_NAMESPACE_LOCAL_OK;
 }
 
-m3_namespace_local_result_t m3_namespace_local_store_apply_tombstone_v1(
+m3_namespace_local_result_t m3_namespace_local_store_apply_update_placement_v1(
     m3_namespace_local_store_v1_t *store, uint64_t committed_index,
-    const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
-    size_t bucket_size, const uint8_t *object_key, size_t object_key_size) {
+    const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE],
+    const uint8_t *bucket, size_t bucket_size, const uint8_t *object_key,
+    size_t object_key_size, const uint8_t *manifest_bytes, size_t manifest_size) {
+  return namespace_update_placement(store, committed_index, tenant_id, bucket, bucket_size,
+      object_key, object_key_size, manifest_bytes, manifest_size, NULL);
+}
+
+static m3_namespace_local_result_t namespace_tombstone(m3_namespace_local_store_v1_t *store,
+    uint64_t committed_index, const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE],
+    const uint8_t *bucket, size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
+    m3_namespace_entry_undo_t *undo) {
   m3_namespace_local_entry_t *entry;
 
   if (!store || !store->open || !tenant_id ||
@@ -459,13 +494,81 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_tombstone_v1(
 
   entry = find_entry(store, tenant_id, bucket, bucket_size, object_key, object_key_size);
   if (entry) {
-    free(entry->manifest_bytes);
+    const m3_namespace_entry_undo_t previous = {.entry = entry, .before = *entry};
     entry->manifest_bytes = NULL;
     entry->manifest_size = 0u;
     entry->committed_index = committed_index;
     entry->tombstoned = 1u;
+    retire_entry(previous, undo);
   }
   store->applied_index = committed_index;
+  return M3_NAMESPACE_LOCAL_OK;
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_apply_tombstone_v1(
+    m3_namespace_local_store_v1_t *store, uint64_t committed_index,
+    const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
+    size_t bucket_size, const uint8_t *object_key, size_t object_key_size) {
+  return namespace_tombstone(store, committed_index, tenant_id, bucket, bucket_size,
+      object_key, object_key_size, NULL);
+}
+
+static m3_namespace_local_result_t apply_change(m3_namespace_local_store_v1_t *store,
+    const m3_namespace_committed_change_v1_t *entry, m3_namespace_entry_undo_t *undo) {
+  const m3_namespace_change_v1_t *change = &entry->change;
+  switch (change->type) {
+  case M3_NAMESPACE_CHANGE_PUT:
+    return namespace_put(store, entry->index, NULL, change->tenant_id, change->bucket,
+        change->bucket_size, change->object_key, change->object_key_size,
+        change->manifest_bytes, change->manifest_size, undo);
+  case M3_NAMESPACE_CHANGE_TOMBSTONE:
+    return namespace_tombstone(store, entry->index, change->tenant_id, change->bucket,
+        change->bucket_size, change->object_key, change->object_key_size, undo);
+  case M3_NAMESPACE_CHANGE_UPDATE_PLACEMENT:
+    return namespace_update_placement(store, entry->index, change->tenant_id, change->bucket,
+        change->bucket_size, change->object_key, change->object_key_size,
+        change->manifest_bytes, change->manifest_size, undo);
+  default:
+    return M3_NAMESPACE_LOCAL_CORRUPT;
+  }
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
+    size_t entry_count) {
+  if (!store || !store->open || !entries || !entry_count)
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  if (entry_count == 1u)
+    return apply_change(store, entries, NULL);
+  if (entry_count > SIZE_MAX / sizeof(*entries) ||
+      entry_count > SIZE_MAX / sizeof(m3_namespace_entry_undo_t))
+    return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
+
+  m3_namespace_entry_undo_t *undo = calloc(entry_count, sizeof(*undo));
+  if (!undo)
+    return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
+
+  const uint64_t previous_index = store->applied_index;
+  const size_t previous_count = store->count;
+  size_t applied = 0u;
+  for (; applied < entry_count; ++applied) {
+    const m3_namespace_local_result_t result = apply_change(store, &entries[applied], &undo[applied]);
+    if (result == M3_NAMESPACE_LOCAL_OK)
+      continue;
+    /* Repeated changes to one key restore its original manifest in reverse. */
+    while (applied > 0u) {
+      const m3_namespace_entry_undo_t *previous = &undo[--applied];
+      if (previous->entry)
+        restore_entry(previous);
+    }
+    store->count = previous_count;
+    store->applied_index = previous_index;
+    free(undo);
+    return result;
+  }
+  for (size_t i = 0u; i < applied; ++i)
+    free(undo[i].before.manifest_bytes);
+  free(undo);
   return M3_NAMESPACE_LOCAL_OK;
 }
 

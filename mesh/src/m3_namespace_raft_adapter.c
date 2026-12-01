@@ -38,14 +38,24 @@ static int apply_batch(void *context, const tr_raft_entry_t *entries,
       !entries || entry_count == 0u) {
     return SALTS_EINVAL;
   }
+  if (entry_count > SIZE_MAX / sizeof(*entries) ||
+      entry_count > SIZE_MAX / sizeof(m3_namespace_raft_entry_v1_t))
+    return SALTS_ENOMEM;
+
+  m3_namespace_raft_entry_v1_t single;
+  m3_namespace_raft_entry_v1_t *frames = entry_count == 1u
+      ? &single : malloc(entry_count * sizeof(*frames));
+  if (!frames)
+    return SALTS_ENOMEM;
   for (size_t i = 0u; i < entry_count; ++i) {
-    const m3_namespace_local_result_t result = m3_namespace_raft_command_apply_v1(
-        adapter->reads.store, entries[i].index, entries[i].data, entries[i].data_length);
-    if (result != M3_NAMESPACE_LOCAL_OK) {
-      return map_store_result(result);
-    }
+    frames[i] = (m3_namespace_raft_entry_v1_t){
+        .index = entries[i].index, .bytes = entries[i].data, .size = entries[i].data_length};
   }
-  return SALTS_OK;
+  const m3_namespace_local_result_t result =
+      m3_namespace_raft_command_apply_batch_v1(adapter->reads.store, frames, entry_count);
+  if (frames != &single)
+    free(frames);
+  return map_store_result(result);
 }
 
 static m3_namespace_lookup_result_t submit_read_index(void *context, uint64_t request_id) {
