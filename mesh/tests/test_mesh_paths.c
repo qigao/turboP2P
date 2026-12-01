@@ -4878,7 +4878,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
             .signer=k==2u?middle_signer:templates[k].signer,
             .dispatch=k==2u?side_template->dispatch:templates[k].dispatch,
             .association_capacity=1u,.request_capacity=3u,.control_capacity=2u,
-            .catalog_capacity=k==1u?4u:12u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=30000u};
+            .catalog_capacity=k==1u?4u:12u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=120000u};
 #ifdef MESH_TEST_ROUTED_OBJECT
         if(k==0u) {
             cfg.stream.receiver=routed_object_receiver;
@@ -5469,6 +5469,16 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[2],grants[1][2]));
     mesh_mgmt_service_publisher_destroy_v1(&middle_publisher);
     mesh_mgmt_crypto_wipe(middle_signer.private_key,sizeof(middle_signer.private_key));
+    /* The unrelated C association must still be live before its route is
+     * revoked. A fixture lifetime expiring first is not a routing proof. */
+    for(size_t k=0;k<2u;++k) {
+        const uint8_t *remote=k?management->initiator_node_id:management->responder_node_id;
+        mesh_service_access_peer_info_v1_t before=access_peer_info(access[k],remote);
+        check_equal(MESH_MGMT_ASSOCIATION_ESTABLISHED,before.management.state);
+        check_equal(MESH_OK,before.management.result);
+        check_true(before.management.grant_generation!=0u);
+        check_equal(before.management.grant_generation,mesh_service_authority_authorize_v1(auth[k],management));
+    }
     ++top->sequence; top->members[routing_index(top,ids[1])].transit=0u;
     for(size_t k=0;k<3u;++k) check_equal(MESH_OK,routing_apply(router[k],top,issuer));
     deadline=monotonic_ms()+5000u;
@@ -5523,9 +5533,13 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     uint8_t cert[2][MESH_MGMT_CERTIFICATE_V1_SIZE],cert_pub[32],issuer_hash[32];
     check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(cert_seed,cert_pub));
     check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_blake2b_256(cert_pub,32u,issuer_hash));
+    /* Keep the fixture identities valid for the entire composed native
+     * scenario, including the intentional no-response deadline. A signed
+     * 15-second service advertisement must not outlive its certificate.
+     * Expiration tests use independent short task/association deadlines. */
     uint64_t wall=realtime_ms();
-    service_test_certificate(&claim,0,ids[0],cert_seed,1u,1u,wall-1000u,wall+60000u,cert[0]);
-    service_test_certificate(&claim,1,ids[2],cert_seed,1u,2u,wall-1000u,wall+60000u,cert[1]);
+    service_test_certificate(&claim,0,ids[0],cert_seed,1u,1u,wall-1000u,wall+180000u,cert[0]);
+    service_test_certificate(&claim,1,ids[2],cert_seed,1u,2u,wall-1000u,wall+180000u,cert[1]);
     mesh_service_authority_v1_t authority[2]={0},middle_authority={0};
     mesh_mgmt_association_registry_t *registry[2]={0},*middle_registry=NULL;
     mesh_mgmt_association_t *s[2]={0},*side[2]={0};
@@ -5566,7 +5580,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         cfg.dispatch.replay.capacity=16u; cfg.dispatch.replay.ttl_ms=15000u;
         check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[i],&cfg,keys[k],&s[i]));
         check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registry[i],&claim,backend,
-            monotonic_ms()+60000u,&cfg.policy_generation));
+            monotonic_ms()+180000u,&cfg.policy_generation));
         check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],&claim));
         uint8_t wrong[32]={0x42};
         check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[i],&cfg,wrong,&s[i]));
@@ -5677,7 +5691,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     memset(side_claim.responder_node_id,0x35,32u);
     check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(middle_principal,side_claim.responder_principal_key));
     uint8_t middle_cert[MESH_MGMT_CERTIFICATE_V1_SIZE];
-    service_test_certificate(&side_claim,1,ids[1],cert_seed,1u,3u,wall-1000u,wall+60000u,middle_cert);
+    service_test_certificate(&side_claim,1,ids[1],cert_seed,1u,3u,wall-1000u,wall+180000u,middle_cert);
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority[0],middle_cert,sizeof(middle_cert)));
     check_equal(MESH_OK,mesh_service_authority_init_v1(&middle_authority,f[1],claim.mesh_id_hash,cert_pub,2u,2u));
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&middle_authority,cert[0],sizeof(cert[0])));
@@ -5787,7 +5801,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     /* A certificate renewal is a new identity lifetime even with the
      * same principal and member keys. It cannot inherit an old policy. */
     uint8_t renewed[MESH_MGMT_CERTIFICATE_V1_SIZE];
-    service_test_certificate(&side_claim,1,ids[1],cert_seed,2u,4u,wall-1000u,wall+60000u,renewed);
+    service_test_certificate(&side_claim,1,ids[1],cert_seed,2u,4u,wall-1000u,wall+180000u,renewed);
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority[0],renewed,sizeof(renewed)));
     side_local_cfg.policy_generation=replacement_policy;
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[0],&side_local_cfg,keys[0],&side[0]));

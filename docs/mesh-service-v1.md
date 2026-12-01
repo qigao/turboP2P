@@ -388,3 +388,22 @@ injection. The callback-boundary fence is production code; further
 native late-response/active-CLOSE qualification remains. No new
 protocol, CI executable, background owner or compatibility API.
 Workflow/run name T1b.3d.9j; exact-head CI required.
+
+
+### T1b.3d.9j — CI #265 fixture lifetime correction
+
+Exact HEAD `e7d9d18`: Core/Data 25/25, Management/Object 21/22.
+The composed real three-node test fails while publishing a scoped
+service record (publisher result IDENTITY_FAILED, -3) around the
+45-second mark. Its original 60-second test certificate no longer
+covers the publisher's required full 15-second signed frame TTL.
+This is the production publisher enforcing the existing identity
+lifetime rule. Keep that rule unchanged. Use 180-second certificates
+for this specific composed fixture, a 180-second original management
+policy, and a 120-second ordinary fixture association lifetime so the
+independent C association survives the additional Object gates.
+Explicitly assert that C is established and authorized before revoking
+its route. The actual 50-ms association-expiry case, 5-second Pull
+deadline, frame TTL, catalog TTL, request and ticket limits, original
+grant revocation and regrant assertions remain unchanged. No skipped
+test, retry or weakened production checks. Exact-head CI required.
