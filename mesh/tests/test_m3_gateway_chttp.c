@@ -142,8 +142,13 @@ static void expect_response(gateway_fixture *fixture, const gateway_request *req
   const int result = request->method == CHTTP_METHOD_PUT ?
       chttp_put(&fixture->client, &options, &response, &error) :
       chttp_get(&fixture->client, &options, &response, &error);
-  check_equal(SALTS_OK, result);
-  check_equal(status, response.status_code);
+  if (status == 413u && result == SALTS_EPROTO) {
+    /* H1 can terminate the upload at framing admission before exposing 413. */
+    check_equal(0u, response.status_code);
+  } else {
+    check_equal(SALTS_OK, result);
+    check_equal(status, response.status_code);
+  }
   if (body || status == 200u)
     check_equal(size, response.body_size);
   if (body)
@@ -232,8 +237,9 @@ static void test_local_signed_get(void) {
 static void test_local_signed_put(void) {
   static const char uploaded[] = "/objects/uploaded";
   static const char failed[] = "/objects/failed";
-  static const uint8_t multi_chunk[TEST_MAX_CHUNK_BYTES + 13u] = {
-    0xffu, [TEST_MAX_CHUNK_BYTES] = 0x42u, [TEST_MAX_CHUNK_BYTES + 12u] = 0xffu
+  static const char too_large[] = "/objects/too-large";
+  static const uint8_t multi_chunk[TEST_MAX_OBJECT_BYTES] = {
+    0xffu, [TEST_MAX_CHUNK_BYTES] = 0x42u, [TEST_MAX_OBJECT_BYTES - 1u] = 0xffu
   };
   static const uint8_t rejected[] = "rejected bytes";
   static const uint8_t oversized[TEST_MAX_OBJECT_BYTES + 1u] = {0};
@@ -264,7 +270,8 @@ static void test_local_signed_put(void) {
   expect_put(&fixture, &reader, uploaded, rejected, sizeof(rejected), NULL, 403u, "object write denied");
   expect_put(&fixture, &writer, uploaded, rejected, sizeof(rejected), EMPTY_PAYLOAD_SHA256,
       400u, "object digest mismatch");
-  expect_put(&fixture, &writer, uploaded, oversized, sizeof(oversized), NULL, 413u, NULL);
+  expect_put(&fixture, &writer, too_large, oversized, sizeof(oversized), NULL, 413u, NULL);
+  expect_get(&fixture, &reader, too_large, too_large, 404u, NOT_FOUND, sizeof(NOT_FOUND) - 1u);
   expect_put(&fixture, &writer, uploaded, multi_chunk, sizeof(multi_chunk), NULL, 200u, NULL);
   expect_get(&fixture, &reader, uploaded, uploaded, 200u, multi_chunk, sizeof(multi_chunk));
   expect_put(&fixture, &writer, uploaded, PAYLOAD, sizeof(PAYLOAD), NULL, 200u, NULL);
