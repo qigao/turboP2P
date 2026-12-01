@@ -1032,3 +1032,26 @@ and migration from the legacy SQLite deployment remain tracked by #88.
 The default CI lanes continue to build the base Mesh profiles.
 
 Workflow and run name T1b.3d.10e. Exact-head CI required.
+
+## T1b.3d.10f — Own WAL startup and shutdown in the namespace adapter
+
+CI #293 passed exact `32725b6`. The WAL-backed adapter opens storage,
+restores its checkpoint and lets the Raft service replay the committed
+suffix. Startup uses a second entry table at the configured namespace
+capacity. It moves the recovered entries to the caller's stable store
+address only after the service has applied the recovered commit index.
+A failed startup releases the staging state and the WAL lock without
+publishing any entries.
+
+Checked close seals read admission and completes pending callbacks with
+UNAVAILABLE. It releases the service before the WAL and clears the
+adapter handle. A close attempted from an active completion returns
+EBUSY and the current owner continues shutdown.
+
+The opt-in WAL test forces a replay failure with insufficient namespace
+capacity, then reopens the same WAL with sufficient capacity. It also
+checks completion during close and restores a subsequent committed
+write on another reopen. The gateway and multi-voter profiles remain
+tracked by #88.
+
+Workflow and run name T1b.3d.10f. Exact-head CI required.

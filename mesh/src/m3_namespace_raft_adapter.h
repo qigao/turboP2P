@@ -18,6 +18,37 @@ extern "C" {
 
 typedef struct m3_namespace_raft_adapter_s m3_namespace_raft_adapter_v1_t;
 
+typedef struct {
+  tr_raft_wal_storage_config_t wal;
+  tr_raft_core_config_t core;
+  tr_raft_transport_t transport;
+  size_t max_pending_reads;
+} m3_namespace_raft_wal_config_v1_t;
+
+/**
+ * Open a WAL-backed adapter on the exclusive owner. The WAL supplies the
+ * persisted recovery fields. The caller supplies bootstrap voters and
+ * learners, timing and transport. The adapter owns the WAL and service.
+ * The initialized empty store and transport contexts must outlive it.
+ * Success publishes the recovered namespace after committed replay.
+ * Failure preserves the caller's store and clears out_adapter.
+ */
+int m3_namespace_raft_adapter_open_wal_v1(
+    const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
+    m3_namespace_raft_adapter_v1_t **out_adapter);
+
+/**
+ * Close read admission and complete outstanding reads with UNAVAILABLE.
+ * The callback may observe EBUSY from a reentrant close. Otherwise close
+ * consumes the handle and clears it, including on a WAL close error.
+ * An owned service is released before its WAL. The caller retains the store.
+ */
+int m3_namespace_raft_adapter_close_v1(m3_namespace_raft_adapter_v1_t **adapter);
+
+/** Borrow the service for owner-thread progress and transport delivery.
+ * Service operations and transport callbacks finish before close. */
+tr_raft_service_t *m3_namespace_raft_adapter_service_v1(m3_namespace_raft_adapter_v1_t *adapter);
+
 /**
  * Prepare a fresh namespace and the recovery fields of core from one open
  * WAL recovery. Keep recovery alive through service creation because core
@@ -31,6 +62,7 @@ int m3_namespace_raft_restore_wal_v1(m3_namespace_local_store_v1_t *store,
 int m3_namespace_raft_adapter_create_v1(
     m3_namespace_local_store_v1_t *store, size_t max_pending_reads,
     m3_namespace_raft_adapter_v1_t **out_adapter);
+/** Compatibility destruction for externally owned services. */
 void m3_namespace_raft_adapter_destroy_v1(
     m3_namespace_raft_adapter_v1_t *adapter);
 

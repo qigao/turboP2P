@@ -10,7 +10,9 @@ _Static_assert(M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES <= TR_RAFT_MAX_ENTRY_BYTES,
 
 struct m3_namespace_raft_adapter_s {
   tr_raft_service_t *service;
+  tr_raft_wal_storage_t *wal;
   m3_namespace_read_index_v1_t reads;
+  uint8_t closing;
 };
 
 static int map_store_result(m3_namespace_local_result_t result) {
@@ -98,7 +100,7 @@ static int apply_batch(void *context, const tr_raft_entry_t *entries,
   m3_namespace_raft_adapter_v1_t *adapter =
       (m3_namespace_raft_adapter_v1_t *)context;
 
-  if (!adapter || !adapter->reads.store || adapter->reads.closing ||
+  if (!adapter || !adapter->reads.store || adapter->closing ||
       !entries || entry_count == 0u) {
     return SALTS_EINVAL;
   }
@@ -159,10 +161,97 @@ int m3_namespace_raft_adapter_create_v1(
   return SALTS_OK;
 }
 
-void m3_namespace_raft_adapter_destroy_v1(
-    m3_namespace_raft_adapter_v1_t *adapter) {
-  if (adapter && m3_namespace_read_index_close_v1(&adapter->reads) == SALTS_OK)
-    free(adapter);
+int m3_namespace_raft_adapter_close_v1(m3_namespace_raft_adapter_v1_t **owner) {
+  if (!owner)
+    return SALTS_EINVAL;
+  m3_namespace_raft_adapter_v1_t *adapter = *owner;
+  if (!adapter)
+    return SALTS_OK;
+  if (adapter->closing)
+    return SALTS_EBUSY;
+  adapter->closing = 1u;
+  int result = m3_namespace_read_index_close_v1(&adapter->reads);
+  if (result != SALTS_OK) {
+    adapter->closing = 0u;
+    return result;
+  }
+  *owner = NULL;
+  if (adapter->wal) {
+    tr_raft_service_destroy(adapter->service);
+    result = tr_raft_wal_storage_close(adapter->wal);
+  }
+  free(adapter);
+  return result;
+}
+
+void m3_namespace_raft_adapter_destroy_v1(m3_namespace_raft_adapter_v1_t *adapter) {
+  (void)m3_namespace_raft_adapter_close_v1(&adapter);
+}
+
+int m3_namespace_raft_adapter_open_wal_v1(
+    const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
+    m3_namespace_raft_adapter_v1_t **out_adapter) {
+  if (!out_adapter)
+    return SALTS_EINVAL;
+  *out_adapter = NULL;
+  if (!config || !store || !store->open || store->count || store->applied_index)
+    return SALTS_EINVAL;
+
+  m3_namespace_local_store_v1_t staged = {0};
+  m3_namespace_raft_adapter_v1_t *adapter = NULL;
+  tr_raft_wal_recovery_t recovery = {0};
+  tr_raft_service_config_t service = {.core = config->core, .transport = config->transport};
+  int result = map_store_result(m3_namespace_local_store_init_v1(&staged,
+      store->capacity, store->max_bucket_bytes, store->max_object_key_bytes,
+      store->max_manifest_bytes, store->max_object_bytes, store->max_chunks));
+  if (result != SALTS_OK)
+    return result;
+
+  result = m3_namespace_raft_adapter_create_v1(&staged, config->max_pending_reads, &adapter);
+  if (result != SALTS_OK)
+    goto finish;
+  result = tr_raft_wal_storage_open(&config->wal, &adapter->wal);
+  if (result != SALTS_OK)
+    goto finish;
+  result = tr_raft_wal_storage_load(adapter->wal, &recovery);
+  if (result != SALTS_OK)
+    goto finish;
+  result = m3_namespace_raft_restore_wal_v1(&staged, &recovery, &service.core);
+  if (result != SALTS_OK)
+    goto finish;
+  result = tr_raft_wal_storage_bind(adapter->wal, &service.storage);
+  if (result != SALTS_OK)
+    goto finish;
+  service.state_machine = m3_namespace_raft_state_machine_v1(adapter);
+  result = tr_raft_service_create(&service, &adapter->service);
+  if (result != SALTS_OK)
+    goto finish;
+  result = tr_raft_service_poll(adapter->service);
+  if (result != SALTS_OK)
+    goto finish;
+  tr_raft_service_status_t status;
+  result = tr_raft_service_status(adapter->service, &status);
+  if (result == SALTS_OK && status.core.applied_index < recovery.commit_index)
+    result = SALTS_EBUSY;
+
+finish:
+  tr_raft_wal_recovery_destroy(&recovery);
+  if (result != SALTS_OK) {
+    (void)m3_namespace_raft_adapter_close_v1(&adapter);
+    m3_namespace_local_store_destroy_v1(&staged);
+    return result;
+  }
+
+  /* Move the recovered entries into the caller's stable store address. */
+  m3_namespace_local_store_destroy_v1(store);
+  *store = staged;
+  adapter->reads.store = store;
+  *out_adapter = adapter;
+  return SALTS_OK;
+}
+
+tr_raft_service_t *m3_namespace_raft_adapter_service_v1(m3_namespace_raft_adapter_v1_t *adapter) {
+  return adapter && !adapter->closing ? adapter->service : NULL;
 }
 
 tr_raft_state_machine_t m3_namespace_raft_state_machine_v1(
@@ -170,7 +259,7 @@ tr_raft_state_machine_t m3_namespace_raft_state_machine_v1(
   tr_raft_state_machine_t state_machine;
 
   memset(&state_machine, 0, sizeof(state_machine));
-  if (adapter && adapter->reads.store && !adapter->reads.closing) {
+  if (adapter && adapter->reads.store && !adapter->closing) {
     state_machine.context = adapter;
     state_machine.apply_batch = apply_batch;
   }
@@ -179,7 +268,7 @@ tr_raft_state_machine_t m3_namespace_raft_state_machine_v1(
 
 int m3_namespace_raft_adapter_bind_service_v1(
     m3_namespace_raft_adapter_v1_t *adapter, tr_raft_service_t *service) {
-  if (!adapter || !adapter->reads.store || adapter->reads.closing || !service ||
+  if (!adapter || !adapter->reads.store || adapter->closing || !service ||
       (adapter->service && adapter->service != service)) {
     return SALTS_EINVAL;
   }
@@ -228,7 +317,7 @@ int m3_namespace_raft_propose_v1(
   tr_raft_proposal_t proposal;
   int result;
 
-  if (!adapter || !adapter->service || adapter->reads.closing || command_id == 0u ||
+  if (!adapter || !adapter->service || adapter->closing || command_id == 0u ||
       !out_receipt) {
     return SALTS_EINVAL;
   }
