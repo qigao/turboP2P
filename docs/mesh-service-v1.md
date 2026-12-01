@@ -680,3 +680,37 @@ ticket/stream policy; this does not yet provide unrestricted
 dynamic gateway provisioning. No new network owner, wire type,
 CI file or executable. Exact-head CI required; workflow/run
 name T1b.3d.9r.
+
+## T1b.3d.9s — Bounded destination Object Pull registry
+
+CI #276 passed exact `c0ba27a`. The destination Object registry
+owns each admitted request sender and its stable CAS importer in
+one fixed-capacity slot. Service Access selects a response using
+the original source node, Stream ID, epoch and admission
+generation. The existing importer checks the full claim, grant
+generation and deadline. Both directions retain their existing
+Service Access and Endpoint Registry ownership. The trusted owner
+installs the directional policies and arms each importer after
+its original request drains.
+
+Each active or settled slot reserves its outgoing acquisition
+key and its peer-scoped incoming response key until release.
+Duplicate and full registry requests leave the scheduler's plan
+pending. Policy or Access admission failures preserve the exact
+error without a child. Accepted slots advance once per owner
+progress pass and deliver each scheduler terminal after checked
+drain. Query copies status and a successfully drained importer
+can issue its existing signed CAS receipt. Cancel targets one
+slot. Release and destroy require the original borrowers to
+settle. Generation checks reject stale handles after slot reuse.
+
+The existing native fixture now exercises two concurrent Pulls
+for the same missing CID from the same source into one CAS.
+Both original response endpoints are accepted before DATA. The
+two tasks complete with distinct signed receipt request IDs and
+one CAS publication. The fixture also checks wrong source and
+admission generation, duplicate and full admission, terminal
+capacity, slot reuse and queued cancellation.
+Existing distinct-peer and storage-failure cases use this registry
+too. Gateway and namespace integration remains tracked by #88.
+Workflow and run name T1b.3d.9s. Exact-head CI required.

@@ -1040,3 +1040,14 @@ states distinguish policy from transport ownership. Admission
 errors and cancellation before admission do not retain a native
 borrower; an admitted child still requires checked terminal
 drain. No Transport protocol change.
+
+## T1b.3d.9s — Object response selection
+
+The receiving Object registry selects a stable importer through
+the existing Service Access callback using the original source
+node and complete Stream acquisition key. Each selected importer
+remains live through the original endpoint drain. Two concurrent
+responses can share a peer, CID and CAS while keeping separate
+application terminals and receipts. The trusted owner arranges
+the management policy directions and reuses the existing Stream
+and Transport contracts.
