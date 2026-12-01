@@ -246,3 +246,38 @@ no general remote request/pull protocol or automatic receipt scheduling
 is introduced. The optional sender is compiled only when Object and
 ServiceControl are both present; no new library, CI file or test target.
 Workflow/run name T1b.3d.9f; exact-head native CI required.
+
+
+## T1b.3d.9g — Remote CID Pull request
+
+CI #261 passed exact `3e99c7b`. Object application capability 4
+carries a bounded M3PULL1 request on the existing encrypted Stream.
+Canonical bytes are magic[8], SHA-256 algorithm u8 and seven zero
+reserved bytes, size u64 BE, digest[32], and the existing canonical
+Stream ticket request TLV for the separate data response. The reverse
+request resource is SHA-256 of these exact bytes, binding the CID,
+response scope, Stream ID/epoch/admission generation and TTL. Both
+ordered endpoint principals reverse relative to the independent data
+claim. Scope derivation creates no authority. The source preconfigures
+the exact independently authorized data and pull claims, captures
+their original local grant generations, binds the verified pull
+ticket key and enforces its byte budget. Full request and normal
+CLOSE are necessary before one-shot take; verify both original
+grants again before exposing the decoded response request. A source
+may then start the existing CID sender with the actual decoded
+request, not the destination's local mailbox. No alternative wire
+protocol, generic Transport frame, MMP kind or automatic grant.
+
+Refactor the existing sender's common byte admission path; both CAS
+data and the bounded canonical request use the same state, credit,
+cancel and release logic. The three-chunk scheduler fixture now
+performs real B-to-A requests for the manifest and missing chunks,
+including the cancelled/resumed third CID. A must reject a missing
+pull grant and a changed response epoch before submission, and
+consume each authenticated request once. Explicitly reclaim reverse
+management peers before admitting the separately authorized A-to-B
+data response. The fixture still supplies trusted policy/advertisement,
+direction changes and application terminal orchestration; no autonomous
+remote grant installation, pull retry, remote error response or durable
+request journal. Prior receipt and CAS completion gates remain.
+Exact-head native CI required; workflow/run name T1b.3d.9g.

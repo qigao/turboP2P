@@ -26,7 +26,7 @@ typedef struct {
     mesh_transport_endpoint_registry_t *endpoints;
     mesh_transport_endpoint_handle_v1_t endpoint;
     mesh_service_stream_key_v1_t key;
-    m3_chunk_cid_v1_t cid;
+    uint64_t payload_size;
     uint8_t expected_owner[32],*bytes;
     size_t frame_limit;
     uint64_t sent_offset;
@@ -57,6 +57,64 @@ int m3_chunk_stream_sender_progress_v1(m3_chunk_stream_sender_v1_t *sender);
  * BUSY retains all native borrowers until progress observes their terminal. */
 int m3_chunk_stream_sender_cancel_v1(m3_chunk_stream_sender_v1_t *sender,uint16_t reason);
 int m3_chunk_stream_sender_destroy_v1(m3_chunk_stream_sender_v1_t *sender);
+
+/* Object application request; the data response is a separately authorized
+ * ordinary CID import. No pull-specific Transport frame or MMP kind. */
+#define M3_CHUNK_PULL_CAPABILITY UINT64_C(4)
+#define M3_CHUNK_PULL_WIRE_SIZE (56u+MESH_STREAM_MGMT_TICKET_REQUEST_V2_SIZE)
+typedef struct {
+    m3_chunk_cid_v1_t cid;
+    mesh_stream_mgmt_ticket_request_v1_t delivery;
+} m3_chunk_pull_request_v1_t;
+
+/* Derive the exact reverse request claim from the independently trusted
+ * data claim and canonical request bytes. This does not install a grant. */
+int m3_chunk_pull_claim_v1(const mesh_service_claim_v1_t *data_claim,
+    const m3_chunk_pull_request_v1_t *request,mesh_service_claim_v1_t *out);
+int m3_chunk_pull_sender_start_v1(m3_chunk_stream_sender_v1_t *sender,
+    const mesh_service_claim_v1_t *data_claim,const m3_chunk_pull_request_v1_t *request,
+    mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
+    const mesh_stream_mgmt_ticket_request_v1_t *pull_ticket,
+    const mesh_stream_transport_config_v1_t *stream);
+
+typedef enum {
+    M3_CHUNK_PULL_AWAIT_OPEN=0,
+    M3_CHUNK_PULL_RECEIVING,
+    M3_CHUNK_PULL_END,
+    M3_CHUNK_PULL_READY,
+    M3_CHUNK_PULL_FAILED,
+    M3_CHUNK_PULL_CANCELLED,
+    M3_CHUNK_PULL_TAKEN
+} m3_chunk_pull_state_t;
+
+/* One source-side request receiver. Both claims are trusted policy inputs.
+ * A fresh pull scope commits to the complete response request. The source
+ * must hold its own current data grant before accepting the request;
+ * receiving a request cannot grant read or push authority. */
+typedef struct {
+    mesh_service_authority_v1_t *authority;
+    mesh_service_claim_v1_t data_claim,pull_claim;
+    mesh_stream_transport_config_v1_t config;
+    uint64_t data_grant,pull_grant,admission_generation;
+    size_t max_bytes,received;
+    uint8_t bytes[M3_CHUNK_PULL_WIRE_SIZE];
+    m3_chunk_pull_request_v1_t request;
+    m3_chunk_pull_state_t state;
+    int result,claimed;
+} m3_chunk_pull_receiver_v1_t;
+
+/* Initialize before admitting the exact request ticket. Reinitialize only
+ * after its original borrowers have drained. No allocation or wire policy. */
+int m3_chunk_pull_receiver_init_v1(m3_chunk_pull_receiver_v1_t *receiver,
+    mesh_service_authority_v1_t *authority,const mesh_service_claim_v1_t *data_claim,
+    const mesh_service_claim_v1_t *pull_claim,size_t max_bytes,
+    const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation);
+int m3_chunk_pull_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
+    mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context);
+/* Consume once, only after complete authenticated request and normal CLOSE.
+ * Revalidate the original independent grants before returning the response
+ * request. The source can then use the existing CID sender. No auto-redial. */
+int m3_chunk_pull_take_v1(m3_chunk_pull_receiver_v1_t *receiver,m3_chunk_pull_request_v1_t *out);
 
 #ifdef __cplusplus
 }

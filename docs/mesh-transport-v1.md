@@ -923,3 +923,12 @@ Its bounded CAS buffer and original endpoint remain owned until checked
 terminal release. The scheduler's local CAS verification and remote
 signed receipt semantics remain separate from sender delivery. No
 generic Transport, Management or Routing change.
+
+
+## T1b.3d.9g — Object Pull over existing Stream
+
+The remote missing-CID request is an Object-layer message, carried on
+the same authenticated Service Access path as ordinary bytes. The
+source checks the original separate data and request authorizations
+before returning the exact decoded data request. A separate ordinary
+CID response endpoint moves CAS data. No MTS1, Routing or MMP change.
