@@ -51,13 +51,18 @@ int mesh_record_carrier_revalidate_v1(mesh_record_carrier_t *carrier);
 int mesh_record_carrier_progress_v1(mesh_record_carrier_t *carrier);
 int mesh_record_carrier_drain_v1(mesh_record_carrier_t *carrier);
 int mesh_record_carrier_closed_v1(const mesh_record_carrier_t *carrier);
+/* Pending includes queued TX, native terminal and an unsent receipt ACK.
+ * Upper owners must not consume RX or overwrite TX while it is pending. */
 int mesh_record_carrier_pending_v1(const mesh_record_carrier_t *carrier);
 const mesh_delivery_path_v1_t *mesh_record_carrier_path_v1(const mesh_record_carrier_t *carrier);
 size_t mesh_record_carrier_wire_limit_v1(const mesh_record_carrier_t *carrier);
 
 /* Borrow TX storage only while quiescent. Encode/encrypt once, then admit
  * the original body. Caller must never write it again until pending clears.
- * The carrier retains bytes through retry and matching authenticated ACK. */
+ * The carrier retains bytes through shared Fabric budget waits, retry and
+ * matching authenticated ACK. MESH_OK admits the bounded logical record;
+ * the first native fragment may remain queued until a later owner turn.
+ * Genuine delivery admission or terminal errors still fail immediately. */
 uint8_t *mesh_record_carrier_tx_buffer_v1(mesh_record_carrier_t *carrier);
 int mesh_record_carrier_send_v1(mesh_record_carrier_t *carrier,unsigned kind,size_t length);
 int mesh_record_carrier_get_terminal_v1(const mesh_record_carrier_t *carrier,

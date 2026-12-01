@@ -155,7 +155,7 @@ uint8_t *mesh_record_carrier_tx_buffer_v1(mesh_record_carrier_t *s) {
     return s && !s->closed && !s->draining && !mesh_record_carrier_pending_v1(s)?s->tx:NULL;
 }
 int mesh_record_carrier_pending_v1(const mesh_record_carrier_t *s) {
-    return s && (s->native_pending || s->tx_size!=0u);
+    return s && (s->native_pending || s->tx_size!=0u || s->rx_ack_dirty);
 }
 int mesh_record_carrier_get_terminal_v1(const mesh_record_carrier_t *s,
     mesh_fabric_send_terminal_v1_t *out,int *result,size_t *record_size) {
@@ -199,6 +199,14 @@ static void record_header(mesh_record_carrier_t *s,unsigned kind,uint64_t sequen
 }
 static int send_fragment(mesh_record_carrier_t *s) {
     int rc=mesh_record_carrier_revalidate_v1(s); if(rc!=MESH_OK) return rc;
+    /* Fabric's owner-local budget is shared by every association, Stream
+     * and transit forward. A zero budget is an unadmitted queued record,
+     * not a failed send. Keep the already encoded body and original
+     * sequence; the next owner turn may admit its next fragment. */
+    size_t available=0u;
+    rc=mesh_network_get_send_budget_v1(s->network,&available);
+    if(rc!=MESH_OK) return fail(s,rc);
+    if(!available) return MESH_OK;
     size_t n=s->tx_size-s->tx_offset;
     if(n>s->wire_limit-HEADER) n=s->wire_limit-HEADER;
     record_header(s,s->tx_kind,s->tx_sequence,s->tx_size,s->tx_offset);
@@ -210,6 +218,10 @@ static int send_fragment(mesh_record_carrier_t *s) {
     return MESH_OK;
 }
 static int send_ack(mesh_record_carrier_t *s) {
+    size_t available=0u;
+    int rc=mesh_network_get_send_budget_v1(s->network,&available);
+    if(rc!=MESH_OK) return fail(s,rc);
+    if(!available) return MESH_OK; /* rx_ack_dirty remains pending */
     /* Only owner progress hashes complete reassembly, never Fabric ingress.
      * A retransmission can elicit the cached digest without invoking Noise. */
     uint64_t sequence=s->rx_sequence-1u;
@@ -222,7 +234,7 @@ static int send_ack(mesh_record_carrier_t *s) {
     }
     record_header(s,ACK_KIND,s->rx_ack_sequence,s->rx_ack_size,0u);
     memcpy(s->wire+HEADER,s->rx_ack_digest,MESH_RECORD_ACK_SIZE);
-    int rc=s->delivery->send(s->network,&s->path,s->wire,HEADER+MESH_RECORD_ACK_SIZE,terminal,s);
+    rc=s->delivery->send(s->network,&s->path,s->wire,HEADER+MESH_RECORD_ACK_SIZE,terminal,s);
     if(rc!=MESH_OK) return fail(s,rc);
     s->rx_ack_dirty=0; s->native_ack=1; s->native_pending=1;
     return MESH_OK;

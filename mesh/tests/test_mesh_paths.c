@@ -4027,7 +4027,8 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
            association_info(side[0]).state!=MESH_MGMT_ASSOCIATION_ESTABLISHED ||
            association_info(side[1]).state!=MESH_MGMT_ASSOCIATION_ESTABLISHED)) {
         check_equal(MESH_OK,association_info(s[0]).result); check_equal(MESH_OK,association_info(s[1]).result);
-        check_equal(MESH_OK,association_info(side[0]).result); check_equal(MESH_OK,association_info(side[1]).result);
+        check_equal(MESH_OK,association_info(side[0]).result);
+        check_equal(MESH_OK,association_info(side[1]).result);
         routing_poll_three(f);
     }
     const mesh_mgmt_dispatcher_v1_t *a=mesh_mgmt_association_dispatcher_v1(s[0]);

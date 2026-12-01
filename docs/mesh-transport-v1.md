@@ -455,3 +455,23 @@ signed MMP replay and topology revocation gates remain. Actual
 multiple associations to the same remote member and automatic pool
 replenishment are not supported by this checkpoint. Actions name and
 run-name T1b.3d.5. Exact-head CI required.
+
+### T1b.3d.5 — shared Fabric send-budget scheduling correction
+
+CI #238 at `4a58c91` built both native configurations, passed 25/25
+Core/Data targets and 21/22 Management targets. The dual-association
+fixture failed at test_mesh_paths.c:4030 with RESOURCE_EXHAUSTED during
+concurrent establishment. B deliberately has one native send slot and
+is both a routed destination and a transit forwarder. Record Carrier
+previously attempted immediate native admission even when the shared
+Fabric budget was zero. It now checks the existing owner-local budget
+before each fragment and receipt ACK. Zero capacity leaves the original
+bounded logical record or dirty ACK pending, without re-encryption,
+sequence advance, extra retry, or native terminal ownership. Pending now
+includes an unsent receipt so upper Noise/MMP/Stream progress cannot
+consume a record or submit a new write before its ACK is admitted.
+Actual Delivery send/terminal failures, grant/path failures, deadlines
+and retry limits remain fail-closed. Preserve B's one-slot limit and
+all concurrent acceptance checks; split the two side-result assertions
+for unambiguous failure locations. No new workflow or polling loop.
+Exact-head native CI required.
