@@ -35,6 +35,7 @@ typedef struct {
 } mesh_service_stream_config_v1_t;
 
 #define MESH_SERVICE_STREAM_CONTROL_LIMIT 64u
+#define MESH_SERVICE_STREAM_TERMINAL_TIMEOUT_MS 5000u
 typedef struct {
     uint8_t stream_id[MESH_STREAM_ID_SIZE];
     uint64_t stream_epoch,admission_generation;
@@ -42,6 +43,8 @@ typedef struct {
 typedef struct {
     mesh_service_stream_state_t state;
     int result,native_pending,native_status;
+    int terminal_pending,terminal_error; /* separate lifecycle exchange */
+    mesh_stream_ticket_terminal_code_t remote_result; /* received signed result only */
     uint8_t ticket_id[MESH_STREAM_BIND_ID_SIZE]; /* responder ticket, if issued */
 } mesh_service_stream_info_v1_t;
 
@@ -82,9 +85,14 @@ int mesh_service_stream_control_query_v1(const mesh_service_stream_control_v1_t 
  * its slot; failed terminal consumes only that slot after native drain. */
 int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *control,
     int initiator,const mesh_service_stream_key_v1_t *key,mesh_transport_endpoint_handle_v1_t *out);
-/* Cancel only an exact unclaimed operation. The original callback slot
- * remains until take or stop; returned MESH_OK seals the local operation.
- * This API does not assert that a remote cancellation was delivered. */
+/* Cancel only an exact unclaimed operation. Unsent work is local-only.
+ * An admitted outgoing request sends CANCEL on its original connection and
+ * waits for signed TERMINAL (bounded independently of the service deadline).
+ * A responder sends TERMINAL after actual local cleanup. Take returns BUSY
+ * while the original write or lifecycle exchange is retained. NOT_OWNED
+ * explicitly means the remote controller no longer owns that request.
+ * Query exposes a received signed result separately from send/timeout error.
+ * Never cancel a handed-off endpoint through this controller. */
 int mesh_service_stream_control_cancel_v1(mesh_service_stream_control_v1_t *control,
     int initiator,const mesh_service_stream_key_v1_t *key);
 /* Seal all unclaimed operations; BUSY retains native callback storage.

@@ -40,6 +40,39 @@ static int bytes_are_nonzero(const uint8_t *bytes, size_t length) {
   return aggregate != 0;
 }
 
+static int lifecycle_code_valid(uint8_t kind,mesh_stream_ticket_terminal_code_t code) {
+  return (kind==MESH_MGMT_KIND_STREAM_TICKET_CANCEL && code==MESH_STREAM_TICKET_TERMINAL_NONE) ||
+         (kind==MESH_MGMT_KIND_STREAM_TICKET_TERMINAL &&
+          code>=MESH_STREAM_TICKET_TERMINAL_CANCELLED && code<=MESH_STREAM_TICKET_TERMINAL_FAILED);
+}
+mesh_stream_mgmt_ticket_result_t mesh_stream_mgmt_ticket_lifecycle_encode_v1(
+    uint8_t kind,const uint8_t correlation[16],mesh_stream_ticket_terminal_code_t code,
+    uint8_t output[MESH_STREAM_MGMT_TICKET_LIFECYCLE_SIZE]) {
+  if(!output || !correlation) return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
+  if(!bytes_are_nonzero(correlation,16u) || !lifecycle_code_valid(kind,code))
+    return MESH_STREAM_MGMT_TICKET_INVALID_SCHEMA;
+  uint8_t value=(uint8_t)code;
+  size_t offset=mesh_mgmt_wire_write_tlv(output,1u,correlation,16u);
+  (void)mesh_mgmt_wire_write_tlv(output+offset,2u,&value,1u);
+  return MESH_STREAM_MGMT_TICKET_OK;
+}
+mesh_stream_mgmt_ticket_result_t mesh_stream_mgmt_ticket_lifecycle_decode_v1(
+    uint8_t kind,const uint8_t *payload,size_t length,uint8_t correlation[16],
+    mesh_stream_ticket_terminal_code_t *code) {
+  if(!correlation || !code) return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
+  memset(correlation,0,16u); *code=MESH_STREAM_TICKET_TERMINAL_NONE;
+  if(!payload || length!=MESH_STREAM_MGMT_TICKET_LIFECYCLE_SIZE)
+    return MESH_STREAM_MGMT_TICKET_INVALID_SCHEMA;
+  mesh_mgmt_tlv_reader_t reader; mesh_mgmt_tlv_view_t field;
+  mesh_mgmt_tlv_reader_init(&reader,payload,length);
+  if(!mesh_mgmt_wire_read_field(&reader,1u,16u,&field) || !bytes_are_nonzero(field.value,16u))
+    return MESH_STREAM_MGMT_TICKET_INVALID_SCHEMA;
+  uint8_t id[16]; memcpy(id,field.value,16u);
+  if(!mesh_mgmt_wire_read_field(&reader,2u,1u,&field) || !lifecycle_code_valid(kind,(mesh_stream_ticket_terminal_code_t)field.value[0]))
+    return MESH_STREAM_MGMT_TICKET_INVALID_SCHEMA;
+  *code=(mesh_stream_ticket_terminal_code_t)field.value[0];
+  memcpy(correlation,id,16u); return MESH_STREAM_MGMT_TICKET_OK;
+}
 static int request_is_valid(const mesh_stream_mgmt_ticket_request_v1_t *request) {
   return request && bytes_are_nonzero(request->stream_id, sizeof(request->stream_id)) &&
          request->stream_epoch != 0u && request->admission_generation != 0u &&

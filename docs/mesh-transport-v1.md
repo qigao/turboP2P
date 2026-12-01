@@ -555,3 +555,43 @@ kind, workflow, timeout relaxation or parallel owner. Cancellation is
 local: a signed remote cancel/result protocol and automatic policy-based
 reopening remain separate future work. Actions name/run-name T1b.3d.7a.
 Exact-head native CI required.
+
+## T1b.3d.7b — signed remote cancellation and terminal results
+
+CI #242 passed exact `efd7e88`. Extend the existing STREAM_TICKET MMP
+feature with CANCEL (0x52) and TERMINAL (0x53). Both have one canonical
+25-byte TLV payload: original signed request message ID and one
+disposition byte (zero only for CANCEL). The result codes distinguish
+CANCELLED, DENIED, EXPIRED, NOT_OWNED, CAPACITY and FAILED. No new
+transport, retry path, compatibility shim or independent signer.
+Actual verified event, certified NODE, exact original connection and
+request correlation gate every mutation. The existing runtime/association
+send function owns the original native write terminal. Request ID is
+retained independently of the low-level ticket's consumed pending state.
+
+Explicit cancellation of a signed outgoing transaction seals the local
+unclaimed endpoint and schedules one CANCEL after original IO and local
+cleanup settle. A separate bounded 5-second lifecycle deadline does not
+extend service or ticket lifetime. Responder invalidates its exact
+ticket and closes/releases its still-unclaimed endpoint; TERMINAL is
+admitted only after actual cleanup and original reply terminal settle.
+Responder-side denial and other admitted failures send a signed terminal
+result instead of leaving the requester waiting for its service timeout.
+Cancellation of unsent work is local only. If no unclaimed original
+transaction remains, a bounded notice-only slot reports NOT_OWNED, never
+revokes a handed-off endpoint. If no slot is available, report local
+resource exhaustion; remote observes its bounded timeout, not fabricated
+confirmation. No additional unbounded rejection queue. Native receipt
+is distinct from a signed remote result; query and checked take retain
+the original continuation through terminal, and stop abandons unsent
+notices/waits but never frees an admitted callback early.
+
+The direct fixture requires a signed DENIED result for receiver policy
+rejection. The existing routed three-node lifecycle fixture cancels a
+real issued unclaimed transaction, checks BUSY before the remote signed
+confirmation and verifies the exact remote ticket's authorization is
+invalidated and both local endpoint slots can be reused. Preserve all
+existing positive data, regrant, management replacement and replay
+acceptance. Remote cancellation of already handed-off streams is not
+part of the service-control protocol. Actions name/run-name T1b.3d.7b.
+Exact-head CI required.

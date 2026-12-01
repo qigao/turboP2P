@@ -681,6 +681,8 @@ mesh_mgmt_session_result_t mesh_mgmt_session_authorize_kind_v1(
             break;
         case MESH_MGMT_KIND_STREAM_TICKET_REQUEST:
         case MESH_MGMT_KIND_STREAM_TICKET_ISSUED:
+        case MESH_MGMT_KIND_STREAM_TICKET_CANCEL:
+        case MESH_MGMT_KIND_STREAM_TICKET_TERMINAL:
             required_feature = MESH_MGMT_FEATURE_STREAM_TICKET;
             break;
         case MESH_MGMT_KIND_ERROR:

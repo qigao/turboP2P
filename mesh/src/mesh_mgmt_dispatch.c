@@ -160,6 +160,10 @@ static mesh_mgmt_dispatch_event_type_t event_type_for_kind(uint8_t kind) {
             return MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_REQUEST;
         case MESH_MGMT_KIND_STREAM_TICKET_ISSUED:
             return MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_ISSUED;
+        case MESH_MGMT_KIND_STREAM_TICKET_CANCEL:
+            return MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_CANCEL;
+        case MESH_MGMT_KIND_STREAM_TICKET_TERMINAL:
+            return MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_TERMINAL;
         case MESH_MGMT_KIND_ERROR:
         default:
             return MESH_MGMT_DISPATCH_EVENT_ERROR;

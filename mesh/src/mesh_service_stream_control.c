@@ -3,11 +3,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef enum { NOTICE_NONE=0, NOTICE_QUEUED, NOTICE_SENDING, NOTICE_SETTLED } notice_state_t;
 struct mesh_service_stream_transaction_s {
     mesh_service_stream_key_v1_t key;
     mesh_service_stream_state_t state;
-    int initiator,result;
-    uint8_t target[32],connection_id[16];
+    int initiator,result,notice_only;
+    uint8_t target[32],connection_id[16],correlation[16];
+    uint8_t notice_kind;
+    notice_state_t notice_state;
+    mesh_stream_ticket_terminal_code_t notice_code,remote_result;
+    uint64_t notice_deadline;
+    int await_result,terminal_error;
     uint64_t deadline_ms,grant_generation;
     mesh_service_claim_v1_t claim;
     mesh_transport_endpoint_handle_v1_t endpoint;
@@ -46,7 +52,7 @@ static mesh_service_stream_transaction_t *find_slot(const mesh_service_stream_co
     int initiator,const mesh_service_stream_key_v1_t *key) {
     for(size_t i=0;i<c->capacity;++i) {
         mesh_service_stream_transaction_t *s=&c->slots[i];
-        if(s->state!=MESH_SERVICE_STREAM_EMPTY && s->initiator==initiator && same_key(&s->key,key)) return s;
+        if(s->state!=MESH_SERVICE_STREAM_EMPTY && !s->notice_only && s->initiator==initiator && same_key(&s->key,key)) return s;
     }
     return NULL;
 }
@@ -74,7 +80,15 @@ static int cleanup_failed(mesh_service_stream_control_v1_t *c,mesh_service_strea
     invalidate_reply(c,s,now);
     return release_slot(c,s);
 }
+static int notice_pending(const mesh_service_stream_transaction_t *s) {
+    return s->notice_state==NOTICE_QUEUED || s->notice_state==NOTICE_SENDING || s->await_result;
+}
+static int original_pending(const mesh_service_stream_transaction_t *s) {
+    return s->initiator?s->operation.outgoing.transaction.native_pending!=0u:
+        s->operation.reply.state==MESH_SERVICE_REPLY_SENDING;
+}
 static int reset_slot(mesh_service_stream_transaction_t *s,uint64_t now) {
+    if(notice_pending(s)) return MESH_ERR_BUSY;
     int rc=s->initiator?mesh_service_control_request_cancel_v1(&s->operation.outgoing.transaction)
         :mesh_service_control_reply_reset_v1(&s->operation.reply,now);
     if(rc==MESH_OK) memset(s,0,sizeof(*s));
@@ -168,6 +182,72 @@ static void settle_control_close(mesh_service_stream_control_v1_t *c) {
        info.state==MESH_MGMT_ASSOCIATION_CLOSED)
         (void)mesh_mgmt_association_settle_closed_v1(c->config.link.association);
 }
+static int correlation_present(const uint8_t id[16]) {
+    uint8_t bits=0u;
+    for(size_t i=0;i<16u;++i) bits|=id[i];
+    return bits!=0u;
+}
+static mesh_stream_ticket_terminal_code_t result_code(int rc) {
+    switch(rc) {
+    case MESH_ERR_CLOSED: return MESH_STREAM_TICKET_TERMINAL_CANCELLED;
+    case MESH_ERR_UNAUTHORIZED: return MESH_STREAM_TICKET_TERMINAL_DENIED;
+    case MESH_ERR_TIMEOUT: return MESH_STREAM_TICKET_TERMINAL_EXPIRED;
+    case MESH_ERR_NOT_FOUND: return MESH_STREAM_TICKET_TERMINAL_NOT_OWNED;
+    case MESH_ERR_RESOURCE_EXHAUSTED: return MESH_STREAM_TICKET_TERMINAL_CAPACITY;
+    default: return MESH_STREAM_TICKET_TERMINAL_FAILED;
+    }
+}
+static int terminal_result(mesh_stream_ticket_terminal_code_t code) {
+    switch(code) {
+    case MESH_STREAM_TICKET_TERMINAL_CANCELLED: return MESH_ERR_CLOSED;
+    case MESH_STREAM_TICKET_TERMINAL_DENIED: return MESH_ERR_UNAUTHORIZED;
+    case MESH_STREAM_TICKET_TERMINAL_EXPIRED: return MESH_ERR_TIMEOUT;
+    case MESH_STREAM_TICKET_TERMINAL_NOT_OWNED: return MESH_ERR_NOT_FOUND;
+    case MESH_STREAM_TICKET_TERMINAL_CAPACITY: return MESH_ERR_RESOURCE_EXHAUSTED;
+    default: return MESH_ERR_NETWORK;
+    }
+}
+static void queue_notice(mesh_service_stream_transaction_t *s,uint8_t kind,
+    mesh_stream_ticket_terminal_code_t code,uint64_t now) {
+    s->notice_kind=kind; s->notice_code=code; s->notice_state=NOTICE_QUEUED;
+    s->await_result=kind==MESH_MGMT_KIND_STREAM_TICKET_CANCEL;
+    s->notice_deadline=now>UINT64_MAX-MESH_SERVICE_STREAM_TERMINAL_TIMEOUT_MS
+        ?UINT64_MAX:now+MESH_SERVICE_STREAM_TERMINAL_TIMEOUT_MS;
+}
+static void schedule_failure(mesh_service_stream_transaction_t *s,uint64_t now) {
+    if(!s->initiator && s->notice_state==NOTICE_NONE && correlation_present(s->correlation))
+        queue_notice(s,MESH_MGMT_KIND_STREAM_TICKET_TERMINAL,result_code(s->result),now);
+}
+static void notice_terminal(void *context,uint64_t ticket,int status) {
+    mesh_service_stream_transaction_t *s=context;
+    (void)ticket;
+    s->notice_state=NOTICE_SETTLED;
+    if(status!=P2P_OK && s->remote_result==MESH_STREAM_TICKET_TERMINAL_NONE) {
+        s->terminal_error=MESH_ERR_NETWORK; s->await_result=0;
+    }
+}
+static void progress_notice(mesh_service_stream_control_v1_t *c,mesh_service_stream_transaction_t *s,
+    uint64_t now,int cleaned,int *send_budget) {
+    if(!notice_pending(s)) return;
+    int current=original_connection(c,s);
+    if(current!=MESH_OK || now>=s->notice_deadline) {
+        if(s->remote_result==MESH_STREAM_TICKET_TERMINAL_NONE)
+            s->terminal_error=current!=MESH_OK?current:MESH_ERR_TIMEOUT;
+        s->await_result=0;
+        if(s->notice_state==NOTICE_QUEUED) s->notice_state=NOTICE_SETTLED;
+        return;
+    }
+    if(s->notice_state!=NOTICE_QUEUED || !cleaned || original_pending(s) ||
+       !*send_budget || !link_writable(c)) return;
+    *send_budget=0;
+    uint64_t ticket=0u;
+    s->notice_state=NOTICE_SENDING;
+    mesh_mgmt_agent_runtime_result_t rc=mesh_service_control_lifecycle_send_v1(&c->config.link,
+        s->notice_kind,s->target,s->connection_id,s->correlation,s->notice_code,notice_terminal,s,&ticket);
+    if(rc!=MESH_MGMT_AGENT_RUNTIME_OK) {
+        s->notice_state=NOTICE_SETTLED; s->await_result=0; s->terminal_error=MESH_ERR_NETWORK;
+    }
+}
 static void progress_request(mesh_service_stream_control_v1_t *c,mesh_service_stream_transaction_t *s,
     uint64_t now,uint64_t wall,int *send_budget) {
     mesh_service_control_request_v1_t *r=&s->operation.outgoing.transaction;
@@ -182,7 +262,7 @@ static void progress_request(mesh_service_stream_control_v1_t *c,mesh_service_st
         if(rc!=MESH_MGMT_AGENT_RUNTIME_OK) {
             int result=ticket_error(r->last_ticket_result);
             fail_slot(s,result==MESH_OK?MESH_ERR_NETWORK:result);
-        }
+        } else memcpy(s->correlation,r->pending.request_message_id,16u);
         return;
     }
     if(r->state==MESH_SERVICE_REQUEST_FAILED) { fail_slot(s,MESH_ERR_NETWORK); return; }
@@ -281,6 +361,64 @@ int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *c,
     c->processing=1; progress_request(c,s,now,wall,&send_budget); c->processing=0;
     return s->result;
 }
+/* Correlation belongs to this exact verified original connection. For a
+ * cancellation after handoff or unknown request, a bounded notice-only
+ * slot can report NOT_OWNED without touching application endpoints. */
+static mesh_service_stream_transaction_t *correlated_slot(mesh_service_stream_control_v1_t *c,
+    int initiator,const uint8_t id[16],const mesh_mgmt_dispatcher_v1_t *d,
+    const mesh_mgmt_dispatch_event_v1_t *event) {
+    for(size_t i=0;i<c->capacity;++i) {
+        mesh_service_stream_transaction_t *s=&c->slots[i];
+        if(s->state!=MESH_SERVICE_STREAM_EMPTY && s->initiator==initiator &&
+           !memcmp(id,s->correlation,16u) &&
+           !memcmp(s->target,event->envelope.header.origin_node_id,32u) &&
+           !memcmp(s->connection_id,d->session.config.connection_id,16u)) return s;
+    }
+    return NULL;
+}
+static void init_notice(mesh_service_stream_transaction_t *s,const mesh_mgmt_dispatcher_v1_t *d,
+    const mesh_mgmt_dispatch_event_v1_t *event,const uint8_t id[16],int result,uint64_t now) {
+    s->state=MESH_SERVICE_STREAM_FAILED; s->notice_only=1; s->result=result;
+    memcpy(s->target,event->envelope.header.origin_node_id,32u);
+    memcpy(s->connection_id,d->session.config.connection_id,16u);
+    memcpy(s->correlation,id,16u);
+    schedule_failure(s,now);
+}
+static mesh_stream_mgmt_ticket_result_t receive_notice(mesh_service_stream_control_v1_t *c,
+    const mesh_mgmt_dispatcher_v1_t *d,const mesh_mgmt_dispatch_event_v1_t *event,uint64_t now) {
+    const mesh_mgmt_hello_v1_t *hello=mesh_service_control_local_hello_v1(&c->config.link);
+    if(d->session.remote_certificate.principal_type!=MESH_MGMT_PRINCIPAL_NODE ||
+       event->envelope.header.forward_budget ||
+       memcmp(event->envelope.header.target_node_id,hello->managed_node_id,32u))
+        return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
+    uint8_t id[16]; mesh_stream_ticket_terminal_code_t code;
+    mesh_stream_mgmt_ticket_result_t rc=mesh_stream_mgmt_ticket_lifecycle_decode_v1(event->kind,
+        event->envelope.frame.payload,event->envelope.frame.payload_len,id,&code);
+    if(rc!=MESH_STREAM_MGMT_TICKET_OK) return rc;
+    if(event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_CANCEL) {
+        mesh_service_stream_transaction_t *s=correlated_slot(c,0,id,d,event);
+        if(!s) {
+            s=free_slot(c);
+            if(!s) return MESH_STREAM_MGMT_TICKET_RESOURCE_EXHAUSTED;
+            init_notice(s,d,event,id,MESH_ERR_NOT_FOUND,now);
+            return MESH_STREAM_MGMT_TICKET_OK;
+        }
+        fail_slot(s,MESH_ERR_CLOSED); invalidate_reply(c,s,now);
+        schedule_failure(s,now);
+        return MESH_STREAM_MGMT_TICKET_OK;
+    }
+    mesh_service_stream_transaction_t *s=correlated_slot(c,1,id,d,event);
+    if(!s || s->remote_result!=MESH_STREAM_TICKET_TERMINAL_NONE)
+        return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
+    s->remote_result=code; s->await_result=0; s->terminal_error=MESH_OK;
+    /* A negative result may precede a queued CANCEL; do not send a second
+     * lifecycle request if the actual remote terminal is already known. */
+    if(s->notice_state==NOTICE_QUEUED) s->notice_state=NOTICE_SETTLED;
+    fail_slot(s,terminal_result(code));
+    if(s->notice_kind==MESH_MGMT_KIND_STREAM_TICKET_CANCEL)
+        s->result=terminal_result(code);
+    return MESH_STREAM_MGMT_TICKET_OK;
+}
 mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
     mesh_service_stream_control_v1_t *c,p2p_peer_t *peer,const mesh_mgmt_dispatch_event_v1_t *event) {
     if(!c || !c->initialized || !event) return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
@@ -289,8 +427,10 @@ mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
     if(c->stopping) return MESH_STREAM_MGMT_TICKET_INVALID_STATE;
     uint64_t now=monotonic_ms(),wall=realtime_ms();
     if(!now || !wall) return MESH_STREAM_MGMT_TICKET_INVALID_STATE;
+    if(event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_CANCEL ||
+       event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_TERMINAL)
+        return receive_notice(c,d,event,now);
     if(event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_REQUEST) {
-        if(!c->config.receiver) return MESH_STREAM_MGMT_TICKET_UNSUPPORTED_FEATURE;
         mesh_stream_mgmt_ticket_request_v1_t message;
         mesh_stream_mgmt_ticket_result_t rc=mesh_stream_mgmt_ticket_request_decode_v1(
             event->envelope.frame.payload,event->envelope.frame.payload_len,&message);
@@ -299,16 +439,33 @@ mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
         if(find_slot(c,0,&key)) return MESH_STREAM_MGMT_TICKET_INVALID_STATE;
         mesh_service_stream_transaction_t *s=free_slot(c);
         if(!s) return MESH_STREAM_MGMT_TICKET_RESOURCE_EXHAUSTED;
+        /* Negative results may only address an authenticated targeted NODE
+         * request on this original connection. No new authorization. */
+        const mesh_mgmt_hello_v1_t *hello=mesh_service_control_local_hello_v1(&c->config.link);
+        if(d->session.remote_certificate.principal_type!=MESH_MGMT_PRINCIPAL_NODE ||
+           event->envelope.header.forward_budget ||
+           memcmp(event->envelope.header.target_node_id,hello->managed_node_id,32u))
+            return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
+        if(!c->config.receiver) {
+            init_notice(s,d,event,event->envelope.header.message_id,MESH_ERR_UNAUTHORIZED,now);
+            return MESH_STREAM_MGMT_TICKET_UNSUPPORTED_FEATURE;
+        }
         mesh_service_control_reply_v1_t *r=&s->operation.reply;
         rc=mesh_service_control_reply_prepare_v1(r,&c->config.link,c->config.store,peer,event,wall,now);
-        if(rc!=MESH_STREAM_MGMT_TICKET_OK) { memset(s,0,sizeof(*s)); return rc; }
+        if(rc!=MESH_STREAM_MGMT_TICKET_OK) {
+            memset(s,0,sizeof(*s));
+            init_notice(s,d,event,event->envelope.header.message_id,ticket_error(rc),now);
+            return rc;
+        }
         s->grant_generation=control_binding(c,d,&r->ticket.claims,0,wall,&s->claim);
         if(!s->grant_generation) {
             (void)mesh_service_control_reply_reset_v1(r,now); memset(s,0,sizeof(*s));
+            init_notice(s,d,event,event->envelope.header.message_id,MESH_ERR_UNAUTHORIZED,now);
             return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
         }
         s->key=key; s->state=MESH_SERVICE_STREAM_WAITING;
         s->deadline_ms=r->ticket.expires_at_ms;
+        memcpy(s->correlation,event->envelope.header.message_id,16u);
         memcpy(s->target,r->target,32u); memcpy(s->connection_id,r->connection_id,16u);
         return MESH_STREAM_MGMT_TICKET_OK;
     }
@@ -375,8 +532,12 @@ int mesh_service_stream_control_progress_v1(mesh_service_stream_control_v1_t *c)
             else progress_reply(c,s,now,&send_budget);
         }
         if(s->state==MESH_SERVICE_STREAM_FAILED) {
+            schedule_failure(s,now);
             int cleaned=cleanup_failed(c,s,now);
             if(cleaned!=MESH_OK && cleaned!=MESH_ERR_BUSY && rc==MESH_OK) rc=cleaned;
+            progress_notice(c,s,now,cleaned==MESH_OK,&send_budget);
+            if(s->notice_only && cleaned==MESH_OK && !notice_pending(s) && !original_pending(s))
+                (void)reset_slot(s,now);
         }
     }
     c->cursor=(c->cursor+1u)%c->capacity; c->processing=0; return rc;
@@ -389,6 +550,8 @@ int mesh_service_stream_control_query_v1(const mesh_service_stream_control_v1_t 
     const mesh_service_stream_transaction_t *s=find_slot(c,initiator,key);
     if(!s) return MESH_ERR_NOT_FOUND;
     out->state=s->state; out->result=s->result;
+    out->terminal_pending=notice_pending(s); out->terminal_error=s->terminal_error;
+    out->remote_result=s->remote_result;
     if(initiator) {
         out->native_pending=s->operation.outgoing.transaction.native_pending;
         out->native_status=s->operation.outgoing.transaction.native_status;
@@ -415,9 +578,12 @@ int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *c,int 
     if(current!=MESH_OK) return current;
     if(s->state==MESH_SERVICE_STREAM_WAITING) return MESH_ERR_BUSY;
     if(s->state==MESH_SERVICE_STREAM_FAILED) {
+        schedule_failure(s,now);
         int rc=cleanup_failed(c,s,now); if(rc!=MESH_OK) return rc;
+        if(notice_pending(s)) return MESH_ERR_BUSY;
     }
-    int result=s->result;
+    int result=s->terminal_error && s->notice_kind==MESH_MGMT_KIND_STREAM_TICKET_CANCEL &&
+        s->remote_result==MESH_STREAM_TICKET_TERMINAL_NONE?s->terminal_error:s->result;
     mesh_transport_endpoint_handle_v1_t endpoint=s->endpoint;
     int rc=reset_slot(s,now);
     if(rc!=MESH_OK) return rc;
@@ -432,7 +598,12 @@ int mesh_service_stream_control_cancel_v1(mesh_service_stream_control_v1_t *c,in
     mesh_service_stream_transaction_t *s=find_slot(c,initiator,key);
     if(!s) return MESH_ERR_NOT_FOUND;
     uint64_t now=monotonic_ms(); if(!now) return MESH_ERR_NETWORK;
-    fail_slot(s,MESH_ERR_CLOSED);
+    if(s->state!=MESH_SERVICE_STREAM_FAILED) {
+        fail_slot(s,MESH_ERR_CLOSED);
+        if(s->initiator && correlation_present(s->correlation))
+            queue_notice(s,MESH_MGMT_KIND_STREAM_TICKET_CANCEL,MESH_STREAM_TICKET_TERMINAL_NONE,now);
+        else schedule_failure(s,now);
+    }
     int rc=cleanup_failed(c,s,now);
     return rc==MESH_ERR_BUSY?MESH_OK:rc;
 }
@@ -446,6 +617,10 @@ int mesh_service_stream_control_stop_v1(mesh_service_stream_control_v1_t *c) {
         mesh_service_stream_transaction_t *s=&c->slots[i];
         if(s->state==MESH_SERVICE_STREAM_EMPTY) continue;
         fail_slot(s,MESH_ERR_CLOSED);
+        /* Stop abandons unsent notices and remote-result waits, never an
+         * already admitted native callback. */
+        if(s->notice_state==NOTICE_QUEUED) s->notice_state=NOTICE_SETTLED;
+        s->await_result=0;
         int rc=cleanup_failed(c,s,now);
         if(rc==MESH_OK) rc=reset_slot(s,now);
         if(rc!=MESH_OK && (result==MESH_OK || result==MESH_ERR_BUSY)) result=rc;

@@ -1451,8 +1451,10 @@ mesh_mgmt_agent_runtime_result_t mesh_mgmt_agent_runtime_send_service_control_te
     mesh_mgmt_agent_command_terminal_fn_v4 complete,void *context,uint64_t *out_ticket) {
   if(out_ticket) *out_ticket=0u;
   if(!prepare || (kind!=MESH_MGMT_KIND_STREAM_TICKET_REQUEST &&
-      kind!=MESH_MGMT_KIND_STREAM_TICKET_ISSUED) ||
-     (kind==MESH_MGMT_KIND_STREAM_TICKET_ISSUED && !expected_connection_id))
+      kind!=MESH_MGMT_KIND_STREAM_TICKET_ISSUED &&
+      kind!=MESH_MGMT_KIND_STREAM_TICKET_CANCEL &&
+      kind!=MESH_MGMT_KIND_STREAM_TICKET_TERMINAL) ||
+     (kind!=MESH_MGMT_KIND_STREAM_TICKET_REQUEST && !expected_connection_id))
     return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
   return runtime_send_unmanaged_terminal(runtime,kind,target_node_id,expected_connection_id,
       payload,payload_len,prepare,prepare_context,complete,context,out_ticket);

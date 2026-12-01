@@ -204,6 +204,10 @@ static int live_event(void *context,p2p_peer_t *peer,const uint8_t remote[32],
     }
     ep->event_status=mesh_service_control_request_receive_v1(&ep->request,peer,event,
         TEST_NOW_MS,monotonic_ms());
+  } else if(ep->stream_control.initialized &&
+            (event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_CANCEL ||
+             event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_TERMINAL)) {
+    ep->event_status=mesh_service_stream_control_receive_v1(&ep->stream_control,peer,event);
   }
   return 0;
 }
@@ -505,7 +509,10 @@ static void test_real_mmp_to_mts_stream(void) {
     sink.deny=1;
     check_equal(MESH_OK,mesh_service_stream_control_start_v1(&ep[0].stream_control,target,&message,&config));
     deadline=monotonic_ms()+5000u;
-    while(control_info(&ep[1].stream_control,0,&key).state!=MESH_SERVICE_STREAM_FAILED && monotonic_ms()<deadline)
+    while((control_info(&ep[1].stream_control,0,&key).state!=MESH_SERVICE_STREAM_FAILED ||
+           control_info(&ep[1].stream_control,0,&key).terminal_pending ||
+           control_info(&ep[0].stream_control,1,&key).remote_result!=MESH_STREAM_TICKET_TERMINAL_DENIED ||
+           control_info(&ep[0].stream_control,1,&key).native_pending) && monotonic_ms()<deadline)
         pump_certified_stream(&live,ep);
     check_equal(MESH_SERVICE_STREAM_FAILED,control_info(&ep[1].stream_control,0,&key).state);
     mesh_service_stream_info_v1_t denied_info=control_info(&ep[1].stream_control,0,&key);
@@ -522,13 +529,8 @@ static void test_real_mmp_to_mts_stream(void) {
     mesh_transport_endpoint_handle_v1_t denied={0};
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_take_v1(&ep[1].stream_control,0,&key,&denied));
     check_equal(0u,ep[0].responses);
-    /* Stop the original waiting requester after its real request terminal.
-     * A new explicit transaction is required; no hidden request replay. */
-    deadline=monotonic_ms()+5000u;
-    while(control_info(&ep[0].stream_control,1,&key).native_pending && monotonic_ms()<deadline) pump_certified_stream(&live,ep);
-    mesh_service_stream_config_v1_t saved=ep[0].stream_control.config;
-    check_equal(MESH_OK,mesh_service_stream_control_stop_v1(&ep[0].stream_control));
-    check_equal(MESH_OK,mesh_service_stream_control_init_v1(&ep[0].stream_control,&saved,2u));
+    check_equal(MESH_STREAM_TICKET_TERMINAL_DENIED,control_info(&ep[0].stream_control,1,&key).remote_result);
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_take_v1(&ep[0].stream_control,1,&key,&denied));
     sink.deny=0; ++message.stream_epoch; config.receiver.stream_epoch=message.stream_epoch;
     key=control_key(&message);
     check_equal(MESH_OK,mesh_service_stream_control_start_v1(&ep[0].stream_control,target,&message,&config));

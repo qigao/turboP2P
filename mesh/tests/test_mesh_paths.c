@@ -3705,7 +3705,9 @@ static int association_event(void *context,const mesh_mgmt_dispatch_event_v1_t *
         ++e->requests; memcpy(e->origin,event->envelope.header.origin_node_id,32u);
     } else if(event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_ISSUED) ++e->responses;
     if(e->control && (event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_REQUEST ||
-       event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_ISSUED))
+       event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_ISSUED ||
+       event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_CANCEL ||
+       event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_TERMINAL))
         e->event_result=mesh_service_stream_control_receive_v1(e->control,NULL,event);
     return 0;
 }
@@ -3952,8 +3954,54 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
     check_true(memcmp(old_binding,fresh->session.config.channel_binding,32u)!=0);
     mesh_mgmt_association_info_v1_t fresh_info=association_info(association[0]);
     check_true(memcmp(old_id,fresh_info.association_id,16u)!=0);
+    /* Cancel a real issued but unclaimed transaction on the fresh
+     * association. Both local controllers still own their endpoints.
+     * Remote CANCELLED must follow invalidation and native cleanup. */
+    mesh_stream_mgmt_ticket_request_v1_t cancelled=messages[1]; ++cancelled.stream_epoch;
+    mesh_stream_transport_config_v1_t cancel_config=config[1]; ++cancel_config.receiver.stream_epoch;
+    mesh_service_stream_key_v1_t cancel_key=routed_control_key(&cancelled);
+    check_equal(MESH_OK,mesh_service_stream_control_start_v1(&control[0],target,&cancelled,&cancel_config));
+    deadline=monotonic_ms()+5000u;
+    mesh_service_stream_info_v1_t incoming={0};
+    while(monotonic_ms()<deadline) {
+        pump_service_control(f,control);
+        int rc=mesh_service_stream_control_query_v1(&control[1],0,&cancel_key,&incoming);
+        check_true(rc==MESH_OK || rc==MESH_ERR_NOT_FOUND);
+        if(incoming.state==MESH_SERVICE_STREAM_AVAILABLE &&
+           routed_control_info(&control[0],1,&cancel_key).state==MESH_SERVICE_STREAM_AVAILABLE) break;
+    }
+    check_equal(MESH_SERVICE_STREAM_AVAILABLE,incoming.state);
+    check_equal(MESH_SERVICE_STREAM_AVAILABLE,routed_control_info(&control[0],1,&cancel_key).state);
+    uint8_t cancelled_ticket[MESH_STREAM_BIND_ID_SIZE];
+    memcpy(cancelled_ticket,incoming.ticket_id,sizeof(cancelled_ticket));
+    check_equal(MESH_OK,mesh_service_stream_control_cancel_v1(&control[0],1,&cancel_key));
+    check_true(routed_control_info(&control[0],1,&cancel_key).terminal_pending);
+    mesh_transport_endpoint_handle_v1_t cancelled_endpoint={0};
+    check_equal(MESH_ERR_BUSY,mesh_service_stream_control_take_v1(&control[0],1,&cancel_key,&cancelled_endpoint));
+    deadline=monotonic_ms()+5000u;
+    while(monotonic_ms()<deadline) {
+        pump_service_control(f,control);
+        mesh_service_stream_info_v1_t left=routed_control_info(&control[0],1,&cancel_key);
+        mesh_service_stream_info_v1_t right=routed_control_info(&control[1],0,&cancel_key);
+        if(left.remote_result==MESH_STREAM_TICKET_TERMINAL_CANCELLED && !left.terminal_pending &&
+           right.state==MESH_SERVICE_STREAM_FAILED && !right.terminal_pending) break;
+    }
+    check_equal(MESH_STREAM_TICKET_TERMINAL_CANCELLED,routed_control_info(&control[0],1,&cancel_key).remote_result);
+    check_equal(MESH_ERR_CLOSED,mesh_service_stream_control_take_v1(&control[0],1,&cancel_key,&cancelled_endpoint));
+    check_equal(MESH_ERR_CLOSED,mesh_service_stream_control_take_v1(&control[1],0,&cancel_key,&cancelled_endpoint));
+    size_t invalidated=0u;
+    for(size_t i=0;i<stores[1].capacity;++i) {
+        const mesh_stream_bind_store_entry_v1_t *entry=&stores[1].entries[i];
+        if(!memcmp(entry->ticket.ticket_id,cancelled_ticket,sizeof(cancelled_ticket))) {
+            ++invalidated; check_equal(0u,entry->authorization_generation);
+        }
+    }
+    check_equal(1u,invalidated);
+    check_equal(0u,sinks.sinks[1].size);
+    check_equal(MESH_MGMT_ASSOCIATION_ESTABLISHED,association_info(association[0]).state);
     /* Establish a new application lifetime on a recycled endpoint slot.
      * Revoke its own grant with the management association still healthy. */
+    ++messages[1].stream_epoch; ++config[1].receiver.stream_epoch;
     ++messages[1].stream_epoch; ++config[1].receiver.stream_epoch;
     keys_by_stream[1]=routed_control_key(&messages[1]);
     memset(&sinks.sinks[1],0,sizeof(sinks.sinks[1]));
@@ -4254,7 +4302,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         routing_poll_three(f);
     check_equal(1u,side_events[1].requests); check_equal(claim.initiator_node_id,side_events[1].origin,32u);
     check_equal(side_left.completed_writes+1u,association_info(side[0]).completed_writes);
-    check_equal(3u,events[1].requests); /* A-B never reaches C's dispatcher. */
+    check_equal(4u,events[1].requests); /* A-B never reaches C's dispatcher. */
     mesh_mgmt_association_close_v1(side[0]); mesh_mgmt_association_close_v1(side[1]);
     deadline=monotonic_ms()+5000u;
     while((association_info(side[0]).pending || association_info(side[1]).pending) && monotonic_ms()<deadline)

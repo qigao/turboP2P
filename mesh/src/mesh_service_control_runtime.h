@@ -22,6 +22,14 @@ const mesh_mgmt_dispatcher_v1_t *mesh_service_control_event_dispatcher_v1(
     const mesh_service_control_link_v1_t *link,p2p_peer_t *peer,
     const mesh_mgmt_dispatch_event_v1_t *event);
 
+/* Send one lifecycle notice through the same exact authenticated connection
+ * and original native terminal owner as request/reply. No implicit retry. */
+mesh_mgmt_agent_runtime_result_t mesh_service_control_lifecycle_send_v1(
+    const mesh_service_control_link_v1_t *link,uint8_t kind,const uint8_t target[32],
+    const uint8_t connection_id[16],const uint8_t correlation[16],
+    mesh_stream_ticket_terminal_code_t code,mesh_mgmt_agent_command_terminal_fn_v4 complete,
+    void *context,uint64_t *ticket);
+
 typedef enum {
   MESH_SERVICE_REQUEST_EMPTY=0,
   MESH_SERVICE_REQUEST_WAITING=1,

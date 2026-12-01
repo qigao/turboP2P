@@ -1099,8 +1099,10 @@ mesh_mgmt_agent_router_result_t mesh_mgmt_agent_router_send_service_control_term
     mesh_mgmt_agent_router_signed_prepare_fn prepare,void *prepare_context,
     p2p_app_send_terminal_fn complete,void *context) {
   if(!prepare || (kind!=MESH_MGMT_KIND_STREAM_TICKET_REQUEST &&
-      kind!=MESH_MGMT_KIND_STREAM_TICKET_ISSUED) ||
-     (kind==MESH_MGMT_KIND_STREAM_TICKET_ISSUED && !expected_connection_id))
+      kind!=MESH_MGMT_KIND_STREAM_TICKET_ISSUED &&
+      kind!=MESH_MGMT_KIND_STREAM_TICKET_CANCEL &&
+      kind!=MESH_MGMT_KIND_STREAM_TICKET_TERMINAL) ||
+     (kind!=MESH_MGMT_KIND_STREAM_TICKET_REQUEST && !expected_connection_id))
     return MESH_MGMT_AGENT_ROUTER_INVALID_ARG;
   return send_signed_terminal(router,kind,target_node_id,expected_connection_id,
                               payload,payload_len,prepare,prepare_context,complete,context);

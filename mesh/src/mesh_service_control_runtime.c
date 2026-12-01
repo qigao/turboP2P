@@ -45,6 +45,36 @@ static mesh_mgmt_agent_runtime_result_t link_send(const mesh_service_control_lin
   return rc==MESH_OK?MESH_MGMT_AGENT_RUNTIME_OK:MESH_MGMT_AGENT_RUNTIME_SEND_FAILED;
 }
 
+typedef struct {
+  uint8_t kind;
+  const uint8_t *connection_id;
+  uint8_t payload[MESH_STREAM_MGMT_TICKET_LIFECYCLE_SIZE];
+} lifecycle_prepare_t;
+static int lifecycle_prepare(void *context,const mesh_mgmt_dispatcher_v1_t *dispatcher,
+    const uint8_t *frame,size_t length) {
+  const lifecycle_prepare_t *p=context;
+  mesh_mgmt_frame_view_t view;
+  return mesh_mgmt_frame_decode(frame,length,&view)==MESH_MGMT_CODEC_OK &&
+      view.kind==p->kind && view.payload_len==sizeof(p->payload) &&
+      !memcmp(view.payload,p->payload,sizeof(p->payload)) &&
+      !memcmp(dispatcher->session.config.connection_id,p->connection_id,16u)?0:-1;
+}
+mesh_mgmt_agent_runtime_result_t mesh_service_control_lifecycle_send_v1(
+    const mesh_service_control_link_v1_t *link,uint8_t kind,const uint8_t target[32],
+    const uint8_t connection_id[16],const uint8_t correlation[16],
+    mesh_stream_ticket_terminal_code_t code,mesh_mgmt_agent_command_terminal_fn_v4 complete,
+    void *context,uint64_t *ticket) {
+  if(!ticket) return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
+  *ticket=0u;
+  if(!link_valid(link) || !target || !connection_id || !complete)
+    return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
+  lifecycle_prepare_t p={.kind=kind,.connection_id=connection_id};
+  if(mesh_stream_mgmt_ticket_lifecycle_encode_v1(kind,correlation,code,p.payload)!=MESH_STREAM_MGMT_TICKET_OK)
+    return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
+  return link_send(link,kind,target,connection_id,p.payload,sizeof(p.payload),
+      lifecycle_prepare,&p,complete,context,ticket);
+}
+
 static int request_prepare(void *context,const mesh_mgmt_dispatcher_v1_t *dispatcher,
                            const uint8_t *frame,size_t length) {
   mesh_service_control_request_v1_t *r=context;

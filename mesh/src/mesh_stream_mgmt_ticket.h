@@ -13,6 +13,7 @@ extern "C" {
 
 #define MESH_STREAM_MGMT_TICKET_REQUEST_V2_SIZE (56u + 4u + MESH_SERVICE_SCOPE_WIRE_SIZE)
 #define MESH_STREAM_MGMT_TICKET_ISSUED_V2_SIZE (304u + 4u + MESH_SERVICE_SCOPE_WIRE_SIZE)
+#define MESH_STREAM_MGMT_TICKET_LIFECYCLE_SIZE 25u
 
 typedef enum {
   MESH_STREAM_MGMT_TICKET_OK = 0,
@@ -33,6 +34,26 @@ typedef struct {
   uint64_t ttl_ms;
   mesh_service_scope_v1_t service;
 } mesh_stream_mgmt_ticket_request_v1_t;
+
+/* Same signed STREAM_TICKET feature, separate lifecycle kinds. The request
+ * correlation is the original signed MMP request ID, NOT a ticket bearer
+ * credential. CANCEL uses code zero; TERMINAL uses exactly one nonzero code.
+ * NOT_OWNED does not claim cancellation (e.g. already handed-off Stream). */
+typedef enum {
+  MESH_STREAM_TICKET_TERMINAL_NONE=0,
+  MESH_STREAM_TICKET_TERMINAL_CANCELLED=1,
+  MESH_STREAM_TICKET_TERMINAL_DENIED=2,
+  MESH_STREAM_TICKET_TERMINAL_EXPIRED=3,
+  MESH_STREAM_TICKET_TERMINAL_NOT_OWNED=4,
+  MESH_STREAM_TICKET_TERMINAL_CAPACITY=5,
+  MESH_STREAM_TICKET_TERMINAL_FAILED=6
+} mesh_stream_ticket_terminal_code_t;
+mesh_stream_mgmt_ticket_result_t mesh_stream_mgmt_ticket_lifecycle_encode_v1(
+    uint8_t kind,const uint8_t correlation[16],mesh_stream_ticket_terminal_code_t code,
+    uint8_t output[MESH_STREAM_MGMT_TICKET_LIFECYCLE_SIZE]);
+mesh_stream_mgmt_ticket_result_t mesh_stream_mgmt_ticket_lifecycle_decode_v1(
+    uint8_t kind,const uint8_t *payload,size_t length,uint8_t correlation[16],
+    mesh_stream_ticket_terminal_code_t *code);
 
 /* Owner-local pending request; never sent on wire. The exact signed request,
  * remote session and local grant generation are captured before sending. */
