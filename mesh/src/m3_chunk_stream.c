@@ -4,6 +4,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+int m3_chunk_stream_cancel_result_v1(uint16_t reason) {
+    switch(reason) {
+    case M3_CHUNK_CANCEL_SOURCE_NOT_FOUND: return MESH_ERR_NOT_FOUND;
+    case M3_CHUNK_CANCEL_SOURCE_INTEGRITY: return MESH_ERR_CONFLICT;
+    case M3_CHUNK_CANCEL_SOURCE_CAPACITY: return MESH_ERR_RESOURCE_EXHAUSTED;
+    case M3_CHUNK_CANCEL_SOURCE_IO: return MESH_ERR_NETWORK;
+    case M3_CHUNK_CANCEL_SOURCE_UNKNOWN_COMMIT: return MESH_ERR_UNKNOWN_COMMIT;
+    default: return MESH_ERR_CLOSED;
+    }
+}
 static int valid_cid(const m3_chunk_cid_v1_t *cid) {
     if(!cid || cid->hash_algorithm!=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256 || !cid->size)
         return 0;
@@ -96,6 +106,7 @@ static int consume(void *context,const mesh_stream_receive_event_v1_t *event) {
             return reject(a,MESH_ERR_RESOURCE_EXHAUSTED);
         return reject(a,MESH_ERR_NETWORK);
     case MESH_STREAM_FRAME_CANCEL:
+        a->cancel_reason=event->reason_code;
         a->state=M3_CHUNK_STREAM_CANCELLED;
         return MESH_OK;
     default:

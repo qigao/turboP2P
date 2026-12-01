@@ -14,6 +14,19 @@ extern "C" {
 #define M3_CHUNK_STREAM_RECEIPT_CAPABILITY UINT64_C(2)
 #define M3_CHUNK_STREAM_CONTENT_TYPE "application/octet-stream"
 
+/* Object-layer terminal reasons carried by the existing authenticated
+ * CANCEL frame. These are stable wire values, not native error integers.
+ * Ordinary cancellation (including unknown reasons) remains CLOSED.
+ * A source failure never conveys success or authority to retry. */
+typedef enum {
+    M3_CHUNK_CANCEL_SOURCE_NOT_FOUND=0x4d01,
+    M3_CHUNK_CANCEL_SOURCE_INTEGRITY=0x4d02,
+    M3_CHUNK_CANCEL_SOURCE_CAPACITY=0x4d03,
+    M3_CHUNK_CANCEL_SOURCE_IO=0x4d04,
+    M3_CHUNK_CANCEL_SOURCE_UNKNOWN_COMMIT=0x4d05
+} m3_chunk_cancel_reason_t;
+int m3_chunk_stream_cancel_result_v1(uint16_t reason);
+
 /* Bind the configured service scope to one exact canonical CID (algorithm,
  * size and digest). This constructs a scope, not an authorization. The
  * trusted owner must separately enroll identities and grant the scope. */
@@ -44,6 +57,7 @@ typedef struct {
     m3_chunk_store_result_t storage_result;
     uuid_t receipt_request_id;
     uint64_t committed_at_ms;
+    uint16_t cancel_reason;
     uint8_t claimed,created,sealed;
 } m3_chunk_stream_import_v1_t;
 

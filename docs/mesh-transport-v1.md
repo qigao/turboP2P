@@ -942,3 +942,14 @@ CAS/Stream terminal to its scheduler once. The source starts a response
 only from the original authenticated request and unchanged data grant.
 No new wire frame or transport owner; the trusted owner still arranges
 the explicit management direction barrier.
+
+
+## T1b.3d.9i — Object application failure terminal
+
+Reuse the accepted CID response Stream and its existing authenticated
+CANCEL reason for an explicit source CAS error. No DATA is admitted on
+that path. Only the Object service interprets these reason values;
+generic Stream/Record/Management/Routing semantics are unchanged.
+Actual missing and corrupt source paths qualify scheduler error
+propagation before any successful destination publication. Original
+authorization is mandatory even for a failure terminal.

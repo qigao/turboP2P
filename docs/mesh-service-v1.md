@@ -315,3 +315,43 @@ external. This is a per-CID local task lifecycle, not a fully autonomous
 distributed policy coordinator, remote error reply or durable request
 journal. No new protocol/CI executable. Exact-head CI required.
 Workflow/run name T1b.3d.9h.
+
+
+## T1b.3d.9i — Authenticated source error propagation
+
+CI #263 passed exact `4fa9f5a`. A source-side CAS preparation error
+on an authorized Pull response is an application terminal, not a
+second acquisition or an implicit retry. Reuse its original data
+scope, ordered identities and response key. OPEN declares the exact
+requested CID size; once accepted, send the existing authenticated
+CANCEL with a stable Object-layer reason (0x4d01 missing, 0x4d02
+integrity, 0x4d03 capacity, 0x4d04 IO, 0x4d05 ambiguous storage
+commit). No DATA, publication or success receipt. Source-side
+storage_result preserves the exact CAS error. source_failure_sent
+records only a successful local CANCEL record terminal, not a
+remote application ACK. Ordinary cancellation remains CLOSED.
+The client reads the reason from the original importer and reports
+the mapped delivery error through the scheduler after checked
+endpoint release; an already recorded local cancellation/deadline
+or application rejection is not replaced. No authority to send
+a failure after revocation of the original data grant; authorization
+and transport failures still fail closed under the existing deadline.
+
+The shared sender has one preparation/admission/credit/terminal path.
+A local direct push still returns source preparation failure without
+network admission. Pull response permits the explicit source-error
+terminal only before a data acquisition is submitted; failed Access
+admission is never replayed as another response. Extend the original
+real three-node fixture: after the half-chunk cancellation and CAS
+reopen, delete the third source CID, then create a same-length
+corrupt file. Each fresh pull must report NOT_FOUND or CONFLICT
+respectively, with zero DATA bytes, no new destination CID or receipt,
+unchanged scheduler cursor and terminal failure (no automatic retry).
+Explicitly repair the source CAS, then resume with a fresh epoch and
+reconstruct all bytes. Increase the fixture's bounded catalog and
+retained ticket capacities for the additional acquisitions. Existing
+source grant and reverse-policy fences stay intact. Capacity/IO/
+unknown-commit mappings are implemented but their distinct real
+fault-injection paths and all timeout/revocation permutations remain
+unqualified. No new transport kind, CI file or test executable.
+Exact-head CI required; workflow/run name T1b.3d.9i.

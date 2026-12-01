@@ -107,6 +107,8 @@ static int receive_response(m3_object_pull_client_v1_t *c) {
     int result=c->abort_result;
     if(!result) {
         if(info.receiver.last_application_result) result=info.receiver.last_application_result;
+        else if(c->importer->state==M3_CHUNK_STREAM_CANCELLED)
+            result=m3_chunk_stream_cancel_result_v1(c->importer->cancel_reason);
         else if(info.result) result=info.result;
         else if(c->importer->state!=M3_CHUNK_STREAM_COMMITTED) result=MESH_ERR_CLOSED;
     }

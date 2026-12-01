@@ -21,7 +21,8 @@ static int storage_error(m3_chunk_store_result_t rc) {
     }
 }
 /* One application byte sender for CID data and canonical pull requests. */
-static int start_payload(m3_chunk_stream_sender_v1_t *s,uint8_t *bytes,size_t length,
+static int start_payload(m3_chunk_stream_sender_v1_t *s,uint8_t *bytes,uint64_t length,
+    uint16_t failure_reason,
     mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
     const uint8_t expected_owner[32],const mesh_stream_mgmt_ticket_request_v1_t *request,
     const mesh_stream_transport_config_v1_t *stream) {
@@ -35,35 +36,63 @@ static int start_payload(m3_chunk_stream_sender_v1_t *s,uint8_t *bytes,size_t le
     int rc=mesh_service_access_start_v1(access,request,stream);
     if(rc!=MESH_OK) { free(bytes); return rc; }
     s->access=access; s->endpoints=endpoints; s->payload_size=length; s->bytes=bytes;
-    s->frame_limit=frame_limit;
+    s->frame_limit=frame_limit; s->source_failure_reason=failure_reason;
     memcpy(s->expected_owner,expected_owner,32u);
     memcpy(s->key.stream_id,request->stream_id,MESH_STREAM_ID_SIZE);
     s->key.stream_epoch=request->stream_epoch; s->key.admission_generation=request->admission_generation;
     s->state=M3_CHUNK_SENDER_ACQUIRING;
     return MESH_OK;
 }
+static uint16_t source_failure_reason(m3_chunk_store_result_t result) {
+    switch(result) {
+    case M3_CHUNK_STORE_NOT_FOUND: return M3_CHUNK_CANCEL_SOURCE_NOT_FOUND;
+    case M3_CHUNK_STORE_CORRUPT:
+    case M3_CHUNK_STORE_DIGEST_MISMATCH: return M3_CHUNK_CANCEL_SOURCE_INTEGRITY;
+    case M3_CHUNK_STORE_RESOURCE_EXHAUSTED: return M3_CHUNK_CANCEL_SOURCE_CAPACITY;
+    case M3_CHUNK_STORE_IO: return M3_CHUNK_CANCEL_SOURCE_IO;
+    case M3_CHUNK_STORE_COMMIT_UNKNOWN: return M3_CHUNK_CANCEL_SOURCE_UNKNOWN_COMMIT;
+    default: return 0u;
+    }
+}
+static int start_cid(m3_chunk_stream_sender_v1_t *s,
+    const m3_chunk_store_v1_t *source,const m3_chunk_cid_v1_t *cid,size_t max_bytes,
+    mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
+    const uint8_t expected_owner[32],const mesh_stream_mgmt_ticket_request_v1_t *request,
+    const mesh_stream_transport_config_v1_t *stream,int report_failure) {
+    if(!s || s->state!=M3_CHUNK_SENDER_EMPTY || !source || !source->open || !cid ||
+       !access || !endpoints || !expected_owner || !request || !stream || !max_bytes)
+        return MESH_ERR_INVALID_ARG;
+    mesh_service_scope_v1_t scope=request->service;
+    int rc=m3_chunk_stream_scope_v1(&scope,cid);
+    if(rc!=MESH_OK) return rc;
+    if(!mesh_service_scope_equal_v1(&scope,&request->service)) return MESH_ERR_UNAUTHORIZED;
+    uint8_t *bytes=NULL;
+    if(cid->size>max_bytes || cid->size>source->max_chunk_bytes)
+        s->storage_result=M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+    else {
+        bytes=malloc((size_t)cid->size);
+        if(!bytes) s->storage_result=M3_CHUNK_STORE_RESOURCE_EXHAUSTED;
+        else {
+            size_t read=0u;
+            s->storage_result=m3_chunk_store_read_range_v1(source,cid,0u,(size_t)cid->size,bytes,&read);
+        }
+    }
+    uint16_t reason=0u;
+    if(s->storage_result!=M3_CHUNK_STORE_OK) {
+        free(bytes); bytes=NULL;
+        reason=source_failure_reason(s->storage_result);
+        if(!report_failure || !reason) return storage_error(s->storage_result);
+    }
+    /* One admission, whether data or an explicit source failure. Never
+     * reinterpret an Access admission error as an application result. */
+    return start_payload(s,bytes,cid->size,reason,access,endpoints,expected_owner,request,stream);
+}
 int m3_chunk_stream_sender_start_v1(m3_chunk_stream_sender_v1_t *s,
     const m3_chunk_store_v1_t *source,const m3_chunk_cid_v1_t *cid,size_t max_bytes,
     mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
     const uint8_t expected_owner[32],const mesh_stream_mgmt_ticket_request_v1_t *request,
     const mesh_stream_transport_config_v1_t *stream) {
-    if(!s || s->state!=M3_CHUNK_SENDER_EMPTY || !source || !cid ||
-       !access || !endpoints || !expected_owner || !request || !stream)
-        return MESH_ERR_INVALID_ARG;
-    if(!cid->size || cid->size>max_bytes || cid->size>source->max_chunk_bytes)
-        return MESH_ERR_RESOURCE_EXHAUSTED;
-    mesh_service_scope_v1_t scope=request->service;
-    int rc=m3_chunk_stream_scope_v1(&scope,cid);
-    if(rc!=MESH_OK) return rc;
-    if(!mesh_service_scope_equal_v1(&scope,&request->service)) return MESH_ERR_UNAUTHORIZED;
-    uint8_t *bytes=malloc((size_t)cid->size);
-    if(!bytes) return MESH_ERR_NO_MEMORY;
-    size_t read=0u;
-    s->storage_result=m3_chunk_store_read_range_v1(source,cid,0u,(size_t)cid->size,bytes,&read);
-    if(s->storage_result!=M3_CHUNK_STORE_OK) {
-        free(bytes); return storage_error(s->storage_result);
-    }
-    return start_payload(s,bytes,(size_t)cid->size,access,endpoints,expected_owner,request,stream);
+    return start_cid(s,source,cid,max_bytes,access,endpoints,expected_owner,request,stream,0);
 }
 static int drain(m3_chunk_stream_sender_v1_t *s,int result) {
     s->state=M3_CHUNK_SENDER_DRAINING; s->result=result;
@@ -109,7 +138,11 @@ static int stream_progress(m3_chunk_stream_sender_v1_t *s) {
     s->sent_offset=info.sent_offset;
     if(info.secure_state==MESH_TRANSPORT_SECURE_CLOSED) {
         int result=info.result;
-        if(result==MESH_OK && (s->cancelling || info.sender_state!=MESH_STREAM_SESSION_CLOSED))
+        if(result==MESH_OK && !s->cancelling && s->source_failure_reason &&
+           info.sender_state==MESH_STREAM_SESSION_CANCELLED) {
+            s->source_failure_sent=1u;
+            result=m3_chunk_stream_cancel_result_v1(s->source_failure_reason);
+        } else if(result==MESH_OK && (s->cancelling || info.sender_state!=MESH_STREAM_SESSION_CLOSED))
             result=MESH_ERR_CLOSED;
         return drain(s,result);
     }
@@ -134,6 +167,12 @@ static int stream_progress(m3_chunk_stream_sender_v1_t *s) {
     }
     case MESH_STREAM_SESSION_AWAIT_ACCEPT_SEND: return MESH_ERR_BUSY;
     case MESH_STREAM_SESSION_ACTIVE: {
+        /* OPEN has been accepted for the original CID. Report a genuine
+         * source error on that endpoint, without admitting any DATA. */
+        if(s->source_failure_reason) {
+            rc=mesh_transport_endpoint_cancel_stream_v1(s->endpoints,s->endpoint,s->source_failure_reason);
+            break;
+        }
         size_t limit=min_size(s->frame_limit,info.plain_limit);
         if(limit<=MESH_STREAM_FIXED_HEADER_SIZE) return abort_endpoint(s,MESH_ERR_RESOURCE_EXHAUSTED);
         uint64_t left=s->payload_size-info.sent_offset;
@@ -249,7 +288,7 @@ int m3_chunk_pull_sender_start_v1(m3_chunk_stream_sender_v1_t *s,
     if(!bytes) return MESH_ERR_NO_MEMORY;
     rc=encode_pull(request,bytes);
     if(rc!=MESH_OK) { free(bytes); return rc; }
-    return start_payload(s,bytes,M3_CHUNK_PULL_WIRE_SIZE,access,endpoints,
+    return start_payload(s,bytes,M3_CHUNK_PULL_WIRE_SIZE,0u,access,endpoints,
         claim.responder_node_id,ticket,stream);
 }
 int m3_chunk_pull_receiver_init_v1(m3_chunk_pull_receiver_v1_t *r,
@@ -360,6 +399,6 @@ int m3_chunk_pull_response_start_v1(m3_chunk_pull_receiver_v1_t *r,
     r->state=M3_CHUNK_PULL_RESPONDED;
     if(mesh_service_authority_authorize_v1(r->authority,&r->data_claim)!=r->data_grant)
         return MESH_ERR_UNAUTHORIZED;
-    return m3_chunk_stream_sender_start_v1(sender,source,&r->request.cid,r->max_bytes,
-        access,endpoints,r->data_claim.responder_node_id,&r->request.delivery,stream);
+    return start_cid(sender,source,&r->request.cid,r->max_bytes,
+        access,endpoints,r->data_claim.responder_node_id,&r->request.delivery,stream,1);
 }

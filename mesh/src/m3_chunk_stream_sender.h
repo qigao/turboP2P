@@ -34,7 +34,8 @@ typedef struct {
     m3_chunk_store_result_t storage_result;
     int result;
     int cancelling,cancel_sent;
-    uint16_t cancel_reason;
+    uint16_t cancel_reason,source_failure_reason;
+    uint8_t source_failure_sent; /* local CANCEL record terminal, not application ACK */
 } m3_chunk_stream_sender_v1_t;
 
 /* Start the exact independently authorized scope. MESH_OK means accepted
@@ -119,7 +120,13 @@ int m3_chunk_pull_take_v1(m3_chunk_pull_receiver_v1_t *receiver,m3_chunk_pull_re
 /* Start the response from the retained authenticated request after take,
  * once the trusted owner has arranged the data direction. Revalidate the
  * original data grant (the request grant may now be retired). One attempt,
- * including on admission failure; the caller cannot replace the CID/key. */
+ * including on admission failure; the caller cannot replace the CID/key.
+ * If source CAS preparation fails for an authorized request, admit the
+ * same response endpoint with an Object-layer CANCEL reason and no DATA.
+ * DONE returns the mapped source error after the CANCEL record terminal,
+ * or the actual transport failure if that terminal could not be sent.
+ * storage_result retains the original CAS result. No retry of failed
+ * acquisition and no error delivery under a revoked data grant. */
 int m3_chunk_pull_response_start_v1(m3_chunk_pull_receiver_v1_t *receiver,
     m3_chunk_stream_sender_v1_t *sender,const m3_chunk_store_v1_t *source,
     mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
