@@ -293,3 +293,16 @@ compiled and executed alongside the other native Management tests. Earlier
 green CI did not by itself qualify the routed Management fixture. The
 core/data gate remains independent of Management. No extra workflow or
 synthetic test target.
+
+### T1b.3d.3 native fixture dependency correction
+
+CI #232 at `9598594` passed all 25 Core/Data tests. With routed
+Management now actually enabled, compiling the combined test_mesh_paths
+fixture exposed its direct dependency on the internal ServiceControl /
+Runtime / Router headers: `cstl/vec.h` was unavailable because CSTL is
+private to the production library. Link the fixture explicitly against the
+existing Salts::CNet and CMeta::CSTL SDK targets, matching the existing
+native ticket integration fixture. Do not add a header copy, include-path
+probe, new production dependency or test exclusion. Preserve both routed
+Management CTest admission and the T1b.3d.3 workflow/run caption. Exact-head
+CI must now exercise the actual automatic routed Ticket test.

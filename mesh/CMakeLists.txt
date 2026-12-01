@@ -294,7 +294,10 @@ if(BUILD_TESTS)
   # neither production library acquires a dependency on the other.
   if(TARGET mesh_stream)
     if(TARGET mesh_routing)
-      target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshServiceControl)
+      # The composed fixture directly includes ServiceControl's internal
+      # Runtime/Router headers (CNet and CSTL), just like the ticket fixture.
+      target_link_libraries(test_mesh_paths PRIVATE
+        TurboP2P::MeshServiceControl Salts::CNet CMeta::CSTL)
       target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTED_MANAGEMENT=1)
     endif()
     turbop2p_add_mesh_native_test(test_mesh_stream_mgmt_ticket TurboP2P::MeshServiceControl)
