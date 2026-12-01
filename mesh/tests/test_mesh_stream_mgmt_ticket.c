@@ -472,7 +472,7 @@ static void test_real_mmp_to_mts_stream(void) {
     ep[0].config.bootstraps=&bootstrap; ep[0].config.bootstrap_count=1u; live_start(&ep[0]);
     for(size_t i=0;i<2u;++i) {
         mesh_service_stream_config_v1_t config={{.runtime=&ep[i].runtime},live.network[i],mesh_delivery_direct_backend_v1(),r[i],&live.authority[i],
-            &ep[i].store,ep[i].secret,ep[i].config.signer.private_key,i?select_service_receiver:NULL,&sink};
+            &ep[i].store,ep[i].secret,ep[i].identity.signer.private_key,i?select_service_receiver:NULL,&sink};
         check_equal(MESH_OK,mesh_service_stream_control_init_v1(&ep[i].stream_control,&config));
     }
     uint64_t deadline=monotonic_ms()+5000u;
