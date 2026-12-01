@@ -623,3 +623,34 @@ Prior same-peer cancellation and stale-handle gates remain intact.
 This gate does not claim every cross-peer fault/cancellation
 permutation, nor dynamic namespace/gateway provisioning.
 Exact-head CI required; workflow/run name T1b.3d.9p.
+
+
+## T1b.3d.9q — Multi-peer response failure isolation
+
+CI #274 passed exact 6d501c9. Reuse the existing two-client
+fixture for successful delivery and three independent failure
+rounds. In each round use distinct CIDs and fresh Stream epochs,
+both actual response endpoints accepted before DATA, and separate
+CAS and scheduler lifetimes. Use a smaller real receive window
+on the healthy routed C peer so B reaches its failure boundary
+while C is still transferring. At that boundary prove C remains
+active and its exact application grants unchanged. Cancel only B's
+source slot after 600 bytes; observe authenticated CANCEL and
+explicitly cancel the local Object task. In another round replace
+only B's original source and destination data grants after END,
+then reject typed CLOSE on its original endpoint. On Linux also
+arm the existing exact-CID staging fsync EIO at B's END boundary.
+Preserve actual native drain, per-slot terminals, local storage
+domain, unchanged failed scheduler cursor, no failed CID commit,
+no success receipt, and no automatic retry. The healthy C task
+must complete its own verified snapshot and survive CAS reopen in
+every round, regardless of the other slot's terminal. Keep both
+management associations and all independent policy ownership
+explicit; retain C's final forward lifetime for the existing
+route-revocation gate. Only fixture capacities and certificates
+are enlarged for the added real requests; production deadlines,
+authorization, wire protocol, and source registry behavior are
+unchanged. No new CI file or test executable. Linux storage
+injection qualifies the local pre-publication IO failure; the
+existing single-peer unknown-commit qualification remains.
+Exact-head CI required; workflow/run name T1b.3d.9q.

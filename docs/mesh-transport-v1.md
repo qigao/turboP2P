@@ -1021,3 +1021,12 @@ One path is routed through the relay, the other serves the relay's
 own client. Destination CAS and scheduler completion remain
 independent. Directional policies remain explicit and owner-local.
 No change to the Transport wire.
+
+
+## T1b.3d.9q — Multi-peer terminal isolation
+
+Exercise distinct peer cancellation, grant replacement and Linux
+destination staging fsync failure during concurrent actual Object
+responses. The healthy routed peer retains its original grants,
+independent credit and verified CAS completion. No shared transport
+shutdown, retry, or protocol change.

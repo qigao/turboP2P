@@ -5045,6 +5045,12 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     for(size_t i=0;i<2u;++i) check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(
         registries[i?2u:0u],policy[i]));
 }
+typedef enum {
+    OBJECT_PEERS_SUCCESS=0,
+    OBJECT_PEERS_CANCEL,
+    OBJECT_PEERS_REVOKE,
+    OBJECT_PEERS_STORAGE_IO
+} object_peer_case_t;
 /* Two different certified peers, two independent local Object tasks,
  * one source registry. Reuse the real A-B-C Fabric: C is routed over B;
  * B is directly attached. The trusted owner explicitly changes each
@@ -5056,8 +5062,12 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
     routed_service_sinks_t sinks[2],m3_chunk_store_v1_t *source,m3_chunk_store_v1_t *destination,
     const mesh_service_claim_v1_t *base,const mesh_stream_mgmt_ticket_request_v1_t *original,
     const mesh_service_claim_v1_t *management,const mesh_service_claim_v1_t *side,
-    mesh_mgmt_association_config_v1_t templates[2]) {
+    mesh_mgmt_association_config_v1_t templates[2],object_peer_case_t scenario) {
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
+    const int failed=scenario!=OBJECT_PEERS_SUCCESS;
+    const int expected=scenario==OBJECT_PEERS_CANCEL?MESH_ERR_CLOSED:
+        scenario==OBJECT_PEERS_REVOKE?MESH_ERR_UNAUTHORIZED:
+        scenario==OBJECT_PEERS_STORAGE_IO?MESH_ERR_NETWORK:MESH_OK;
     const mesh_service_claim_v1_t *forward[2]={management,side};
     mesh_service_claim_v1_t data[2]={*base,*base},pull[2],reverse[2];
     m3_chunk_pull_request_v1_t request[2]={{0}};
@@ -5088,7 +5098,8 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
         registries[i],templates[i].policy_generation));
     for(size_t i=0;i<2u;++i) {
         size_t peer=i+1u;
-        for(size_t j=0;j<sizeof(bytes[i]);++j) bytes[i][j]=(uint8_t)((j*3u+109u+i*71u)%251u);
+        for(size_t j=0;j<sizeof(bytes[i]);++j)
+            bytes[i][j]=(uint8_t)((j*3u+109u+i*71u+(unsigned)scenario*17u)%251u);
         check_equal(M3_CHUNK_STORE_OK,m3_chunk_cid_calculate_v1(bytes[i],sizeof(bytes[i]),&whole[i]));
         check_equal(M3_CHUNK_STORE_OK,m3_object_prepare_local_v1(source,&whole[i],bytes[i],
             sizeof(bytes[i]),sizeof(bytes[i]),sizeof(bytes[i]),NULL,&manifest[i]));
@@ -5113,7 +5124,7 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
         check_equal(MESH_OK,m3_chunk_stream_scope_v1(&data[i].service,&whole[i]));
         request[i].cid=whole[i]; request[i].delivery=*original;
         request[i].delivery.service=data[i].service;
-        request[i].delivery.stream_epoch=19u+i;
+        request[i].delivery.stream_epoch=19u+2u*(uint64_t)scenario+i;
         check_equal(MESH_OK,m3_chunk_pull_claim_v1(&data[i],&request[i],&pull[i]));
         reverse[i]=pull[i]; reverse[i].service=forward[i]->service;
         tickets[i]=request[i].delivery; tickets[i].service=pull[i].service;
@@ -5130,8 +5141,10 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
         memcpy(response_config[i].receiver.stream_id,request[i].delivery.stream_id,MESH_STREAM_ID_SIZE);
         response_config[i].receiver.stream_epoch=request[i].delivery.stream_epoch;
         response_config[i].receiver.max_total_size=sizeof(bytes[i]);
-        response_config[i].receiver.initial_receive_window=600u;
-        response_config[i].receiver.max_receive_window=600u;
+        /* Keep C independently busy when B reaches its fault point.
+         * Real smaller receive credit, not a suspended registry child. */
+        response_config[i].receiver.initial_receive_window=failed && i==0u?100u:600u;
+        response_config[i].receiver.max_receive_window=response_config[i].receiver.initial_receive_window;
         for(size_t j=0;j<2u;++j) {
             size_t owner=j?peer:0u;
             check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[owner],&data[i],backend,&data_grants[i][j]));
@@ -5211,37 +5224,139 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
         check_equal(0u,importer[i].received);
     }
     int completed[2]={MESH_ERR_BUSY,MESH_ERR_BUSY};
+    int fault_applied=0,local_cancelled=0;
     deadline=monotonic_ms()+10000u;
     while(monotonic_ms()<deadline) {
         pump_access(f,access);
+        if(failed && !fault_applied) {
+            m3_chunk_pull_info_v1_t info=object_pull_info(registry,handle[1]);
+            if(info.sender_state==M3_CHUNK_SENDER_STREAMING) {
+                mesh_transport_endpoint_info_v1_t ep=routed_stream_info(endpoints[0],info.response_endpoint);
+                int boundary=!ep.pending &&
+                    (scenario==OBJECT_PEERS_CANCEL?
+                        ep.sent_offset==600u && ep.send_limit==sizeof(bytes[1]) &&
+                        importer[1].received==600u:
+                        ep.sender_state==MESH_STREAM_SESSION_END_RECEIVED &&
+                        importer[1].state==M3_CHUNK_STREAM_END);
+                if(boundary) {
+                    check_equal(M3_CHUNK_PULL_SERVER_RESPONDING,object_pull_info(registry,handle[0]).state);
+                    check_equal(M3_OBJECT_PULL_RECEIVING,client[0].state);
+                    check_true(importer[0].state!=M3_CHUNK_STREAM_COMMITTED);
+                    check_true(importer[0].received<sizeof(bytes[0]));
+                    size_t got=0u;
+                    check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(
+                        stores[1],&whole[1],0u,0u,NULL,&got));
+                    check_equal(MESH_ERR_BUSY,m3_chunk_pull_registry_release_v1(registry,handle[1]));
+                    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_destroy_v1(&task[1]));
+                    if(scenario==OBJECT_PEERS_CANCEL) {
+                        check_equal(MESH_ERR_BUSY,m3_chunk_pull_registry_cancel_v1(registry,handle[1]));
+                    } else if(scenario==OBJECT_PEERS_REVOKE) {
+                        /* Replace only B's original application grants.
+                         * Preserve both management policies and C's grant. */
+                        for(size_t j=0;j<2u;++j) {
+                            size_t owner=j?2u:0u;
+                            uint64_t old=data_grants[1][j];
+                            check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[owner],old));
+                            check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[owner],&data[1],
+                                backend,&data_grants[1][j]));
+                            check_true(old!=data_grants[1][j]);
+                        }
+                        check_equal(MESH_ERR_UNAUTHORIZED,mesh_transport_endpoint_finish_v1(
+                            endpoints[0],info.response_endpoint,0u));
+                    } else {
+#if defined(__linux__)
+                        arm_object_sync_fault(stores[1],&whole[1],0);
+#else
+                        check_true(0);
+#endif
+                    }
+                    fault_applied=1;
+                    check_equal(data_grants[0][0],mesh_service_authority_authorize_v1(auth[0],&data[0]));
+                    check_equal(data_grants[0][1],mesh_service_authority_authorize_v1(auth[1],&data[0]));
+                }
+            }
+        }
+        /* Observe the real remote CANCEL before recording explicit local
+         * Object cancellation, exactly as the single-child gate does. */
+        if(scenario==OBJECT_PEERS_CANCEL && fault_applied && !local_cancelled &&
+           importer[1].state==M3_CHUNK_STREAM_CANCELLED) {
+            check_equal(MESH_ERR_BUSY,m3_object_pull_client_cancel_v1(&client[1]));
+            local_cancelled=1;
+        }
         check_equal(MESH_OK,m3_chunk_pull_registry_progress_v1(registry));
         for(size_t i=0;i<2u;++i) {
             if(completed[i]==MESH_ERR_BUSY) completed[i]=m3_object_pull_client_progress_v1(&client[i]);
-            check_true(completed[i]==MESH_ERR_BUSY || completed[i]==MESH_OK);
+            check_true(completed[i]==MESH_ERR_BUSY || completed[i]==(i?expected:MESH_OK));
         }
-        if(completed[0]==MESH_OK && completed[1]==MESH_OK &&
+        if(completed[0]==MESH_OK && completed[1]==expected &&
            object_pull_info(registry,handle[0]).state==M3_CHUNK_PULL_SERVER_DONE &&
            object_pull_info(registry,handle[1]).state==M3_CHUNK_PULL_SERVER_DONE) break;
     }
+    check_equal(failed,fault_applied);
+    check_equal(scenario==OBJECT_PEERS_CANCEL,local_cancelled);
+#if defined(__linux__)
+    if(scenario==OBJECT_PEERS_STORAGE_IO) {
+        object_sync_fault.armed=0;
+        check_equal(1,object_sync_fault.hits);
+        check_equal(0,object_sync_fault.published_at_fault);
+        struct stat staging;
+        check_equal(-1,stat(object_sync_fault.hit_path,&staging));
+        check_equal(ENOENT,errno);
+    }
+#endif
     for(size_t i=0;i<2u;++i) {
         size_t peer=i+1u;
         m3_chunk_pull_info_v1_t info=object_pull_info(registry,handle[i]);
-        check_equal(MESH_OK,completed[i]);
+        check_equal(i?expected:MESH_OK,completed[i]);
         check_equal(M3_CHUNK_PULL_SERVER_DONE,info.state);
-        check_equal(MESH_OK,info.result);
-        check_equal(sizeof(bytes[i]),info.sent_offset);
-        check_equal(M3_CHUNK_STREAM_COMMITTED,importer[i].state);
-        check_equal(1u,importer[i].created);
-        check_equal(M3_OBJECT_TRANSFER_OK,client[i].task_result);
-        check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_progress_v1(&task[i]));
-        m3_object_snapshot_v1_t snapshot={0};
-        check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_take_v1(&task[i],&snapshot));
-        check_equal(sizeof(bytes[i]),snapshot.size);
-        check_equal(bytes[i],snapshot.bytes,sizeof(bytes[i]));
         check_equal(1u,mailbox[i].submitted);
         size_t got=0u;
-        check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(stores[i],&whole[1u-i],0u,0u,NULL,&got));
-        m3_object_snapshot_destroy_v1(&snapshot);
+        m3_object_snapshot_v1_t snapshot={0};
+        if(i==1u && failed) {
+            if(scenario!=OBJECT_PEERS_STORAGE_IO) check_equal(expected,info.result);
+            check_equal(scenario==OBJECT_PEERS_CANCEL?600u:sizeof(bytes[i]),info.sent_offset);
+            check_equal(scenario==OBJECT_PEERS_CANCEL?600u:sizeof(bytes[i]),importer[i].received);
+            check_true(importer[i].state!=M3_CHUNK_STREAM_COMMITTED);
+            check_equal(0u,importer[i].created);
+            check_equal(0u,importer[i].committed_at_ms);
+            check_equal(0u,stores[i]->faulted);
+            check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(
+                stores[i],&whole[i],0u,0u,NULL,&got));
+            const m3_object_transfer_result_t failure=scenario==OBJECT_PEERS_CANCEL?
+                M3_OBJECT_TRANSFER_CANCELLED:scenario==OBJECT_PEERS_STORAGE_IO?
+                M3_OBJECT_TRANSFER_STORAGE_FAILED:M3_OBJECT_TRANSFER_DELIVERY_FAILED;
+            check_equal(scenario==OBJECT_PEERS_STORAGE_IO?M3_CHUNK_STORE_IO:M3_CHUNK_STORE_OK,
+                task[i].storage_result);
+            check_equal(expected,task[i].delivery_result);
+            check_equal(failure,client[i].task_result);
+            check_equal(scenario==OBJECT_PEERS_CANCEL?M3_OBJECT_TRANSFER_STOPPED:M3_OBJECT_TRANSFER_FAILED,
+                task[i].state);
+            check_equal(0u,task[i].cursor);
+            check_equal(failure,m3_object_transfer_progress_v1(&task[i]));
+            check_equal(failure,m3_object_transfer_take_v1(&task[i],&snapshot));
+            check_true(!snapshot.initialized && !snapshot.bytes);
+            check_equal(expected,m3_object_pull_client_progress_v1(&client[i]));
+            /* Transport completion, even if locally successful, is not
+             * a destination publication or signed receipt. */
+            m3_chunk_receipt_v1_t receipt={0};
+            int receipt_result=m3_chunk_stream_import_receipt_v1(&importer[i],
+                publishers[i]->signer.private_key,&receipt);
+            check_true(receipt_result==MESH_ERR_CLOSED || receipt_result==MESH_ERR_BUSY);
+            check_equal(0u,receipt.issued_at_ms);
+        } else {
+            check_equal(MESH_OK,info.result);
+            check_equal(sizeof(bytes[i]),info.sent_offset);
+            check_equal(M3_CHUNK_STREAM_COMMITTED,importer[i].state);
+            check_equal(1u,importer[i].created);
+            check_equal(M3_OBJECT_TRANSFER_OK,client[i].task_result);
+            check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_progress_v1(&task[i]));
+            check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_take_v1(&task[i],&snapshot));
+            check_equal(sizeof(bytes[i]),snapshot.size);
+            check_equal(bytes[i],snapshot.bytes,sizeof(bytes[i]));
+            m3_object_snapshot_destroy_v1(&snapshot);
+        }
+        check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(
+            stores[i],&whole[1u-i],0u,0u,NULL,&got));
         check_equal(MESH_OK,m3_object_pull_client_destroy_v1(&client[i]));
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task[i]));
         check_equal(MESH_OK,m3_chunk_pull_registry_release_v1(registry,handle[i]));
@@ -5553,7 +5668,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     routed_object_receivers_t object_receivers={&receipt_receiver,&pull_receiver};
 #endif
     for(size_t k=0;k<3u;++k) {
-        mesh_stream_bind_store_config_v1_t store_cfg={k==1u?8u:32u,30000u,{mesh_service_authority_authorize_v1,auth[k]}};
+        mesh_stream_bind_store_config_v1_t store_cfg={k==1u?16u:48u,30000u,{mesh_service_authority_authorize_v1,auth[k]}};
         mesh_stream_registry_config_v1_t endpoint_cfg={3u,2u,3u+k};
         check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&stores[k],&store_cfg));
         check_equal(MESH_OK,mesh_transport_endpoint_registry_create_v1(n[node[k]],&endpoint_cfg,&endpoints[k]));
@@ -5565,7 +5680,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
             .signer=k==2u?middle_signer:templates[k].signer,
             .dispatch=k==2u?side_template->dispatch:templates[k].dispatch,
             .association_capacity=1u,.request_capacity=3u,.control_capacity=2u,
-            .catalog_capacity=k==1u?8u:28u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=120000u};
+            .catalog_capacity=k==1u?16u:40u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=120000u};
 #ifdef MESH_TEST_ROUTED_OBJECT
         if(k==0u) {
             cfg.stream.receiver=routed_object_receiver;
@@ -6155,9 +6270,15 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     qualify_concurrent_pull_requests(f,access,endpoints,auth,registries,&middle_publisher,
         &receipt_publisher,&pull_receiver,&importer,&destination_store,&chunk,&app[2],&msg[2],side_claim);
     mesh_mgmt_service_publisher_v1_t *object_publishers[2]={publisher,&middle_publisher};
-    qualify_multi_peer_objects(f,access,endpoints,auth,registries,object_publishers,
-        &receipt_publisher,&pull_receiver,sinks,&source_store,&destination_store,&app[2],&msg[2],
-        management,side_claim,templates);
+    const object_peer_case_t peer_cases[]={OBJECT_PEERS_SUCCESS,OBJECT_PEERS_CANCEL,OBJECT_PEERS_REVOKE
+#if defined(__linux__)
+        ,OBJECT_PEERS_STORAGE_IO
+#endif
+    };
+    for(size_t i=0;i<sizeof(peer_cases)/sizeof(peer_cases[0]);++i)
+        qualify_multi_peer_objects(f,access,endpoints,auth,registries,object_publishers,
+            &receipt_publisher,&pull_receiver,sinks,&source_store,&destination_store,&app[2],&msg[2],
+            management,side_claim,templates,peer_cases[i]);
     check_equal(MESH_OK,m3_chunk_pull_registry_destroy_v1(&pull_receiver));
     mesh_mgmt_service_publisher_destroy_v1(&receipt_publisher);
 #endif
@@ -6234,8 +6355,8 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
      * concurrent Object requests. Signed advertisements must not outlive
      * the certificates. Expiry gates use independent short deadlines. */
     uint64_t wall=realtime_ms();
-    service_test_certificate(&claim,0,ids[0],cert_seed,1u,1u,wall-1000u,wall+180000u,cert[0]);
-    service_test_certificate(&claim,1,ids[2],cert_seed,1u,2u,wall-1000u,wall+180000u,cert[1]);
+    service_test_certificate(&claim,0,ids[0],cert_seed,1u,1u,wall-1000u,wall+240000u,cert[0]);
+    service_test_certificate(&claim,1,ids[2],cert_seed,1u,2u,wall-1000u,wall+240000u,cert[1]);
     mesh_service_authority_v1_t authority[2]={0},middle_authority={0};
     mesh_mgmt_association_registry_t *registry[2]={0},*middle_registry=NULL;
     mesh_mgmt_association_t *s[2]={0},*side[2]={0};
@@ -6276,7 +6397,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         cfg.dispatch.replay.capacity=16u; cfg.dispatch.replay.ttl_ms=15000u;
         check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[i],&cfg,keys[k],&s[i]));
         check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registry[i],&claim,backend,
-            monotonic_ms()+180000u,&cfg.policy_generation));
+            monotonic_ms()+240000u,&cfg.policy_generation));
         check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],&claim));
         uint8_t wrong[32]={0x42};
         check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[i],&cfg,wrong,&s[i]));
@@ -6387,7 +6508,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     memset(side_claim.responder_node_id,0x35,32u);
     check_equal(MESH_MGMT_CRYPTO_OK,mesh_mgmt_ed25519_public_from_private(middle_principal,side_claim.responder_principal_key));
     uint8_t middle_cert[MESH_MGMT_CERTIFICATE_V1_SIZE];
-    service_test_certificate(&side_claim,1,ids[1],cert_seed,1u,3u,wall-1000u,wall+180000u,middle_cert);
+    service_test_certificate(&side_claim,1,ids[1],cert_seed,1u,3u,wall-1000u,wall+240000u,middle_cert);
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority[0],middle_cert,sizeof(middle_cert)));
     check_equal(MESH_OK,mesh_service_authority_init_v1(&middle_authority,f[1],claim.mesh_id_hash,cert_pub,2u,2u));
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&middle_authority,cert[0],sizeof(cert[0])));
@@ -6497,7 +6618,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     /* A certificate renewal is a new identity lifetime even with the
      * same principal and member keys. It cannot inherit an old policy. */
     uint8_t renewed[MESH_MGMT_CERTIFICATE_V1_SIZE];
-    service_test_certificate(&side_claim,1,ids[1],cert_seed,2u,4u,wall-1000u,wall+180000u,renewed);
+    service_test_certificate(&side_claim,1,ids[1],cert_seed,2u,4u,wall-1000u,wall+240000u,renewed);
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority[0],renewed,sizeof(renewed)));
     side_local_cfg.policy_generation=replacement_policy;
     check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[0],&side_local_cfg,keys[0],&side[0]));
