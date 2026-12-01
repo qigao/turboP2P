@@ -963,3 +963,12 @@ response pins its original grant across queued acquisition and sends.
 A fresh grant is not a continuation of the old task. Actual request
 barrier regrant and no-response deadline are qualified in the existing
 native fixture. No transport wire change.
+
+
+## T1b.3d.9k — Actual END / CLOSE boundary
+
+The native fixture proves that the original authenticated endpoint
+cannot admit CLOSE after grant replacement, and that a genuine late
+CLOSE with live transport grants is rejected at the Object application
+callback before CAS publication, independently of client progress.
+No transport wire or production API change.

@@ -407,3 +407,33 @@ its route. The actual 50-ms association-expiry case, 5-second Pull
 deadline, frame TTL, catalog TTL, request and ticket limits, original
 grant revocation and regrant assertions remain unchanged. No skipped
 test, retry or weakened production checks. Exact-head CI required.
+
+
+## T1b.3d.9k — In-flight revocation and actual late CLOSE qualification
+
+CI #266 passed exact 41ea735. Extend the existing native
+Object Pull scenario, without another production state machine or
+test executable. A real response transfers its entire requested CID,
+the receiver observes END_STREAM, and the source has committed its
+last DATA record. Before any CLOSE, verify destination CAS absence.
+Replace both original data grants while keeping the new grants live.
+The original typed CLOSE admission must reject the old endpoint;
+both original owners must drain and the scheduler must report
+UNAUTHORIZED without advancing or publishing the CID.
+
+In a separate fresh real response, keep the transport receive timeout
+longer than the original 10-second application deadline. After END,
+stop Object-client and sender progress while the existing Fabric
+and Access owners progress. Wait for actual deadline expiry, without
+changing timestamps, then admit the real authenticated CLOSE with
+the original data grants still live. Before invoking the Object client
+again, require the importer FAILED and the original receiver's
+last_application_result TIMEOUT. A local Record ACK or source
+terminal cannot be interpreted as publication. Drain both owners,
+require the client's exact TIMEOUT and no destination CAS commit.
+Both cases leave the scheduler cursor unchanged; a fresh acquisition
+with a distinct epoch completes the object. Keep prior cancellation,
+source missing/corrupt, barrier regrant and no-response timeout gates.
+No production protocol, authorization or timeout changes. The
+additional fixture capacities account for the new distinct requests.
+Exact-head CI required; workflow/run name T1b.3d.9k.
