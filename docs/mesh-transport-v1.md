@@ -611,3 +611,37 @@ explicitly from the cancelled epoch rather than incrementing twice.
 No production protocol, timeout, capacity, or test selection changes.
 The later same-registry replacement and revocation gates still require
 exact-head CI acceptance. Retain T1b.3d.7b workflow/run caption.
+
+## T1b.3d.7c — reusable trusted management admission policy
+
+CI #244 passed exact `8a425a5`. A Network Association Registry now owns
+one bounded local admission-policy set (same capacity as association
+slots). The trusted owner installs a canonical management-only claim,
+explicit backend, original ordered enrolled identities/member IDs and
+certificate epochs/serials, and monotonic expiry. No grant is allocated
+by install. The policy generation is an owner-local monotonic identifier,
+never a credential on the wire. The association config references that
+policy only, rather than carrying duplicate claim/backend/role inputs.
+The Registry determines local initiator role from the enrolled Fabric
+member. Explicit create checks policy, current exact enrollment and
+Network epoch, deadline and capacity, and both local keys before asking
+the existing Service Authority for a fresh generation and live route.
+No existing external grant is adopted. Closing a child revokes only its
+own session grant, not the reusable policy. Policy revoke seals only its
+associated child immediately and denies future creation. Expired or
+replaced certificate lifetimes cannot inherit the prior policy; reinstall
+requires trusted owner action. No automatic re-dial, retry, or wire-created
+policy. No new wire protocol, and no change to independent application
+service grants or handed-off Stream lifetimes.
+
+Extend the real A-B-C fixture: installation itself grants nothing, wrong
+local key grants nothing, duplicate policies and application scope reject,
+existing A-C management close/re-establishment uses the same policy but
+new authority generation, association ID and Noise transcript. Revoke
+A-B policy during its live association; verify A-C unaffected, stale
+policy cannot create, and a new policy cannot survive same-key B certificate
+renewal. Retain original scoped discovery, remote cancellation, two-stream
+payload, regrant, signed replay and topology revocation gates. Policy and
+association capacity remain bounded; expired/revoked enrollment policies
+require explicit removal, not silent eviction. Actions name/run-name
+T1b.3d.7c. Exact-head CI required.

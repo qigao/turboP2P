@@ -3930,16 +3930,21 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
         check_equal(sizeof(payload[j]),sinks.sinks[j].size);
         check_equal(payload[j],sinks.sinks[j].bytes,sizeof(payload[j]));
     }
-    /* Explicit fresh management authorization and association, with no
-     * reused transcript, session ID or retained request. */
+    /* The original trusted admission policy remains installed; the old
+     * association grant is gone. Create a new lifetime without regranting
+     * by hand, and require an independent generation. */
     for(size_t i=0;i<2u;++i) {
         for(size_t j=0;j<2u;++j) check_equal(MESH_OK,mesh_transport_endpoint_release_v1(r[i],h[i][j]));
         uint64_t previous=management_grants[i];
-        check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority[i],management,backend,&management_grants[i]));
-        check_true(previous!=management_grants[i]);
+        check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],management));
         mesh_mgmt_association_config_v1_t fresh=templates[i];
         fresh.deadline_ms=monotonic_ms()+30000u;
         check_equal(MESH_OK,mesh_mgmt_association_create_v1(registry[i],&fresh,keys[i*2u],&association[i]));
+        mesh_mgmt_association_info_v1_t info=association_info(association[i]);
+        management_grants[i]=info.grant_generation;
+        check_equal(templates[i].policy_generation,info.policy_generation);
+        check_true(previous!=management_grants[i]);
+        check_equal(management_grants[i],mesh_service_authority_authorize_v1(&authority[i],management));
         control_cfg[i].link.association=association[i];
         check_equal(MESH_OK,mesh_service_stream_control_init_v1(&control[i],&control_cfg[i],2u));
         events[i].control=&control[i];
@@ -4095,8 +4100,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
             check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority[i],cert[j],sizeof(cert[j])));
         check_equal(MESH_OK,mesh_mgmt_association_registry_create_v1(n[k],&authority[i],2u,&registry[i]));
         mesh_mgmt_association_config_v1_t cfg={0};
-        cfg.delivery=backend; cfg.claim=claim;
-        cfg.initiator=i==0u; cfg.deadline_ms=monotonic_ms()+30000u;
+        cfg.policy_generation=1u; cfg.deadline_ms=monotonic_ms()+30000u;
         cfg.on_event=association_event; cfg.event_context=&events[i];
         mesh_mgmt_peer_signer_config_v1_t *signer=&cfg.signer;
         memcpy(signer->private_key,principal[i],32u); memcpy(signer->trusted_issuer_key,cert_pub,32u);
@@ -4120,10 +4124,15 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         session->max_digest_entries=8u; session->max_delta_batch=4u;
         cfg.dispatch.replay.capacity=16u; cfg.dispatch.replay.ttl_ms=15000u;
         check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[i],&cfg,keys[k],&s[i]));
-        check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority[i],&claim,backend,&grant[i]));
+        check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registry[i],&claim,backend,
+            monotonic_ms()+60000u,&cfg.policy_generation));
+        check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],&claim));
         uint8_t wrong[32]={0x42};
         check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[i],&cfg,wrong,&s[i]));
+        check_equal(0u,mesh_service_authority_authorize_v1(&authority[i],&claim));
         check_equal(MESH_OK,mesh_mgmt_association_create_v1(registry[i],&cfg,keys[k],&s[i]));
+        grant[i]=association_info(s[i]).grant_generation;
+        check_true(grant[i]!=0u);
         templates[i]=cfg;
         mesh_mgmt_association_t *duplicate=NULL;
         check_equal(MESH_ERR_ALREADY_EXISTS,mesh_mgmt_association_create_v1(registry[i],&cfg,keys[k],&duplicate));
@@ -4233,13 +4242,20 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&middle_authority,cert[0],sizeof(cert[0])));
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&middle_authority,middle_cert,sizeof(middle_cert)));
     check_equal(MESH_OK,mesh_mgmt_association_registry_create_v1(n[1],&middle_authority,1u,&middle_registry));
-    uint64_t side_grant[2]={0};
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority[0],&side_claim,backend,&side_grant[0]));
-    check_equal(MESH_OK,mesh_service_authority_grant_v1(&middle_authority,&side_claim,backend,&side_grant[1]));
+    uint64_t side_policy[2]={0},rejected_policy=0u;
+    check_equal(MESH_ERR_INVALID_ARG,mesh_mgmt_association_policy_install_v1(registry[0],&application,backend,
+        monotonic_ms()+60000u,&rejected_policy));
+    check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registry[0],&side_claim,backend,
+        monotonic_ms()+60000u,&side_policy[0]));
+    check_equal(MESH_ERR_ALREADY_EXISTS,mesh_mgmt_association_policy_install_v1(registry[0],&side_claim,backend,
+        monotonic_ms()+60000u,&rejected_policy));
+    check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(middle_registry,&side_claim,backend,
+        monotonic_ms()+60000u,&side_policy[1]));
     mesh_mgmt_association_config_v1_t side_cfg=templates[0];
-    side_cfg.claim=side_claim; side_cfg.event_context=&side_events[0];
+    side_cfg.policy_generation=side_policy[0]; side_cfg.event_context=&side_events[0];
+    mesh_mgmt_association_config_v1_t side_local_cfg=side_cfg;
     check_equal(MESH_OK,mesh_mgmt_association_create_v1(registry[0],&side_cfg,keys[0],&side[0]));
-    side_cfg=templates[1]; side_cfg.claim=side_claim; side_cfg.event_context=&side_events[1];
+    side_cfg=templates[1]; side_cfg.policy_generation=side_policy[1]; side_cfg.event_context=&side_events[1];
     memcpy(side_cfg.signer.private_key,middle_principal,32u);
     memcpy(side_cfg.signer.local_transport_peer_id,ids[1],32u);
     memcpy(side_cfg.signer.hello.certificate,middle_cert,sizeof(middle_cert));
@@ -4310,12 +4326,31 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     check_equal(1u,side_events[1].requests); check_equal(claim.initiator_node_id,side_events[1].origin,32u);
     check_equal(side_left.completed_writes+1u,association_info(side[0]).completed_writes);
     check_equal(4u,events[1].requests); /* A-B never reaches C's dispatcher. */
-    mesh_mgmt_association_close_v1(side[0]); mesh_mgmt_association_close_v1(side[1]);
+    check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registry[0],side_policy[0]));
+    check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(middle_registry,side_policy[1]));
+    check_equal(MESH_MGMT_ASSOCIATION_CLOSED,association_info(side[0]).state);
+    check_equal(MESH_ERR_UNAUTHORIZED,association_info(side[0]).result);
+    check_equal(MESH_MGMT_ASSOCIATION_CLOSED,association_info(side[1]).state);
+    check_equal(MESH_ERR_UNAUTHORIZED,association_info(side[1]).result);
     deadline=monotonic_ms()+5000u;
     while((association_info(side[0]).pending || association_info(side[1]).pending) && monotonic_ms()<deadline)
         routing_poll_three(f);
     check_equal(MESH_OK,mesh_mgmt_association_destroy_v1(side[0]));
     check_equal(MESH_OK,mesh_mgmt_association_destroy_v1(side[1]));
+    side[0]=NULL; side[1]=NULL;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[0],&side_local_cfg,keys[0],&side[0]));
+    uint64_t replacement_policy=0u;
+    check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registry[0],&side_claim,backend,
+        monotonic_ms()+60000u,&replacement_policy));
+    check_true(replacement_policy!=side_policy[0]);
+    /* A certificate renewal is a new identity lifetime even with the
+     * same principal and member keys. It cannot inherit an old policy. */
+    uint8_t renewed[MESH_MGMT_CERTIFICATE_V1_SIZE];
+    service_test_certificate(&side_claim,1,ids[1],cert_seed,2u,4u,wall-1000u,wall+60000u,renewed);
+    check_equal(MESH_OK,mesh_service_authority_enroll_v1(&authority[0],renewed,sizeof(renewed)));
+    side_local_cfg.policy_generation=replacement_policy;
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_mgmt_association_create_v1(registry[0],&side_local_cfg,keys[0],&side[0]));
+    check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registry[0],replacement_policy));
     check_equal(MESH_OK,mesh_mgmt_association_registry_destroy_v1(middle_registry));
     check_equal(0u,mesh_service_authority_authorize_v1(&authority[0],&side_claim));
     check_equal(grant[0],mesh_service_authority_authorize_v1(&authority[0],&claim));
@@ -4361,6 +4396,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         deadline=monotonic_ms()+5000u;
         while(association_info(s[i]).pending && monotonic_ms()<deadline) routing_poll_three(f);
         check_equal(MESH_OK,mesh_mgmt_association_destroy_v1(s[i]));
+        check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registry[i],templates[i].policy_generation));
         check_equal(MESH_OK,mesh_mgmt_association_registry_destroy_v1(registry[i]));
         mesh_service_authority_destroy_v1(&authority[i]);
     }

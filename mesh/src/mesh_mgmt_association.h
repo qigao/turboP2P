@@ -20,10 +20,10 @@ typedef enum {
     MESH_MGMT_ASSOCIATION_CLOSED
 } mesh_mgmt_association_state_t;
 
-/* Management admission is a separate exact pair grant for this canonical
- * Network / policy / feature scope. Its resource identifies the admission
- * policy, not an individual association. A grant is consumed by a single
- * local association owner and revoked on close. No Stream authorization.
+/* Management admission uses a trusted reusable exact-pair policy for this
+ * canonical Network / policy / feature scope. Each explicit association
+ * lifetime obtains a new owner-local grant from the original Authority.
+ * Closing the association revokes only that grant. No Stream authorization.
  * The live association ID is independently generated at open, then bound
  * into the real Noise transcript. No common session ID is provisioned. */
 int mesh_mgmt_association_scope_v1(const uint8_t network_uid[16],
@@ -31,10 +31,8 @@ int mesh_mgmt_association_scope_v1(const uint8_t network_uid[16],
     mesh_service_scope_v1_t *out);
 
 typedef struct {
-    const mesh_delivery_backend_v1_t *delivery;
-    mesh_service_claim_v1_t claim;
-    uint64_t deadline_ms; /* absolute local monotonic deadline */
-    int initiator;
+    uint64_t policy_generation; /* owner-local, never serialized */
+    uint64_t deadline_ms; /* absolute monotonic deadline, bounded by policy */
     mesh_mgmt_peer_signer_config_v1_t signer;
     mesh_mgmt_dispatch_config_v1_t dispatch;
     mesh_mgmt_connection_event_fn on_event;
@@ -46,6 +44,7 @@ typedef struct {
     int result,pending;
     mesh_mgmt_dispatch_result_t last_dispatch;
     uint64_t completed_writes;
+    uint64_t policy_generation,grant_generation; /* owner-local lifetime facts */
     uint8_t association_id[16]; /* public demultiplexer, not a credential */
 } mesh_mgmt_association_info_v1_t;
 
@@ -60,15 +59,26 @@ int mesh_mgmt_association_registry_create_v1(mesh_network_t *network,
     mesh_mgmt_association_registry_t **out);
 int mesh_mgmt_association_registry_destroy_v1(mesh_mgmt_association_registry_t *registry);
 
-/* Admit one single-use IDLE association into an existing registry. Exact
- * management grant must already exist. One retained slot per remote
- * authenticated member, regardless of feature mask or backend: the first
- * Noise flight does not carry a policy selector. Distinct remote members
- * can progress simultaneously. Capacity exhaustion and duplicates fail
- * without consuming another grant. The returned pointer is stable until
- * checked destroy; never use a released pointer. No structural mutation
- * or cross-association send/open from any registry event callback.
- * Close revokes this slot's management grant only. */
+/* Install a trusted owner-local reusable management admission policy.
+ * Exact canonical management scope, ordered principals, current enrolled
+ * member IDs and certificate epoch/serial, explicit backend and absolute
+ * monotonic expiry. One policy per remote member, bounded by registry
+ * capacity. Installation does not create a service grant or connection.
+ * Revoke by exact generation: immediately seal affected child and forbid
+ * future admission. A new enrollment requires a newly installed policy.
+ * Policy generations are never reused within this registry lifetime. */
+int mesh_mgmt_association_policy_install_v1(mesh_mgmt_association_registry_t *registry,
+    const mesh_service_claim_v1_t *claim,const mesh_delivery_backend_v1_t *delivery,
+    uint64_t deadline_ms,uint64_t *out_generation);
+int mesh_mgmt_association_policy_revoke_v1(mesh_mgmt_association_registry_t *registry,
+    uint64_t generation);
+
+/* Admit one single-use IDLE association under the installed policy.
+ * Revalidate exact enrollment, Network epoch and policy deadline, then
+ * mint one fresh grant using Service Authority's actual delivery binding.
+ * No external grant is adopted. No new policy or grant from wire ingress.
+ * One retained slot per remote member; old callbacks/controllers must
+ * drain before replacement. No auto-dial or hidden retry. */
 int mesh_mgmt_association_create_v1(mesh_mgmt_association_registry_t *registry,
     const mesh_mgmt_association_config_v1_t *config,
     const uint8_t member_private[32],mesh_mgmt_association_t **out);
