@@ -23,6 +23,7 @@
 #include "m3_object_transfer.h"
 #include "m3_chunk_stream_sender.h"
 #include "m3_object_pull_client.h"
+#include "m3_object_named_read.h"
 #if defined(__linux__)
 #include <errno.h>
 #include <fcntl.h>
@@ -4898,6 +4899,26 @@ static m3_chunk_cid_v1_t pending_object_cid(const m3_object_transfer_v1_t *task)
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_pending_v1(task,&cid));
     return cid;
 }
+static m3_object_transfer_result_t named_read_progress(m3_object_named_read_v1_t *read) {
+    m3_object_transfer_result_t result=M3_OBJECT_TRANSFER_INVALID_STATE;
+    check_equal(MESH_OK,m3_object_named_read_progress_v1(read,&result));
+    return result;
+}
+
+static void verify_named_read_snapshot(m3_object_named_read_v1_t *read,
+    const uint8_t *expected,size_t size) {
+    check_equal(M3_OBJECT_TRANSFER_OK,named_read_progress(read));
+    check_true(!read->pull.registry);
+    m3_object_snapshot_v1_t snapshot={0};
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_named_read_take_v1(read,&snapshot));
+    m3_object_snapshot_v1_t repeated={0};
+    check_equal(M3_OBJECT_TRANSFER_INVALID_STATE,m3_object_named_read_take_v1(read,&repeated));
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_named_read_destroy_v1(read));
+    check_equal(size,snapshot.size);
+    check_equal(expected,snapshot.bytes,size);
+    m3_object_snapshot_destroy_v1(&snapshot);
+}
+
 static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_service_authority_v1_t *auth[3],mesh_mgmt_association_registry_t *registries[3],
     mesh_mgmt_service_publisher_v1_t *publisher,mesh_mgmt_service_publisher_v1_t *pull_publisher,
@@ -4938,17 +4959,17 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     mesh_stream_transport_config_v1_t config[3]={{0}};
     m3_chunk_pull_request_v1_t request[3]={{0}};
     m3_chunk_pull_handle_v1_t handle[3]={{0}},duplicate={0};
-    m3_object_pull_client_handle_v1_t client[3]={{0}},rejected={0};
-    m3_object_transfer_v1_t task[3]={{0}};
+    m3_object_pull_client_handle_v1_t client[3]={{0}};
+    m3_object_named_read_v1_t read[3]={0};
     mesh_service_stream_key_v1_t incoming[3];
     const uint64_t read_deadline=monotonic_ms()+30000u;
     for(size_t i=0;i<3u;++i) {
-        check_equal(M3_NAMESPACE_LOOKUP_OK,m3_object_transfer_start_named_v1(&task[i],destination,
-            &adapter,&lookup,sizeof(bytes),read_deadline));
-        check_equal(M3_OBJECT_TRANSFER_SCANNING,task[i].state);
-        check_equal(manifest.digest,task[i].manifest_cid.digest,sizeof(manifest.digest));
-        check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task[i]));
-        request[i].cid=pending_object_cid(&task[i]);
+        check_equal(M3_NAMESPACE_LOOKUP_OK,m3_object_named_read_start_v1(&read[i],clients,
+            destination,&adapter,&lookup,sizeof(bytes),read_deadline));
+        check_equal(M3_OBJECT_TRANSFER_SCANNING,read[i].transfer.state);
+        check_equal(manifest.digest,read[i].transfer.manifest_cid.digest,sizeof(manifest.digest));
+        check_equal(M3_OBJECT_TRANSFER_BUSY,named_read_progress(&read[i]));
+        request[i].cid=pending_object_cid(&read[i].transfer);
         check_equal(cid.digest,request[i].cid.digest,sizeof(cid.digest));
         request[i].delivery=*original;
         request[i].delivery.service=data.service;
@@ -4996,21 +5017,25 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     check_equal(MESH_OK,mesh_service_access_listen_v1(access[0],pull[0].initiator_node_id));
     const uint64_t phase_deadline[2]={read_deadline-5000u,read_deadline+5000u};
     for(size_t i=0;i<2u;++i) {
-        check_equal(MESH_OK,m3_object_pull_client_registry_start_v1(clients,&task[i],destination,
-            &data,&request[i],&ticket[i],&config[i],phase_deadline[i],&client[i]));
+        check_equal(MESH_OK,m3_object_named_read_start_pull_v1(&read[i],
+            &data,&request[i],&ticket[i],&config[i],phase_deadline[i]));
+        client[i]=read[i].pull;
         check_equal(i?read_deadline:phase_deadline[i],object_client_info(clients,client[i]).deadline_ms);
+        check_equal(MESH_ERR_BUSY,m3_object_named_read_start_pull_v1(&read[i],
+            &data,&request[i],&ticket[i],&config[i],phase_deadline[i]));
+        check_equal(client[i].generation,read[i].pull.generation);
     }
     mesh_stream_mgmt_ticket_request_v1_t alternate=ticket[0];
     mesh_stream_transport_config_v1_t alternate_config=config[0];
     alternate.stream_id[1]^=0x80u;
     memcpy(alternate_config.receiver.stream_id,alternate.stream_id,MESH_STREAM_ID_SIZE);
-    check_equal(MESH_ERR_ALREADY_EXISTS,m3_object_pull_client_registry_start_v1(clients,&task[2],destination,
-        &data,&request[0],&alternate,&alternate_config,monotonic_ms()+30000u,&rejected));
-    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,m3_object_pull_client_registry_start_v1(clients,&task[2],destination,
-        &data,&request[2],&ticket[2],&config[2],monotonic_ms()+30000u,&rejected));
-    check_equal(0u,rejected.generation);
-    check_equal(M3_OBJECT_TRANSFER_NEED_REQUEST,task[2].state);
-    check_equal(0u,task[2].admitted_count);
+    check_equal(MESH_ERR_ALREADY_EXISTS,m3_object_named_read_start_pull_v1(&read[2],
+        &data,&request[0],&alternate,&alternate_config,monotonic_ms()+30000u));
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,m3_object_named_read_start_pull_v1(&read[2],
+        &data,&request[2],&ticket[2],&config[2],monotonic_ms()+30000u));
+    check_equal(0u,read[2].pull.generation);
+    check_equal(M3_OBJECT_TRANSFER_NEED_REQUEST,read[2].transfer.state);
+    check_equal(0u,read[2].transfer.admitted_count);
     mesh_service_access_info_v1_t absent={0};
     check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[2],&incoming[2],&absent));
     check_equal(MESH_ERR_BUSY,m3_object_pull_client_registry_destroy_v1(clients));
@@ -5036,6 +5061,8 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
         check_equal(0u,object_client_info(clients,client[i]).request_sent);
         check_equal(0u,object_pull_info(registry,handle[i]).request_received);
         check_equal(MESH_ERR_BUSY,m3_object_pull_client_registry_release_v1(clients,client[i]));
+        check_equal(M3_OBJECT_TRANSFER_BUSY,named_read_progress(&read[i]));
+        check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_named_read_destroy_v1(&read[i]));
     }
     deadline=monotonic_ms()+5000u;
     while(monotonic_ms()<deadline) {
@@ -5138,16 +5165,14 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
         check_equal(M3_CHUNK_STREAM_COMMITTED,observed.response_state);
         check_equal(sizeof(bytes),observed.response_received);
         publications+=observed.created;
-        check_equal(1u,task[i].admitted_count);
+        check_equal(1u,read[i].transfer.admitted_count);
         check_equal(MESH_OK,m3_object_pull_client_registry_receipt_v1(
             clients,client[i],publisher->signer.private_key,&receipts[i]));
         check_equal(M3_CHUNK_RECEIPT_OK,m3_chunk_receipt_verify_v1(data.responder_principal_key,&receipts[i]));
-        check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_progress_v1(&task[i]));
         m3_object_snapshot_v1_t snapshot={0};
-        check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_take_v1(&task[i],&snapshot));
-        check_equal(sizeof(bytes),snapshot.size);
-        check_equal(bytes,snapshot.bytes,sizeof(bytes));
-        m3_object_snapshot_destroy_v1(&snapshot);
+        check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_named_read_take_v1(&read[i],&snapshot));
+        check_true(!snapshot.initialized && !snapshot.bytes);
+        check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_named_read_destroy_v1(&read[i]));
     }
     check_equal(1u,publications);
     check_true(memcmp(receipts[0].request_id,receipts[1].request_id,sizeof(receipts[0].request_id))!=0);
@@ -5155,15 +5180,16 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
 
     /* A settled slot holds capacity until release. Reuse both original
      * slots with fresh generations, then cancel the third queued request. */
-    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,m3_object_pull_client_registry_start_v1(clients,&task[2],destination,
-        &data,&request[2],&ticket[2],&config[2],monotonic_ms()+30000u,&rejected));
-    check_equal(MESH_OK,m3_object_pull_client_registry_release_v1(clients,client[0]));
+    check_equal(MESH_ERR_RESOURCE_EXHAUSTED,m3_object_named_read_start_pull_v1(&read[2],
+        &data,&request[2],&ticket[2],&config[2],monotonic_ms()+30000u));
+    verify_named_read_snapshot(&read[0],bytes,sizeof(bytes));
     check_equal(MESH_OK,m3_chunk_pull_registry_release_v1(registry,handle[0]));
     check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[0],&pull[2],backend,&pull_grant[0][0]));
     check_equal(MESH_OK,m3_chunk_pull_registry_admit_v1(registry,&data,&request[2],&ticket[2],
         &config[2],monotonic_ms()+30000u,&handle[2]));
-    check_equal(MESH_OK,m3_object_pull_client_registry_start_v1(clients,&task[2],destination,
-        &data,&request[2],&ticket[2],&config[2],monotonic_ms()+30000u,&client[2]));
+    check_equal(MESH_OK,m3_object_named_read_start_pull_v1(&read[2],
+        &data,&request[2],&ticket[2],&config[2],monotonic_ms()+30000u));
+    client[2]=read[2].pull;
     check_equal(client[0].slot,client[2].slot);
     check_true(client[0].generation!=client[2].generation);
     m3_object_pull_client_info_v1_t stale_client={0};
@@ -5176,19 +5202,24 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     check_equal(MESH_ERR_STALE_EPOCH,m3_chunk_pull_registry_query_v1(registry,handle[0],&stale_source));
     check_equal(MESH_ERR_STALE_EPOCH,m3_chunk_pull_registry_cancel_v1(registry,handle[0]));
     check_equal(MESH_ERR_STALE_EPOCH,m3_chunk_pull_registry_release_v1(registry,handle[0]));
-    check_equal(MESH_ERR_BUSY,m3_object_pull_client_registry_cancel_v1(clients,client[2]));
+    check_equal(MESH_ERR_BUSY,m3_object_named_read_cancel_v1(&read[2]));
     check_equal(MESH_ERR_BUSY,m3_object_pull_client_registry_release_v1(clients,client[2]));
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_named_read_destroy_v1(&read[2]));
     check_equal(MESH_ERR_CLOSED,object_client_progress(clients,client[2]));
     check_equal(M3_OBJECT_TRANSFER_CANCELLED,object_client_info(clients,client[2]).task_result);
     check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[2],&incoming[2],&absent));
     check_equal(MESH_OK,object_client_info(clients,client[1]).result);
     check_equal(MESH_ERR_BUSY,m3_chunk_pull_registry_cancel_v1(registry,handle[2]));
     check_equal(MESH_ERR_CLOSED,object_pull_progress(registry,handle[2]));
-    for(size_t i=1u;i<3u;++i) {
-        check_equal(MESH_OK,m3_object_pull_client_registry_release_v1(clients,client[i]));
+    verify_named_read_snapshot(&read[1],bytes,sizeof(bytes));
+    check_equal(M3_OBJECT_TRANSFER_CANCELLED,named_read_progress(&read[2]));
+    check_true(!read[2].pull.registry);
+    m3_object_snapshot_v1_t cancelled={0};
+    check_equal(M3_OBJECT_TRANSFER_CANCELLED,m3_object_named_read_take_v1(&read[2],&cancelled));
+    check_true(!cancelled.initialized && !cancelled.bytes);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_named_read_destroy_v1(&read[2]));
+    for(size_t i=1u;i<3u;++i)
         check_equal(MESH_OK,m3_chunk_pull_registry_release_v1(registry,handle[i]));
-    }
-    for(size_t i=0;i<3u;++i) check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task[i]));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[0],pull_grant[0][0]));
     reclaim_access_peer(f,access,0u,data.responder_node_id);
     reclaim_access_peer(f,access,2u,data.initiator_node_id);

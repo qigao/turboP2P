@@ -838,3 +838,27 @@ reply is lost. The TLS fixture covers an opt-in write route, separate
 credentials, size and digest rejection, multi-chunk and empty uploads,
 overwrite, a failed namespace save, and readback after reopening both
 stores. Workflow and run name T1b.3d.9x. Exact-head CI required.
+
+## T1b.3d.9y — Mesh owner lifecycle for a named read
+
+CI #285 passed exact `a7ee4da`. The optional Object and
+ServiceControl composition now owns a named read and its admitted
+Pull handle together. The application supplies the existing scoped
+policy and drives the original namespace, Fabric, Access and Pull
+owners. The read releases the exact settled slot before scanning
+again or handing off a verified snapshot. The original deadline
+and lookup, delivery, storage and snapshot results stay with the
+Object task. The caller can collect the original receipt before
+the read releases the slot.
+
+Cancellation seals the original child and retains the read until
+its terminal drains. Snapshot handoff and destruction return BUSY
+while the read still holds the slot. On success the caller owns the
+snapshot independently of the read and can take it once.
+
+The routed native test uses this entry for two authorized named
+reads of the same missing CID from one source. It keeps the two
+original receipts and one CAS publication, checks snapshot handoff
+after slot release, and cancels a request that reused the first slot.
+The HTTP to Mesh owner handoff remains tracked by #88.
+Workflow and run name T1b.3d.9y. Exact-head CI required.
