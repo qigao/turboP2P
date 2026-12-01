@@ -1,7 +1,7 @@
 #ifndef M3_NAMESPACE_LOOKUP_H
 #define M3_NAMESPACE_LOOKUP_H
 
-#include "m3_chunk_capability.h"
+#include "m3_tenant_id.h"
 
 #include <stddef.h>
 #include <stdint.h>

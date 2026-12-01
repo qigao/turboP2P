@@ -20,6 +20,50 @@ m3_object_transfer_result_t m3_object_transfer_init_v1(m3_object_transfer_v1_t *
         .max_bytes=max_bytes,.state=M3_OBJECT_TRANSFER_SCANNING};
     return M3_OBJECT_TRANSFER_OK;
 }
+m3_namespace_lookup_result_t m3_object_transfer_init_resolved_v1(m3_object_transfer_v1_t *t,
+    const m3_chunk_store_v1_t *store,m3_namespace_lookup_result_t lookup_result,
+    const m3_namespace_lookup_response_v1_t *response,size_t max_bytes) {
+    if(!t || t->state!=M3_OBJECT_TRANSFER_EMPTY || !store || !store->open || !max_bytes)
+        return M3_NAMESPACE_LOOKUP_INVALID_ARG;
+    if(lookup_result!=M3_NAMESPACE_LOOKUP_OK) return lookup_result;
+    if(!response || !response->manifest_bytes || !response->manifest_size)
+        return M3_NAMESPACE_LOOKUP_CORRUPT;
+    if(response->linearizable!=1u || !response->applied_index) return M3_NAMESPACE_LOOKUP_STALE;
+
+    const size_t max_manifest=m3_object_manifest_encoded_size_v2(
+        M3_OBJECT_SNAPSHOT_MAX_CHUNKS,M3_OBJECT_SNAPSHOT_MAX_PLACEMENTS);
+    if(response->manifest_size>max_manifest) return M3_NAMESPACE_LOOKUP_RESOURCE_EXHAUSTED;
+    m3_object_manifest_owned_v2_t decoded={0};
+    /* The codec allocates only bounded metadata. Check the object byte
+     * budget after decoding so an oversized object has a capacity result. */
+    m3_object_manifest_result_t mr=m3_object_manifest_decode_v2(response->manifest_bytes,
+        response->manifest_size,UINT64_MAX,M3_OBJECT_SNAPSHOT_MAX_CHUNKS,
+        M3_OBJECT_SNAPSHOT_MAX_PLACEMENTS,&decoded);
+    if(mr==M3_OBJECT_MANIFEST_RESOURCE_EXHAUSTED) return M3_NAMESPACE_LOOKUP_RESOURCE_EXHAUSTED;
+    if(mr==M3_OBJECT_MANIFEST_CRYPTO_FAILED) return M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+    if(mr!=M3_OBJECT_MANIFEST_OK) return M3_NAMESPACE_LOOKUP_CORRUPT;
+
+    if(max_bytes>M3_OBJECT_SNAPSHOT_MAX_BYTES) max_bytes=M3_OBJECT_SNAPSHOT_MAX_BYTES;
+    m3_namespace_lookup_result_t result=M3_NAMESPACE_LOOKUP_RESOURCE_EXHAUSTED;
+    if(decoded.manifest.object_cid.size>max_bytes) goto cleanup;
+    for(size_t i=0;i<decoded.manifest.chunk_count;++i)
+        if(decoded.manifest.chunks[i].size>store->max_chunk_bytes) goto cleanup;
+    m3_chunk_cid_v1_t manifest_cid;
+    if(m3_chunk_cid_calculate_v1(response->manifest_bytes,response->manifest_size,&manifest_cid)!=M3_CHUNK_STORE_OK) {
+        result=M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+        goto cleanup;
+    }
+    if(m3_object_transfer_init_v1(t,store,&manifest_cid,&decoded.manifest.object_cid,max_bytes)!=M3_OBJECT_TRANSFER_OK) {
+        result=M3_NAMESPACE_LOOKUP_INVALID_ARG;
+        goto cleanup;
+    }
+    t->manifest=decoded;
+    return M3_NAMESPACE_LOOKUP_OK;
+
+cleanup:
+    m3_object_manifest_owned_destroy_v2(&decoded);
+    return result;
+}
 static m3_object_transfer_result_t need_request(m3_object_transfer_v1_t *t,const m3_chunk_cid_v1_t *cid) {
     t->pending_cid=*cid;
     t->state=M3_OBJECT_TRANSFER_NEED_REQUEST;

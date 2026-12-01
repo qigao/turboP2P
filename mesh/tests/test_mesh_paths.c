@@ -18,6 +18,7 @@
 #include "mesh_multi_network_internal.h"
 #ifdef MESH_TEST_ROUTED_OBJECT
 #include "m3_chunk_stream.h"
+#include "m3_namespace_local_store.h"
 #include "m3_object_snapshot.h"
 #include "m3_object_transfer.h"
 #include "m3_chunk_stream_sender.h"
@@ -4895,6 +4896,17 @@ static m3_chunk_cid_v1_t pending_object_cid(const m3_object_transfer_v1_t *task)
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_pending_v1(task,&cid));
     return cid;
 }
+typedef struct {
+    m3_object_transfer_v1_t *task;
+    const m3_chunk_store_v1_t *store;
+    size_t max_bytes;
+    m3_namespace_lookup_result_t result;
+} resolved_object_read_t;
+static void resolved_object_read(m3_namespace_lookup_result_t result,
+    const m3_namespace_lookup_response_v1_t *response,void *context) {
+    resolved_object_read_t *read=context;
+    read->result=m3_object_transfer_init_resolved_v1(read->task,read->store,result,response,read->max_bytes);
+}
 static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_service_authority_v1_t *auth[3],mesh_mgmt_association_registry_t *registries[3],
     mesh_mgmt_service_publisher_v1_t *publisher,mesh_mgmt_service_publisher_v1_t *pull_publisher,
@@ -4903,7 +4915,7 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     const mesh_service_claim_v1_t *base,const mesh_stream_mgmt_ticket_request_v1_t *original,
     const mesh_service_claim_v1_t *management) {
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
-    uint8_t bytes[1200],manifest_bytes[1200],created=0u;
+    uint8_t bytes[1200],manifest_bytes[1200];
     size_t got=0u;
     m3_chunk_cid_v1_t cid={0},manifest={0};
     for(size_t i=0;i<sizeof(bytes);++i) bytes[i]=(uint8_t)((i*13u+137u)%251u);
@@ -4912,7 +4924,18 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
         sizeof(bytes),sizeof(bytes),sizeof(bytes),NULL,&manifest));
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(source,&manifest,0u,
         (size_t)manifest.size,manifest_bytes,&got));
-    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_put_bytes_v1(destination,&manifest,manifest_bytes,got,&created));
+    static const uint8_t bucket[]="objects",key[]="mesh-pull";
+    const m3_namespace_lookup_request_v1_t lookup={.tenant_id={1u},.bucket=bucket,
+        .bucket_size=sizeof(bucket)-1u,.object_key=key,.object_key_size=sizeof(key)-1u,
+        .require_linearizable=1u};
+    m3_namespace_local_store_v1_t metadata={0};
+    check_equal(M3_NAMESPACE_LOCAL_OK,m3_namespace_local_store_init_v1(&metadata,1u,
+        lookup.bucket_size,lookup.object_key_size,sizeof(manifest_bytes),sizeof(bytes),1u));
+    check_equal(M3_NAMESPACE_LOCAL_OK,m3_namespace_local_store_apply_put_v1(&metadata,1u,
+        lookup.tenant_id,lookup.bucket,lookup.bucket_size,lookup.object_key,lookup.object_key_size,
+        manifest_bytes,got));
+    m3_namespace_lookup_adapter_v1_t adapter=m3_namespace_local_store_adapter_v1(&metadata);
+    check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,&manifest,0u,0u,NULL,&got));
     check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,&cid,0u,0u,NULL,&got));
 
     mesh_service_claim_v1_t data=*base,pull[3];
@@ -4928,8 +4951,11 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     m3_object_transfer_v1_t task[3]={{0}};
     mesh_service_stream_key_v1_t incoming[3];
     for(size_t i=0;i<3u;++i) {
-        check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(
-            &task[i],destination,&manifest,&cid,sizeof(bytes)));
+        resolved_object_read_t read={.task=&task[i],.store=destination,.max_bytes=sizeof(bytes),
+            .result=M3_NAMESPACE_LOOKUP_UNAVAILABLE};
+        check_equal(M3_NAMESPACE_LOOKUP_OK,adapter.start(adapter.context,&lookup,resolved_object_read,&read));
+        check_equal(M3_NAMESPACE_LOOKUP_OK,read.result);
+        check_equal(manifest.digest,task[i].manifest_cid.digest,sizeof(manifest.digest));
         check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task[i]));
         request[i].cid=pending_object_cid(&task[i]);
         check_equal(cid.digest,request[i].cid.digest,sizeof(cid.digest));
@@ -4955,6 +4981,15 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
                 &config[i],monotonic_ms()+30000u,&handle[i]));
         }
     }
+    check_equal(M3_NAMESPACE_LOCAL_OK,m3_namespace_local_store_apply_tombstone_v1(&metadata,2u,
+        lookup.tenant_id,lookup.bucket,lookup.bucket_size,lookup.object_key,lookup.object_key_size));
+    m3_object_transfer_v1_t tombstoned={0};
+    resolved_object_read_t read={.task=&tombstoned,.store=destination,.max_bytes=sizeof(bytes),
+        .result=M3_NAMESPACE_LOOKUP_UNAVAILABLE};
+    check_equal(M3_NAMESPACE_LOOKUP_OK,adapter.start(adapter.context,&lookup,resolved_object_read,&read));
+    check_equal(M3_NAMESPACE_LOOKUP_NOT_FOUND,read.result);
+    check_equal(M3_OBJECT_TRANSFER_EMPTY,tombstoned.state);
+    m3_namespace_local_store_destroy_v1(&metadata);
     check_equal(MESH_ERR_ALREADY_EXISTS,m3_chunk_pull_registry_admit_v1(registry,&data,&request[0],
         &ticket[0],&config[0],monotonic_ms()+30000u,&duplicate));
     check_equal(MESH_ERR_RESOURCE_EXHAUSTED,m3_chunk_pull_registry_admit_v1(registry,&data,&request[2],
@@ -5121,6 +5156,7 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     }
     check_equal(1u,publications);
     check_true(memcmp(receipts[0].request_id,receipts[1].request_id,sizeof(receipts[0].request_id))!=0);
+    check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,&manifest,0u,0u,NULL,&got));
 
     /* A settled slot holds capacity until release. Reuse both original
      * slots with fresh generations, then cancel the third queued request. */

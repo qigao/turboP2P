@@ -4,9 +4,10 @@
 /* Placement records per chunk are bounded by the data plane replica cap. */
 #define M3_NAMESPACE_LOCAL_MAX_PLACEMENTS_PER_CHUNK 8u
 
-#include <turbo_fs.h>
+#include <file/fs.h>
 
-#include <stdio.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -172,24 +173,13 @@ static int u64_mul_add_checked(uint64_t a, uint64_t b, uint64_t add, uint64_t *o
   return 0;
 }
 
-static int join_path(const char *root, const char *name, char *out, size_t out_size) {
-  size_t root_size;
-  int needs_separator;
-  int written;
-
-  if (!root || !name || root[0] == '\0' || name[0] == '\0')
-    return -1;
-  root_size = strlen(root);
-  needs_separator = root_size > 0u && root[root_size - 1u] != '/' && root[root_size - 1u] != '\\';
-  written = snprintf(out, out_size, "%s%s%s", root, needs_separator ? "/" : "", name);
-  return written >= 0 && (size_t)written < out_size ? 0 : -1;
-}
-
-static int read_exact(turbo_file_t file, uint8_t *bytes, size_t size) {
+static int read_exact(file_t file, uint8_t *bytes, size_t size) {
   size_t offset = 0u;
 
   while (offset < size) {
-    int read_size = turbo_fs_read(file, (char *)bytes + offset, size - offset);
+    const size_t remaining = size - offset;
+    const size_t count = remaining > INT_MAX ? INT_MAX : remaining;
+    int read_size = fs_read(file, (char *)bytes + offset, count);
     if (read_size <= 0)
       return -1;
     offset += (size_t)read_size;
@@ -197,11 +187,13 @@ static int read_exact(turbo_file_t file, uint8_t *bytes, size_t size) {
   return 0;
 }
 
-static m3_namespace_local_result_t write_all(turbo_file_t file, const uint8_t *bytes, size_t size) {
+static m3_namespace_local_result_t write_all(file_t file, const uint8_t *bytes, size_t size) {
   size_t written = 0u;
 
   while (written < size) {
-    int result = turbo_fs_write(file, (const char *)bytes + written, size - written);
+    const size_t remaining = size - written;
+    const size_t count = remaining > INT_MAX ? INT_MAX : remaining;
+    int result = fs_write(file, (const char *)bytes + written, count);
     if (result <= 0)
       return M3_NAMESPACE_LOCAL_INVALID_STATE;
     written += (size_t)result;
@@ -246,7 +238,7 @@ m3_namespace_local_store_init_v1(m3_namespace_local_store_v1_t *store, size_t ca
                                  size_t max_chunks) {
   if (!store || store->open || capacity == 0u || max_bucket_bytes == 0u ||
       max_object_key_bytes == 0u || max_manifest_bytes == 0u || max_object_bytes == 0u ||
-      max_chunks == 0u) {
+      max_chunks == 0u || max_chunks > SIZE_MAX / M3_NAMESPACE_LOCAL_MAX_PLACEMENTS_PER_CHUNK) {
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
   }
   memset(store, 0, sizeof(*store));
@@ -482,20 +474,20 @@ m3_namespace_local_store_adapter_v1(m3_namespace_local_store_v1_t *store) {
 
 m3_namespace_local_result_t
 m3_namespace_local_store_persist_v1(m3_namespace_local_store_v1_t *store, const char *root) {
-  char state_path[TURBO_FS_MAX_PATH];
-  char temp_path[TURBO_FS_MAX_PATH];
+  char state_path[SALTS_FS_MAX_PATH];
+  char temp_path[SALTS_FS_MAX_PATH];
   uint8_t *bytes = NULL;
   uint64_t total_size;
   size_t offset;
   size_t index;
   size_t count = 0u;
-  turbo_file_t file = TURBO_INVALID_FILE;
+  file_t file = SALTS_INVALID_FILE;
   m3_namespace_local_result_t result;
 
   if (!store || !store->open || !root || root[0] == '\0')
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
-  if (join_path(root, M3_NAMESPACE_LOCAL_STATE_FILE, state_path, sizeof(state_path)) != 0 ||
-      join_path(root, M3_NAMESPACE_LOCAL_TEMP_FILE, temp_path, sizeof(temp_path)) != 0)
+  if (fs_path_join(state_path, sizeof(state_path), root, M3_NAMESPACE_LOCAL_STATE_FILE) != 0 ||
+      fs_path_join(temp_path, sizeof(temp_path), root, M3_NAMESPACE_LOCAL_TEMP_FILE) != 0)
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
 
   total_size = M3_NAMESPACE_LOCAL_HEADER_SIZE;
@@ -569,32 +561,32 @@ m3_namespace_local_store_persist_v1(m3_namespace_local_store_v1_t *store, const 
     write_u64_be(bytes + M3_NAMESPACE_LOCAL_OFFSET_CHECKSUM, checksum);
   }
 
-  file = turbo_fs_open(temp_path, TURBO_FS_O_WRONLY | TURBO_FS_O_CREAT | TURBO_FS_O_TRUNC,
+  file = fs_open(temp_path, SALTS_FS_O_WRONLY | SALTS_FS_O_CREAT | SALTS_FS_O_TRUNC,
                        M3_NAMESPACE_LOCAL_FILE_MODE);
-  if (file == TURBO_INVALID_FILE) {
+  if (file == SALTS_INVALID_FILE) {
     result = M3_NAMESPACE_LOCAL_INVALID_STATE;
     goto cleanup;
   }
   result = write_all(file, bytes, (size_t)total_size);
   if (result != M3_NAMESPACE_LOCAL_OK)
     goto cleanup;
-  if (turbo_fs_fsync(file) != 0 || turbo_fs_close(file) != 0) {
-    file = TURBO_INVALID_FILE;
+  if (fs_fsync(file) != 0) {
     result = M3_NAMESPACE_LOCAL_INVALID_STATE;
     goto cleanup;
   }
-  file = TURBO_INVALID_FILE;
-  if (turbo_fs_rename(temp_path, state_path) != 0) {
+  int close_result = fs_close(file);
+  file = SALTS_INVALID_FILE;
+  if (close_result != 0 || fs_rename(temp_path, state_path) != 0) {
     result = M3_NAMESPACE_LOCAL_INVALID_STATE;
     goto cleanup;
   }
   result = M3_NAMESPACE_LOCAL_OK;
 
 cleanup:
-  if (file != TURBO_INVALID_FILE)
-    (void)turbo_fs_close(file);
+  if (file != SALTS_INVALID_FILE)
+    (void)fs_close(file);
   if (result != M3_NAMESPACE_LOCAL_OK)
-    (void)turbo_fs_unlink(temp_path);
+    (void)fs_unlink(temp_path);
   free(bytes);
   return result;
 }
@@ -615,9 +607,9 @@ static int manifest_decodes(const m3_namespace_local_store_v1_t *store,
 
 m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_store_v1_t *store,
                                                              const char *root, size_t capacity) {
-  char state_path[TURBO_FS_MAX_PATH];
-  turbo_fs_stat_t stat;
-  turbo_file_t file = TURBO_INVALID_FILE;
+  char state_path[SALTS_FS_MAX_PATH];
+  fs_stat_t stat;
+  file_t file = SALTS_INVALID_FILE;
   uint8_t *bytes = NULL;
   uint64_t applied_index;
   uint64_t entry_count;
@@ -631,17 +623,13 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
   if (store->count != 0u || store->applied_index != 0u)
     return M3_NAMESPACE_LOCAL_INVALID_STATE;
-  if (join_path(root, M3_NAMESPACE_LOCAL_STATE_FILE, state_path, sizeof(state_path)) != 0)
+  if (fs_path_join(state_path, sizeof(state_path), root, M3_NAMESPACE_LOCAL_STATE_FILE) != 0)
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
 
-  /*
-   * A missing state file (or root) is a normal first run, not an error.
-   * Probe with access() so the expected absence does not surface as an
-   * ERROR log from stat().
-   */
-  if (turbo_fs_access(state_path, TURBO_FS_ACCESS_EXISTS) != 0)
+  const int stat_result = fs_stat(state_path, &stat);
+  if (stat_result == -ENOENT)
     return M3_NAMESPACE_LOCAL_OK;
-  if (turbo_fs_stat(state_path, &stat) != 0)
+  if (stat_result != 0)
     return M3_NAMESPACE_LOCAL_CORRUPT;
   if (!stat.is_file || stat.size < M3_NAMESPACE_LOCAL_HEADER_SIZE || stat.size > SIZE_MAX)
     return M3_NAMESPACE_LOCAL_CORRUPT;
@@ -664,8 +652,8 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
       return M3_NAMESPACE_LOCAL_CORRUPT;
   }
 
-  file = turbo_fs_open(state_path, TURBO_FS_O_RDONLY, 0);
-  if (file == TURBO_INVALID_FILE)
+  file = fs_open(state_path, SALTS_FS_O_RDONLY, 0);
+  if (file == SALTS_INVALID_FILE)
     return M3_NAMESPACE_LOCAL_CORRUPT;
   bytes = (uint8_t *)malloc((size_t)stat.size);
   if (!bytes) {
@@ -676,12 +664,12 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
     result = M3_NAMESPACE_LOCAL_CORRUPT;
     goto cleanup;
   }
-  if (turbo_fs_close(file) != 0) {
-    file = TURBO_INVALID_FILE;
+  if (fs_close(file) != 0) {
+    file = SALTS_INVALID_FILE;
     result = M3_NAMESPACE_LOCAL_CORRUPT;
     goto cleanup;
   }
-  file = TURBO_INVALID_FILE;
+  file = SALTS_INVALID_FILE;
   file_size = (size_t)stat.size;
 
   if (memcmp(bytes, m3_namespace_local_magic, sizeof(m3_namespace_local_magic)) != 0 ||
@@ -813,8 +801,8 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
   result = M3_NAMESPACE_LOCAL_OK;
 
 cleanup:
-  if (file != TURBO_INVALID_FILE)
-    (void)turbo_fs_close(file);
+  if (file != SALTS_INVALID_FILE)
+    (void)fs_close(file);
   free(bytes);
   return result;
 }

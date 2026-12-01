@@ -2,6 +2,7 @@
 #define M3_CHUNK_CAPABILITY_H
 
 #include "m3_chunk_store.h"
+#include "m3_tenant_id.h"
 
 #include <turbo_uuid.h>
 
@@ -11,7 +12,6 @@
 extern "C" {
 #endif
 
-#define M3_CHUNK_CAPABILITY_TENANT_ID_SIZE 32u
 #define M3_CHUNK_CAPABILITY_NODE_ID_SIZE 32u
 
 typedef enum {

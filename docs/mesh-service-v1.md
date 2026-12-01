@@ -714,3 +714,31 @@ capacity, slot reuse and queued cancellation.
 Existing distinct-peer and storage-failure cases use this registry
 too. Gateway and namespace integration remains tracked by #88.
 Workflow and run name T1b.3d.9s. Exact-head CI required.
+
+## T1b.3d.9t — Named Object read from committed namespace metadata
+
+CI #277 passed exact `51b27ba`. A trusted application authorizes
+the named read, then passes its namespace lookup completion to
+the Object transfer scheduler. A linearizable result at a
+committed index is required. The scheduler decodes the bounded
+manifest during the callback and owns the decoded copy for the
+life of the task. The selected object version remains pinned if
+the name later changes. Lookup errors return directly. Stale,
+malformed or oversized metadata leaves the task empty.
+
+The same scheduler scans verified local chunks and exposes the
+next missing CID. Explicit Service Access grants admit each Pull.
+The existing CAS snapshot checks every chunk and the whole-object
+digest before handing bytes to the application. The namespace
+manifest supplies the plan directly, so this path needs no CAS
+entry for the manifest. The CID-based entry still supports reads
+whose metadata is supplied through CAS.
+
+The existing local namespace owner now builds in MeshObject
+using Salts Base filesystem APIs for its M3NSLOC1 snapshots. Its
+native tests cover replay, persistence, legacy manifest decoding
+and lookup failure. The shared Mesh test starts two reads from
+the actual local lookup adapter, tombstones the name and destroys
+the metadata owner before both authorized Pulls complete. The
+HTTP gateway and distributed namespace adapters are tracked in
+#88. Workflow and run name T1b.3d.9t. Exact-head CI required.

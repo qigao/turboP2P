@@ -1,5 +1,6 @@
 #ifndef M3_OBJECT_TRANSFER_H
 #define M3_OBJECT_TRANSFER_H
+#include "m3_namespace_lookup.h"
 #include "m3_object_snapshot.h"
 
 #ifdef __cplusplus
@@ -53,6 +54,14 @@ typedef struct {
 m3_object_transfer_result_t m3_object_transfer_init_v1(m3_object_transfer_v1_t *task,
     const m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *manifest,
     const m3_chunk_cid_v1_t *object,size_t max_bytes);
+/* Initialize from the trusted adapter's completion after the application
+ * authorizes a named read. Call inside the callback while the response
+ * bytes are valid. A current committed result transfers an owned decoded
+ * manifest into the task. Lookup and validation failures leave it empty.
+ * Subsequent Pull admission still requires its own scoped grant. */
+m3_namespace_lookup_result_t m3_object_transfer_init_resolved_v1(m3_object_transfer_v1_t *task,
+    const m3_chunk_store_v1_t *store,m3_namespace_lookup_result_t lookup_result,
+    const m3_namespace_lookup_response_v1_t *response,size_t max_bytes);
 /* Verify the existing manifest/chunks, expose at most one missing CID,
  * or reconstruct the complete snapshot. BUSY while policy or a real
  * child is pending. A terminal error remains terminal; no automatic
