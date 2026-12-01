@@ -789,3 +789,27 @@ No new production API, polling owner, auto-eviction, retry, test
 executable or resize feature. This qualifies existing capacity
 semantics, not new transport behavior. Workflow/run name T1b.3d.8d.
 Exact-head CI required.
+
+
+## T1b.3d.8e — Association expiration and in-flight lifecycle
+
+CI #251 passed exact `194518e`. Qualify the existing terminal ownership
+contract in the same real routed A-B-C fixture. Submit a separate signed
+B ticket request until the original logical write is admitted and its
+native completion is pending. Revoke both exact management policies
+before further remote progress. The retained Access acquisition must
+fail UNAUTHORIZED on its original association; release stays BUSY until
+take consumes the native-drained terminal, without transferring an
+endpoint. Independent application grants remain unchanged. Reclaim both
+owners and explicitly reinstall their policies.
+
+Use the ordinary 50 ms association TTL on a temporary requester
+composition. Observe CONNECTING, pause progress until its association
+deadline elapses, and require TIMEOUT before ticket submission. A new
+request while the expired peer remains retained must return its original
+terminal rather than redial. Consume requests, reclaim both peers,
+restore normal TTL and the two-slot pool, and retain the complete
+existing three-stream plus reacquisition payload and topology withdrawal
+gates. No new production API, clock hook, retry, fallback, CI executable
+or replacement state machine. This is a native regression for existing
+production paths. Workflow/run name T1b.3d.8e; exact-head CI required.

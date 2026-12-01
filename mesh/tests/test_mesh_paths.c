@@ -4302,9 +4302,122 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     check_true(narrow_b.grant_generation!=narrow_c.grant_generation);
     check_true(memcmp(narrow_b.association_id,narrow_c.association_id,16u)!=0);
     check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_peer_query_v1(access[0],management->responder_node_id,&absent));
+    /* Revoke the exact B management lifetime while a real signed ticket
+     * request is admitted and its original write terminal is retained.
+     * Use a separate Stream key so the following payload gate remains
+     * independent of the aborted request. */
+    mesh_stream_mgmt_ticket_request_v1_t interrupted=msg[2];
+    interrupted.stream_id[0]^=0x02u;
+    mesh_stream_transport_config_v1_t interrupted_sender=sender[2];
+    memcpy(interrupted_sender.receiver.stream_id,interrupted.stream_id,MESH_STREAM_ID_SIZE);
+    mesh_service_stream_key_v1_t interrupted_key=routed_control_key(&interrupted);
+    check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&interrupted,&interrupted_sender));
+    deadline=monotonic_ms()+5000u;
+    for(;;) {
+        mesh_service_access_info_v1_t current=access_info(access[0],&interrupted_key);
+        check_equal(MESH_OK,current.result);
+        if(current.state==MESH_SERVICE_ACCESS_REQUESTING && current.transaction.native_pending) {
+            check_equal(narrow_b.association_id,current.peer.management.association_id,16u);
+            check_equal(narrow_b.grant_generation,current.peer.management.grant_generation);
+            check_true(current.peer.management.pending);
+            break;
+        }
+        check_true(monotonic_ms()<deadline);
+        pump_access(f,access);
+    }
+    /* Original signed write exists; no subsequent remote progress before
+     * both local policies are revoked. Closing cannot discard its token. */
+    check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registry[0],side_policy[0]));
+    check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(middle_registry,side_policy[1]));
+    check_equal(MESH_ERR_BUSY,mesh_service_access_release_peer_v1(access[0],side_claim->responder_node_id));
+    check_equal(MESH_MGMT_ASSOCIATION_CLOSED,
+        access_peer_info(access[0],side_claim->responder_node_id).management.state);
+    check_equal(MESH_ERR_UNAUTHORIZED,
+        access_peer_info(access[0],side_claim->responder_node_id).management.result);
+    check_equal(0u,mesh_service_authority_authorize_v1(auth[0],side_claim));
+    check_equal(grants[0][2],mesh_service_authority_authorize_v1(auth[0],&app[2]));
+    check_equal(grants[1][2],mesh_service_authority_authorize_v1(auth[2],&app[2]));
+    deadline=monotonic_ms()+5000u;
+    while(access_info(access[0],&interrupted_key).state!=MESH_SERVICE_ACCESS_FAILED &&
+          monotonic_ms()<deadline) pump_access(f,access);
+    mesh_service_access_info_v1_t interrupted_info=access_info(access[0],&interrupted_key);
+    check_equal(MESH_SERVICE_ACCESS_FAILED,interrupted_info.state);
+    check_equal(MESH_ERR_UNAUTHORIZED,interrupted_info.result);
+    check_equal(narrow_b.association_id,interrupted_info.peer.management.association_id,16u);
+    check_equal(MESH_ERR_BUSY,mesh_service_access_release_peer_v1(access[0],side_claim->responder_node_id));
+    mesh_transport_endpoint_handle_v1_t aborted={0};
+    int consumed=MESH_ERR_BUSY;
+    deadline=monotonic_ms()+5000u;
+    while(consumed==MESH_ERR_BUSY && monotonic_ms()<deadline) {
+        pump_access(f,access);
+        consumed=mesh_service_access_take_v1(access[0],&interrupted_key,&aborted);
+    }
+    check_equal(MESH_ERR_UNAUTHORIZED,consumed);
+    check_true(aborted.registry==NULL);
+    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[0],&interrupted_key,&refused));
     reclaim_access_peer(f,access,0u,side_claim->responder_node_id);
     reclaim_access_peer(f,access,2u,management->initiator_node_id);
+    uint64_t previous_side_policy=side_policy[0];
+    check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registry[0],side_claim,backend,
+        monotonic_ms()+60000u,&side_policy[0]));
+    check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(middle_registry,side_claim,backend,
+        monotonic_ms()+60000u,&side_policy[1]));
+    check_true(side_policy[0]!=previous_side_policy);
+
+    /* The association's absolute deadline is independent of the original
+     * acquisition deadline. Expire it during CONNECTING, before advancing
+     * the Noise exchange or submitting any signed ticket. The deliberately
+     * short TTL is an ordinary production configuration, not a test hook. */
+    check_equal(MESH_OK,mesh_service_access_destroy_v1(access[0]));
+    access[0]=NULL;
+    uint64_t normal_association_ttl=initiator_config.association_ttl_ms;
+    initiator_config.association_ttl_ms=50u;
+    check_equal(MESH_OK,mesh_service_access_create_v1(&initiator_config,&access[0]));
+    check_equal(MESH_OK,mesh_service_access_listen_v1(access[2],management->initiator_node_id));
+    check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&msg[2],&sender[2]));
+    deadline=monotonic_ms()+5000u;
+    mesh_service_access_info_v1_t connecting={0};
+    for(;;) {
+        connecting=access_info(access[0],&stream_key[2]);
+        check_equal(MESH_OK,connecting.result);
+        if(connecting.state==MESH_SERVICE_ACCESS_CONNECTING) break;
+        check_true(monotonic_ms()<deadline);
+        pump_access(f,access);
+    }
+    check_equal(side_claim->responder_node_id,connecting.selected_owner,32u);
+    check_equal(side_policy[0],connecting.peer.management.policy_generation);
+    check_true(connecting.peer.management.grant_generation!=narrow_b.grant_generation);
+    check_true(memcmp(connecting.peer.management.association_id,narrow_b.association_id,16u)!=0);
+    sleep_ms(75);
+    deadline=monotonic_ms()+5000u;
+    while(access_info(access[0],&stream_key[2]).state!=MESH_SERVICE_ACCESS_FAILED &&
+          monotonic_ms()<deadline) pump_access(f,access);
+    mesh_service_access_info_v1_t expired=access_info(access[0],&stream_key[2]);
+    check_equal(MESH_SERVICE_ACCESS_FAILED,expired.state);
+    check_equal(MESH_ERR_TIMEOUT,expired.result);
+    check_equal(MESH_MGMT_ASSOCIATION_CLOSED,expired.peer.management.state);
+    check_equal(MESH_ERR_TIMEOUT,expired.peer.management.result);
+    check_equal(connecting.peer.management.association_id,expired.peer.management.association_id,16u);
+    check_equal(MESH_SERVICE_STREAM_EMPTY,expired.transaction.state);
+    check_equal(MESH_ERR_BUSY,mesh_service_access_release_peer_v1(access[0],side_claim->responder_node_id));
+    check_equal(MESH_ERR_TIMEOUT,mesh_service_access_take_v1(access[0],&stream_key[2],&aborted));
+    check_true(aborted.registry==NULL);
+    check_equal(MESH_ERR_NOT_FOUND,mesh_service_access_query_v1(access[0],&stream_key[2],&refused));
     check_equal(0u,mesh_service_authority_authorize_v1(auth[0],side_claim));
+    check_equal(grants[0][2],mesh_service_authority_authorize_v1(auth[0],&app[2]));
+    /* No automatic replacement of the expired peer even though policy and
+     * application grant are still current. The closed slot is retained. */
+    check_equal(MESH_OK,mesh_service_access_start_v1(access[0],&msg[2],&sender[2]));
+    deadline=monotonic_ms()+5000u;
+    while(access_info(access[0],&stream_key[2]).state!=MESH_SERVICE_ACCESS_FAILED &&
+          monotonic_ms()<deadline) pump_access(f,access);
+    check_equal(MESH_ERR_TIMEOUT,access_info(access[0],&stream_key[2]).result);
+    check_equal(connecting.peer.management.association_id,
+        access_peer_info(access[0],side_claim->responder_node_id).management.association_id,16u);
+    check_equal(MESH_ERR_TIMEOUT,mesh_service_access_take_v1(access[0],&stream_key[2],&aborted));
+    reclaim_access_peer(f,access,0u,side_claim->responder_node_id);
+    reclaim_access_peer(f,access,2u,management->initiator_node_id);
+    initiator_config.association_ttl_ms=normal_association_ttl;
     /* Restore the two-slot composition for the existing concurrent
      * three-stream gate, keeping the original policy and application
      * grants. There is no live resize or automatic fallback API. */
