@@ -125,7 +125,7 @@ typedef struct {
 typedef struct {
     m3_chunk_pull_server_state_t state;
     m3_chunk_pull_state_t request_state;
-    m3_chunk_sender_state_t sender_state;
+    m3_chunk_stream_sender_state_t sender_state;
     m3_chunk_pull_request_v1_t request;
     mesh_transport_endpoint_handle_v1_t response_endpoint;
     size_t request_received;

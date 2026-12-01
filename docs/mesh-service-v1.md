@@ -582,3 +582,15 @@ remote peers and concurrent data responses remain further gates.
 The trusted policy owner still arranges direction changes. No new
 wire type, CI file or executable. Exact-head CI required; workflow
 and run name T1b.3d.9o.
+
+
+### T1b.3d.9o — CI #272 compilation correction
+
+Exact HEAD 4bb78e8: Core/Data 25/25; Management/Object compilation
+fails in the new registry observation structure. Its sender_state
+field names an undeclared m3_chunk_sender_state_t. Use the existing
+canonical m3_chunk_stream_sender_state_t directly, without a typedef
+alias or compatibility layer. Both the sender implementation and
+Object Pull client include this header. Keep all registry behavior,
+concurrent native qualification and workflow/run caption unchanged.
+The new concurrency tests have not yet run; exact-head CI required.
