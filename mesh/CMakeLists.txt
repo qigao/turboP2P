@@ -233,6 +233,11 @@ if(TARGET mesh_object)
     target_compile_definitions(test_m3_gateway_chttp PRIVATE
       M3_GATEWAY_TEST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
     set_tests_properties(test_m3_gateway_chttp PROPERTIES TIMEOUT 60)
+    if(TARGET test_m3_raft_cluster)
+      target_link_libraries(test_m3_raft_cluster PRIVATE mesh_gateway_chttp CHttp::App CHttp::Client OpenSSL::Crypto)
+      target_compile_definitions(test_m3_raft_cluster PRIVATE
+        M3_GATEWAY_TEST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
+    endif()
   endif()
 endif()
 

@@ -1167,3 +1167,39 @@ Run `ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_raft_clu
 with the optional TurboRaft build from T1b.3d.10e. This fixture drives the
 two endpoints from one process. Production peer routing and gateway
 integration remain open in [#88](https://github.com/qigao/turboP2P/issues/88).
+
+## T1b.3d.10k — Fence signed gateway reads with Raft ReadIndex
+
+CI #298 passed commit `3b230bd`. In the read-only CHttp handoff profile the
+namespace owner can call `m3_gateway_chttp_poll_local_read_v1` to serve a
+signed GET from its local CAS. The HTTP worker verifies the signature and
+queues the tenant, name, size bound and deadline. The owner claims that
+request and starts the existing named Object transfer with its configured
+namespace lookup adapter. With the WAL adapter, ReadIndex and applied
+namespace state select the manifest before the transfer verifies the bytes.
+An absent name yields HTTP 404. A missing local chunk yields HTTP 503.
+
+The application drives Raft transport and polls the namespace adapter on
+its owner. Gateway polling returns `SALTS_EBUSY` while the accepted lookup
+is pending. If the HTTP deadline expires first, the worker returns 504
+and the original callback retains the task. Continued provider and gateway
+progress releases that claim. A close with an outstanding lookup likewise
+returns `SALTS_EBUSY` until the owner drains it and retries close. The
+application selects the adapter for each new claim and can use a newly
+elected leader after the previous claim settles.
+
+The three-voter test keeps both object versions in one CAS. It reads the
+first version over HTTPS, isolates the leader, and commits a replacement
+on the other two voters. A signed GET against the isolated leader times
+out. A fresh GET using the new leader returns the replacement bytes.
+The test also closes the gateway with a ReadIndex callback outstanding
+and drains it by closing its WAL adapter. The three voters exchange Raft
+messages in process for this case. Gateway writes through Raft and
+production peer routing remain open in [#88](https://github.com/qigao/turboP2P/issues/88).
+
+Enable `TURBOP2P_BUILD_MESH_MANAGEMENT=ON` in the optional native WAL
+build from T1b.3d.10e, build it, and run the gateway and cluster tests.
+
+```sh
+ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_(gateway_chttp|raft_cluster)$'
+```

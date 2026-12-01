@@ -139,4 +139,15 @@ static inline int gateway_test_wait_claim(m3_gateway_chttp_v1_t *gateway,
     return SALTS_ETIMEDOUT;
 }
 
+static inline int gateway_test_poll_local_read(m3_gateway_chttp_v1_t *gateway,
+    const m3_namespace_lookup_adapter_v1_t *lookup, const m3_chunk_store_v1_t *cas) {
+    const uint64_t deadline = monotonic_ms() + GATEWAY_TEST_IO_TIMEOUT_MS;
+    do {
+        const int status = m3_gateway_chttp_poll_local_read_v1(gateway, lookup, cas);
+        if (status != SALTS_ENOENT) return status;
+        sleep_ms(1u);
+    } while (monotonic_ms() < deadline);
+    return SALTS_ETIMEDOUT;
+}
+
 #endif

@@ -142,6 +142,38 @@ static void test_local_signed_get(void) {
       "/objects/missing", 503u, unavailable, sizeof(unavailable) - 1u);
   expect_put(&fixture, &credential, "/objects/present", NULL, 0u, EMPTY_PAYLOAD_SHA256, 405u, NULL);
   close_gateway(&fixture);
+
+  config.namespace_store = NULL;
+  config.cas = NULL;
+  config.mesh_read_owner_generation = 1u;
+  open_gateway(&fixture, &config);
+  const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_local_store_adapter_v1(&namespace_store);
+  expect_get(&fixture, NULL, "/objects/present", NULL, 403u, denied, sizeof(denied) - 1u);
+  check_equal(m3_gateway_chttp_poll_local_read_v1(&fixture.gateway, &lookup, &cas), SALTS_ENOENT);
+  const struct {const char *target; unsigned status; const void *body; size_t size;} reads[] = {
+      {"/objects/present", 200u, PAYLOAD, sizeof(PAYLOAD)},
+      {"/objects/foreign", 404u, NOT_FOUND, sizeof(NOT_FOUND) - 1u},
+      {"/objects/missing", 503u, unavailable, sizeof(unavailable) - 1u}};
+  for (size_t i = 0u; i < sizeof(reads) / sizeof(reads[0]); ++i) {
+    gateway_http_job job = {.request = {.method = CHTTP_METHOD_GET, .target = reads[i].target,
+        .signed_target = reads[i].target, .credential = &credential, .payload_hash = EMPTY_PAYLOAD_SHA256},
+        .max_response_bytes = TEST_MAX_OBJECT_BYTES, .timeout_ms = TEST_IO_TIMEOUT_MS};
+    check_equal(m3_gateway_chttp_port_v1(&fixture.gateway, &job.port), SALTS_OK);
+    sync_thread_t worker = {0};
+    check_equal(sync_thread_create(&worker, gateway_http_job_run, &job), 0);
+    const int result = gateway_test_poll_local_read(&fixture.gateway, &lookup, &cas);
+    check_equal(sync_thread_join(&worker), 0);
+    sync_thread_destroy(&worker);
+    check_equal(result, SALTS_OK);
+    check_equal(job.result, SALTS_OK);
+    check_equal(job.close_result, SALTS_OK);
+    check_equal(job.response.status_code, reads[i].status);
+    check_equal(job.response.body_size, reads[i].size);
+    check_not_null(job.response.body);
+    check_equal(job.response.body, reads[i].body, reads[i].size);
+    chttp_response_destroy(&job.response);
+  }
+  close_gateway(&fixture);
   OPENSSL_cleanse(credential.secret_key, sizeof(credential.secret_key));
   m3_namespace_local_store_destroy_v1(&namespace_store);
   m3_chunk_store_close_v1(&cas);

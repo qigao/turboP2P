@@ -2,6 +2,9 @@
 #include "m3_namespace_raft_adapter.h"
 #include "m3_object_manifest.h"
 #include "m3_raft_tls_link_fixture.h"
+#ifdef M3_GATEWAY_TEST_TLS_DIR
+#include "m3_raft_gateway_fixture.h"
+#endif
 
 #include "tinytest.h"
 
@@ -327,9 +330,15 @@ static void wait_for_deadline(uint64_t deadline) {
 
 spec("M3 namespace across three TurboRaft WAL voters") {
   static cluster_t cluster;
+#ifdef M3_GATEWAY_TEST_TLS_DIR
+  static raft_gateway_fixture_t gateway;
+#endif
 
   before_each() {
     cluster = (cluster_t){0};
+#ifdef M3_GATEWAY_TEST_TLS_DIR
+    gateway = (raft_gateway_fixture_t){0};
+#endif
     cluster.directory = tt_make_temp_dir("m3-raft-cluster");
     check_not_null(cluster.directory);
     for (size_t i = 0u; i < VOTER_COUNT; ++i) {
@@ -352,6 +361,9 @@ spec("M3 namespace across three TurboRaft WAL voters") {
       if (close_result == SALTS_OK)
         close_result = result;
     }
+#ifdef M3_GATEWAY_TEST_TLS_DIR
+    raft_gateway_close(&gateway);
+#endif
     m3_object_manifest_bytes_free_v1(cluster.original.bytes);
     m3_object_manifest_bytes_free_v1(cluster.updated.bytes);
     m3_object_manifest_bytes_free_v1(cluster.replacement.bytes);
@@ -509,6 +521,67 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_equal(node_status(follower).term, request.leader_term + 1u);
     check_committed(follower, later.index, &cluster.original);
   }
+
+#ifdef M3_GATEWAY_TEST_TLS_DIR
+  it("serves a signed GET only after quorum confirms the namespace version") {
+    static const uint8_t first[] = {'v', 0, 1}, second[] = {'v', 0, 2};
+    static const char timeout[] = "object read deadline";
+    char cas_root[SALTS_FS_MAX_PATH];
+    check_equal(fs_path_join(cas_root, sizeof(cas_root), cluster.directory, "cas"), SALTS_OK);
+    raft_gateway_open(&gateway, cas_root, lookup_request.tenant_id);
+    /* Both versions already exist in CAS throughout the election and partition. */
+    uint8_t first_bytes[MANIFEST_CAPACITY], second_bytes[MANIFEST_CAPACITY];
+    const manifest_bytes_t first_manifest = {first_bytes,
+        raft_gateway_manifest(&gateway, first, sizeof(first), first_bytes, sizeof(first_bytes))};
+    const manifest_bytes_t second_manifest = {second_bytes,
+        raft_gateway_manifest(&gateway, second, sizeof(second), second_bytes, sizeof(second_bytes))};
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    tick(&cluster, FIRST_VOTER, election_timeout(FIRST_VOTER));
+    const tr_raft_operation_status_t original = propose_put(leader, 1u, &first_manifest);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(leader, original.index, &first_manifest);
+    const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_raft_lookup_adapter_v1(leader->adapter);
+    raft_gateway_begin_get(&gateway, &lookup);
+    check_read_poll(leader, 0u);
+    drain_messages(&cluster);
+    check_read_poll(leader, 1u);
+    check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_OK);
+    raft_gateway_expect(&gateway, 200u, first, sizeof(first));
+
+    cluster.isolated = FIRST_VOTER;
+    tick(&cluster, SECOND_VOTER, election_timeout(SECOND_VOTER));
+    cluster_node_t *successor = &cluster.nodes[SECOND_VOTER - 1u];
+    check_equal(node_status(successor).role, TR_RAFT_LEADER);
+    const tr_raft_operation_status_t newer = propose_put(successor, 2u, &second_manifest);
+    drain_messages(&cluster);
+    tick(&cluster, SECOND_VOTER, HEARTBEAT_TICKS);
+    check_committed(successor, newer.index, &second_manifest);
+    check_committed(leader, original.index, &first_manifest);
+    raft_gateway_begin_get(&gateway, &lookup);
+    check_read_poll(leader, 0u);
+    raft_gateway_expect(&gateway, 504u, timeout, sizeof(timeout) - 1u);
+    check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_EBUSY);
+    check_read_poll(leader, 1u);
+    check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_ECANCELED);
+
+    const m3_namespace_lookup_adapter_v1_t current = m3_namespace_raft_lookup_adapter_v1(successor->adapter);
+    raft_gateway_begin_get(&gateway, &current);
+    drain_messages(&cluster);
+    check_read_poll(successor, 1u);
+    check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_OK);
+    raft_gateway_expect(&gateway, 200u, second, sizeof(second));
+
+    raft_gateway_begin_get(&gateway, &current);
+    check_equal(m3_gateway_chttp_close_v1(&gateway.gateway, GATEWAY_TEST_IO_TIMEOUT_MS), SALTS_EBUSY);
+    raft_gateway_join(&gateway);
+    check_true(gateway.job.result != SALTS_OK || gateway.job.response.status_code == 503u);
+    check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_EBUSY);
+    check_equal(node_close(successor), SALTS_OK);
+    check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_ECANCELED);
+    check_equal(m3_gateway_chttp_close_v1(&gateway.gateway, GATEWAY_TEST_IO_TIMEOUT_MS), SALTS_OK);
+  }
+#endif
 
   it("fences an isolated leader's read and write through failover") {
     const uint64_t original_index = elect_and_commit(&cluster);

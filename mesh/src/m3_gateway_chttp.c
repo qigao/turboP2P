@@ -130,6 +130,20 @@ static int reply_object(const chttp_invocation *inv,m3_gateway_read_result_v1_t 
     }
 }
 
+static m3_gateway_read_result_v1_t local_read_result(m3_object_transfer_v1_t *task) {
+    m3_gateway_read_result_v1_t reply={0};
+    reply.result=m3_object_transfer_progress_v1(task);
+    /* This owner serves local bytes and cannot admit a Pull for a missing CID. */
+    if(reply.result==M3_OBJECT_TRANSFER_BUSY && task->state==M3_OBJECT_TRANSFER_NEED_REQUEST)
+        reply.result=m3_object_transfer_admit_v1(task,&task->pending_cid,SALTS_ENOENT);
+    if(reply.result==M3_OBJECT_TRANSFER_OK)
+        reply.result=m3_object_transfer_take_v1(task,&reply.snapshot);
+    reply.lookup_result=task->lookup_result;
+    reply.snapshot_result=task->snapshot_result;
+    reply.storage_result=task->storage_result;
+    return reply;
+}
+
 static int read_on_mesh_owner(const chttp_invocation *inv,m3_gateway_mesh_read_v1_t *handoff,
     const m3_namespace_lookup_request_v1_t *name,size_t max_bytes,uint64_t deadline_ms) {
     bool cancelled=false;
@@ -174,13 +188,7 @@ int m3_gateway_get_action(void *self,const chttp_invocation *inv) {
     const m3_namespace_lookup_result_t admission=m3_object_transfer_start_named_v1(&task,config->cas,
         &adapter,&lookup,(size_t)bean->object_byte_limit,deadline_ms);
     if(admission!=M3_NAMESPACE_LOOKUP_OK) return lookup_error(inv,admission);
-    m3_gateway_read_result_v1_t reply={0};
-    reply.result=m3_object_transfer_progress_v1(&task);
-    if(reply.result==M3_OBJECT_TRANSFER_OK)
-        reply.result=m3_object_transfer_take_v1(&task,&reply.snapshot);
-    reply.lookup_result=task.lookup_result;
-    reply.storage_result=task.storage_result;
-    reply.snapshot_result=task.snapshot_result;
+    m3_gateway_read_result_v1_t reply=local_read_result(&task);
     const int result=reply_object(inv,&reply);
     return m3_object_transfer_destroy_v1(&task)==M3_OBJECT_TRANSFER_OK?result:SALTS_EPROTO;
 }
@@ -345,6 +353,47 @@ int m3_gateway_chttp_start_v1(m3_gateway_chttp_v1_t *owner,
 
 int m3_gateway_chttp_port_v1(const m3_gateway_chttp_v1_t *owner,uint16_t *port) {
     return owner?chttp_application_port(&owner->app,port):SALTS_EINVAL;
+}
+
+int m3_gateway_chttp_poll_local_read_v1(m3_gateway_chttp_v1_t *owner,
+    const m3_namespace_lookup_adapter_v1_t *lookup,const m3_chunk_store_v1_t *cas) {
+    if(!owner || !owner->read_handoff.owner_generation) return SALTS_EINVAL;
+    m3_gateway_mesh_read_v1_t *handoff=&owner->read_handoff;
+    const int affinity=sync_thread_affine_check(&handoff->owner,handoff);
+    if(affinity!=SALTS_OK) return affinity;
+    m3_object_transfer_v1_t *task=&owner->local_read;
+    m3_gateway_read_result_v1_t reply={0};
+    if(!owner->local_read_ticket.generation) {
+        if(!lookup || !lookup->start || !cas || !cas->open) return SALTS_EINVAL;
+        m3_gateway_mesh_read_work_v1_t work;
+        const int claim=m3_gateway_mesh_read_claim_v1(handoff,&work);
+        if(claim!=SALTS_OK) return claim;
+        owner->local_read_ticket=work.ticket;
+        reply.lookup_result=m3_object_transfer_start_named_v1(task,cas,lookup,&work.name,
+            work.max_bytes,work.deadline_ms);
+        if(reply.lookup_result!=M3_NAMESPACE_LOOKUP_OK) reply.result=M3_OBJECT_TRANSFER_LOOKUP_FAILED;
+    }
+    if(reply.result==M3_OBJECT_TRANSFER_OK) {
+        bool cancelled=false;
+        const int status=m3_gateway_mesh_read_cancel_requested_v1(handoff,owner->local_read_ticket,&cancelled);
+        if(status!=SALTS_OK) return status;
+        if(cancelled) {
+            /* The namespace still owns its callback until provider progress or close. */
+            if(task->state==M3_OBJECT_TRANSFER_LOOKUP_PENDING || task->state==M3_OBJECT_TRANSFER_LOOKUP_DRAINING)
+                return m3_object_transfer_cancel_v1(task)==M3_OBJECT_TRANSFER_BUSY ? SALTS_EBUSY : SALTS_EPROTO;
+            reply.result=M3_OBJECT_TRANSFER_CANCELLED;
+        } else {
+            reply=local_read_result(task);
+            if(reply.result==M3_OBJECT_TRANSFER_BUSY) return SALTS_EBUSY;
+        }
+    }
+    const m3_object_transfer_result_t destroyed=m3_object_transfer_destroy_v1(task);
+    if(destroyed==M3_OBJECT_TRANSFER_BUSY) return SALTS_EBUSY;
+    if(destroyed!=M3_OBJECT_TRANSFER_OK) return SALTS_EPROTO;
+    const int status=m3_gateway_mesh_read_complete_v1(handoff,owner->local_read_ticket,&reply);
+    m3_object_snapshot_destroy_v1(&reply.snapshot);
+    owner->local_read_ticket=(m3_gateway_mesh_read_ticket_v1_t){0};
+    return status;
 }
 
 int m3_gateway_chttp_close_v1(m3_gateway_chttp_v1_t *owner,uint32_t timeout_ms) {
