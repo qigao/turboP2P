@@ -69,6 +69,15 @@ static mesh_mgmt_agent_router_result_t find_signed_target(
   return MESH_MGMT_AGENT_ROUTER_OK;
 }
 
+const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_agent_router_target_dispatcher_v1(
+    mesh_mgmt_agent_router_v1_t *router,const uint8_t target[32]) {
+  if(!router || !target || router->callback_depth ||
+      router->state!=MESH_MGMT_AGENT_ROUTER_INSTALLED) return NULL;
+  mesh_mgmt_agent_router_slot_v1_t *slot=NULL;
+  if(find_signed_target(router,target,&slot)!=MESH_MGMT_AGENT_ROUTER_OK ||
+     slot->disconnect_pending || slot->runtime.state!=MESH_MGMT_P2P_PEER_READY) return NULL;
+  return &slot->runtime.protocol_peer.connection.dispatcher;
+}
 static mesh_mgmt_agent_router_slot_v1_t *find_free_slot(mesh_mgmt_agent_router_v1_t *router) {
   size_t index;
 

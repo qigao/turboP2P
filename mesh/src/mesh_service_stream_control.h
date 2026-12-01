@@ -34,49 +34,58 @@ typedef struct {
     void *receiver_context;
 } mesh_service_stream_config_v1_t;
 
+#define MESH_SERVICE_STREAM_CONTROL_LIMIT 64u
+typedef struct {
+    uint8_t stream_id[MESH_STREAM_ID_SIZE];
+    uint64_t stream_epoch,admission_generation;
+} mesh_service_stream_key_v1_t;
 typedef struct {
     mesh_service_stream_state_t state;
-    int result;
-    mesh_transport_endpoint_handle_v1_t endpoint;
-} mesh_service_stream_slot_v1_t;
+    int result,native_pending,native_status;
+    uint8_t ticket_id[MESH_STREAM_BIND_ID_SIZE]; /* responder ticket, if issued */
+} mesh_service_stream_info_v1_t;
 
-/* One requester and one responder transaction per controller; registry owns
- * all activated endpoints. Use the existing MMP event callback and owner
- * progress, not a new listener, thread, poll or retry loop. Zero initialize.
- * Original control link, authority, store, endpoint registry, keys and callback contexts
- * outlive the controller and any handed-off endpoints that borrow them. */
+typedef struct mesh_service_stream_transaction_s mesh_service_stream_transaction_t;
+/* One bounded transaction registry per explicitly selected control link.
+ * Shared Endpoint Registry owns activated endpoints. Stable slots retain
+ * request/reply native callback contexts until take or checked stop.
+ * Caller zero-initializes and retains all borrowed owners. No additional
+ * network poll, callback reentry or retransmission of signed requests.
+ * Requests are keyed by direction, Stream ID, epoch, admission generation.
+ * A queued request retains original connection and grant generation and
+ * absolute deadline, even before its actual signed request is admitted. */
 typedef struct {
     mesh_service_stream_config_v1_t config;
-    mesh_service_control_request_v1_t request;
-    mesh_service_control_reply_v1_t reply;
-    mesh_service_stream_slot_v1_t outgoing,incoming;
-    mesh_stream_transport_config_v1_t sender_config;
-    uint64_t request_deadline;
-    int initialized,stopping;
+    mesh_service_stream_transaction_t *slots;
+    size_t capacity,cursor;
+    int initialized,stopping,processing;
 } mesh_service_stream_control_v1_t;
 
 int mesh_service_stream_control_init_v1(mesh_service_stream_control_v1_t *control,
-    const mesh_service_stream_config_v1_t *config);
+    const mesh_service_stream_config_v1_t *config,size_t capacity);
 int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *control,
     const uint8_t target[32],const mesh_stream_mgmt_ticket_request_v1_t *request,
     const mesh_stream_transport_config_v1_t *sender_config);
-/* Call only from the original link's verified event callback (peer is NULL
- * for an association). Does not register,
- * send, activate, or execute application receiver policy in the callback. */
+/* Only the original verified callback, no send or receiver policy here.
+ * Match ISSUED by signed request correlation and original connection. */
 mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
     mesh_service_stream_control_v1_t *control,p2p_peer_t *peer,
     const mesh_mgmt_dispatch_event_v1_t *event);
-/* Outside callbacks after the existing owners' progress. Drives both
- * transactions, records explicit failures in their respective slots. */
+/* Progress all admitted slots, at most one new management write per turn.
+ * BUSY on the original link is local scheduling, not retrying a send. */
 int mesh_service_stream_control_progress_v1(mesh_service_stream_control_v1_t *control);
-/* Take an activated handle (not a READY or remote delivery assertion).
- * initiator=1 selects outgoing, 0 selects incoming. BUSY retains transaction;
- * terminal error consumes the failed slot after pending IO is drained. */
+int mesh_service_stream_control_query_v1(const mesh_service_stream_control_v1_t *control,
+    int initiator,const mesh_service_stream_key_v1_t *key,mesh_service_stream_info_v1_t *out);
+/* Take the exact activated endpoint (not a READY assertion). BUSY retains
+ * its slot; failed terminal consumes only that slot after native drain. */
 int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *control,
-    int initiator,mesh_transport_endpoint_handle_v1_t *out);
-/* Seal immediately and cancel unclaimed endpoints/tickets; BUSY retains
- * native callback storage until terminals settle. Transferred handles are
- * application-owned and must be closed separately before destroying registry. */
+    int initiator,const mesh_service_stream_key_v1_t *key,mesh_transport_endpoint_handle_v1_t *out);
+/* Cancel only an exact unclaimed operation. The original callback slot
+ * remains until take or stop; returned MESH_OK seals the operation. */
+int mesh_service_stream_control_cancel_v1(mesh_service_stream_control_v1_t *control,
+    int initiator,const mesh_service_stream_key_v1_t *key);
+/* Seal all unclaimed operations; BUSY retains native callback storage.
+ * Handed-off endpoints are independently application-owned. */
 int mesh_service_stream_control_stop_v1(mesh_service_stream_control_v1_t *control);
 
 #ifdef __cplusplus

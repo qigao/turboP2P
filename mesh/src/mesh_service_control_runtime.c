@@ -60,6 +60,9 @@ static int request_prepare(void *context,const mesh_mgmt_dispatcher_v1_t *dispat
   r->last_ticket_result=mesh_stream_mgmt_ticket_prepare_pending_v1(
       dispatcher,frame,length,hello->managed_node_id,hello->management_key,
       &r->authority,wall,r->monotonic_ms,&r->pending);
+  if(r->last_ticket_result==MESH_STREAM_MGMT_TICKET_OK && r->expected_grant_generation &&
+     r->pending.authorization_generation!=r->expected_grant_generation)
+    r->last_ticket_result=MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
   return r->last_ticket_result==MESH_STREAM_MGMT_TICKET_OK ? 0 : -1;
 }
 
@@ -79,6 +82,7 @@ static void request_terminal(void *context,uint64_t ticket,int status) {
 mesh_mgmt_agent_runtime_result_t mesh_service_control_request_start_v1(
     mesh_service_control_request_v1_t *r,const mesh_service_control_link_v1_t *link,
     const mesh_service_authorizer_v1_t *authority,const uint8_t target[32],
+    const uint8_t expected_connection_id[16],uint64_t expected_grant_generation,
     const mesh_stream_mgmt_ticket_request_v1_t *message,
     uint64_t now_realtime_ms,uint64_t now_monotonic_ms) {
   if(!r || !link_valid(link) || !authority || !authority->authorize || !target || !message ||
@@ -92,10 +96,11 @@ mesh_mgmt_agent_runtime_result_t mesh_service_control_request_start_v1(
   r->authority=*authority;
   r->realtime_ms=now_realtime_ms;
   r->monotonic_ms=now_monotonic_ms;
+  r->expected_grant_generation=expected_grant_generation;
   r->state=MESH_SERVICE_REQUEST_WAITING;
   r->native_pending=1u;
   mesh_mgmt_agent_runtime_result_t rc=link_send(
-      &r->link,MESH_MGMT_KIND_STREAM_TICKET_REQUEST,target,NULL,payload,length,
+      &r->link,MESH_MGMT_KIND_STREAM_TICKET_REQUEST,target,expected_connection_id,payload,length,
       request_prepare,r,request_terminal,r,&r->native_ticket);
   if(rc!=MESH_MGMT_AGENT_RUNTIME_OK) {
     memset(&r->pending,0,sizeof(r->pending));

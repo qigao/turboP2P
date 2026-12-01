@@ -297,7 +297,7 @@ static void test_real_p2p_ticket_exchange(void) {
   /* Local absence of a grant cannot admit even a valid signed request. */
   client.grant=0u;
   check_true(mesh_service_control_request_start_v1(&client.request,&(mesh_service_control_link_v1_t){.runtime=&client.runtime},
-      &client.authority,target,&message,TEST_NOW_MS,monotonic_ms())!=MESH_MGMT_AGENT_RUNTIME_OK);
+      &client.authority,target,NULL,0u,&message,TEST_NOW_MS,monotonic_ms())!=MESH_MGMT_AGENT_RUNTIME_OK);
   check_equal(client.request.last_ticket_result,MESH_STREAM_MGMT_TICKET_AUTH_FAILED);
   check_false(client.request.native_pending);
   check_equal(server.requests,0u);
@@ -308,7 +308,7 @@ static void test_real_p2p_ticket_exchange(void) {
    * are separate, and only a new explicit request may follow a denied grant. */
   server.grant=0u;
   check_equal(mesh_service_control_request_start_v1(&client.request,&(mesh_service_control_link_v1_t){.runtime=&client.runtime},
-      &client.authority,target,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
+      &client.authority,target,NULL,0u,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
   check_equal(mesh_mgmt_agent_runtime_stop_v1(&client.runtime),MESH_MGMT_AGENT_RUNTIME_INVALID_STATE);
   check_equal(mesh_service_control_request_cancel_v1(&client.request),MESH_ERR_BUSY);
   deadline=monotonic_ms()+5000u;
@@ -322,7 +322,7 @@ static void test_real_p2p_ticket_exchange(void) {
   server.grant=3u;
   message.stream_epoch++;
   check_equal(mesh_service_control_request_start_v1(&client.request,&(mesh_service_control_link_v1_t){.runtime=&client.runtime},
-      &client.authority,target,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
+      &client.authority,target,NULL,0u,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
   deadline=monotonic_ms()+5000u;
   while((server.reply.state!=MESH_SERVICE_REPLY_QUEUED || client.request.native_pending) &&
         monotonic_ms()<deadline) live_poll(&server,&client);
@@ -340,7 +340,7 @@ static void test_real_p2p_ticket_exchange(void) {
 
   message.stream_epoch++;
   check_equal(mesh_service_control_request_start_v1(&client.request,&(mesh_service_control_link_v1_t){.runtime=&client.runtime},
-      &client.authority,target,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
+      &client.authority,target,NULL,0u,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
   deadline=monotonic_ms()+5000u;
   while(server.reply.state!=MESH_SERVICE_REPLY_QUEUED && monotonic_ms()<deadline)
     live_poll(&server,&client);
@@ -447,6 +447,16 @@ static void wait_credit(live_service_t *live,live_endpoint_t ep[2],
     }
     check_true(0);
 }
+static mesh_service_stream_key_v1_t control_key(const mesh_stream_mgmt_ticket_request_v1_t *request) {
+    mesh_service_stream_key_v1_t key={.stream_epoch=request->stream_epoch,.admission_generation=request->admission_generation};
+    memcpy(key.stream_id,request->stream_id,sizeof(key.stream_id)); return key;
+}
+static mesh_service_stream_info_v1_t control_info(mesh_service_stream_control_v1_t *control,
+    int initiator,const mesh_service_stream_key_v1_t *key) {
+    mesh_service_stream_info_v1_t info={0};
+    check_equal(MESH_OK,mesh_service_stream_control_query_v1(control,initiator,key,&info));
+    return info;
+}
 static void test_real_mmp_to_mts_stream(void) {
     static const uint8_t principal[2][32]={{0x51},{0x52}};
     live_service_t live;
@@ -473,7 +483,7 @@ static void test_real_mmp_to_mts_stream(void) {
     for(size_t i=0;i<2u;++i) {
         mesh_service_stream_config_v1_t config={{.runtime=&ep[i].runtime},live.network[i],mesh_delivery_direct_backend_v1(),r[i],&live.authority[i],
             &ep[i].store,ep[i].secret,ep[i].identity.signer.private_key,i?select_service_receiver:NULL,&sink};
-        check_equal(MESH_OK,mesh_service_stream_control_init_v1(&ep[i].stream_control,&config));
+        check_equal(MESH_OK,mesh_service_stream_control_init_v1(&ep[i].stream_control,&config,2u));
     }
     uint64_t deadline=monotonic_ms()+5000u;
     while((!ep[0].established || !ep[1].established) && monotonic_ms()<deadline)
@@ -486,35 +496,47 @@ static void test_real_mmp_to_mts_stream(void) {
     memcpy(config.receiver.stream_id,message.stream_id,MESH_STREAM_ID_SIZE);
     config.receiver.stream_epoch=message.stream_epoch;
     const uint8_t *target=live.claim.responder_node_id;
+    mesh_service_stream_key_v1_t key=control_key(&message);
     /* Policy rejection happens before any signed reply admission. */
     sink.deny=1;
     check_equal(MESH_OK,mesh_service_stream_control_start_v1(&ep[0].stream_control,target,&message,&config));
     deadline=monotonic_ms()+5000u;
-    while(ep[1].stream_control.incoming.state!=MESH_SERVICE_STREAM_FAILED && monotonic_ms()<deadline)
+    while(control_info(&ep[1].stream_control,0,&key).state!=MESH_SERVICE_STREAM_FAILED && monotonic_ms()<deadline)
         pump_certified_stream(&live,ep);
-    check_equal(MESH_SERVICE_STREAM_FAILED,ep[1].stream_control.incoming.state);
-    check_false(mesh_stream_bind_ticket_issued_v1(&ep[1].store,&ep[1].stream_control.reply.ticket,monotonic_ms()));
+    check_equal(MESH_SERVICE_STREAM_FAILED,control_info(&ep[1].stream_control,0,&key).state);
+    mesh_service_stream_info_v1_t denied_info=control_info(&ep[1].stream_control,0,&key);
+    size_t denied_count=0u;
+    for(size_t i=0;i<ep[1].store.capacity;++i) {
+        mesh_stream_bind_store_entry_v1_t *entry=&ep[1].store.entries[i];
+        if(!memcmp(entry->ticket.ticket_id,denied_info.ticket_id,sizeof(denied_info.ticket_id))) {
+            ++denied_count;
+            check_false(mesh_stream_bind_ticket_issued_v1(&ep[1].store,&entry->ticket,monotonic_ms()));
+            check_equal(0u,entry->authorization_generation);
+        }
+    }
+    check_equal(1u,denied_count);
     mesh_transport_endpoint_handle_v1_t denied={0};
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_take_v1(&ep[1].stream_control,0,&denied));
+    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_take_v1(&ep[1].stream_control,0,&key,&denied));
     check_equal(0u,ep[0].responses);
     /* Stop the original waiting requester after its real request terminal.
      * A new explicit transaction is required; no hidden request replay. */
     deadline=monotonic_ms()+5000u;
-    while(ep[0].stream_control.request.native_pending && monotonic_ms()<deadline) pump_certified_stream(&live,ep);
+    while(control_info(&ep[0].stream_control,1,&key).native_pending && monotonic_ms()<deadline) pump_certified_stream(&live,ep);
     mesh_service_stream_config_v1_t saved=ep[0].stream_control.config;
     check_equal(MESH_OK,mesh_service_stream_control_stop_v1(&ep[0].stream_control));
-    check_equal(MESH_OK,mesh_service_stream_control_init_v1(&ep[0].stream_control,&saved));
+    check_equal(MESH_OK,mesh_service_stream_control_init_v1(&ep[0].stream_control,&saved,2u));
     sink.deny=0; ++message.stream_epoch; config.receiver.stream_epoch=message.stream_epoch;
+    key=control_key(&message);
     check_equal(MESH_OK,mesh_service_stream_control_start_v1(&ep[0].stream_control,target,&message,&config));
     deadline=monotonic_ms()+5000u;
-    while((ep[0].stream_control.outgoing.state!=MESH_SERVICE_STREAM_AVAILABLE ||
-           ep[1].stream_control.incoming.state!=MESH_SERVICE_STREAM_AVAILABLE) && monotonic_ms()<deadline)
+    while((control_info(&ep[0].stream_control,1,&key).state!=MESH_SERVICE_STREAM_AVAILABLE ||
+           control_info(&ep[1].stream_control,0,&key).state!=MESH_SERVICE_STREAM_AVAILABLE) && monotonic_ms()<deadline)
         pump_certified_stream(&live,ep);
     check_equal(1u,ep[0].responses);
-    check_equal(P2P_OK,ep[1].stream_control.reply.native_status);
+    check_equal(P2P_OK,control_info(&ep[1].stream_control,0,&key).native_status);
     mesh_transport_endpoint_handle_v1_t h[2]={0};
-    check_equal(MESH_OK,mesh_service_stream_control_take_v1(&ep[0].stream_control,1,&h[0]));
-    check_equal(MESH_OK,mesh_service_stream_control_take_v1(&ep[1].stream_control,0,&h[1]));
+    check_equal(MESH_OK,mesh_service_stream_control_take_v1(&ep[0].stream_control,1,&key,&h[0]));
+    check_equal(MESH_OK,mesh_service_stream_control_take_v1(&ep[1].stream_control,0,&key,&h[1]));
     deadline=monotonic_ms()+5000u;
     while((service_info(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_READY ||
            service_info(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_READY) && monotonic_ms()<deadline)

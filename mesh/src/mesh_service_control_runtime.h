@@ -32,6 +32,8 @@ typedef enum {
 /* One explicit requester transaction on the original Runtime owner.
  * Zero-initialize before first use. No internal poll, retry, or dial. The
  * runtime and authority context must outlive it until native completion.
+ * An already queued caller supplies its original connection ID and nonzero
+ * grant generation; NULL/zero are valid for an immediate unqueued admission.
  * Even an early signed response is retained until the local send terminal.
  * Call receive only in the originating runtime's event callback. Take or
  * cancel outside the callback; cancellation retains outstanding native IO.
@@ -42,6 +44,7 @@ typedef struct {
   mesh_stream_mgmt_ticket_pending_v1_t pending;
   mesh_stream_bind_requester_ticket_v1_t delivery;
   uint64_t realtime_ms,monotonic_ms;
+  uint64_t expected_grant_generation;
   uint64_t native_ticket;
   mesh_stream_mgmt_ticket_result_t last_ticket_result;
   int native_status;
@@ -53,6 +56,7 @@ typedef struct {
 mesh_mgmt_agent_runtime_result_t mesh_service_control_request_start_v1(
     mesh_service_control_request_v1_t *request,const mesh_service_control_link_v1_t *link,
     const mesh_service_authorizer_v1_t *authority,const uint8_t target[32],
+    const uint8_t expected_connection_id[16],uint64_t expected_grant_generation,
     const mesh_stream_mgmt_ticket_request_v1_t *message,
     uint64_t now_realtime_ms,uint64_t now_monotonic_ms);
 mesh_stream_mgmt_ticket_result_t mesh_service_control_request_receive_v1(

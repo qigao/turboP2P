@@ -347,6 +347,12 @@ const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_agent_router_event_dispatcher_v1(
     mesh_mgmt_agent_router_v1_t *router,p2p_peer_t *peer,
     const mesh_mgmt_dispatch_event_v1_t *event);
 
+/* Owner-local borrow of the unique current READY target dispatcher,
+ * outside callbacks. Use only synchronously to copy its connection identity;
+ * never retain the pointer across owner progress. */
+const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_agent_router_target_dispatcher_v1(
+    mesh_mgmt_agent_router_v1_t *router,const uint8_t target_node_id[32]);
+
 /* Prepare a service control send against the actual signed frame and selected
  * current dispatcher, synchronously before native admission. A nonzero result
  * rejects the send. No reentry/retained frame or dispatcher borrow. */

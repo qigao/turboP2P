@@ -475,3 +475,36 @@ and retry limits remain fail-closed. Preserve B's one-slot limit and
 all concurrent acceptance checks; split the two side-result assertions
 for unambiguous failure locations. No new workflow or polling loop.
 Exact-head native CI required.
+
+## T1b.3d.6 — concurrent service-control transactions
+
+CI #239 passed exact `3cf2b8a`. Replace the singleton high-level Stream
+controller with a bounded stable transaction registry (up to 64 slots
+per explicit control link). The existing low-level requester/reply
+state machines, signed MMP codec, ticket store and Endpoint Registry
+remain the only implementations. Caller identifies a transaction by
+direction, Stream ID, epoch and admission generation; incoming ISSUED
+is dispatched by the actual signed request correlation and original
+connection ID, not arrival order. No grant or session can be replaced
+when queued. Request submission snapshots the verified current target
+connection, exact application grant generation and original monotonic
+deadline. A later native admission uses only remaining TTL and checks
+the original grant before sending; no retry after a rejected admission.
+One new management write per progress turn, rotating slots, scheduled
+against the original direct Runtime or Association's send terminal.
+Replies preserve their original responder ticket and connection;
+application receiver selection and held endpoint provision occur before
+actual reply admission outside the verified callback. Cancellation,
+link close and timeout invalidate only affected unclaimed tickets and
+endpoints, retaining stable callback slots until checked take or stop.
+Handed-off Streams remain independently owned by Endpoint Registry.
+
+Migrate direct native ticket fixtures to keyed query/take. Extend the
+actual A-C routed fixture to two independently granted exact resources,
+two simultaneous requester slots, queued second write, duplicate and
+capacity rejection, two correlated replies, two separate endpoint pairs
+and interleaved OPEN/DATA/WINDOW_UPDATE/CLOSE carrying distinct exact
+1200-byte payloads. The unrelated A-B management association remains
+isolated, as do the existing unauthorized and signed replay gates.
+No additional workflow, owner, wire format or retries. Actions name
+and run-name T1b.3d.6. Exact-head CI required.
