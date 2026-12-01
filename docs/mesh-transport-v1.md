@@ -595,3 +595,19 @@ existing positive data, regrant, management replacement and replay
 acceptance. Remote cancellation of already handed-off streams is not
 part of the service-control protocol. Actions name/run-name T1b.3d.7b.
 Exact-head CI required.
+
+### T1b.3d.7b — separate application sink lifetimes
+
+CI #243 at `5b5c4b7` compiled both native configurations and passed
+25/25 Core/Data targets and 21/22 Management targets (42/43 cases in
+`test_mesh_paths`). The signed CANCELLED result, checked local/remote
+take and invalidated ticket authorization assertions passed before the
+failure at line 4000. The application sink still held the previous
+lifetime's verified 1200-byte payload. Reset that sink after the old
+endpoints have been released and before starting the cancelled lifetime;
+keep the original exact payload checks and require zero OPEN, CLOSE and
+DATA callbacks for the cancelled lifetime. Derive the next stream epoch
+explicitly from the cancelled epoch rather than incrementing twice.
+No production protocol, timeout, capacity, or test selection changes.
+The later same-registry replacement and revocation gates still require
+exact-head CI acceptance. Retain T1b.3d.7b workflow/run caption.

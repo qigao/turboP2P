@@ -3957,6 +3957,10 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
     /* Cancel a real issued but unclaimed transaction on the fresh
      * association. Both local controllers still own their endpoints.
      * Remote CANCELLED must follow invalidation and native cleanup. */
+    /* The previous lifetime has already been checked byte-for-byte and
+     * both of its endpoints released. Reset only its application sink
+     * before observing this new, never-handed-off stream lifetime. */
+    memset(&sinks.sinks[1],0,sizeof(sinks.sinks[1]));
     mesh_stream_mgmt_ticket_request_v1_t cancelled=messages[1]; ++cancelled.stream_epoch;
     mesh_stream_transport_config_v1_t cancel_config=config[1]; ++cancel_config.receiver.stream_epoch;
     mesh_service_stream_key_v1_t cancel_key=routed_control_key(&cancelled);
@@ -3997,12 +4001,15 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
         }
     }
     check_equal(1u,invalidated);
+    check_equal(0u,sinks.sinks[1].opens);
+    check_equal(0u,sinks.sinks[1].closes);
     check_equal(0u,sinks.sinks[1].size);
     check_equal(MESH_MGMT_ASSOCIATION_ESTABLISHED,association_info(association[0]).state);
+    check_equal(MESH_MGMT_ASSOCIATION_ESTABLISHED,association_info(association[1]).state);
     /* Establish a new application lifetime on a recycled endpoint slot.
      * Revoke its own grant with the management association still healthy. */
-    ++messages[1].stream_epoch; ++config[1].receiver.stream_epoch;
-    ++messages[1].stream_epoch; ++config[1].receiver.stream_epoch;
+    messages[1].stream_epoch=cancelled.stream_epoch+1u;
+    config[1].receiver.stream_epoch=messages[1].stream_epoch;
     keys_by_stream[1]=routed_control_key(&messages[1]);
     memset(&sinks.sinks[1],0,sizeof(sinks.sinks[1]));
     check_equal(MESH_OK,mesh_service_stream_control_start_v1(&control[0],target,&messages[1],&config[1]));
