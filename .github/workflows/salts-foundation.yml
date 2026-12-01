@@ -1,4 +1,4 @@
-name: Split SDK native foundation regression
+name: T1b.3d.3
 on:
   pull_request:
     branches: [master]

@@ -194,7 +194,7 @@ static int live_event(void *context,p2p_peer_t *peer,const uint8_t remote[32],
       ep->event_status=mesh_service_stream_control_receive_v1(&ep->stream_control,peer,event);
       return 0;
     }
-    ep->event_status=mesh_service_control_reply_prepare_v1(&ep->reply,&ep->runtime,&ep->store,
+    ep->event_status=mesh_service_control_reply_prepare_v1(&ep->reply,&(mesh_service_control_link_v1_t){.runtime=&ep->runtime},&ep->store,
         peer,event,TEST_NOW_MS,monotonic_ms());
   } else if(event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_ISSUED) {
     ++ep->responses;
@@ -296,7 +296,7 @@ static void test_real_p2p_ticket_exchange(void) {
 
   /* Local absence of a grant cannot admit even a valid signed request. */
   client.grant=0u;
-  check_true(mesh_service_control_request_start_v1(&client.request,&client.runtime,
+  check_true(mesh_service_control_request_start_v1(&client.request,&(mesh_service_control_link_v1_t){.runtime=&client.runtime},
       &client.authority,target,&message,TEST_NOW_MS,monotonic_ms())!=MESH_MGMT_AGENT_RUNTIME_OK);
   check_equal(client.request.last_ticket_result,MESH_STREAM_MGMT_TICKET_AUTH_FAILED);
   check_false(client.request.native_pending);
@@ -307,7 +307,7 @@ static void test_real_p2p_ticket_exchange(void) {
   /* Real request reaches responder; the local terminal and remote authorization
    * are separate, and only a new explicit request may follow a denied grant. */
   server.grant=0u;
-  check_equal(mesh_service_control_request_start_v1(&client.request,&client.runtime,
+  check_equal(mesh_service_control_request_start_v1(&client.request,&(mesh_service_control_link_v1_t){.runtime=&client.runtime},
       &client.authority,target,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
   check_equal(mesh_mgmt_agent_runtime_stop_v1(&client.runtime),MESH_MGMT_AGENT_RUNTIME_INVALID_STATE);
   check_equal(mesh_service_control_request_cancel_v1(&client.request),MESH_ERR_BUSY);
@@ -321,7 +321,7 @@ static void test_real_p2p_ticket_exchange(void) {
 
   server.grant=3u;
   message.stream_epoch++;
-  check_equal(mesh_service_control_request_start_v1(&client.request,&client.runtime,
+  check_equal(mesh_service_control_request_start_v1(&client.request,&(mesh_service_control_link_v1_t){.runtime=&client.runtime},
       &client.authority,target,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
   deadline=monotonic_ms()+5000u;
   while((server.reply.state!=MESH_SERVICE_REPLY_QUEUED || client.request.native_pending) &&
@@ -339,7 +339,7 @@ static void test_real_p2p_ticket_exchange(void) {
   check_equal(mesh_service_control_request_cancel_v1(&client.request),MESH_OK);
 
   message.stream_epoch++;
-  check_equal(mesh_service_control_request_start_v1(&client.request,&client.runtime,
+  check_equal(mesh_service_control_request_start_v1(&client.request,&(mesh_service_control_link_v1_t){.runtime=&client.runtime},
       &client.authority,target,&message,TEST_NOW_MS,monotonic_ms()),MESH_MGMT_AGENT_RUNTIME_OK);
   deadline=monotonic_ms()+5000u;
   while(server.reply.state!=MESH_SERVICE_REPLY_QUEUED && monotonic_ms()<deadline)
@@ -471,8 +471,8 @@ static void test_real_mmp_to_mts_stream(void) {
     bootstrap.host="127.0.0.1"; bootstrap.port=(uint16_t)port;
     ep[0].config.bootstraps=&bootstrap; ep[0].config.bootstrap_count=1u; live_start(&ep[0]);
     for(size_t i=0;i<2u;++i) {
-        mesh_service_stream_config_v1_t config={&ep[i].runtime,live.network[i],mesh_delivery_direct_backend_v1(),r[i],&live.authority[i],
-            &ep[i].store,ep[i].secret,i?select_service_receiver:NULL,&sink};
+        mesh_service_stream_config_v1_t config={{.runtime=&ep[i].runtime},live.network[i],mesh_delivery_direct_backend_v1(),r[i],&live.authority[i],
+            &ep[i].store,ep[i].secret,ep[i].config.signer.private_key,i?select_service_receiver:NULL,&sink};
         check_equal(MESH_OK,mesh_service_stream_control_init_v1(&ep[i].stream_control,&config));
     }
     uint64_t deadline=monotonic_ms()+5000u;

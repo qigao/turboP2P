@@ -62,6 +62,15 @@ int mesh_mgmt_association_query_v1(const mesh_mgmt_association_t *association,
     mesh_mgmt_association_info_v1_t *out);
 const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_association_dispatcher_v1(
     const mesh_mgmt_association_t *association);
+/* Only the actual active verified event can borrow its dispatcher. */
+const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_association_event_dispatcher_v1(
+    const mesh_mgmt_association_t *association,const mesh_mgmt_dispatch_event_v1_t *event);
+const mesh_mgmt_hello_v1_t *mesh_mgmt_association_local_hello_v1(
+    const mesh_mgmt_association_t *association);
+uint64_t mesh_mgmt_association_signer_now_v1(const mesh_mgmt_association_t *association);
+/* Settle an already closed association after original native IO drains,
+ * including after Network retirement removed Fabric progress. No new send. */
+int mesh_mgmt_association_settle_closed_v1(mesh_mgmt_association_t *association);
 
 /* Build with original signer; returned bytes borrowed until next build.
  * Send only that signed frame, through existing Connection preflight and
@@ -69,8 +78,14 @@ const mesh_mgmt_dispatcher_v1_t *mesh_mgmt_association_dispatcher_v1(
  * through query, not a remote event or application receipt. */
 int mesh_mgmt_association_build_v1(mesh_mgmt_association_t *association,
     uint8_t kind,const uint8_t *payload,size_t length,const uint8_t **frame,size_t *frame_len);
+typedef void (*mesh_mgmt_association_terminal_fn)(void *context,uint64_t ticket,int status);
+/* Optional observer, exactly once for admitted writes, never inline on send.
+ * Original MMP write token is returned; success is remote Record receipt,
+ * not typed event acceptance. Failure/close retains the callback through
+ * the original native terminal. */
 int mesh_mgmt_association_send_v1(mesh_mgmt_association_t *association,
-    const uint8_t *frame,size_t frame_len);
+    const uint8_t *frame,size_t frame_len,mesh_mgmt_association_terminal_fn complete,
+    void *context,uint64_t *out_ticket);
 
 /* Install as verified MeshRouting endpoint, context = original Network. */
 struct mesh_routing_data_view_v1_s;

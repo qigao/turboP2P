@@ -39,13 +39,14 @@ static int provision(mesh_service_stream_control_v1_t *c,mesh_service_stream_slo
     if(delivery) secure.requester=delivery;
     else { secure.responder_store=c->config.store; secure.responder_ticket=&c->reply.ticket; }
     return mesh_transport_endpoint_provision_v1(c->config.endpoints,&secure,c->config.member_private_key,
-        c->config.runtime->router.signer_template->private_key,config,event,context,&s->endpoint);
+        c->config.principal_private_key,config,event,context,&s->endpoint);
 }
 int mesh_service_stream_control_init_v1(mesh_service_stream_control_v1_t *c,
     const mesh_service_stream_config_v1_t *config) {
-    if(!c || !config || !config->runtime || !config->runtime->router.signer_template ||
+    if(!c || !config || !mesh_service_control_local_hello_v1(&config->link) ||
        !config->network || !config->delivery || !config->endpoints || !config->authority || !config->store ||
-       !config->member_private_key || config->store->authority.authorize!=mesh_service_authority_authorize_v1 ||
+       !config->member_private_key || !config->principal_private_key ||
+       config->store->authority.authorize!=mesh_service_authority_authorize_v1 ||
        config->store->authority.context!=config->authority) return MESH_ERR_INVALID_ARG;
     if(c->initialized) return MESH_ERR_ALREADY_EXISTS;
     memset(c,0,sizeof(*c)); c->config=*config; c->initialized=1;
@@ -66,7 +67,7 @@ int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *c,
     c->sender_config=*config; c->request_deadline=mono+message->ttl_ms;
     c->outgoing.state=MESH_SERVICE_STREAM_WAITING;
     mesh_mgmt_agent_runtime_result_t rc=mesh_service_control_request_start_v1(&c->request,
-        c->config.runtime,&auth,target,message,wall,mono);
+        &c->config.link,&auth,target,message,wall,mono);
     if(rc!=MESH_MGMT_AGENT_RUNTIME_OK) {
         int result=ticket_error(c->request.last_ticket_result);
         if(result==MESH_OK) result=MESH_ERR_NETWORK;
@@ -80,16 +81,16 @@ int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *c,
 static int control_binding_current(mesh_service_stream_control_v1_t *c,p2p_peer_t *peer,
     const mesh_mgmt_dispatch_event_v1_t *event,const mesh_stream_bind_claims_v1_t *claims,
     int initiator,uint64_t wall) {
-    const mesh_mgmt_dispatcher_v1_t *dispatcher=mesh_mgmt_agent_router_event_dispatcher_v1(
-        &c->config.runtime->router,peer,event);
+    const mesh_mgmt_dispatcher_v1_t *dispatcher=mesh_service_control_event_dispatcher_v1(&c->config.link,peer,event);
     if(!dispatcher) return 0;
     mesh_service_claim_v1_t claim;
     mesh_service_endpoint_binding_v1_t binding;
     if(!mesh_stream_bind_service_claim_v1(claims,&claim) ||
-       mesh_service_authority_get_binding_v1(c->config.authority,&claim,&binding)!=MESH_OK) return 0;
-    const mesh_mgmt_peer_signer_config_v1_t *signer=c->config.runtime->router.signer_template;
+       mesh_service_authority_get_binding_v1(c->config.authority,&claim,&binding)!=MESH_OK ||
+       binding.delivery!=c->config.delivery) return 0;
+    const mesh_mgmt_hello_v1_t *hello=mesh_service_control_local_hello_v1(&c->config.link);
     mesh_mgmt_certificate_v1_t local;
-    if(mesh_mgmt_certificate_verify_v1(signer->hello.certificate,sizeof(signer->hello.certificate),
+    if(!hello || mesh_mgmt_certificate_verify_v1(hello->certificate,sizeof(hello->certificate),
         c->config.authority->trusted_issuer_key,claim.mesh_id_hash,wall,&local)!=MESH_MGMT_IDENTITY_OK)
         return 0;
     const mesh_mgmt_certificate_v1_t *remote=&dispatcher->session.remote_certificate;
@@ -102,14 +103,16 @@ static int control_binding_current(mesh_service_stream_control_v1_t *c,p2p_peer_
 }
 mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
     mesh_service_stream_control_v1_t *c,p2p_peer_t *peer,const mesh_mgmt_dispatch_event_v1_t *event) {
-    if(!c || !c->initialized || !peer || !event) return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
+    if(!c || !c->initialized || !event) return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
+    if(!mesh_service_control_event_dispatcher_v1(&c->config.link,peer,event))
+        return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
     if(c->stopping) return MESH_STREAM_MGMT_TICKET_INVALID_STATE;
     uint64_t mono=monotonic_ms(),wall=realtime_ms();
     if(event->type==MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_REQUEST) {
         if(!c->config.receiver) return MESH_STREAM_MGMT_TICKET_UNSUPPORTED_FEATURE;
         if(c->incoming.state!=MESH_SERVICE_STREAM_EMPTY) return MESH_STREAM_MGMT_TICKET_RESOURCE_EXHAUSTED;
         mesh_stream_mgmt_ticket_result_t rc=mesh_service_control_reply_prepare_v1(&c->reply,
-            c->config.runtime,c->config.store,peer,event,wall,mono);
+            &c->config.link,c->config.store,peer,event,wall,mono);
         if(rc!=MESH_STREAM_MGMT_TICKET_OK) return rc;
         if(!control_binding_current(c,peer,event,&c->reply.ticket.claims,0,wall)) {
             (void)mesh_service_control_reply_reset_v1(&c->reply,mono);
@@ -171,11 +174,27 @@ static void progress_reply(mesh_service_stream_control_v1_t *c,uint64_t now) {
     if(rc!=MESH_OK) { invalidate_reply(c,now); fail_slot(s,rc); }
     else s->state=MESH_SERVICE_STREAM_AVAILABLE;
 }
+/* Closed association keeps the original write continuation until its
+ * native terminal has drained, even if its Network is already retired. */
+static void settle_control_close(mesh_service_stream_control_v1_t *c,uint64_t now) {
+    if(!c->config.link.association) return;
+    mesh_mgmt_association_info_v1_t info;
+    if(mesh_mgmt_association_query_v1(c->config.link.association,&info)!=MESH_OK ||
+       info.state!=MESH_MGMT_ASSOCIATION_CLOSED) return;
+    (void)mesh_mgmt_association_settle_closed_v1(c->config.link.association);
+    int rc=info.result?info.result:MESH_ERR_CLOSED;
+    if(c->outgoing.state==MESH_SERVICE_STREAM_WAITING || c->outgoing.state==MESH_SERVICE_STREAM_AVAILABLE)
+        fail_slot(&c->outgoing,rc);
+    if(c->incoming.state==MESH_SERVICE_STREAM_WAITING || c->incoming.state==MESH_SERVICE_STREAM_AVAILABLE) {
+        invalidate_reply(c,now); fail_slot(&c->incoming,rc);
+    }
+}
 int mesh_service_stream_control_progress_v1(mesh_service_stream_control_v1_t *c) {
     if(!c || !c->initialized) return MESH_ERR_INVALID_ARG;
     if(c->stopping) return MESH_ERR_CLOSED;
     uint64_t now=monotonic_ms();
     if(!now) return MESH_ERR_NETWORK;
+    settle_control_close(c,now);
     progress_reply(c,now); progress_request(c,now);
     /* Failed operations retire their held endpoint immediately; a pending
      * original terminal may still require the caller to take/stop later. */
@@ -195,6 +214,7 @@ int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *c,
     memset(out,0,sizeof(*out));
     if(!c || !c->initialized || (initiator!=0 && initiator!=1)) return MESH_ERR_INVALID_ARG;
     if(c->stopping) return MESH_ERR_CLOSED;
+    settle_control_close(c,monotonic_ms());
     mesh_service_stream_slot_v1_t *s=initiator?&c->outgoing:&c->incoming;
     if(s->state==MESH_SERVICE_STREAM_EMPTY) return MESH_ERR_NOT_FOUND;
     if(s->state==MESH_SERVICE_STREAM_WAITING) return MESH_ERR_BUSY;
@@ -218,7 +238,9 @@ int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *c,
 int mesh_service_stream_control_stop_v1(mesh_service_stream_control_v1_t *c) {
     if(!c || !c->initialized) return MESH_ERR_INVALID_ARG;
     c->stopping=1;
-    invalidate_reply(c,monotonic_ms());
+    uint64_t now=monotonic_ms();
+    settle_control_close(c,now);
+    invalidate_reply(c,now);
     int a=release_slot(c,&c->outgoing),b=release_slot(c,&c->incoming);
     if(a!=MESH_OK && a!=MESH_ERR_BUSY) return a;
     if(b!=MESH_OK && b!=MESH_ERR_BUSY) return b;

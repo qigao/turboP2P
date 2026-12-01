@@ -2,11 +2,25 @@
 #define TURBO_P2P_MESH_SERVICE_CONTROL_RUNTIME_H
 
 #include "mesh_mgmt_agent_runtime.h"
+#include "mesh_mgmt_association.h"
 #include "mesh_stream_mgmt_ticket.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* One explicit authenticated control owner, exactly one pointer non-NULL.
+ * The caller retains the original owner until all transactions settle.
+ * No fallback or replacement connection on reply. */
+typedef struct {
+  mesh_mgmt_agent_runtime_v1_t *runtime;
+  mesh_mgmt_association_t *association;
+} mesh_service_control_link_v1_t;
+const mesh_mgmt_hello_v1_t *mesh_service_control_local_hello_v1(
+    const mesh_service_control_link_v1_t *link);
+const mesh_mgmt_dispatcher_v1_t *mesh_service_control_event_dispatcher_v1(
+    const mesh_service_control_link_v1_t *link,p2p_peer_t *peer,
+    const mesh_mgmt_dispatch_event_v1_t *event);
 
 typedef enum {
   MESH_SERVICE_REQUEST_EMPTY=0,
@@ -23,7 +37,7 @@ typedef enum {
  * cancel outside the callback; cancellation retains outstanding native IO.
  */
 typedef struct {
-  mesh_mgmt_agent_runtime_v1_t *runtime;
+  mesh_service_control_link_v1_t link;
   mesh_service_authorizer_v1_t authority;
   mesh_stream_mgmt_ticket_pending_v1_t pending;
   mesh_stream_bind_requester_ticket_v1_t delivery;
@@ -37,7 +51,7 @@ typedef struct {
 } mesh_service_control_request_v1_t;
 
 mesh_mgmt_agent_runtime_result_t mesh_service_control_request_start_v1(
-    mesh_service_control_request_v1_t *request,mesh_mgmt_agent_runtime_v1_t *runtime,
+    mesh_service_control_request_v1_t *request,const mesh_service_control_link_v1_t *link,
     const mesh_service_authorizer_v1_t *authority,const uint8_t target[32],
     const mesh_stream_mgmt_ticket_request_v1_t *message,
     uint64_t now_realtime_ms,uint64_t now_monotonic_ms);
@@ -63,7 +77,7 @@ typedef enum {
  * A failed admission or native terminal revokes it. No retries.
  */
 typedef struct {
-  mesh_mgmt_agent_runtime_v1_t *runtime;
+  mesh_service_control_link_v1_t link;
   mesh_stream_bind_store_v1_t *store;
   mesh_stream_bind_ticket_v1_t ticket;
   uint8_t target[32],connection_id[16];
@@ -76,7 +90,7 @@ typedef struct {
 } mesh_service_control_reply_v1_t;
 
 mesh_stream_mgmt_ticket_result_t mesh_service_control_reply_prepare_v1(
-    mesh_service_control_reply_v1_t *reply,mesh_mgmt_agent_runtime_v1_t *runtime,
+    mesh_service_control_reply_v1_t *reply,const mesh_service_control_link_v1_t *link,
     mesh_stream_bind_store_v1_t *store,p2p_peer_t *peer,
     const mesh_mgmt_dispatch_event_v1_t *event,uint64_t now_realtime_ms,uint64_t now_monotonic_ms);
 mesh_mgmt_agent_runtime_result_t mesh_service_control_reply_send_v1(

@@ -252,3 +252,27 @@ relay has no application or management keys. Existing three-node fixture
 adds actual MMP handshake, signed ticket-request event and repeated signed
 envelope in a new Noise record (replay gate, not Record dedup). No ticket
 issuance or discovery integration yet. Exact-head CI required.
+
+## T1b.3d.3 — automatic routed Ticket delivery (Issue #87)
+
+CI #229 passed exact `c7db4d6`. Rename the existing foundation workflow
+caption to T1b.3d.3; all actual gates and concurrency remain unchanged.
+The service control transaction owns one explicit original authenticated
+link (dedicated P2P runtime or management association), never a fallback.
+Both reuse the same signed prepare/accept/issue, original request clock,
+request ID, peer session/certificate, local grant and connection binding.
+Association supplies its actual active dispatcher event, local certificate
+and post-build signer clock. Its original MMP write token settles only
+after successful MeshRecord receipt/native completion; closed associations
+retain callbacks until original native IO drains, including Network retire.
+The Stream controller uses explicit local member/principal keys and selected
+application backend. It reserves the held receiver before signing a reply,
+activates only on successful reply terminal, and revokes/retire on failure.
+Closed management links seal unclaimed operations; handed-off Streams retain
+their independent data authorization and ownership. No new transaction
+state machine or manual ticket provisioning in the positive three-node
+fixture. The fixture denies the application request without the separate
+grant, then transfers 1200 exact bytes via automatic Request/Issued,
+Noise/Ticket, OPEN, DATA, WINDOW_UPDATE and CLOSE, before the existing
+signed replay check. Exact-head CI required. Discovery and management
+association enrollment automation are separate follow-ups.

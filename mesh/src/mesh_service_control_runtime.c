@@ -2,20 +2,63 @@
 #include <core/clock.h>
 #include <string.h>
 
+static int link_valid(const mesh_service_control_link_v1_t *link) {
+  return link && ((link->runtime && !link->association && link->runtime->router.signer_template) ||
+                  (link->association && !link->runtime));
+}
+const mesh_mgmt_hello_v1_t *mesh_service_control_local_hello_v1(const mesh_service_control_link_v1_t *link) {
+  if(!link_valid(link)) return NULL;
+  return link->runtime?&link->runtime->router.signer_template->hello:
+      mesh_mgmt_association_local_hello_v1(link->association);
+}
+const mesh_mgmt_dispatcher_v1_t *mesh_service_control_event_dispatcher_v1(
+    const mesh_service_control_link_v1_t *link,p2p_peer_t *peer,
+    const mesh_mgmt_dispatch_event_v1_t *event) {
+  if(!link_valid(link) || !event) return NULL;
+  if(link->runtime) return mesh_mgmt_agent_router_event_dispatcher_v1(&link->runtime->router,peer,event);
+  return peer?NULL:mesh_mgmt_association_event_dispatcher_v1(link->association,event);
+}
+static uint64_t signer_now(const mesh_service_control_link_v1_t *link) {
+  if(link->association) return mesh_mgmt_association_signer_now_v1(link->association);
+  const mesh_mgmt_peer_signer_config_v1_t *signer=link->runtime->router.signer_template;
+  return signer->now_ms?signer->now_ms(signer->callback_context):realtime_ms();
+}
+/* Shared transaction admission: only the actual signed frame and original
+ * dispatcher can prepare a transaction. The direct runtime and routed
+ * association each own their genuine send completion, not a synthetic ACK. */
+static mesh_mgmt_agent_runtime_result_t link_send(const mesh_service_control_link_v1_t *link,
+    uint8_t kind,const uint8_t target[32],const uint8_t expected_connection_id[16],
+    const uint8_t *payload,size_t length,mesh_mgmt_agent_router_signed_prepare_fn prepare,
+    void *prepare_context,mesh_mgmt_agent_command_terminal_fn_v4 complete,void *context,uint64_t *ticket) {
+  if(link->runtime) return mesh_mgmt_agent_runtime_send_service_control_terminal_v1(
+      link->runtime,kind,target,expected_connection_id,payload,length,prepare,prepare_context,complete,context,ticket);
+  *ticket=0u;
+  const mesh_mgmt_dispatcher_v1_t *dispatcher=mesh_mgmt_association_dispatcher_v1(link->association);
+  if(!dispatcher || memcmp(target,dispatcher->session.remote_certificate.managed_node_id,32u) ||
+     (expected_connection_id && memcmp(expected_connection_id,dispatcher->session.config.connection_id,16u)))
+    return MESH_MGMT_AGENT_RUNTIME_INVALID_STATE;
+  const uint8_t *frame=NULL; size_t frame_len=0u;
+  int rc=mesh_mgmt_association_build_v1(link->association,kind,payload,length,&frame,&frame_len);
+  if(rc!=MESH_OK) return MESH_MGMT_AGENT_RUNTIME_SEND_FAILED;
+  if(prepare(prepare_context,dispatcher,frame,frame_len)!=0) return MESH_MGMT_AGENT_RUNTIME_SEND_FAILED;
+  rc=mesh_mgmt_association_send_v1(link->association,frame,frame_len,complete,context,ticket);
+  return rc==MESH_OK?MESH_MGMT_AGENT_RUNTIME_OK:MESH_MGMT_AGENT_RUNTIME_SEND_FAILED;
+}
+
 static int request_prepare(void *context,const mesh_mgmt_dispatcher_v1_t *dispatcher,
                            const uint8_t *frame,size_t length) {
   mesh_service_control_request_v1_t *r=context;
-  const mesh_mgmt_peer_signer_config_v1_t *signer=r->runtime->router.signer_template;
+  const mesh_mgmt_hello_v1_t *hello=mesh_service_control_local_hello_v1(&r->link);
   /* The signer may cross a clock tick while building the actual envelope.
    * Validate at the post-build signer clock, while preserving the original
    * monotonic request start for ticket lifetime. */
-  uint64_t wall=signer->now_ms?signer->now_ms(signer->callback_context):realtime_ms();
+  uint64_t wall=signer_now(&r->link);
   if(!wall || wall<r->realtime_ms) {
     r->last_ticket_result=MESH_STREAM_MGMT_TICKET_EXPIRED;
     return -1;
   }
   r->last_ticket_result=mesh_stream_mgmt_ticket_prepare_pending_v1(
-      dispatcher,frame,length,signer->hello.managed_node_id,signer->hello.management_key,
+      dispatcher,frame,length,hello->managed_node_id,hello->management_key,
       &r->authority,wall,r->monotonic_ms,&r->pending);
   return r->last_ticket_result==MESH_STREAM_MGMT_TICKET_OK ? 0 : -1;
 }
@@ -34,25 +77,25 @@ static void request_terminal(void *context,uint64_t ticket,int status) {
 }
 
 mesh_mgmt_agent_runtime_result_t mesh_service_control_request_start_v1(
-    mesh_service_control_request_v1_t *r,mesh_mgmt_agent_runtime_v1_t *runtime,
+    mesh_service_control_request_v1_t *r,const mesh_service_control_link_v1_t *link,
     const mesh_service_authorizer_v1_t *authority,const uint8_t target[32],
     const mesh_stream_mgmt_ticket_request_v1_t *message,
     uint64_t now_realtime_ms,uint64_t now_monotonic_ms) {
-  if(!r || !runtime || !authority || !authority->authorize || !target || !message ||
+  if(!r || !link_valid(link) || !authority || !authority->authorize || !target || !message ||
      !now_realtime_ms || !now_monotonic_ms) return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
   if(r->state!=MESH_SERVICE_REQUEST_EMPTY) return MESH_MGMT_AGENT_RUNTIME_INVALID_STATE;
   uint8_t payload[MESH_STREAM_MGMT_TICKET_REQUEST_V2_SIZE];
   size_t length=0u;
   r->last_ticket_result=mesh_stream_mgmt_ticket_request_encode_v1(message,payload,sizeof(payload),&length);
   if(r->last_ticket_result!=MESH_STREAM_MGMT_TICKET_OK) return MESH_MGMT_AGENT_RUNTIME_INVALID_ARG;
-  r->runtime=runtime;
+  r->link=*link;
   r->authority=*authority;
   r->realtime_ms=now_realtime_ms;
   r->monotonic_ms=now_monotonic_ms;
   r->state=MESH_SERVICE_REQUEST_WAITING;
   r->native_pending=1u;
-  mesh_mgmt_agent_runtime_result_t rc=mesh_mgmt_agent_runtime_send_service_control_terminal_v1(
-      runtime,MESH_MGMT_KIND_STREAM_TICKET_REQUEST,target,NULL,payload,length,
+  mesh_mgmt_agent_runtime_result_t rc=link_send(
+      &r->link,MESH_MGMT_KIND_STREAM_TICKET_REQUEST,target,NULL,payload,length,
       request_prepare,r,request_terminal,r,&r->native_ticket);
   if(rc!=MESH_MGMT_AGENT_RUNTIME_OK) {
     memset(&r->pending,0,sizeof(r->pending));
@@ -65,11 +108,10 @@ mesh_mgmt_agent_runtime_result_t mesh_service_control_request_start_v1(
 mesh_stream_mgmt_ticket_result_t mesh_service_control_request_receive_v1(
     mesh_service_control_request_v1_t *r,p2p_peer_t *peer,
     const mesh_mgmt_dispatch_event_v1_t *event,uint64_t now_realtime_ms,uint64_t now_monotonic_ms) {
-  if(!r || !peer || !event || !r->runtime) return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
+  if(!r || !event || !link_valid(&r->link)) return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
   if(r->state!=MESH_SERVICE_REQUEST_WAITING || r->received)
     return MESH_STREAM_MGMT_TICKET_INVALID_STATE;
-  const mesh_mgmt_dispatcher_v1_t *dispatcher=mesh_mgmt_agent_router_event_dispatcher_v1(
-      &r->runtime->router,peer,event);
+  const mesh_mgmt_dispatcher_v1_t *dispatcher=mesh_service_control_event_dispatcher_v1(&r->link,peer,event);
   if(!dispatcher) return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
   r->last_ticket_result=mesh_stream_mgmt_ticket_accept_from_event_v1(
       dispatcher,event,&r->pending,&r->authority,now_realtime_ms,now_monotonic_ms,&r->delivery);
@@ -102,21 +144,20 @@ int mesh_service_control_request_cancel_v1(mesh_service_control_request_v1_t *r)
 }
 
 mesh_stream_mgmt_ticket_result_t mesh_service_control_reply_prepare_v1(
-    mesh_service_control_reply_v1_t *r,mesh_mgmt_agent_runtime_v1_t *runtime,
+    mesh_service_control_reply_v1_t *r,const mesh_service_control_link_v1_t *link,
     mesh_stream_bind_store_v1_t *store,p2p_peer_t *peer,
     const mesh_mgmt_dispatch_event_v1_t *event,uint64_t now_realtime_ms,uint64_t now_monotonic_ms) {
-  if(!r || !runtime || !store || !peer || !event || !now_realtime_ms || !now_monotonic_ms)
+  if(!r || !link_valid(link) || !store || !event || !now_realtime_ms || !now_monotonic_ms)
     return MESH_STREAM_MGMT_TICKET_INVALID_ARG;
   if(r->state!=MESH_SERVICE_REPLY_EMPTY) return MESH_STREAM_MGMT_TICKET_INVALID_STATE;
-  const mesh_mgmt_dispatcher_v1_t *dispatcher=mesh_mgmt_agent_router_event_dispatcher_v1(
-      &runtime->router,peer,event);
+  const mesh_mgmt_dispatcher_v1_t *dispatcher=mesh_service_control_event_dispatcher_v1(link,peer,event);
   if(!dispatcher) return MESH_STREAM_MGMT_TICKET_AUTH_FAILED;
-  const mesh_mgmt_peer_signer_config_v1_t *signer=runtime->router.signer_template;
+  const mesh_mgmt_hello_v1_t *hello=mesh_service_control_local_hello_v1(link);
   mesh_stream_mgmt_ticket_result_t rc=mesh_stream_mgmt_ticket_issue_from_event_v1(
-      store,dispatcher,event,signer->hello.managed_node_id,signer->hello.management_key,
+      store,dispatcher,event,hello->managed_node_id,hello->management_key,
       now_realtime_ms,now_monotonic_ms,r->payload,sizeof(r->payload),&r->payload_len,&r->ticket);
   if(rc!=MESH_STREAM_MGMT_TICKET_OK) return rc;
-  r->runtime=runtime;
+  r->link=*link;
   r->store=store;
   memcpy(r->target,event->envelope.header.origin_node_id,sizeof(r->target));
   memcpy(r->connection_id,dispatcher->session.config.connection_id,sizeof(r->connection_id));
@@ -145,8 +186,8 @@ mesh_mgmt_agent_runtime_result_t mesh_service_control_reply_send_v1(
   if(r->state!=MESH_SERVICE_REPLY_QUEUED) return MESH_MGMT_AGENT_RUNTIME_INVALID_STATE;
   r->monotonic_ms=now;
   r->state=MESH_SERVICE_REPLY_SENDING;
-  mesh_mgmt_agent_runtime_result_t rc=mesh_mgmt_agent_runtime_send_service_control_terminal_v1(
-      r->runtime,MESH_MGMT_KIND_STREAM_TICKET_ISSUED,r->target,r->connection_id,
+  mesh_mgmt_agent_runtime_result_t rc=link_send(
+      &r->link,MESH_MGMT_KIND_STREAM_TICKET_ISSUED,r->target,r->connection_id,
       r->payload,r->payload_len,reply_prepare,r,reply_terminal,r,&r->native_ticket);
   if(rc!=MESH_MGMT_AGENT_RUNTIME_OK) {
     (void)mesh_stream_bind_ticket_invalidate_v1(r->store,r->ticket.ticket_id,now);

@@ -22,13 +22,14 @@ typedef enum {
 } mesh_service_stream_state_t;
 
 typedef struct {
-    mesh_mgmt_agent_runtime_v1_t *runtime;
+    mesh_service_control_link_v1_t link;
     mesh_network_t *network;
     const mesh_delivery_backend_v1_t *delivery; /* explicit data-plane backend */
     mesh_transport_endpoint_registry_t *endpoints;
     mesh_service_authority_v1_t *authority;
     mesh_stream_bind_store_v1_t *store;
     const uint8_t *member_private_key; /* borrowed immutable 32 bytes */
+    const uint8_t *principal_private_key; /* borrowed immutable 32 bytes */
     mesh_service_stream_receiver_fn receiver;
     void *receiver_context;
 } mesh_service_stream_config_v1_t;
@@ -42,7 +43,7 @@ typedef struct {
 /* One requester and one responder transaction per controller; registry owns
  * all activated endpoints. Use the existing MMP event callback and owner
  * progress, not a new listener, thread, poll or retry loop. Zero initialize.
- * Runtime, authority, store, endpoint registry, keys and callback contexts
+ * Original control link, authority, store, endpoint registry, keys and callback contexts
  * outlive the controller and any handed-off endpoints that borrow them. */
 typedef struct {
     mesh_service_stream_config_v1_t config;
@@ -59,7 +60,8 @@ int mesh_service_stream_control_init_v1(mesh_service_stream_control_v1_t *contro
 int mesh_service_stream_control_start_v1(mesh_service_stream_control_v1_t *control,
     const uint8_t target[32],const mesh_stream_mgmt_ticket_request_v1_t *request,
     const mesh_stream_transport_config_v1_t *sender_config);
-/* Call only from this runtime's verified event callback. Does not register,
+/* Call only from the original link's verified event callback (peer is NULL
+ * for an association). Does not register,
  * send, activate, or execute application receiver policy in the callback. */
 mesh_stream_mgmt_ticket_result_t mesh_service_stream_control_receive_v1(
     mesh_service_stream_control_v1_t *control,p2p_peer_t *peer,
