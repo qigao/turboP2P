@@ -852,3 +852,15 @@ CLOSE, exact payload, consumed ticket and stale handle assertions.
 Do not restore the retired API or add a compatibility wrapper.
 No production implementation or CI topology change. Retain workflow
 name and run-name T1b.3d.8f. Exact-head native CI required.
+
+
+### T1b.3d.8f — Management Ticket native caller migration correction
+
+CI #254 passed Core/Data 25/25, including the migrated Direct/CNet
+registry fixture, and failed compiling the remaining old endpoint send
+calls in `test_mesh_stream_mgmt_ticket.c:558`. Migrate all four calls to
+the typed stream operations. Preserve the real MMP ticket authorization,
+held endpoint handoff, MTU 256 / four-fragment DATA record, pending
+terminal and committed-offset checks, exact 1200-byte payload, graceful
+CLOSE and resource release. No compatibility API, production change or
+new CI target. Keep T1b.3d.8f workflow/run name; require exact-head CI.
