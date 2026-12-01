@@ -84,6 +84,16 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
     size_t entry_count);
 
 /**
+ * Commit a batch to the existing namespace snapshot under root. The exclusive
+ * owner must have provisioned or loaded the namespace at root. A successful
+ * commit publishes the entries and their final applied index in one snapshot.
+ * Any failure preserves the prior in-memory state and snapshot.
+ */
+m3_namespace_local_result_t m3_namespace_local_store_commit_batch_v1(
+    m3_namespace_local_store_v1_t *store, const char *root,
+    const m3_namespace_committed_change_v1_t *entries, size_t entry_count);
+
+/**
  * Apply one already-committed object version. committed_index must advance
  * monotonically. Validation and allocation complete before visible mutation.
  */

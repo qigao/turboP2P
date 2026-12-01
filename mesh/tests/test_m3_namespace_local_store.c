@@ -8,6 +8,7 @@
 
 #include <core/clock.h>
 #include <core/error_codes.h>
+#include <file/fs.h>
 #include <threads/threads.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -995,6 +996,100 @@ static void test_raft_replay_batch_rollback(void) {
   m3_object_manifest_bytes_free_v1(new_manifest);
 }
 
+static void test_persisted_batch_resumes_at_saved_index(void) {
+  static const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE] = {9u};
+  static const uint8_t bucket[] = "bkt", primary[] = "primary", secondary[] = "secondary";
+  const size_t capacity = TEST_NAMESPACE_CAPACITY;
+  char *root = tt_make_temp_dir("m3-ns-batch");
+  check_not_null(root);
+  m3_namespace_local_store_v1_t store;
+  init_store(&store, capacity);
+
+  size_t old_size = 0u, new_size = 0u;
+  uint8_t *old_manifest = make_manifest(0x51u, &old_size);
+  uint8_t *new_manifest = make_manifest(0x61u, &new_size);
+  check_equal(m3_namespace_local_store_commit_put_v1(&store, root, tenant_id,
+      bucket, sizeof(bucket) - 1u, primary, sizeof(primary) - 1u, old_manifest, old_size),
+      M3_NAMESPACE_LOCAL_OK);
+
+  m3_namespace_committed_change_v1_t batch[2] = {
+    {.index = 2u, .change = {.type = M3_NAMESPACE_CHANGE_PUT, .tenant_id = {9u},
+        .bucket = bucket, .bucket_size = sizeof(bucket) - 1u,
+        .object_key = primary, .object_key_size = sizeof(primary) - 1u,
+        .manifest_bytes = new_manifest, .manifest_size = new_size}}
+  };
+  batch[1] = batch[0];
+  batch[1].index = 3u;
+  batch[1].change.object_key = secondary;
+  batch[1].change.object_key_size = sizeof(secondary) - 1u;
+  batch[1].change.manifest_bytes = old_manifest;
+  batch[1].change.manifest_size = old_size;
+
+  char staging_path[SALTS_FS_MAX_PATH];
+  check_equal(fs_path_join(staging_path, sizeof(staging_path), root, "namespace.bin.tmp"), 0);
+  check_equal(fs_mkdir(staging_path, 0700), 0);
+  check_equal(m3_namespace_local_store_commit_batch_v1(&store, root, batch, 2u),
+      M3_NAMESPACE_LOCAL_INVALID_STATE);
+  check_equal(store.applied_index, 1u);
+  check_equal(store.count, 1u);
+  namespace_lookup_capture_t current = lookup(&store, tenant_id, "bkt", "primary");
+  check_equal(current.manifest_size, old_size);
+  check_equal(current.manifest, old_manifest, old_size);
+  current = lookup(&store, tenant_id, "bkt", "secondary");
+  check_equal(current.result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
+
+  m3_namespace_local_store_destroy_v1(&store);
+  init_store(&store, capacity);
+  check_equal(m3_namespace_local_store_load_v1(&store, root, capacity), M3_NAMESPACE_LOCAL_OK);
+  check_equal(store.applied_index, 1u);
+  check_equal(store.count, 1u);
+  current = lookup(&store, tenant_id, "bkt", "primary");
+  check_equal(current.manifest_size, old_size);
+  check_equal(current.manifest, old_manifest, old_size);
+  check_equal(fs_rmdir(staging_path), 0);
+
+  check_equal(m3_namespace_local_store_commit_batch_v1(&store, root, batch, 2u),
+      M3_NAMESPACE_LOCAL_OK);
+  m3_namespace_local_store_destroy_v1(&store);
+  init_store(&store, capacity);
+  check_equal(m3_namespace_local_store_load_v1(&store, root, capacity), M3_NAMESPACE_LOCAL_OK);
+  check_equal(store.applied_index, 3u);
+  check_equal(store.count, 2u);
+  current = lookup(&store, tenant_id, "bkt", "primary");
+  check_equal(current.applied_index, 3u);
+  check_equal(current.manifest_size, new_size);
+  check_equal(current.manifest, new_manifest, new_size);
+  current = lookup(&store, tenant_id, "bkt", "secondary");
+  check_equal(current.manifest_size, old_size);
+  check_equal(current.manifest, old_manifest, old_size);
+  check_equal(m3_namespace_local_store_commit_batch_v1(&store, root, batch, 2u),
+      M3_NAMESPACE_LOCAL_OUT_OF_ORDER);
+  check_equal(store.applied_index, 3u);
+
+  batch[0].index = 4u;
+  batch[0].change.type = M3_NAMESPACE_CHANGE_TOMBSTONE;
+  batch[0].change.manifest_bytes = NULL;
+  batch[0].change.manifest_size = 0u;
+  check_equal(m3_namespace_local_store_commit_batch_v1(&store, root, batch, 1u),
+      M3_NAMESPACE_LOCAL_OK);
+  m3_namespace_local_store_destroy_v1(&store);
+  init_store(&store, capacity);
+  check_equal(m3_namespace_local_store_load_v1(&store, root, capacity), M3_NAMESPACE_LOCAL_OK);
+  check_equal(store.applied_index, 4u);
+  current = lookup(&store, tenant_id, "bkt", "primary");
+  check_equal(current.result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
+  current = lookup(&store, tenant_id, "bkt", "secondary");
+  check_equal(current.applied_index, 4u);
+  check_equal(current.manifest_size, old_size);
+  check_equal(current.manifest, old_manifest, old_size);
+
+  m3_namespace_local_store_destroy_v1(&store);
+  m3_object_manifest_bytes_free_v1(old_manifest);
+  m3_object_manifest_bytes_free_v1(new_manifest);
+  check_equal(tt_remove_tree(root), 0);
+  free(root);
+}
+
 static void test_raft_replay_read_index(void) {
   static const uint8_t payload[] = {0x19u, 0u, 0x86u, 0x04u};
   static const m3_namespace_lookup_request_v1_t request = {
@@ -1166,6 +1261,9 @@ spec("M3 local namespace committed state machine") {
   it("keeps the legacy M3NS v1 layout and frame bound") { test_raft_command_wire_compatibility(); }
   it("rolls back committed batches and replays their prefix from the same index") {
     test_raft_replay_batch_rollback();
+  }
+  it("restores the last committed batch after reopening the namespace") {
+    test_persisted_batch_resumes_at_saved_index();
   }
   it("bounds ReadIndex admission and fences results across owner restarts") {
     test_read_index_admission_and_close();

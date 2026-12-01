@@ -955,3 +955,23 @@ This checkpoint covers failure atomicity of the in-memory namespace.
 Durable recovery and live quorum validation remain part of #88.
 
 Workflow and run name T1b.3d.10b. Exact-head CI required.
+
+## T1b.3d.10c — Persist and reopen namespace batches
+
+CI #290 passed exact `37a4588`. The namespace owner can commit a batch to
+its existing snapshot. It stages the mutations, writes one `namespace.bin`
+snapshot with the final applied index, then releases the prior entries.
+The single local gateway PUT uses the same operation with one entry.
+
+A failed snapshot write restores the original entries, count and index.
+The native test blocks the staging path, then reopens the store and
+checks the earlier manifest and index. It clears the obstruction, commits
+the batch and reopens at its final index. Replay rejects the already
+applied batch and persists a subsequent tombstone.
+
+This checkpoint verifies local snapshot publication and reopening.
+The live Raft gateway still needs to bind its recovery index to an
+authoritative namespace snapshot. Raft compaction, power-loss recovery
+and quorum validation remain tracked by #88.
+
+Workflow and run name T1b.3d.10c. Exact-head CI required.

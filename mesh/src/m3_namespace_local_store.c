@@ -294,7 +294,7 @@ void m3_namespace_local_store_destroy_v1(m3_namespace_local_store_v1_t *store) {
 }
 
 static m3_namespace_local_result_t namespace_put(
-    m3_namespace_local_store_v1_t *store, uint64_t committed_index, const char *root,
+    m3_namespace_local_store_v1_t *store, uint64_t committed_index,
     const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
     size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
     const uint8_t *manifest_bytes, size_t manifest_size, m3_namespace_entry_undo_t *undo) {
@@ -303,7 +303,6 @@ static m3_namespace_local_result_t namespace_put(
   uint8_t *bucket_copy = NULL;
   uint8_t *key_copy = NULL;
   uint8_t *manifest_copy = NULL;
-  m3_namespace_local_result_t failure = M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
   int is_new;
 
   if (!store || !store->open || !tenant_id ||
@@ -343,7 +342,6 @@ static m3_namespace_local_result_t namespace_put(
   memcpy(manifest_copy, manifest_bytes, manifest_size);
 
   const m3_namespace_entry_undo_t previous = {.entry = entry, .before = *entry};
-  const uint64_t previous_index = store->applied_index;
   if (is_new) {
     memcpy(entry->tenant_id, tenant_id, sizeof(entry->tenant_id));
     entry->bucket = bucket_copy;
@@ -358,17 +356,6 @@ static m3_namespace_local_result_t namespace_put(
   entry->committed_index = committed_index;
   entry->tombstoned = 0u;
   store->applied_index = committed_index;
-  if (root) {
-    /* The exclusive owner can serialize the staged state without exposing it. */
-    failure = m3_namespace_local_store_persist_v1(store, root);
-    if (failure != M3_NAMESPACE_LOCAL_OK) {
-      restore_entry(&previous);
-      store->applied_index = previous_index;
-      if (is_new)
-        store->count--;
-      return failure;
-    }
-  }
   retire_entry(previous, undo);
   return M3_NAMESPACE_LOCAL_OK;
 
@@ -376,7 +363,7 @@ failed:
   free(bucket_copy);
   free(key_copy);
   free(manifest_copy);
-  return failure;
+  return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
 }
 
 m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
@@ -384,7 +371,7 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
     const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
     size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
     const uint8_t *manifest_bytes, size_t manifest_size) {
-  return namespace_put(store, committed_index, NULL, tenant_id, bucket, bucket_size,
+  return namespace_put(store, committed_index, tenant_id, bucket, bucket_size,
                        object_key, object_key_size, manifest_bytes, manifest_size, NULL);
 }
 
@@ -397,8 +384,16 @@ m3_namespace_local_result_t m3_namespace_local_store_commit_put_v1(
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
   if (store->applied_index == UINT64_MAX)
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
-  return namespace_put(store, store->applied_index + 1u, root, tenant_id, bucket, bucket_size,
-                       object_key, object_key_size, manifest_bytes, manifest_size, NULL);
+  if (!tenant_id)
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  m3_namespace_committed_change_v1_t entry = {
+    .index = store->applied_index + 1u,
+    .change = {.type = M3_NAMESPACE_CHANGE_PUT, .bucket = bucket, .bucket_size = bucket_size,
+        .object_key = object_key, .object_key_size = object_key_size,
+        .manifest_bytes = manifest_bytes, .manifest_size = manifest_size}
+  };
+  memcpy(entry.change.tenant_id, tenant_id, sizeof(entry.change.tenant_id));
+  return m3_namespace_local_store_commit_batch_v1(store, root, &entry, 1u);
 }
 
 static m3_namespace_local_result_t namespace_update_placement(
@@ -518,7 +513,7 @@ static m3_namespace_local_result_t apply_change(m3_namespace_local_store_v1_t *s
   const m3_namespace_change_v1_t *change = &entry->change;
   switch (change->type) {
   case M3_NAMESPACE_CHANGE_PUT:
-    return namespace_put(store, entry->index, NULL, change->tenant_id, change->bucket,
+    return namespace_put(store, entry->index, change->tenant_id, change->bucket,
         change->bucket_size, change->object_key, change->object_key_size,
         change->manifest_bytes, change->manifest_size, undo);
   case M3_NAMESPACE_CHANGE_TOMBSTONE:
@@ -533,28 +528,39 @@ static m3_namespace_local_result_t apply_change(m3_namespace_local_store_v1_t *s
   }
 }
 
-m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
-    m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
-    size_t entry_count) {
+static m3_namespace_local_result_t namespace_apply_batch(
+    m3_namespace_local_store_v1_t *store, const char *root,
+    const m3_namespace_committed_change_v1_t *entries, size_t entry_count) {
   if (!store || !store->open || !entries || !entry_count)
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
-  if (entry_count == 1u)
+  if (!root && entry_count == 1u)
     return apply_change(store, entries, NULL);
   if (entry_count > SIZE_MAX / sizeof(*entries) ||
       entry_count > SIZE_MAX / sizeof(m3_namespace_entry_undo_t))
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
 
-  m3_namespace_entry_undo_t *undo = calloc(entry_count, sizeof(*undo));
+  m3_namespace_entry_undo_t single = {0};
+  m3_namespace_entry_undo_t *undo = entry_count == 1u
+      ? &single : calloc(entry_count, sizeof(*undo));
   if (!undo)
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
 
   const uint64_t previous_index = store->applied_index;
   const size_t previous_count = store->count;
   size_t applied = 0u;
+  m3_namespace_local_result_t result = M3_NAMESPACE_LOCAL_OK;
   for (; applied < entry_count; ++applied) {
-    const m3_namespace_local_result_t result = apply_change(store, &entries[applied], &undo[applied]);
-    if (result == M3_NAMESPACE_LOCAL_OK)
-      continue;
+    result = apply_change(store, &entries[applied], &undo[applied]);
+    if (result != M3_NAMESPACE_LOCAL_OK)
+      break;
+  }
+  /* The exclusive owner can serialize the staged state before publishing it. */
+  if (result == M3_NAMESPACE_LOCAL_OK && root)
+    result = m3_namespace_local_store_persist_v1(store, root);
+  if (result == M3_NAMESPACE_LOCAL_OK) {
+    for (size_t i = 0u; i < applied; ++i)
+      free(undo[i].before.manifest_bytes);
+  } else {
     /* Repeated changes to one key restore its original manifest in reverse. */
     while (applied > 0u) {
       const m3_namespace_entry_undo_t *previous = &undo[--applied];
@@ -563,13 +569,24 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
     }
     store->count = previous_count;
     store->applied_index = previous_index;
-    free(undo);
-    return result;
   }
-  for (size_t i = 0u; i < applied; ++i)
-    free(undo[i].before.manifest_bytes);
-  free(undo);
-  return M3_NAMESPACE_LOCAL_OK;
+  if (undo != &single)
+    free(undo);
+  return result;
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
+    size_t entry_count) {
+  return namespace_apply_batch(store, NULL, entries, entry_count);
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_commit_batch_v1(
+    m3_namespace_local_store_v1_t *store, const char *root,
+    const m3_namespace_committed_change_v1_t *entries, size_t entry_count) {
+  if (!root || !root[0])
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  return namespace_apply_batch(store, root, entries, entry_count);
 }
 
 static m3_namespace_lookup_result_t
