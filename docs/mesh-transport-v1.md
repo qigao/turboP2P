@@ -1000,3 +1000,13 @@ starts the existing authenticated CID response from the verified
 decoded request under its original data grant. Explicit trusted
 management direction change remains outside the Object service.
 No new Transport frame or network progress loop.
+
+
+## T1b.3d.9o — Bounded Object service ownership
+
+The source registry owns stable bounded request slots and drives
+the existing Pull state machine, using original Access/Endpoint
+owners. Same-peer request concurrency, exact key dispatch,
+capacity, terminal retention, cancellation isolation and stale
+slot handles are exercised on the existing native fixture.
+No new transport protocol.

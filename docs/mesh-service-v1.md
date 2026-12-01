@@ -544,3 +544,41 @@ trusted policy/provisioning, association direction change, and
 client object-level scheduling remain external. No new CI/test
 executable or transport protocol. Exact-head CI required.
 Workflow/run name T1b.3d.9n.
+
+
+## T1b.3d.9o — Bounded source Object Pull registry
+
+CI #271 passed exact 75cbd06. Make the single Pull Server state
+machine private to one fixed-capacity registry with stable slots,
+owner/slot generations, exact incoming peer/key dispatch and a
+globally reserved outgoing response key. Explicit trusted admission
+commits to the full expected response request and derives the
+canonical reverse scope; the wire request must still decode and
+match the original signed scope. Keep both original authorization
+generations and local absolute deadline. A full registry refuses
+admission, duplicate reservations fail, and DONE consumes capacity
+until explicit checked release. Progress each live slot once on the
+existing owner loop. Per-slot terminal application errors never
+stop progress on unrelated slots. Query copies diagnostics and the
+verified request only after checked receive drain; no borrowed slot
+pointer. Stale handles cannot operate on reused slots. Destroy is
+BUSY until every child is explicitly drained and released. No new
+network pool, automatic grant, or compatibility server API.
+
+Migrate every previous real Object qualification to the registry.
+Extend the existing three-node fixture with two actual independent
+Pull acquisitions from the same B principal to A under a shared
+Management Association. Hold the two original request endpoints
+before OPEN to prove concurrent native ownership, then drive both
+requests to the verified response barrier. Prove duplicate and
+full-capacity rejection, cancel only the first, retain its terminal
+until release, reuse its slot with a fresh generation and reject
+old query/cancel/release, cancel and release the never-started third
+provision. Retire the shared reverse management lifetime only after
+both requests drain; complete the surviving real data response
+with an idempotent verified CAS import. Distinct-peer authorization
+dispatch is implemented but simultaneous requests from distinct
+remote peers and concurrent data responses remain further gates.
+The trusted policy owner still arranges direction changes. No new
+wire type, CI file or executable. Exact-head CI required; workflow
+and run name T1b.3d.9o.

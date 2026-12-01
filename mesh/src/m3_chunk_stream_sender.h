@@ -98,61 +98,81 @@ typedef enum {
     M3_CHUNK_PULL_SERVER_DONE
 } m3_chunk_pull_server_state_t;
 
-/* One explicitly provisioned source-side Object Pull owner. Owns the
- * incoming request handoff, bounded decoder and original response sender.
- * The trusted application installs both exact grants, advertises the
- * request scope and arranges the directional management association.
- * The server never derives permission from wire traffic. All borrowed
- * owners and this stable callback context outlive checked destroy. */
+#define M3_CHUNK_PULL_REGISTRY_LIMIT 64u
+
+/* One fixed-capacity source-side Object service. Each slot owns exactly
+ * one existing Pull server state machine. Stable callback context and
+ * borrowed owners must outlive all slots and checked destroy. */
+typedef struct m3_chunk_pull_slot_s m3_chunk_pull_slot_t;
 typedef struct {
+    m3_chunk_pull_slot_t *slots;
     mesh_service_authority_v1_t *authority;
     mesh_service_access_t *access;
     mesh_transport_endpoint_registry_t *endpoints;
     const m3_chunk_store_v1_t *source;
-    mesh_service_claim_v1_t data_claim,pull_claim;
-    mesh_stream_transport_config_v1_t config;
-    mesh_service_stream_key_v1_t request_key;
-    mesh_transport_endpoint_handle_v1_t request_endpoint;
-    m3_chunk_stream_sender_v1_t sender;
-    uint64_t data_grant,pull_grant,deadline_ms;
-    size_t max_bytes,received;
-    uint8_t bytes[M3_CHUNK_PULL_WIRE_SIZE];
-    m3_chunk_pull_request_v1_t request;
-    m3_chunk_pull_state_t request_state;
-    m3_chunk_pull_server_state_t state;
-    int request_result,result,abort_result;
-    uint8_t claimed,accepted;
-} m3_chunk_pull_server_v1_t;
+    size_t capacity,max_bytes;
+    uint64_t owner_generation,next_generation;
+} m3_chunk_pull_registry_v1_t;
+typedef struct {
+    const m3_chunk_pull_registry_v1_t *registry;
+    size_t slot;
+    uint64_t owner_generation,generation;
+} m3_chunk_pull_handle_v1_t;
 
-/* Supply a stable zero-initialized owner before listening. Capture both
- * original grants, the exact request key and a trusted local absolute
- * monotonic deadline. No ticket, grant, or peer is installed by init. */
-int m3_chunk_pull_server_init_v1(m3_chunk_pull_server_v1_t *server,
+/* Immutable observation, no pointer to the internal decoder/sender.
+ * request is populated only after verified CLOSE and checked handoff.
+ * response_endpoint is diagnostic; the registry retains its ownership. */
+typedef struct {
+    m3_chunk_pull_server_state_t state;
+    m3_chunk_pull_state_t request_state;
+    m3_chunk_sender_state_t sender_state;
+    m3_chunk_pull_request_v1_t request;
+    mesh_transport_endpoint_handle_v1_t response_endpoint;
+    size_t request_received;
+    uint64_t sent_offset;
+    m3_chunk_store_result_t storage_result;
+    int result;
+    uint16_t source_failure_reason;
+    uint8_t source_failure_sent,accepted;
+} m3_chunk_pull_info_v1_t;
+
+/* Zero-initialize once. Change owner_generation on each registry life.
+ * Install this registry as the Pull capability receiver before listening.
+ * The source/authority/Access/endpoint registry are borrowed, serialized
+ * and never replaced or progressed by this registry. */
+int m3_chunk_pull_registry_init_v1(m3_chunk_pull_registry_v1_t *registry,
     mesh_service_authority_v1_t *authority,mesh_service_access_t *access,
     mesh_transport_endpoint_registry_t *endpoints,const m3_chunk_store_v1_t *source,
-    const mesh_service_claim_v1_t *data_claim,const mesh_service_claim_v1_t *pull_claim,
-    size_t max_bytes,const mesh_stream_transport_config_v1_t *config,
-    uint64_t admission_generation,uint64_t deadline_ms);
-int m3_chunk_pull_server_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
+    size_t capacity,size_t max_bytes,uint64_t owner_generation);
+/* Explicit trusted provisioning of the exact expected response request.
+ * Derive its canonical reverse scope; capture both original grants.
+ * No permission comes from incoming wire traffic. Reserve the incoming
+ * peer/key and globally unique outgoing response key until release.
+ * Duplicate keys and full capacity fail without eviction or allocation
+ * of a network child. Caller supplies a fresh acquisition key per life. */
+int m3_chunk_pull_registry_admit_v1(m3_chunk_pull_registry_v1_t *registry,
+    const mesh_service_claim_v1_t *data_claim,const m3_chunk_pull_request_v1_t *expected,
+    const mesh_stream_mgmt_ticket_request_v1_t *ticket,const mesh_stream_transport_config_v1_t *config,
+    uint64_t deadline_ms,m3_chunk_pull_handle_v1_t *out);
+int m3_chunk_pull_registry_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context);
-/* Drive after the existing Fabric and Access progress. On a valid normal
- * request CLOSE and checked endpoint release, enter AWAIT_RESPONSE_POLICY.
- * Only there is request a verified, immutable response request for the
- * trusted policy owner. BUSY retains the original child; DONE reports its
- * local terminal, not remote publication or a signed success receipt. */
-int m3_chunk_pull_server_progress_v1(m3_chunk_pull_server_v1_t *server);
-/* Explicit one-shot response-policy barrier. The trusted owner arranges
- * the data direction, then calls begin_response. Bind the transport
- * template to the retained decoded CID/key; recheck the original data
- * grant, even if the request grant has been retired. Source storage
- * errors use the same authenticated CANCEL terminal, no retry. */
-int m3_chunk_pull_server_begin_response_v1(m3_chunk_pull_server_v1_t *server,
-    const mesh_stream_transport_config_v1_t *stream);
-/* Seal future request selection, cancel/drain only the original incoming
- * endpoint or outgoing sender. Does not revoke shared grants, close the
- * management association or roll back a destination CAS publication. */
-int m3_chunk_pull_server_cancel_v1(m3_chunk_pull_server_v1_t *server);
-int m3_chunk_pull_server_destroy_v1(m3_chunk_pull_server_v1_t *server);
+/* Drive every occupied nonterminal slot once after Fabric/Access.
+ * A child terminal (including an application error) is local to its
+ * slot; query exposes it. Return only actual owner-progress errors. */
+int m3_chunk_pull_registry_progress_v1(m3_chunk_pull_registry_v1_t *registry);
+int m3_chunk_pull_registry_query_v1(const m3_chunk_pull_registry_v1_t *registry,
+    m3_chunk_pull_handle_v1_t handle,m3_chunk_pull_info_v1_t *out);
+/* Explicit trusted response-policy barrier, one attempt per slot. The
+ * actual response comes from the verified received request, not the
+ * provisioner's template. Same grant and absolute lifetime throughout. */
+int m3_chunk_pull_registry_begin_response_v1(m3_chunk_pull_registry_v1_t *registry,
+    m3_chunk_pull_handle_v1_t handle,const mesh_stream_transport_config_v1_t *stream);
+int m3_chunk_pull_registry_cancel_v1(m3_chunk_pull_registry_v1_t *registry,m3_chunk_pull_handle_v1_t handle);
+/* DONE still consumes capacity; explicit release only after drain.
+ * Stale handles never act on a reused slot. Destroy requires all slots
+ * released; never revoke shared grants, close peers or evict children. */
+int m3_chunk_pull_registry_release_v1(m3_chunk_pull_registry_v1_t *registry,m3_chunk_pull_handle_v1_t handle);
+int m3_chunk_pull_registry_destroy_v1(m3_chunk_pull_registry_v1_t *registry);
 
 #ifdef __cplusplus
 }
