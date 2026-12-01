@@ -281,3 +281,37 @@ direction changes and application terminal orchestration; no autonomous
 remote grant installation, pull retry, remote error response or durable
 request journal. Prior receipt and CAS completion gates remain.
 Exact-head native CI required; workflow/run name T1b.3d.9g.
+
+
+## T1b.3d.9h — Local Object Pull client lifecycle
+
+CI #262 passed exact `4e96471`. The receiver-side Object client now
+owns one exact pending scheduler child, the production request sender,
+the original local data grant, and a single absolute deadline spanning
+both directions. Request completion enters an explicit trusted
+response-policy barrier (Management Association remains directional).
+After the owner arranges that direction, initialize the exact importer,
+accept the original incoming key, observe local application/endpoint
+terminal and release before completing the scheduler. The scheduler
+rechecks CAS itself; source-side sender state is not local completion.
+Cancellation/timeout/revocation seals the importer against late
+selection or uncommitted CLOSE, cancels the request sender or closes
+the handed-off response, and retains an existing incoming transaction
+through checked drain. An incoming query observes the existing control
+slot, not another state registry. A late committed chunk remains valid.
+No automatic remote CANCEL from a receiver, and no autonomous policy
+installation or hidden direction change.
+
+Chunk import selection now binds complete ordered identities, scope and
+Stream key. Reuse one formal service-claim equality implementation.
+The source's response start consumes its original decoded request once,
+checking the original data grant again after the request phase; no
+caller-provided substitute response key/CID or retry. Migrate the
+three-chunk remote pull fixture to the production client and response
+start. Keep the real source CANCEL gate, local scheduler cancellation
+and exact terminal retention; a resumed task uses a fresh key.
+Application policy/advertisement and original owner progress remain
+external. This is a per-CID local task lifecycle, not a fully autonomous
+distributed policy coordinator, remote error reply or durable request
+journal. No new protocol/CI executable. Exact-head CI required.
+Workflow/run name T1b.3d.9h.

@@ -932,3 +932,13 @@ the same authenticated Service Access path as ordinary bytes. The
 source checks the original separate data and request authorizations
 before returning the exact decoded data request. A separate ordinary
 CID response endpoint moves CAS data. No MTS1, Routing or MMP change.
+
+
+## T1b.3d.9h — Object client lifecycle
+
+The application client owns request transmission and exact incoming
+response handoff, seals on failure/cancellation and reports the local
+CAS/Stream terminal to its scheduler once. The source starts a response
+only from the original authenticated request and unchanged data grant.
+No new wire frame or transport owner; the trusted owner still arranges
+the explicit management direction barrier.

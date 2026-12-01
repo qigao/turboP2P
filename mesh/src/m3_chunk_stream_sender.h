@@ -84,7 +84,8 @@ typedef enum {
     M3_CHUNK_PULL_READY,
     M3_CHUNK_PULL_FAILED,
     M3_CHUNK_PULL_CANCELLED,
-    M3_CHUNK_PULL_TAKEN
+    M3_CHUNK_PULL_TAKEN,
+    M3_CHUNK_PULL_RESPONDED
 } m3_chunk_pull_state_t;
 
 /* One source-side request receiver. Both claims are trusted policy inputs.
@@ -115,6 +116,14 @@ int m3_chunk_pull_select_receiver_v1(void *context,const mesh_stream_bind_claims
  * Revalidate the original independent grants before returning the response
  * request. The source can then use the existing CID sender. No auto-redial. */
 int m3_chunk_pull_take_v1(m3_chunk_pull_receiver_v1_t *receiver,m3_chunk_pull_request_v1_t *out);
+/* Start the response from the retained authenticated request after take,
+ * once the trusted owner has arranged the data direction. Revalidate the
+ * original data grant (the request grant may now be retired). One attempt,
+ * including on admission failure; the caller cannot replace the CID/key. */
+int m3_chunk_pull_response_start_v1(m3_chunk_pull_receiver_v1_t *receiver,
+    m3_chunk_stream_sender_v1_t *sender,const m3_chunk_store_v1_t *source,
+    mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
+    const mesh_stream_transport_config_v1_t *stream);
 
 #ifdef __cplusplus
 }

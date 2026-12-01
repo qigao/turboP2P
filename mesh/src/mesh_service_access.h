@@ -79,6 +79,11 @@ int mesh_service_access_take_v1(mesh_service_access_t *access,const mesh_service
     mesh_transport_endpoint_handle_v1_t *out);
 int mesh_service_access_accept_v1(mesh_service_access_t *access,const uint8_t remote_node[32],
     const mesh_service_stream_key_v1_t *key,mesh_transport_endpoint_handle_v1_t *out);
+/* Observe the exact incoming transaction, including a retained failed
+ * or closing child. NOT_FOUND means no such control borrower exists;
+ * it does not promise that a future request cannot arrive. */
+int mesh_service_access_incoming_query_v1(const mesh_service_access_t *access,const uint8_t remote_node[32],
+    const mesh_service_stream_key_v1_t *key,mesh_service_stream_info_v1_t *out);
 int mesh_service_access_cancel_v1(mesh_service_access_t *access,const mesh_service_stream_key_v1_t *key);
 /* Explicitly reclaim one idle peer: all referenced outgoing acquisitions
  * must be consumed, and a live control link must have no retained incoming,

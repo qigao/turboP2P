@@ -19,6 +19,10 @@ typedef struct {
     mesh_service_scope_v1_t service;
 } mesh_service_claim_v1_t;
 
+/* Exact canonical scope and ordered endpoint identities; never compare
+ * native struct padding or treat reversed principals as equivalent. */
+int mesh_service_claim_equal_v1(const mesh_service_claim_v1_t *a,const mesh_service_claim_v1_t *b);
+
 /* Zero denies; a nonzero generation identifies one continuous authorization.
  * Never reuse a generation after revocation, replacement or owner restart
  * while any borrower survives. Owner-local only: never serialize this value.

@@ -34,7 +34,7 @@ typedef enum {
  * CAS result is a local publication fact, not a remote signed receipt. */
 typedef struct {
     m3_chunk_store_v1_t *store;
-    mesh_service_scope_v1_t scope;
+    mesh_service_claim_v1_t claim;
     m3_chunk_cid_v1_t cid;
     mesh_stream_transport_config_v1_t config;
     uint64_t admission_generation;
@@ -43,18 +43,18 @@ typedef struct {
     m3_chunk_stream_state_t state;
     m3_chunk_store_result_t storage_result;
     uuid_t receipt_request_id;
-    uint8_t responder_node_id[32],responder_principal_key[32];
     uint64_t committed_at_ms;
-    uint8_t claimed,created;
+    uint8_t claimed,created,sealed;
 } m3_chunk_stream_import_v1_t;
 
 int m3_chunk_stream_import_init_v1(m3_chunk_stream_import_v1_t *importer,
-    m3_chunk_store_v1_t *store,const mesh_service_scope_v1_t *scope,
+    m3_chunk_store_v1_t *store,const mesh_service_claim_v1_t *claim,
     const m3_chunk_cid_v1_t *cid,size_t max_bytes,
     const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation);
 /* Exact trusted receiver selection callback for Service Access. The
  * caller supplies a zero-initialized, preconfigured one-shot importer.
- * Only the matching already-authorized ticket claims can bind it. */
+ * Match the complete ordered claim and acquisition key. Sealing blocks
+ * future selection and uncommitted data/close; it does not undo a CAS put. */
 int m3_chunk_stream_select_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *on_event,void **event_context);
 /* The 16-byte opaque request identifier binds the canonical verified

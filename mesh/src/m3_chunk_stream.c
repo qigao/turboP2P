@@ -30,23 +30,23 @@ int m3_chunk_stream_scope_v1(mesh_service_scope_v1_t *scope,const m3_chunk_cid_v
     return MESH_OK;
 }
 int m3_chunk_stream_import_init_v1(m3_chunk_stream_import_v1_t *a,
-    m3_chunk_store_v1_t *store,const mesh_service_scope_v1_t *scope,
+    m3_chunk_store_v1_t *store,const mesh_service_claim_v1_t *claim,
     const m3_chunk_cid_v1_t *cid,size_t max_bytes,
     const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation) {
-    if(!a || a->store || !store || !store->open || !scope || !valid_cid(cid) ||
+    if(!a || a->store || !store || !store->open || !claim || !valid_cid(cid) ||
        !config || !admission_generation) return MESH_ERR_INVALID_ARG;
     if(cid->size>max_bytes || cid->size>store->max_chunk_bytes) return MESH_ERR_RESOURCE_EXHAUSTED;
-    mesh_service_scope_v1_t expected=*scope;
+    mesh_service_scope_v1_t expected=claim->service;
     int rc=m3_chunk_stream_scope_v1(&expected,cid);
     if(rc!=MESH_OK) return rc;
-    if(!mesh_service_scope_equal_v1(scope,&expected)) return MESH_ERR_UNAUTHORIZED;
+    if(!mesh_service_scope_equal_v1(&claim->service,&expected)) return MESH_ERR_UNAUTHORIZED;
     mesh_stream_transport_config_v1_t transport=*config;
     transport.receiver.allowed_class_mask=MESH_STREAM_CLASS_BLOB_MASK;
     transport.receiver.allow_unknown_total_size=0u;
     transport.receiver.max_total_size=cid->size;
     uint8_t *bytes=malloc((size_t)cid->size);
     if(!bytes) return MESH_ERR_NO_MEMORY;
-    *a=(m3_chunk_stream_import_v1_t){.store=store,.scope=*scope,.cid=*cid,
+    *a=(m3_chunk_stream_import_v1_t){.store=store,.claim=*claim,.cid=*cid,
         .config=transport,.admission_generation=admission_generation,.bytes=bytes};
     return MESH_OK;
 }
@@ -56,6 +56,8 @@ static int reject(m3_chunk_stream_import_v1_t *a,int rc) {
 }
 static int consume(void *context,const mesh_stream_receive_event_v1_t *event) {
     m3_chunk_stream_import_v1_t *a=context;
+    if(a->sealed && event->frame.type!=MESH_STREAM_FRAME_CANCEL)
+        return reject(a,MESH_ERR_CLOSED);
     switch(event->frame.type) {
     case MESH_STREAM_FRAME_OPEN:
         if(a->state!=M3_CHUNK_STREAM_AWAIT_OPEN ||
@@ -135,9 +137,9 @@ int m3_chunk_stream_import_receipt_v1(const m3_chunk_stream_import_v1_t *a,
     uint8_t key[32];
     if(mesh_mgmt_ed25519_public_from_private(principal_private_key,key)!=MESH_MGMT_CRYPTO_OK)
         return MESH_ERR_NETWORK;
-    if(!mesh_mgmt_crypto_equal_32(key,a->responder_principal_key)) return MESH_ERR_UNAUTHORIZED;
+    if(!mesh_mgmt_crypto_equal_32(key,a->claim.responder_principal_key)) return MESH_ERR_UNAUTHORIZED;
     m3_chunk_receipt_v1_t receipt={.cid=a->cid,.issued_at_ms=a->committed_at_ms};
-    memcpy(receipt.store_node_id,a->responder_node_id,32u);
+    memcpy(receipt.store_node_id,a->claim.responder_node_id,32u);
     memcpy(receipt.request_id,a->receipt_request_id,sizeof(receipt.request_id));
     if(m3_chunk_receipt_sign_v1(principal_private_key,&receipt)!=M3_CHUNK_RECEIPT_OK)
         return MESH_ERR_NETWORK;
@@ -148,15 +150,16 @@ int m3_chunk_stream_select_receiver_v1(void *context,const mesh_stream_bind_clai
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
     m3_chunk_stream_import_v1_t *a=context;
     if(!a || !a->store || !claims || !config || !event || !event_context) return MESH_ERR_INVALID_ARG;
-    if(!mesh_service_scope_equal_v1(&a->scope,&claims->service) ||
+    mesh_service_claim_v1_t actual;
+    if(!mesh_stream_bind_service_claim_v1(claims,&actual)) return MESH_ERR_INVALID_ARG;
+    if(a->sealed) return MESH_ERR_CLOSED;
+    if(!mesh_service_claim_equal_v1(&a->claim,&actual) ||
        memcmp(a->config.receiver.stream_id,claims->stream_id,MESH_STREAM_ID_SIZE) ||
        a->config.receiver.stream_epoch!=claims->stream_epoch ||
        a->admission_generation!=claims->admission_generation) return MESH_ERR_UNAUTHORIZED;
     if(a->claimed) return MESH_ERR_ALREADY_EXISTS;
     int rc=m3_chunk_stream_receipt_request_id_v1(claims,a->receipt_request_id);
     if(rc!=MESH_OK) return rc;
-    memcpy(a->responder_node_id,claims->responder_node_id,32u);
-    memcpy(a->responder_principal_key,claims->responder_principal_key,32u);
     a->claimed=1u;
     *config=a->config; *event=consume; *event_context=a;
     return MESH_OK;
@@ -267,12 +270,7 @@ int m3_chunk_stream_select_receipt_receiver_v1(void *context,const mesh_stream_b
     if(!r || !config || !event || !event_context ||
        !mesh_stream_bind_service_claim_v1(claims,&actual)) return MESH_ERR_INVALID_ARG;
     const mesh_service_claim_v1_t *expected=&r->claim;
-    if(!mesh_service_scope_equal_v1(&actual.service,&expected->service) ||
-       memcmp(actual.mesh_id_hash,expected->mesh_id_hash,32u) ||
-       memcmp(actual.initiator_node_id,expected->initiator_node_id,32u) ||
-       memcmp(actual.initiator_principal_key,expected->initiator_principal_key,32u) ||
-       memcmp(actual.responder_node_id,expected->responder_node_id,32u) ||
-       memcmp(actual.responder_principal_key,expected->responder_principal_key,32u) ||
+    if(!mesh_service_claim_equal_v1(&actual,expected) ||
        memcmp(r->config.receiver.stream_id,claims->stream_id,MESH_STREAM_ID_SIZE) ||
        r->config.receiver.stream_epoch!=claims->stream_epoch ||
        r->admission_generation!=claims->admission_generation) return MESH_ERR_UNAUTHORIZED;

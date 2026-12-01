@@ -34,8 +34,8 @@ static int claim_valid(const mesh_service_claim_v1_t *c) {
         memcmp(c->initiator_node_id,c->responder_node_id,32u)!=0 &&
         memcmp(c->initiator_principal_key,c->responder_principal_key,32u)!=0;
 }
-static int same_claim(const mesh_service_claim_v1_t *a,const mesh_service_claim_v1_t *b) {
-    return memcmp(a->mesh_id_hash,b->mesh_id_hash,32u)==0 &&
+int mesh_service_claim_equal_v1(const mesh_service_claim_v1_t *a,const mesh_service_claim_v1_t *b) {
+    return a && b && memcmp(a->mesh_id_hash,b->mesh_id_hash,32u)==0 &&
         memcmp(a->initiator_node_id,b->initiator_node_id,32u)==0 &&
         memcmp(a->initiator_principal_key,b->initiator_principal_key,32u)==0 &&
         memcmp(a->responder_node_id,b->responder_node_id,32u)==0 &&
@@ -220,7 +220,7 @@ int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *a,
     for(size_t k=0;k<a->capacity;++k) {
         mesh_service_grant_entry_t *g=&a->entries[k];
         if(g->generation) {
-            if(same_claim(&g->claim,c)) return MESH_ERR_ALREADY_EXISTS;
+            if(mesh_service_claim_equal_v1(&g->claim,c)) return MESH_ERR_ALREADY_EXISTS;
         } else if(!free_entry) free_entry=g;
     }
     if(!free_entry || a->next_generation==UINT64_MAX) return MESH_ERR_RESOURCE_EXHAUSTED;
@@ -248,7 +248,7 @@ uint64_t mesh_service_authority_authorize_v1(void *context,const mesh_service_cl
     if(!a || !a->entries || !claim_valid(c)) return 0u;
     for(size_t k=0;k<a->capacity;++k) {
         mesh_service_grant_entry_t *g=&a->entries[k];
-        if(!g->generation || !same_claim(&g->claim,c)) continue;
+        if(!g->generation || !mesh_service_claim_equal_v1(&g->claim,c)) continue;
         const size_t i=g->initiator,j=g->responder;
         const uint64_t now=realtime_ms();
         if(!identity_current(a,i,now) || !identity_current(a,j,now)) return 0u;

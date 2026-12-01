@@ -354,6 +354,15 @@ int mesh_service_access_accept_v1(mesh_service_access_t *a,const uint8_t remote[
     if(p->closing) return MESH_ERR_CLOSED;
     return mesh_service_stream_control_take_v1(&p->control,0,key,out);
 }
+int mesh_service_access_incoming_query_v1(const mesh_service_access_t *a,const uint8_t remote[32],
+    const mesh_service_stream_key_v1_t *key,mesh_service_stream_info_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    if(!a || !remote || !key) return MESH_ERR_INVALID_ARG;
+    const access_peer_t *p=find_peer(a,remote);
+    if(!p || !p->control.initialized) return MESH_ERR_NOT_FOUND;
+    return mesh_service_stream_control_query_v1(&p->control,0,key,out);
+}
 int mesh_service_access_cancel_v1(mesh_service_access_t *a,const mesh_service_stream_key_v1_t *key) {
     if(!a || !key) return MESH_ERR_INVALID_ARG;
     if(a->stopping) return MESH_ERR_CLOSED;
