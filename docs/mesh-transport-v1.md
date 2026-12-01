@@ -276,3 +276,20 @@ grant, then transfers 1200 exact bytes via automatic Request/Issued,
 Noise/Ticket, OPEN, DATA, WINDOW_UPDATE and CLOSE, before the existing
 signed replay check. Exact-head CI required. Discovery and management
 association enrollment automation are separate follow-ups.
+
+### T1b.3d.3 CI correction
+
+CI #231 failed compiling `mesh_mgmt_association.c`: there is no
+`MESH_ERR_INVALID_STATE` in the Mesh error contract. Closed-association
+settlement returns the existing BUSY status while open or while native IO
+is retained. No compatibility error or alias is added.
+Set both workflow name and run-name to T1b.3d.3, so GitHub's run list no
+longer defaults to the pull-request title for subsequent runs.
+The native Management configuration previously left the optional Routing
+module disabled (default OFF) and its CTest selection excluded test_mesh_paths.
+Explicitly enable Routing in that configuration and include the existing
+test_mesh_paths executable: the real routed MMP/automatic Ticket fixture is
+compiled and executed alongside the other native Management tests. Earlier
+green CI did not by itself qualify the routed Management fixture. The
+core/data gate remains independent of Management. No extra workflow or
+synthetic test target.

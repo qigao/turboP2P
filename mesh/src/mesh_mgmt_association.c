@@ -226,7 +226,7 @@ static void notify_terminal(mesh_mgmt_association_t *s,uint64_t ticket,int statu
 }
 int mesh_mgmt_association_settle_closed_v1(mesh_mgmt_association_t *s) {
     if(!s || s->in_event) return MESH_ERR_INVALID_ARG;
-    if(s->state!=MESH_MGMT_ASSOCIATION_CLOSED) return MESH_ERR_INVALID_STATE;
+    if(s->state!=MESH_MGMT_ASSOCIATION_CLOSED) return MESH_ERR_BUSY;
     if(mesh_record_carrier_pending_v1(s->record)) return MESH_ERR_BUSY;
     if(s->pending_token) {
         uint64_t token=s->pending_token;

@@ -69,7 +69,8 @@ const mesh_mgmt_hello_v1_t *mesh_mgmt_association_local_hello_v1(
     const mesh_mgmt_association_t *association);
 uint64_t mesh_mgmt_association_signer_now_v1(const mesh_mgmt_association_t *association);
 /* Settle an already closed association after original native IO drains,
- * including after Network retirement removed Fabric progress. No new send. */
+ * including after Network retirement removed Fabric progress. No new send.
+ * BUSY while the association is open or original native IO is outstanding. */
 int mesh_mgmt_association_settle_closed_v1(mesh_mgmt_association_t *association);
 
 /* Build with original signer; returned bytes borrowed until next build.
