@@ -29,6 +29,70 @@ static int map_store_result(m3_namespace_local_result_t result) {
   }
 }
 
+static int restore_checkpoint(m3_namespace_local_store_v1_t *store,
+    const tr_raft_wal_recovery_t *recovery) {
+  const tr_raft_snapshot_source_t *source = &recovery->snapshot_source;
+  if (!recovery->snapshot_term || recovery->snapshot_term > recovery->term ||
+      recovery->snapshot_index > recovery->commit_index ||
+      !source->read_at || source->size != recovery->snapshot_size ||
+      !m3_namespace_local_store_snapshot_size_valid_v1(store, source->size))
+    return SALTS_EPROTO;
+
+  const size_t size = (size_t)source->size;
+  uint8_t *bytes = malloc(size);
+  if (!bytes)
+    return SALTS_ENOMEM;
+
+  size_t offset = 0u;
+  int result = SALTS_OK;
+  while (offset < size) {
+    const size_t remaining = size - offset;
+    size_t read_size = 0u;
+    result = source->read_at(source->context, offset, bytes + offset, remaining, &read_size);
+    if (result != SALTS_OK)
+      break;
+    if (!read_size || read_size > remaining) {
+      result = SALTS_EPROTO;
+      break;
+    }
+    offset += read_size;
+  }
+  if (result == SALTS_OK) {
+    result = map_store_result(m3_namespace_local_store_restore_snapshot_v1(
+        store, recovery->snapshot_index, bytes, size));
+  }
+  free(bytes);
+  return result;
+}
+
+int m3_namespace_raft_restore_wal_v1(m3_namespace_local_store_v1_t *store,
+    const tr_raft_wal_recovery_t *recovery, tr_raft_core_config_t *core) {
+  if (!store || !store->open || store->count || store->applied_index || !recovery || !core)
+    return SALTS_EINVAL;
+  if (recovery->entry_count && !recovery->entries)
+    return SALTS_EPROTO;
+  if (recovery->snapshot_index) {
+    const int result = restore_checkpoint(store, recovery);
+    if (result != SALTS_OK)
+      return result;
+  } else if (recovery->snapshot_term || recovery->snapshot_size ||
+             recovery->snapshot_source.size || recovery->has_snapshot_configuration) {
+    return SALTS_EPROTO;
+  }
+
+  core->initial_configuration = recovery->has_snapshot_configuration
+      ? &recovery->snapshot_configuration : NULL;
+  core->initial_term = recovery->term;
+  core->initial_vote = recovery->voted_for;
+  core->initial_last_log_index = recovery->snapshot_index;
+  core->initial_last_log_term = recovery->snapshot_term;
+  core->initial_log_entries = recovery->entries;
+  core->initial_log_entry_count = recovery->entry_count;
+  core->initial_commit_index = recovery->commit_index;
+  core->initial_applied_index = store->applied_index;
+  return SALTS_OK;
+}
+
 static int apply_batch(void *context, const tr_raft_entry_t *entries,
                        size_t entry_count) {
   m3_namespace_raft_adapter_v1_t *adapter =

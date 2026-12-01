@@ -15,9 +15,8 @@ include(Sanitizers)
 include(SaltsDependencies)
 find_package(OpenSSL REQUIRED)
 
-# Optional Mesh providers require a separate split-SDK port.
-if(TURBOP2P_BUILD_TURBORAFT_M3 OR TURBOP2P_ENABLE_FLOWMQ_IPC)
-  message(FATAL_ERROR "Optional Mesh providers require their split-SDK migration")
+if(TURBOP2P_ENABLE_FLOWMQ_IPC)
+  message(FATAL_ERROR "The Mesh FlowMQ provider requires its split-SDK migration")
 endif()
 
 if(BUILD_TESTS)
@@ -30,6 +29,9 @@ add_subdirectory(p2p)
 add_subdirectory(tunnel)
 if(TURBOP2P_BUILD_MESH)
   add_subdirectory(mesh)
+endif()
+if(TURBOP2P_BUILD_TURBORAFT_M3 AND NOT TARGET mesh_namespace_raft)
+  message(FATAL_ERROR "TURBOP2P_BUILD_TURBORAFT_M3 requires Mesh and MeshObject")
 endif()
 
 include(CMakePackageConfigHelpers)

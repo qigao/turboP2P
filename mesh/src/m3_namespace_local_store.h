@@ -165,6 +165,10 @@ m3_namespace_local_result_t m3_namespace_local_store_encode_snapshot_v1(
 
 void m3_namespace_local_store_snapshot_bytes_free_v1(uint8_t *bytes);
 
+/** Check an image size against the open store's snapshot limits. */
+int m3_namespace_local_store_snapshot_size_valid_v1(
+    const m3_namespace_local_store_v1_t *store, uint64_t size);
+
 /**
  * Restore a trusted checkpoint image into an open, empty namespace. The
  * caller supplies its nonzero applied index from the same Raft checkpoint as

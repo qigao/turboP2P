@@ -799,11 +799,12 @@ static int manifest_decodes(const m3_namespace_local_store_v1_t *store,
   return ok;
 }
 
-static int snapshot_size_valid(const m3_namespace_local_store_v1_t *store, uint64_t size) {
+int m3_namespace_local_store_snapshot_size_valid_v1(
+    const m3_namespace_local_store_v1_t *store, uint64_t size) {
   uint64_t max_record = M3_NAMESPACE_LOCAL_RECORD_PAYLOAD_OFFSET;
   uint64_t worst_total;
   /* The initialized capacity and record limits bound every image. */
-  return size >= M3_NAMESPACE_LOCAL_HEADER_SIZE && size <= SIZE_MAX &&
+  return store && store->open && size >= M3_NAMESPACE_LOCAL_HEADER_SIZE && size <= SIZE_MAX &&
       u64_add_checked(max_record, (uint64_t)store->max_bucket_bytes, &max_record) == 0 &&
       u64_add_checked(max_record, (uint64_t)store->max_object_key_bytes, &max_record) == 0 &&
       u64_add_checked(max_record, (uint64_t)store->max_manifest_bytes, &max_record) == 0 &&
@@ -943,7 +944,7 @@ m3_namespace_local_result_t m3_namespace_local_store_restore_snapshot_v1(
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
   if (store->count != 0u || store->applied_index != 0u)
     return M3_NAMESPACE_LOCAL_INVALID_STATE;
-  if (!snapshot_size_valid(store, size))
+  if (!m3_namespace_local_store_snapshot_size_valid_v1(store, size))
     return M3_NAMESPACE_LOCAL_CORRUPT;
   return decode_snapshot(store, bytes, size, expected_applied_index);
 }
@@ -963,7 +964,8 @@ m3_namespace_local_result_t m3_namespace_local_store_load_v1(m3_namespace_local_
   const int stat_result = fs_stat(state_path, &stat);
   if (stat_result == -ENOENT)
     return M3_NAMESPACE_LOCAL_OK;
-  if (stat_result != 0 || !stat.is_file || !snapshot_size_valid(store, stat.size))
+  if (stat_result != 0 || !stat.is_file ||
+      !m3_namespace_local_store_snapshot_size_valid_v1(store, stat.size))
     return M3_NAMESPACE_LOCAL_CORRUPT;
 
   file_t file = fs_open(state_path, SALTS_FS_O_RDONLY, 0);

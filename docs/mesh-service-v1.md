@@ -996,3 +996,39 @@ The WAL integration, log compaction and live quorum tests remain part
 of #88. [TurboRaft WAL recovery](https://github.com/qigao/turboraft/blob/v0.3.2/raft/include/turboraft/raft_wal_storage.h)
 
 Workflow and run name T1b.3d.10d. Exact-head CI required.
+
+## T1b.3d.10e — Start the namespace adapter from TurboRaft WAL
+
+CI #292 passed exact `f1a8808`. The opt-in native
+`TURBOP2P_BUILD_TURBORAFT_M3` target builds the private namespace adapter
+against TurboRaft 0.3.2. MeshObject keeps the snapshot format and entry
+ownership. The adapter reads a bounded snapshot from the same WAL
+recovery as the committed suffix. It sets the Raft startup cursor only
+after the namespace has restored the exact checkpoint index.
+
+The WAL test opens a new journal, writes a checkpoint and a committed
+entry, closes the journal, and then reopens it. It rejects a mismatched
+checkpoint and a stalled reader. The real Raft service applies the
+committed suffix from the verified checkpoint. The snapshot loader
+accepts short reads while it fills the bounded image. The test also
+elects the single voter, commits a new entry and reads it through
+the provider's ReadIndex.
+
+Build and install the TurboRaft `v0.3.2` tag with the same split Salts
+SDK inputs as TurboP2P. Set `TURBORAFT_ROOT` to that installed SDK and
+provide the existing native xxHash CMake package. TurboRaft is
+Apache-2.0. [TurboRaft v0.3.2](https://github.com/qigao/turboraft/releases/tag/v0.3.2)
+
+```sh
+cmake -S . -B build/native-wal -G Ninja \
+  -DTURBOP2P_BUILD_MESH_OBJECT=ON -DTURBOP2P_BUILD_TURBORAFT_M3=ON -DBUILD_TESTS=ON
+cmake --build build/native-wal
+ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_namespace_(raft_wal|local_store)$'
+```
+
+The native target covers the namespace adapter and single-voter WAL
+recovery. Integration with the gateway, live multi-voter traffic,
+and migration from the legacy SQLite deployment remain tracked by #88.
+The default CI lanes continue to build the base Mesh profiles.
+
+Workflow and run name T1b.3d.10e. Exact-head CI required.

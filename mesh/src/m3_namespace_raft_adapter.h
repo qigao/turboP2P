@@ -5,6 +5,7 @@
 #include "m3_namespace_read_index.h"
 
 #include <turboraft/raft_service.h>
+#include <turboraft/raft_wal_storage.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -16,6 +17,15 @@ extern "C" {
 #define M3_NAMESPACE_RAFT_MAX_PENDING_READS M3_NAMESPACE_READ_INDEX_MAX_PENDING
 
 typedef struct m3_namespace_raft_adapter_s m3_namespace_raft_adapter_v1_t;
+
+/**
+ * Prepare a fresh namespace and the recovery fields of core from one open
+ * WAL recovery. Keep recovery alive through service creation because core
+ * borrows its configuration and entries. Failure preserves the empty store
+ * and all core fields. The service applies the committed suffix after create.
+ */
+int m3_namespace_raft_restore_wal_v1(m3_namespace_local_store_v1_t *store,
+    const tr_raft_wal_recovery_t *recovery, tr_raft_core_config_t *core);
 
 /** The store is borrowed and must remain open until adapter destruction. */
 int m3_namespace_raft_adapter_create_v1(

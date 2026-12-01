@@ -169,6 +169,21 @@ if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MES
   endif()
 endif()
 
+if(TURBOP2P_BUILD_TURBORAFT_M3 AND TARGET mesh_object)
+  find_package(xxHash CONFIG REQUIRED)
+  find_package(TurboRaft 0.3.2 EXACT CONFIG REQUIRED
+    PATHS "$ENV{TURBORAFT_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  add_library(mesh_namespace_raft STATIC src/m3_namespace_raft_adapter.c)
+  target_include_directories(mesh_namespace_raft PRIVATE src)
+  target_link_libraries(mesh_namespace_raft
+    PUBLIC TurboP2P::MeshObject TurboRaft::Service TurboRaft::WalStorage
+    PRIVATE Salts::Core)
+  set_target_properties(mesh_namespace_raft PROPERTIES FOLDER "mesh/internal")
+  if(BUILD_TESTS)
+    turbop2p_add_mesh_native_test(test_m3_namespace_raft_wal mesh_namespace_raft)
+  endif()
+endif()
+
 if(TURBOP2P_BUILD_MESH_MEDIA)
   turbop2p_add_mesh_data_library(mesh_media MeshMedia
     src/mesh_media_index.c
