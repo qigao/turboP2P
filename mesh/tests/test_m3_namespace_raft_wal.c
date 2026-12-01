@@ -155,6 +155,8 @@ spec("M3 namespace recovery from the TurboRaft WAL") {
     tr_raft_core_config_t empty_core = {.initial_applied_index = 99u};
     check_equal(m3_namespace_raft_restore_wal_v1(
         &fixture.restored, &fixture.recovery, &empty_core), SALTS_OK);
+    check_null(empty_core.initial_log_entries);
+    check_equal(empty_core.initial_log_entry_count, 0u);
     check_equal(empty_core.initial_applied_index, 0u);
     check_equal(empty_core.initial_commit_index, 0u);
     tr_raft_wal_recovery_destroy(&fixture.recovery);

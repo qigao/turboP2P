@@ -88,7 +88,8 @@ int m3_namespace_raft_restore_wal_v1(m3_namespace_local_store_v1_t *store,
   core->initial_vote = recovery->voted_for;
   core->initial_last_log_index = recovery->snapshot_index;
   core->initial_last_log_term = recovery->snapshot_term;
-  core->initial_log_entries = recovery->entries;
+  /* WAL recovery may allocate a buffer even when Raft requires a NULL entry pointer. */
+  core->initial_log_entries = recovery->entry_count ? recovery->entries : NULL;
   core->initial_log_entry_count = recovery->entry_count;
   core->initial_commit_index = recovery->commit_index;
   core->initial_applied_index = store->applied_index;

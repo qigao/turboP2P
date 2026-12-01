@@ -181,6 +181,7 @@ if(TURBOP2P_BUILD_TURBORAFT_M3 AND TARGET mesh_object)
   set_target_properties(mesh_namespace_raft PROPERTIES FOLDER "mesh/internal")
   if(BUILD_TESTS)
     turbop2p_add_mesh_native_test(test_m3_namespace_raft_wal mesh_namespace_raft)
+    turbop2p_add_mesh_native_test(test_m3_raft_cluster mesh_namespace_raft)
   endif()
 endif()
 

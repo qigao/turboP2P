@@ -1055,3 +1055,31 @@ write on another reopen. The gateway and multi-voter profiles remain
 tracked by #88.
 
 Workflow and run name T1b.3d.10f. Exact-head CI required.
+
+## T1b.3d.10g — Verify WAL quorum, failover and catch-up
+
+CI #294 passed exact `86eb53d`. Fresh startup supplies a null log
+pointer when WAL recovery has no entries, as required by the Raft core.
+
+The opt-in native cluster test opens three independent TurboRaft WALs
+and delivers provider messages through a bounded in-process queue. Two
+voters commit an update while the third is down. The restarted follower
+first restores its earlier index and manifest, then catches up. A
+second reopen verifies that the replicated commit persisted.
+
+ReadIndex waits for a quorum. The isolated leader's read expires once
+and its write stays pending. The other two voters elect a leader and
+commit a replacement at the same index in a higher term. After
+reconnection, the former leader applies that replacement and reports
+the original write receipt as LOST.
+
+Use the WAL build from T1b.3d.10e and run the namespace tests.
+
+```sh
+ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_(raft_cluster|namespace_(raft_wal|local_store))$'
+```
+
+The production gateway, live transport and compaction remain tracked
+by #88.
+
+Workflow and run name T1b.3d.10g. Exact-head CI required.

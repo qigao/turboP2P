@@ -1,309 +1,364 @@
-#include <tinytest.h>
-
+#include "m3_chunk_store.h"
 #include "m3_namespace_raft_adapter.h"
 #include "m3_object_manifest.h"
 
-#include <turbo_error.h>
-#include <turboraft/raft_sqlite_storage.h>
+#include "tinytest.h"
 
+#include <core/clock.h>
+#include <core/error_codes.h>
+#include <file/fs.h>
+#include <threads/threads.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Phase 2b-i: single-process three-voter raft cluster over an in-memory
- * transport. Validates leader election, quorum replication/commit and state
- * machine convergence across m3 namespace adapters. */
+enum {
+  FIRST_VOTER = 1,
+  SECOND_VOTER = 2,
+  THIRD_VOTER = 3,
+  VOTER_COUNT = 3,
+  ELECTION_TICKS = 3,
+  HEARTBEAT_TICKS = 1,
+  MESSAGE_CAPACITY = 32,
+  DELIVERY_LIMIT = 128,
+  CATCH_UP_ROUNDS = 8,
+  NAMESPACE_CAPACITY = 4,
+  MANIFEST_CAPACITY = 512,
+  WAL_CAPACITY = 16,
+  WAL_SEGMENTS = 4,
+  WAL_TRANSACTION_BYTES = 8 * 1024,
+  SNAPSHOT_CAPACITY = 4096,
+  READ_DEADLINE_MS = 500
+};
 
-#define CLUSTER_NODE_COUNT 3u
+static const tr_raft_node_id_t voters[] = {FIRST_VOTER, SECOND_VOTER, THIRD_VOTER};
+static const char *const wal_names[] = {"raft-one", "raft-two", "raft-three"};
+static const uint8_t bucket[] = "objects", key[] = "head";
+static const m3_namespace_lookup_request_v1_t lookup_request = {
+    .tenant_id = {9u}, .bucket = bucket, .bucket_size = sizeof(bucket) - 1u,
+    .object_key = key, .object_key_size = sizeof(key) - 1u, .require_linearizable = 1u};
+
+typedef struct {
+  uint8_t *bytes;
+  size_t size;
+} manifest_bytes_t;
+
+typedef struct {
+  size_t calls;
+  m3_namespace_lookup_result_t result;
+  bool has_response;
+  bool linearizable;
+  uint64_t applied_index;
+  size_t manifest_size;
+  uint8_t manifest_bytes[MANIFEST_CAPACITY];
+} lookup_capture_t;
 
 typedef struct {
   m3_namespace_local_store_v1_t store;
-  tr_raft_sqlite_storage_t *storage;
   m3_namespace_raft_adapter_v1_t *adapter;
-  tr_raft_service_t *service;
-  tr_raft_message_t **inbox;
-  size_t inbox_count;
-  size_t inbox_capacity;
-  uint8_t open;
+  char wal_prefix[SALTS_FS_MAX_PATH];
 } cluster_node_t;
 
 typedef struct {
-  cluster_node_t nodes[CLUSTER_NODE_COUNT];
+  cluster_node_t nodes[VOTER_COUNT];
+  tr_raft_message_t messages[MESSAGE_CAPACITY];
+  size_t head, count;
+  tr_raft_node_id_t isolated;
+  char *directory;
+  manifest_bytes_t original, updated, replacement;
+  lookup_capture_t read;
 } cluster_t;
 
-static const tr_raft_node_id_t VOTERS[] = {1u, 2u, 3u};
-static const uint8_t TENANT_ID[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE] = {
-    0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50,
-    0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36};
+static int enqueue_message(void *context, const tr_raft_message_t *message) {
+  cluster_t *cluster = context;
+  if (message->from < FIRST_VOTER || message->from > THIRD_VOTER ||
+      message->to < FIRST_VOTER || message->to > THIRD_VOTER)
+    return SALTS_EINVAL;
+  /* Loss models a partition or an offline follower. Delivery never reenters a sender. */
+  if (message->from == cluster->isolated || message->to == cluster->isolated ||
+      !cluster->nodes[message->to - 1u].adapter)
+    return SALTS_OK;
+  if (cluster->count == MESSAGE_CAPACITY)
+    return SALTS_ENOSPC;
+  const size_t tail = (cluster->head + cluster->count) % MESSAGE_CAPACITY;
+  cluster->messages[tail] = *message;
+  ++cluster->count;
+  return SALTS_OK;
+}
 
-static int inbox_push(cluster_node_t *node, const tr_raft_message_t *message) {
-  tr_raft_message_t **grown;
-  tr_raft_message_t *copy;
+static tr_raft_service_t *node_service(cluster_node_t *node) {
+  tr_raft_service_t *service = m3_namespace_raft_adapter_service_v1(node->adapter);
+  check_not_null(service);
+  return service;
+}
 
-  copy = (tr_raft_message_t *)malloc(sizeof(*copy));
-  if (!copy)
-    return TURBO_ENOMEM;
-  *copy = *message; /* entry.data points into the sender core log (stable) */
-  if (node->inbox_count >= node->inbox_capacity) {
-    size_t new_capacity = node->inbox_capacity == 0u ? 16u : node->inbox_capacity * 2u;
-    grown = (tr_raft_message_t **)realloc(node->inbox, new_capacity * sizeof(*node->inbox));
-    if (!grown) {
-      free(copy);
-      return TURBO_ENOMEM;
+static uint32_t election_timeout(tr_raft_node_id_t id) {
+  return ELECTION_TICKS + (uint32_t)(id - 1u);
+}
+
+static void node_open(cluster_t *cluster, tr_raft_node_id_t id, bool create) {
+  cluster_node_t *node = &cluster->nodes[id - 1u];
+  const m3_namespace_raft_wal_config_v1_t config = {
+      .wal = {.path_prefix = node->wal_prefix,
+          .segment_bytes = TR_RAFT_WAL_MIN_SEGMENT_BYTES,
+          .max_transaction_bytes = WAL_TRANSACTION_BYTES, .max_live_segments = WAL_SEGMENTS,
+          .max_log_entries = WAL_CAPACITY, .max_snapshot_bytes = SNAPSHOT_CAPACITY,
+          .create_if_missing = create},
+      .core = {.self_id = id, .voters = voters, .voter_count = VOTER_COUNT,
+          .heartbeat_ticks = HEARTBEAT_TICKS, .election_min_ticks = ELECTION_TICKS,
+          .election_max_ticks = ELECTION_TICKS + VOTER_COUNT - 1u,
+          .initial_election_timeout_ticks = election_timeout(id), .max_log_entries = WAL_CAPACITY},
+      .transport = {.context = cluster, .enqueue = enqueue_message},
+      .max_pending_reads = 4u};
+  check_equal(m3_namespace_local_store_init_v1(&node->store, NAMESPACE_CAPACITY,
+      32u, 64u, MANIFEST_CAPACITY, 1024u, 4u), M3_NAMESPACE_LOCAL_OK);
+  check_equal(m3_namespace_raft_adapter_open_wal_v1(&config, &node->store, &node->adapter),
+      SALTS_OK);
+}
+
+static int node_close(cluster_node_t *node) {
+  const int result = m3_namespace_raft_adapter_close_v1(&node->adapter);
+  m3_namespace_local_store_destroy_v1(&node->store);
+  return result;
+}
+
+static void drain_messages(cluster_t *cluster) {
+  for (size_t delivered = 0u; cluster->count && delivered < DELIVERY_LIMIT; ++delivered) {
+    const tr_raft_message_t message = cluster->messages[cluster->head];
+    cluster->head = (cluster->head + 1u) % MESSAGE_CAPACITY;
+    --cluster->count;
+    check_equal(tr_raft_service_step(node_service(&cluster->nodes[message.to - 1u]), &message),
+        SALTS_OK);
+  }
+  check_equal(cluster->count, 0u);
+}
+
+static void tick(cluster_t *cluster, tr_raft_node_id_t id, uint32_t elapsed_ticks) {
+  const tr_raft_tick_t advance = {
+      .elapsed_ticks = elapsed_ticks, .next_election_timeout_ticks = election_timeout(id)};
+  check_equal(tr_raft_service_tick(node_service(&cluster->nodes[id - 1u]), &advance), SALTS_OK);
+  drain_messages(cluster);
+}
+
+static tr_raft_status_t node_status(cluster_node_t *node) {
+  tr_raft_service_status_t status;
+  check_equal(tr_raft_service_status(node_service(node), &status), SALTS_OK);
+  return status.core;
+}
+
+static manifest_bytes_t make_manifest(uint8_t value) {
+  m3_chunk_cid_v1_t cid;
+  check_equal(m3_chunk_cid_calculate_v1(&value, sizeof(value), &cid), M3_CHUNK_STORE_OK);
+  const m3_object_manifest_v1_t manifest = {
+      .version = M3_OBJECT_MANIFEST_VERSION, .object_cid = cid, .chunks = &cid, .chunk_count = 1u};
+  manifest_bytes_t encoded = {0};
+  check_equal(m3_object_manifest_encode_v1(&manifest, 1024u, 4u, &encoded.bytes, &encoded.size),
+      M3_OBJECT_MANIFEST_OK);
+  return encoded;
+}
+
+static tr_raft_operation_status_t propose_put(cluster_node_t *node, uint64_t command_id,
+    const manifest_bytes_t *manifest) {
+  const m3_namespace_raft_command_v1_t command = {
+      .type = M3_NAMESPACE_RAFT_COMMAND_PUT, .tenant_id = {9u},
+      .bucket = bucket, .bucket_size = sizeof(bucket) - 1u,
+      .object_key = key, .object_key_size = sizeof(key) - 1u,
+      .manifest_bytes = manifest->bytes, .manifest_size = manifest->size};
+  tr_raft_operation_status_t receipt;
+  check_equal(m3_namespace_raft_propose_v1(node->adapter, command_id, &command, &receipt), SALTS_OK);
+  check_equal(receipt.state, TR_RAFT_OPERATION_PENDING);
+  check_greater(receipt.index, receipt.commit_index);
+  return receipt;
+}
+
+static void capture_lookup(m3_namespace_lookup_result_t result,
+    const m3_namespace_lookup_response_v1_t *response, void *context) {
+  lookup_capture_t *capture = context;
+  ++capture->calls;
+  capture->result = result;
+  capture->has_response = response != NULL;
+  if (response) {
+    capture->linearizable = response->linearizable;
+    capture->applied_index = response->applied_index;
+    capture->manifest_size = response->manifest_size;
+    if (response->manifest_bytes && response->manifest_size <= sizeof(capture->manifest_bytes))
+      memcpy(capture->manifest_bytes, response->manifest_bytes, response->manifest_size);
+  }
+}
+
+static void check_lookup(const lookup_capture_t *capture, uint64_t index,
+    const manifest_bytes_t *manifest) {
+  check_equal(capture->calls, 1u);
+  check_equal(capture->result, M3_NAMESPACE_LOOKUP_OK);
+  check_true(capture->has_response);
+  check_true(capture->linearizable);
+  check_equal(capture->applied_index, index);
+  check_equal(capture->manifest_size, manifest->size);
+  check_equal(capture->manifest_bytes, manifest->bytes, manifest->size);
+}
+
+static void check_committed(cluster_node_t *node, uint64_t index,
+    const manifest_bytes_t *manifest) {
+  const tr_raft_status_t status = node_status(node);
+  check_equal(status.commit_index, index);
+  check_equal(status.applied_index, index);
+  lookup_capture_t capture = {0};
+  check_equal(m3_namespace_local_store_lookup_at_least_v1(&node->store, index,
+      &lookup_request, capture_lookup, &capture), M3_NAMESPACE_LOOKUP_OK);
+  check_lookup(&capture, index, manifest);
+}
+
+static void wait_for_catch_up(cluster_t *cluster, tr_raft_node_id_t leader,
+    cluster_node_t *follower, uint64_t index) {
+  for (size_t round = 0u; follower->store.applied_index < index && round < CATCH_UP_ROUNDS; ++round)
+    tick(cluster, leader, HEARTBEAT_TICKS);
+}
+
+static uint64_t elect_and_commit(cluster_t *cluster) {
+  tick(cluster, FIRST_VOTER, election_timeout(FIRST_VOTER));
+  cluster_node_t *leader = &cluster->nodes[FIRST_VOTER - 1u];
+  check_equal(node_status(leader).role, TR_RAFT_LEADER);
+  const tr_raft_operation_status_t receipt = propose_put(leader, 1u, &cluster->original);
+  drain_messages(cluster);
+  tick(cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+  for (size_t i = 0u; i < VOTER_COUNT; ++i)
+    check_committed(&cluster->nodes[i], receipt.index, &cluster->original);
+  return receipt.index;
+}
+
+static void check_read_poll(cluster_node_t *node, size_t expected) {
+  size_t completed = 0u;
+  check_equal(m3_namespace_raft_adapter_poll_v1(node->adapter, &completed), SALTS_OK);
+  check_equal(completed, expected);
+}
+
+static void wait_for_deadline(uint64_t deadline) {
+  for (uint64_t now = monotonic_ms(); now < deadline; now = monotonic_ms()) {
+    check_true(now != 0u);
+    sleep_ms((uint32_t)(deadline - now));
+  }
+}
+
+spec("M3 namespace across three TurboRaft WAL voters") {
+  static cluster_t cluster;
+
+  before_each() {
+    cluster = (cluster_t){0};
+    cluster.directory = tt_make_temp_dir("m3-raft-cluster");
+    check_not_null(cluster.directory);
+    for (size_t i = 0u; i < VOTER_COUNT; ++i) {
+      cluster_node_t *node = &cluster.nodes[i];
+      check_equal(fs_path_join(node->wal_prefix, sizeof(node->wal_prefix),
+          cluster.directory, wal_names[i]), SALTS_OK);
+      node_open(&cluster, voters[i], true);
     }
-    node->inbox = grown;
-    node->inbox_capacity = new_capacity;
+    cluster.original = make_manifest(0x31u);
+    cluster.updated = make_manifest(0x32u);
   }
-  node->inbox[node->inbox_count++] = copy;
-  return TURBO_OK;
-}
 
-static void inbox_clear(cluster_node_t *node) {
-  for (size_t i = 0u; i < node->inbox_count; i++) {
-    free(node->inbox[i]);
-  }
-  node->inbox_count = 0u;
-}
-
-static int cluster_enqueue(void *context, const tr_raft_message_t *message) {
-  cluster_t *cluster = (cluster_t *)context;
-  size_t index;
-
-  if (!cluster || !message)
-    return TURBO_EINVAL;
-  index = (size_t)(message->to - 1u);
-  if (index >= CLUSTER_NODE_COUNT)
-    return TURBO_EINVAL;
-  return inbox_push(&cluster->nodes[index], message);
-}
-
-static int make_manifest(uint8_t **out_bytes, size_t *out_size) {
-  m3_object_manifest_v1_t manifest;
-
-  memset(&manifest, 0, sizeof(manifest));
-  manifest.version = M3_OBJECT_MANIFEST_VERSION;
-  manifest.object_cid.hash_algorithm = M3_CHUNK_STORE_HASH_ALGORITHM_SHA256;
-  manifest.object_cid.size = 0u;
-  memset(manifest.object_cid.digest, 1u, sizeof(manifest.object_cid.digest));
-  manifest.chunks = NULL;
-  manifest.chunk_count = 0u;
-  return m3_object_manifest_encode_v1(&manifest, UINT64_C(1) << 30, 4096u, out_bytes, out_size) ==
-                 M3_OBJECT_MANIFEST_OK
-             ? 0
-             : -1;
-}
-
-static int node_open(cluster_t *cluster, size_t index, tr_raft_node_id_t self_id) {
-  cluster_node_t *node = &cluster->nodes[index];
-  tr_raft_sqlite_storage_config_t storage_config;
-  tr_raft_sqlite_recovery_t recovery;
-  tr_raft_storage_t storage_adapter;
-  tr_raft_service_config_t service_config;
-  tr_raft_transport_t transport;
-  int result;
-
-  memset(&node->store, 0, sizeof(node->store));
-  result = m3_namespace_local_store_init_v1(&node->store, 64u, 128u, 1024u, 65536u,
-                                            UINT64_C(1) << 30, 4096u);
-  if (result != M3_NAMESPACE_LOCAL_OK)
-    return TURBO_EINVAL;
-  result = m3_namespace_raft_adapter_create_v1(&node->store, 64u, &node->adapter);
-  if (result != TURBO_OK)
-    return result;
-
-  memset(&storage_config, 0, sizeof(storage_config));
-  storage_config.path = ":memory:";
-  storage_config.busy_timeout_ms = 1000;
-  storage_config.create_if_missing = 1;
-  storage_config.max_snapshot_bytes = 4u * 1024 * 1024;
-  result = tr_raft_sqlite_storage_open(&storage_config, &node->storage);
-  if (result != TURBO_OK)
-    return result;
-  memset(&storage_adapter, 0, sizeof(storage_adapter));
-  result = tr_raft_sqlite_storage_bind(node->storage, &storage_adapter);
-  if (result != TURBO_OK)
-    return result;
-  memset(&recovery, 0, sizeof(recovery));
-  result = tr_raft_sqlite_storage_load(node->storage, &recovery);
-  if (result != TURBO_OK)
-    return result;
-
-  memset(&service_config, 0, sizeof(service_config));
-  service_config.core.self_id = self_id;
-  service_config.core.voters = VOTERS;
-  service_config.core.voter_count = CLUSTER_NODE_COUNT;
-  service_config.core.heartbeat_ticks = 1u;
-  service_config.core.election_min_ticks = 3u;
-  service_config.core.election_max_ticks = 6u;
-  service_config.core.initial_election_timeout_ticks = (uint32_t)(self_id + 2u);
-  service_config.core.max_log_entries = 64u;
-  service_config.core.initial_term = recovery.term;
-  service_config.core.initial_vote = recovery.voted_for;
-  service_config.core.initial_last_log_index = recovery.snapshot_index;
-  service_config.core.initial_last_log_term = recovery.snapshot_term;
-  service_config.core.initial_log_entries = recovery.entries;
-  service_config.core.initial_log_entry_count = recovery.entry_count;
-  service_config.core.initial_commit_index = recovery.commit_index;
-  service_config.core.initial_applied_index = recovery.snapshot_index;
-  service_config.storage = storage_adapter;
-  memset(&transport, 0, sizeof(transport));
-  transport.context = cluster;
-  transport.enqueue = cluster_enqueue;
-  service_config.transport = transport;
-  service_config.state_machine = m3_namespace_raft_state_machine_v1(node->adapter);
-  result = tr_raft_service_create(&service_config, &node->service);
-  tr_raft_sqlite_recovery_destroy(&recovery);
-  if (result != TURBO_OK)
-    return result;
-  result = m3_namespace_raft_adapter_bind_service_v1(node->adapter, node->service);
-  if (result != TURBO_OK)
-    return result;
-  node->open = 1u;
-  return TURBO_OK;
-}
-
-static void node_close(cluster_node_t *node) {
-  if (node->service)
-    tr_raft_service_destroy(node->service);
-  if (node->storage)
-    (void)tr_raft_sqlite_storage_close(node->storage);
-  if (node->adapter)
-    m3_namespace_raft_adapter_destroy_v1(node->adapter);
-  if (node->store.open)
-    m3_namespace_local_store_destroy_v1(&node->store);
-  inbox_clear(node);
-  free(node->inbox);
-  memset(node, 0, sizeof(*node));
-}
-
-static void cluster_drive(cluster_t *cluster, size_t rounds, int drive_election) {
-  tr_raft_tick_t tick;
-
-  memset(&tick, 0, sizeof(tick));
-  tick.elapsed_ticks = 1u;
-  tick.next_election_timeout_ticks = 4u;
-  for (size_t round = 0u; round < rounds; round++) {
-    for (size_t i = 0u; i < CLUSTER_NODE_COUNT; i++) {
-      if (drive_election) {
-        (void)tr_raft_service_tick(cluster->nodes[i].service, &tick);
-      }
-      (void)tr_raft_service_poll(cluster->nodes[i].service);
+  after_each() {
+    int close_result = SALTS_OK;
+    for (size_t i = 0u; i < VOTER_COUNT; ++i) {
+      const int result = node_close(&cluster.nodes[i]);
+      if (close_result == SALTS_OK)
+        close_result = result;
     }
-    for (size_t i = 0u; i < CLUSTER_NODE_COUNT; i++) {
-      cluster_node_t *node = &cluster->nodes[i];
-      while (node->inbox_count > 0u) {
-        tr_raft_message_t *message = node->inbox[0];
-        size_t j;
-        for (j = 1u; j < node->inbox_count; j++) {
-          node->inbox[j - 1u] = node->inbox[j];
-        }
-        node->inbox_count--;
-        (void)tr_raft_service_step(node->service, message);
-        (void)tr_raft_service_poll(node->service);
-        free(message);
-      }
+    m3_object_manifest_bytes_free_v1(cluster.original.bytes);
+    m3_object_manifest_bytes_free_v1(cluster.updated.bytes);
+    m3_object_manifest_bytes_free_v1(cluster.replacement.bytes);
+    int remove_result = 0;
+    if (cluster.directory) {
+      remove_result = tt_remove_tree(cluster.directory);
+      free(cluster.directory);
     }
+    check_equal(close_result, SALTS_OK);
+    check_equal(remove_result, 0);
   }
-}
 
-typedef struct {
-  int completed;
-  int found;
-} cluster_capture_t;
+  it("commits with a majority and persists a restarted follower's catch-up") {
+    const uint64_t original_index = elect_and_commit(&cluster);
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    cluster_node_t *follower = &cluster.nodes[THIRD_VOTER - 1u];
+    check_equal(node_close(follower), SALTS_OK);
 
-static void cluster_capture_lookup(m3_namespace_lookup_result_t result,
-                                   const m3_namespace_lookup_response_v1_t *response,
-                                   void *user_data) {
-  cluster_capture_t *capture = (cluster_capture_t *)user_data;
+    const tr_raft_operation_status_t receipt = propose_put(leader, 2u, &cluster.updated);
+    check_equal(receipt.commit_index, original_index);
+    check_committed(leader, original_index, &cluster.original);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(leader, receipt.index, &cluster.updated);
+    check_committed(&cluster.nodes[SECOND_VOTER - 1u], receipt.index, &cluster.updated);
 
-  capture->completed = 1;
-  capture->found = result == M3_NAMESPACE_LOOKUP_OK && response != NULL;
-}
+    node_open(&cluster, THIRD_VOTER, false);
+    check_committed(follower, original_index, &cluster.original);
+    wait_for_catch_up(&cluster, FIRST_VOTER, follower, receipt.index);
+    check_committed(follower, receipt.index, &cluster.updated);
 
-static int store_has_key(m3_namespace_local_store_v1_t *store, const char *bucket,
-                         const char *object) {
-  m3_namespace_lookup_request_v1_t request;
-  m3_namespace_lookup_adapter_v1_t adapter;
-  cluster_capture_t capture;
-
-  memset(&capture, 0, sizeof(capture));
-  memset(&request, 0, sizeof(request));
-  memcpy(request.tenant_id, TENANT_ID, sizeof(request.tenant_id));
-  request.bucket = (const uint8_t *)bucket;
-  request.bucket_size = strlen(bucket);
-  request.object_key = (const uint8_t *)object;
-  request.object_key_size = strlen(object);
-  request.require_linearizable = 1u;
-  adapter = m3_namespace_local_store_adapter_v1(store);
-  if (adapter.start(adapter.context, &request, cluster_capture_lookup, &capture) !=
-      M3_NAMESPACE_LOOKUP_OK) {
-    return 0;
+    check_equal(node_close(follower), SALTS_OK);
+    node_open(&cluster, THIRD_VOTER, false);
+    check_committed(follower, receipt.index, &cluster.updated);
   }
-  return capture.completed != 0 && capture.found != 0;
-}
 
-static void test_three_voter_commit_converges(void) {
-  cluster_t cluster;
-  uint8_t *manifest = NULL;
-  size_t manifest_size = 0u;
-  m3_namespace_raft_command_v1_t command;
-  int committed = 0;
+  it("fences an isolated leader's read and write through failover") {
+    const uint64_t original_index = elect_and_commit(&cluster);
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    const m3_namespace_lookup_adapter_v1_t lookup =
+        m3_namespace_raft_lookup_adapter_v1(leader->adapter);
 
-  memset(&cluster, 0, sizeof(cluster));
-  check_int_eq(TURBO_OK, node_open(&cluster, 0u, 1u));
-  check_int_eq(TURBO_OK, node_open(&cluster, 1u, 2u));
-  check_int_eq(TURBO_OK, node_open(&cluster, 2u, 3u));
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
+    check_equal(lookup.start(lookup.context, &lookup_request, capture_lookup, &cluster.read),
+        M3_NAMESPACE_LOOKUP_OK);
+    check_read_poll(leader, 0u);
+    check_equal(cluster.read.calls, 0u);
+    drain_messages(&cluster);
+    check_read_poll(leader, 1u);
+    check_lookup(&cluster.read, original_index, &cluster.original);
 
-  /* Drive elections/replication until a leader can commit a PUT. */
-  for (size_t attempt = 0u; attempt < 200u && !committed; attempt++) {
-    cluster_drive(&cluster, 4u, 1);
-    for (size_t i = 0u; i < CLUSTER_NODE_COUNT && !committed; i++) {
-      tr_raft_operation_status_t receipt;
-      uint64_t before = cluster.nodes[i].store.applied_index;
-      uint64_t command_id = (uint64_t)(attempt * 100u + i + 1u);
+    cluster.isolated = FIRST_VOTER;
+    const tr_raft_operation_status_t receipt = propose_put(leader, 2u, &cluster.updated);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(leader, original_index, &cluster.original);
+    lookup_capture_t uncommitted = {0};
+    check_equal(m3_namespace_local_store_lookup_at_least_v1(&leader->store, receipt.index,
+        &lookup_request, capture_lookup, &uncommitted), M3_NAMESPACE_LOOKUP_STALE);
+    check_equal(uncommitted.calls, 0u);
 
-      memset(&command, 0, sizeof(command));
-      command.type = M3_NAMESPACE_RAFT_COMMAND_PUT;
-      memcpy(command.tenant_id, TENANT_ID, sizeof(command.tenant_id));
-      command.bucket = (const uint8_t *)"bucket";
-      command.bucket_size = 6u;
-      command.object_key = (const uint8_t *)"key";
-      command.object_key_size = 3u;
-      command.manifest_bytes = manifest;
-      command.manifest_size = manifest_size;
-      if (m3_namespace_raft_propose_v1(cluster.nodes[i].adapter, command_id, &command, &receipt) ==
-          TURBO_OK) {
-        /* This node is the leader; wait for quorum commit + apply. */
-        for (size_t wait = 0u; wait < 200u; wait++) {
-          cluster_drive(&cluster, 1u, 1);
-          if (cluster.nodes[0].store.applied_index > before &&
-              cluster.nodes[1].store.applied_index > before &&
-              cluster.nodes[2].store.applied_index > before) {
-            committed = 1;
-            break;
-          }
-        }
-      }
-    }
-  }
-  check_int_eq(1, committed);
-  check_int_eq(1, store_has_key(&cluster.nodes[0].store, "bucket", "key"));
-  check_int_eq(1, store_has_key(&cluster.nodes[1].store, "bucket", "key"));
-  check_int_eq(1, store_has_key(&cluster.nodes[2].store, "bucket", "key"));
+    cluster.read = (lookup_capture_t){0};
+    m3_namespace_lookup_request_v1_t timed = lookup_request;
+    const uint64_t now = monotonic_ms();
+    check_greater(now, 0u);
+    timed.deadline_ms = now + READ_DEADLINE_MS;
+    check_equal(lookup.start(lookup.context, &timed, capture_lookup, &cluster.read),
+        M3_NAMESPACE_LOOKUP_OK);
+    check_read_poll(leader, 0u);
+    check_equal(cluster.read.calls, 0u);
+    wait_for_deadline(timed.deadline_ms);
+    check_read_poll(leader, 1u);
+    check_equal(cluster.read.calls, 1u);
+    check_equal(cluster.read.result, M3_NAMESPACE_LOOKUP_TIMEOUT);
+    check_false(cluster.read.has_response);
+    check_read_poll(leader, 0u);
 
-  /* Linearizable reads are leader-only (TurboRaft read-index returns EPROTO
-   * on followers); single-node leader read coverage lives in
-   * test_m3_gateway_raft. This test verifies quorum commit convergence. */
-  m3_object_manifest_bytes_free_v1(manifest);
-  for (size_t i = 0u; i < CLUSTER_NODE_COUNT; i++) {
-    node_close(&cluster.nodes[i]);
-  }
-}
+    tick(&cluster, SECOND_VOTER, election_timeout(SECOND_VOTER));
+    cluster_node_t *new_leader = &cluster.nodes[SECOND_VOTER - 1u];
+    check_equal(node_status(new_leader).role, TR_RAFT_LEADER);
+    cluster.replacement = make_manifest(0x33u);
+    const tr_raft_operation_status_t replacement = propose_put(new_leader, 3u, &cluster.replacement);
+    check_greater(replacement.term, receipt.term);
+    check_equal(replacement.index, receipt.index);
+    drain_messages(&cluster);
+    tick(&cluster, SECOND_VOTER, HEARTBEAT_TICKS);
+    check_committed(new_leader, replacement.index, &cluster.replacement);
+    check_committed(&cluster.nodes[THIRD_VOTER - 1u], replacement.index, &cluster.replacement);
+    check_committed(leader, original_index, &cluster.original);
 
-spec("m3 raft cluster") {
-  describe("single-process three-voter cluster") {
-    it("elects a leader and converges committed metadata on all voters") {
-      test_three_voter_commit_converges();
-    }
+    cluster.isolated = 0u;
+    wait_for_catch_up(&cluster, SECOND_VOTER, leader, replacement.index);
+    check_equal(node_status(leader).role, TR_RAFT_FOLLOWER);
+    check_committed(leader, replacement.index, &cluster.replacement);
+    tr_raft_operation_status_t superseded;
+    check_equal(tr_raft_service_operation_status(node_service(leader),
+        receipt.term, receipt.index, &superseded), SALTS_OK);
+    check_equal(superseded.state, TR_RAFT_OPERATION_LOST);
+    check_read_poll(leader, 0u);
+    check_equal(cluster.read.calls, 1u);
   }
 }
