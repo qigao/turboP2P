@@ -1144,3 +1144,26 @@ integration remain tracked by #88.
 Run `test_m3_raft_cluster` in the opt-in native WAL build from T1b.3d.10e.
 
 Workflow and run name T1b.3d.10i. Exact-head CI required.
+
+## T1b.3d.10j — Recover a namespace replica over mutually authenticated TLS
+
+CI #297 passed commit `e754b9f`. The opt-in `test_m3_raft_cluster` now
+connects the leader and the recovering voter over a loopback TCP socket.
+Both ends verify the TLS peer, check its leaf certificate fingerprint
+against the expected voter, and exchange TurboRaft HELLO and ACK records
+before opening the Raft transport session. The remaining voter still uses
+the in-process message queue. All three voters have independent WALs.
+
+The follower rejects a damaged checkpoint and sends the negative ACK back
+over the first connection. The test reopens the follower's original WAL
+and verifies its last committed value. After a fresh TLS and Raft handshake,
+the leader sends the checkpoint again. The follower installs it once even
+when the final chunk is retransmitted after an ACK is dropped. The same
+connection then carries the missing log entries, a new write and the
+follower's acknowledgements. The test checks the decoded log indices in
+both directions and reads the committed namespace after another WAL restart.
+
+Run `ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_raft_cluster$'`
+with the optional TurboRaft build from T1b.3d.10e. This fixture drives the
+two endpoints from one process. Production peer routing and gateway
+integration remain open in [#88](https://github.com/qigao/turboP2P/issues/88).

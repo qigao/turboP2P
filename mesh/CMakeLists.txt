@@ -182,7 +182,10 @@ if(TURBOP2P_BUILD_TURBORAFT_M3 AND TARGET mesh_object)
   if(BUILD_TESTS)
     turbop2p_add_mesh_native_test(test_m3_namespace_raft_wal mesh_namespace_raft)
     turbop2p_add_mesh_native_test(test_m3_raft_cluster mesh_namespace_raft)
-    target_link_libraries(test_m3_raft_cluster PRIVATE TurboRaft::SnapshotSender TurboRaft::SnapshotReceiver)
+    target_link_libraries(test_m3_raft_cluster PRIVATE
+      TurboRaft::SnapshotSender TurboRaft::SnapshotReceiver TurboRaft::CNet)
+    target_compile_definitions(test_m3_raft_cluster PRIVATE
+      M3_RAFT_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
   endif()
 endif()
 

@@ -1,6 +1,7 @@
 #include "m3_chunk_store.h"
 #include "m3_namespace_raft_adapter.h"
 #include "m3_object_manifest.h"
+#include "m3_raft_tls_link_fixture.h"
 
 #include "tinytest.h"
 
@@ -29,7 +30,6 @@ enum {
   WAL_SEGMENTS = 4,
   WAL_TRANSACTION_BYTES = 8 * 1024,
   SNAPSHOT_CAPACITY = 4096,
-  SNAPSHOT_CHUNK_BYTES = 32,
   READ_DEADLINE_MS = 500
 };
 
@@ -73,6 +73,7 @@ typedef struct {
   lookup_capture_t read;
   tr_raft_snapshot_sender_t *sender;
   tr_raft_snapshot_receiver_t *receiver;
+  raft_link_t link;
 } cluster_t;
 
 static int enqueue_message(void *context, const tr_raft_message_t *message) {
@@ -157,7 +158,16 @@ static void drain_messages(cluster_t *cluster) {
     const tr_raft_message_t message = cluster->messages[cluster->head];
     cluster->head = (cluster->head + 1u) % MESSAGE_CAPACITY;
     --cluster->count;
-    check_equal(tr_raft_service_step(node_service(&cluster->nodes[message.to - 1u]), &message),
+    const tr_raft_message_t *delivered_message = &message;
+    if (cluster->link.ends[LINK_LEADER].session &&
+        ((message.from == FIRST_VOTER && message.to == THIRD_VOTER) ||
+         (message.from == THIRD_VOTER && message.to == FIRST_VOTER))) {
+      const tr_raft_transport_payload_t payload = {.group_id = LINK_GROUP,
+          .kind = TR_RAFT_WIRE_PAYLOAD_RAFT, .data.raft = message};
+      const size_t source = message.from == FIRST_VOTER ? LINK_LEADER : LINK_FOLLOWER;
+      delivered_message = &link_deliver(&cluster->link, source, &payload)->data.raft;
+    }
+    check_equal(tr_raft_service_step(node_service(&cluster->nodes[message.to - 1u]), delivered_message),
         SALTS_OK);
   }
   check_equal(cluster->count, 0u);
@@ -250,31 +260,37 @@ static void transfer_checkpoint(cluster_t *cluster, cluster_node_t *follower,
     check_true(chunk.data_length <= peer->size - offset);
     offset += chunk.data_length;
     check_equal(chunk.done, offset == peer->size);
-    tr_raft_snapshot_receive_result_t received;
+    tr_raft_transport_payload_t outgoing = {.group_id = LINK_GROUP,
+        .kind = TR_RAFT_WIRE_PAYLOAD_SNAPSHOT_CHUNK, .data.snapshot_chunk = chunk};
+    uint8_t damaged[LINK_CHUNK_BYTES];
     if (chunk.done && corrupt_final) {
-      uint8_t damaged[SNAPSHOT_CHUNK_BYTES];
       check_true(chunk.data_length <= sizeof(damaged));
       memcpy(damaged, chunk.data, chunk.data_length);
       damaged[0] ^= 1u;
-      chunk.data = damaged;
-      check_equal(tr_raft_snapshot_receiver_handle(cluster->receiver, &chunk, &received), SALTS_EPROTO);
-      check_false(received.ack.accepted);
-      check_null(follower->adapter);
-      return;
+      outgoing.data.snapshot_chunk.data = damaged;
     }
-    check_equal(tr_raft_snapshot_receiver_handle(cluster->receiver, &chunk, &received), SALTS_OK);
-    check_equal(received.installed, chunk.done);
-    check_true(received.ack.accepted);
-    if (chunk.done) {
+    const tr_raft_snapshot_chunk_t *incoming =
+        &link_deliver(&cluster->link, LINK_LEADER, &outgoing)->data.snapshot_chunk;
+    tr_raft_snapshot_receive_result_t received;
+    const bool rejected = chunk.done && corrupt_final;
+    check_equal(tr_raft_snapshot_receiver_handle(cluster->receiver, incoming, &received),
+        rejected ? SALTS_EPROTO : SALTS_OK);
+    check_equal(received.installed, chunk.done && !rejected);
+    if (received.installed) {
       check_committed(follower, peer->point.index, &cluster->updated);
       /* Losing the final ACK must not repeat installation. */
-      check_equal(tr_raft_snapshot_receiver_handle(cluster->receiver, &chunk, &received), SALTS_OK);
+      incoming = &link_deliver(&cluster->link, LINK_LEADER, &outgoing)->data.snapshot_chunk;
+      check_equal(tr_raft_snapshot_receiver_handle(cluster->receiver, incoming, &received), SALTS_OK);
       check_false(received.installed);
-      check_true(received.ack.accepted);
     } else {
       check_null(follower->adapter);
     }
-    check_equal(tr_raft_snapshot_sender_acknowledge(cluster->sender, &received.ack), SALTS_OK);
+    const tr_raft_transport_payload_t reply = {.group_id = LINK_GROUP,
+        .kind = TR_RAFT_WIRE_PAYLOAD_SNAPSHOT_ACK, .data.snapshot_ack = received.ack};
+    const tr_raft_snapshot_ack_t *ack =
+        &link_deliver(&cluster->link, LINK_FOLLOWER, &reply)->data.snapshot_ack;
+    check_equal(ack->accepted, !rejected);
+    check_equal(tr_raft_snapshot_sender_acknowledge(cluster->sender, ack), SALTS_OK);
   }
 }
 
@@ -327,6 +343,7 @@ spec("M3 namespace across three TurboRaft WAL voters") {
   }
 
   after_each() {
+    link_close(&cluster.link);
     tr_raft_snapshot_sender_destroy(cluster.sender);
     tr_raft_snapshot_receiver_destroy(cluster.receiver);
     int close_result = SALTS_OK;
@@ -371,7 +388,7 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_committed(follower, receipt.index, &cluster.updated);
   }
 
-  it("transfers a compacted checkpoint before resuming log replication") {
+  it("recovers a compacted checkpoint and resumes replication over mutually authenticated TLS") {
     cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
     cluster_node_t *follower = &cluster.nodes[THIRD_VOTER - 1u];
     check_equal(node_close(leader), SALTS_OK);
@@ -405,7 +422,7 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_equal(m3_namespace_raft_provide_checkpoint_v1(leader->adapter, request.snapshot_index,
         request.snapshot_term, &point, image, sizeof(image), &size), SALTS_OK);
     const tr_raft_snapshot_sender_config_t send_config = {.self_id = FIRST_VOTER, .peer_id = THIRD_VOTER,
-        .max_snapshot_bytes = sizeof(image), .chunk_size = SNAPSHOT_CHUNK_BYTES, .max_inflight_chunks = 1u};
+        .max_snapshot_bytes = sizeof(image), .chunk_size = LINK_CHUNK_BYTES, .max_inflight_chunks = 1u};
     const tr_raft_snapshot_receiver_config_t receive_config = {.self_id = THIRD_VOTER,
         .max_snapshot_bytes = sizeof(image), .max_buffered_snapshot_bytes = sizeof(image),
         .install = activate_follower, .install_context = follower};
@@ -418,13 +435,16 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_equal(follower->store.count, 0u);
     const m3_namespace_raft_peer_checkpoint_v1_t peer = {
         .leader_term = request.leader_term, .point = point, .bytes = image, .size = size};
+    link_open(&cluster.link, FIRST_VOTER, THIRD_VOTER);
     transfer_checkpoint(&cluster, follower, &peer, true);
+    link_close(&cluster.link);
     tr_raft_snapshot_sender_reset(cluster.sender);
     m3_namespace_local_store_destroy_v1(&follower->store);
     node_open(&cluster, THIRD_VOTER, false);
     check_committed(follower, base.index - 1u, &cluster.original);
     check_equal(node_close(follower), SALTS_OK);
     init_store(follower);
+    link_open(&cluster.link, FIRST_VOTER, THIRD_VOTER);
     transfer_checkpoint(&cluster, follower, &peer, false);
     tr_raft_snapshot_sender_status_t sent;
     check_equal(tr_raft_snapshot_sender_get_status(cluster.sender, &sent), SALTS_OK);
@@ -434,11 +454,15 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     drain_messages(&cluster);
     wait_for_catch_up(&cluster, FIRST_VOTER, follower, tail.index);
     check_committed(follower, tail.index, &cluster.replacement);
+    check_equal(cluster.link.ends[LINK_FOLLOWER].last_append_index, tail.index);
+    check_equal(cluster.link.ends[LINK_LEADER].last_match_index, tail.index);
 
     const tr_raft_operation_status_t next = propose_put(leader, 4u, &cluster.original);
     drain_messages(&cluster);
     tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
     check_committed(follower, next.index, &cluster.original);
+    check_equal(cluster.link.ends[LINK_FOLLOWER].last_append_index, next.index);
+    check_equal(cluster.link.ends[LINK_LEADER].last_match_index, next.index);
     uint8_t committed_image[SNAPSHOT_CAPACITY];
     size_t committed_size;
     tr_raft_snapshot_point_t committed_point;
