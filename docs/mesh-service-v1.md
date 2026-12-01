@@ -813,3 +813,26 @@ a signature from curl against the canonical request format.
 [AWS SigV4 canonical request](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html#create-canonical-request)
 
 Workflow and run name T1b.3d.9w. Exact-head CI required.
+
+## T1b.3d.9x — Signed local Object PUT
+
+CI #282 passed exact `127abf5`. A configured write credential
+registers `PUT /:bucket/:object` on the same TLS listener. The
+configured tenant owns the resulting name. The caller loads or
+provisions its namespace at the exclusive CAS root before serving.
+
+CHttp bounds and retains the request body through the worker call.
+The worker verifies SigV4 and submits the signed SHA-256 and body to
+the existing Object writer. The writer checks the digest and
+publishes chunks and a V2 manifest to CAS. The namespace assigns the
+next local index and saves the new version using its existing atomic
+state file. A save failure restores the prior in-memory entry and
+index. Verified immutable chunks can remain in CAS after a namespace
+failure. An uncertain CAS commit gets its own 503 response.
+
+The worker returns 200 after the namespace save succeeds. A client
+disconnect after commit can leave the version visible even if the
+reply is lost. The TLS fixture covers an opt-in write route, separate
+credentials, size and digest rejection, multi-chunk and empty uploads,
+overwrite, a failed namespace save, and readback after reopening both
+stores. Workflow and run name T1b.3d.9x. Exact-head CI required.

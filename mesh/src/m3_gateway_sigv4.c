@@ -59,6 +59,12 @@ static void hex_encode(const uint8_t *in, size_t len, char *out) {
   out[len * 2u] = '\0';
 }
 
+int m3_sigv4_sha256_decode_v1(const char *hex, uint8_t digest[32]) {
+  if (!hex || !digest || strlen(hex) != 64u)
+    return -1;
+  return hex_decode(hex, 64u, digest, 32u);
+}
+
 /* RFC 3986 unreserved plus optional '/'. */
 static int uri_encode(const char *in, int encode_slash, char *out, size_t cap) {
   size_t o = 0u;
@@ -565,8 +571,7 @@ static m3_sigv4_result_t verify_credential(const m3_sigv4_verify_context_t *ctx,
   uint8_t signature[M3_SIGV4_SECRET_KEY_SIZE];
   uint8_t expected[M3_SIGV4_SECRET_KEY_SIZE];
 
-  if (strlen(ctx->signature_hex) != 2u * sizeof(expected) ||
-      hex_decode(ctx->signature_hex, 2u * sizeof(expected), expected, sizeof(expected)) != 0)
+  if (m3_sigv4_sha256_decode_v1(ctx->signature_hex, expected) != 0)
     return M3_SIGV4_MALFORMED_AUTH;
   if (strcmp(ctx->scope_region, cred->region) != 0 ||
       strcmp(ctx->scope_service, cred->service) != 0 ||

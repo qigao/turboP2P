@@ -62,6 +62,19 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
     const uint8_t *manifest_bytes, size_t manifest_size);
 
 /**
+ * Commit one local object version at the next index and persist the namespace
+ * to its existing root. The exclusive owner must have loaded or provisioned
+ * this store at root and must hold it through the complete call.
+ * On failure the prior entry, count, applied index and state file are kept.
+ * Root and publication use the same contract as persist_v1.
+ */
+m3_namespace_local_result_t m3_namespace_local_store_commit_put_v1(
+    m3_namespace_local_store_v1_t *store, const char *root,
+    const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
+    size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
+    const uint8_t *manifest_bytes, size_t manifest_size);
+
+/**
  * Apply one committed placement update: replace the stored manifest of an
  * existing object version with a manifest that carries more durable receipts
  * (repair). The incoming manifest must decode and its object CID must match

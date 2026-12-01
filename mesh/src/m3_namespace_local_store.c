@@ -269,8 +269,8 @@ void m3_namespace_local_store_destroy_v1(m3_namespace_local_store_v1_t *store) {
   memset(store, 0, sizeof(*store));
 }
 
-m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
-    m3_namespace_local_store_v1_t *store, uint64_t committed_index,
+static m3_namespace_local_result_t namespace_put(
+    m3_namespace_local_store_v1_t *store, uint64_t committed_index, const char *root,
     const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
     size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
     const uint8_t *manifest_bytes, size_t manifest_size) {
@@ -279,6 +279,7 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
   uint8_t *bucket_copy = NULL;
   uint8_t *key_copy = NULL;
   uint8_t *manifest_copy = NULL;
+  m3_namespace_local_result_t failure = M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
   int is_new;
 
   if (!store || !store->open || !tenant_id ||
@@ -308,15 +309,17 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
     bucket_copy = (uint8_t *)malloc(bucket_size);
     key_copy = (uint8_t *)malloc(object_key_size);
     if (!bucket_copy || !key_copy)
-      goto exhausted;
+      goto failed;
     memcpy(bucket_copy, bucket, bucket_size);
     memcpy(key_copy, object_key, object_key_size);
   }
   manifest_copy = (uint8_t *)malloc(manifest_size);
   if (!manifest_copy)
-    goto exhausted;
+    goto failed;
   memcpy(manifest_copy, manifest_bytes, manifest_size);
 
+  const m3_namespace_local_entry_t previous = *entry;
+  const uint64_t previous_index = store->applied_index;
   if (is_new) {
     memcpy(entry->tenant_id, tenant_id, sizeof(entry->tenant_id));
     entry->bucket = bucket_copy;
@@ -326,19 +329,52 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
     entry->occupied = 1u;
     store->count++;
   }
-  free(entry->manifest_bytes);
   entry->manifest_bytes = manifest_copy;
   entry->manifest_size = manifest_size;
   entry->committed_index = committed_index;
   entry->tombstoned = 0u;
   store->applied_index = committed_index;
+  if (root) {
+    /* The exclusive owner can serialize the staged state without exposing it. */
+    failure = m3_namespace_local_store_persist_v1(store, root);
+    if (failure != M3_NAMESPACE_LOCAL_OK) {
+      *entry = previous;
+      store->applied_index = previous_index;
+      if (is_new)
+        store->count--;
+      goto failed;
+    }
+  }
+  free(previous.manifest_bytes);
   return M3_NAMESPACE_LOCAL_OK;
 
-exhausted:
+failed:
   free(bucket_copy);
   free(key_copy);
   free(manifest_copy);
-  return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
+  return failure;
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_apply_put_v1(
+    m3_namespace_local_store_v1_t *store, uint64_t committed_index,
+    const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
+    size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
+    const uint8_t *manifest_bytes, size_t manifest_size) {
+  return namespace_put(store, committed_index, NULL, tenant_id, bucket, bucket_size,
+                       object_key, object_key_size, manifest_bytes, manifest_size);
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_commit_put_v1(
+    m3_namespace_local_store_v1_t *store, const char *root,
+    const uint8_t tenant_id[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE], const uint8_t *bucket,
+    size_t bucket_size, const uint8_t *object_key, size_t object_key_size,
+    const uint8_t *manifest_bytes, size_t manifest_size) {
+  if (!store || !store->open || !root || !root[0])
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  if (store->applied_index == UINT64_MAX)
+    return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
+  return namespace_put(store, store->applied_index + 1u, root, tenant_id, bucket, bucket_size,
+                       object_key, object_key_size, manifest_bytes, manifest_size);
 }
 
 m3_namespace_local_result_t m3_namespace_local_store_apply_update_placement_v1(

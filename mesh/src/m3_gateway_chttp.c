@@ -1,4 +1,4 @@
-#include "m3_gateway_read_chttp.h"
+#include "m3_gateway_chttp.h"
 #include <cmeta/data_reflect.h>
 #include <core/clock.h>
 #include <limits.h>
@@ -16,15 +16,16 @@ enum {
 
 static const char EMPTY_PAYLOAD_SHA256[] =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+static const char OBJECT_PATH[] = "/:bucket/:object";
 
 _Static_assert(M3_OBJECT_SNAPSHOT_MAX_BYTES <= INT_MAX, "CMeta object byte limit fits in int");
 
-typedef struct M3GatewayReadBean {
-    const m3_gateway_read_chttp_config_v1_t *config;
+typedef struct M3GatewayBean {
+    const m3_gateway_chttp_config_v1_t *config;
     int object_byte_limit;
-} M3GatewayReadBean;
-cmeta_reflect_data(M3GatewayReadBean,"turbop2p.M3GatewayReadBean",cmeta_field(int,object_byte_limit));
-cmeta_component_empty(M3GatewayReadComponent);
+} M3GatewayBean;
+cmeta_reflect_data(M3GatewayBean,"turbop2p.M3GatewayBean",cmeta_field(int,object_byte_limit));
+cmeta_component_empty(M3GatewayComponent);
 
 static void destroy_bean(void *context,void *object) {
     (void)context;
@@ -37,13 +38,13 @@ static const cmeta_object_lifecycle bean_lifecycle={
 
 static cmeta_status create_bean(void *context,const cmeta_data_desc *data,const void *config,
     const salts_configurator_dependency *dependencies,size_t count,cmeta_object_ref *out) {
-    const m3_gateway_read_chttp_config_v1_t *source=context;
+    const m3_gateway_chttp_config_v1_t *source=context;
     (void)data; (void)config; (void)dependencies;
     if(!source || count) return CMETA_INVALID_ARGUMENT;
-    M3GatewayReadBean *bean=malloc(sizeof(*bean));
+    M3GatewayBean *bean=malloc(sizeof(*bean));
     if(!bean) return CMETA_OUT_OF_MEMORY;
-    *bean=(M3GatewayReadBean){.config=source,.object_byte_limit=(int)source->max_object_bytes};
-    cmeta_status result=cmeta_object_borrow(out,bean,cmeta_reflected_data(M3GatewayReadBean),NULL);
+    *bean=(M3GatewayBean){.config=source,.object_byte_limit=(int)source->max_object_bytes};
+    cmeta_status result=cmeta_object_borrow(out,bean,cmeta_reflected_data(M3GatewayBean),NULL);
     if(result==CMETA_OK) result=cmeta_object_take(out,&bean_lifecycle);
     if(result!=CMETA_OK) {
         (void)cmeta_object_release(out);
@@ -62,11 +63,10 @@ static int literal_name(const char *bytes,size_t size) {
     return 1;
 }
 
-static int parse_lookup(const chttp_server_request_view *request,
-    const m3_gateway_read_chttp_config_v1_t *config,m3_namespace_lookup_request_v1_t *lookup) {
-    if(!request || request->method!=CHTTP_METHOD_GET || !request->path || !request->target ||
-       request->path[0]!='/' ||
-       strcmp(request->path,request->target) || request->body_size || request->body_streamed ||
+static int parse_object_name(const chttp_server_request_view *request,
+    const m3_gateway_chttp_config_v1_t *config,m3_namespace_lookup_request_v1_t *lookup) {
+    if(!request || !request->path || !request->target || request->path[0]!='/' ||
+       strcmp(request->path,request->target) || request->body_streamed ||
        chttp_server_request_header(request,"Range")) return 0;
     const char *bucket=request->path+1;
     const char *separator=strchr(bucket,'/');
@@ -84,6 +84,15 @@ static int parse_lookup(const chttp_server_request_view *request,
 
 static const char *request_header(void *context,const char *name) {
     return chttp_server_request_header(context,name);
+}
+
+static int verify_request(const chttp_server_request_view *request,
+    const m3_sigv4_credential_v1_t *credential,const char *method,uint64_t wall) {
+    const char *authorization=chttp_server_request_header(request,"Authorization");
+    const char *date=chttp_server_request_header(request,"x-amz-date");
+    return credential && authorization && date &&
+        m3_sigv4_verify_request_v1(credential,method,request->path,NULL,authorization,date,NULL,
+            request_header,(void *)request,(int64_t)(wall/1000u))==M3_SIGV4_OK;
 }
 
 static int respond(const chttp_invocation *inv,unsigned status,const char *message) {
@@ -126,21 +135,19 @@ static int reply_object(const chttp_invocation *inv,m3_object_transfer_v1_t *tas
 
 CHTTP_ACTION(m3_gateway_get_action);
 int m3_gateway_get_action(void *self,const chttp_invocation *inv) {
-    const M3GatewayReadBean *bean=self;
-    const m3_gateway_read_chttp_config_v1_t *config=bean->config;
+    const M3GatewayBean *bean=self;
+    const m3_gateway_chttp_config_v1_t *config=bean->config;
     const chttp_server_request_view *request=chttp_invocation_request(inv);
     m3_namespace_lookup_request_v1_t lookup;
-    if(!parse_lookup(request,config,&lookup)) return respond(inv,400u,"invalid object GET");
+    if(!parse_object_name(request,config,&lookup) || request->method!=CHTTP_METHOD_GET ||
+       request->body_size) return respond(inv,400u,"invalid object GET");
 
     const uint64_t started=monotonic_ms(),wall=realtime_ms();
     if(!started || !wall || started>UINT64_MAX-config->read_timeout_ms)
         return respond(inv,503u,"object clock unavailable");
     const char *payload_hash=chttp_server_request_header(request,"x-amz-content-sha256");
-    const char *authorization=chttp_server_request_header(request,"Authorization");
-    const char *date=chttp_server_request_header(request,"x-amz-date");
-    if(!authorization || !date || !payload_hash || strcmp(payload_hash,EMPTY_PAYLOAD_SHA256) ||
-       m3_sigv4_verify_request_v1(config->credential,"GET",request->path,NULL,authorization,date,NULL,
-           request_header,(void *)request,(int64_t)(wall/1000u))!=M3_SIGV4_OK)
+    if(!payload_hash || strcmp(payload_hash,EMPTY_PAYLOAD_SHA256) ||
+       !verify_request(request,config->read_credential,"GET",wall))
         return respond(inv,403u,"object read denied");
 
     /* The local adapter completes inline on this serialized worker. */
@@ -153,16 +160,106 @@ int m3_gateway_get_action(void *self,const chttp_invocation *inv) {
     return m3_object_transfer_destroy_v1(&task)==M3_OBJECT_TRANSFER_OK?result:SALTS_EPROTO;
 }
 
-int m3_gateway_read_chttp_start_v1(m3_gateway_read_chttp_v1_t *owner,
-    const m3_gateway_read_chttp_config_v1_t *config) {
+static size_t put_chunk_bytes(const m3_gateway_chttp_config_v1_t *config) {
+    return config->cas->max_chunk_bytes < config->max_object_bytes ?
+        (size_t)config->cas->max_chunk_bytes : config->max_object_bytes;
+}
+
+static int put_storage_error(const chttp_invocation *inv,m3_chunk_store_result_t result) {
+    switch(result) {
+    case M3_CHUNK_STORE_DIGEST_MISMATCH: return respond(inv,400u,"object digest mismatch");
+    case M3_CHUNK_STORE_CORRUPT: return respond(inv,500u,"invalid object data");
+    case M3_CHUNK_STORE_COMMIT_UNKNOWN: return respond(inv,503u,"object storage commit unknown");
+    default: return respond(inv,503u,"object store unavailable");
+    }
+}
+
+static int commit_object_name(const chttp_invocation *inv,const m3_gateway_chttp_config_v1_t *config,
+    const m3_namespace_lookup_request_v1_t *name,const m3_chunk_cid_v1_t *manifest_cid) {
+    if(!manifest_cid->size || manifest_cid->size > config->namespace_store->max_manifest_bytes)
+        return respond(inv,500u,"invalid prepared manifest size");
+    const size_t size=(size_t)manifest_cid->size;
+    uint8_t *encoded=malloc(size);
+    if(!encoded) return respond(inv,503u,"object metadata unavailable");
+
+    size_t read=0u;
+    const m3_chunk_store_result_t storage=m3_chunk_store_read_range_v1(
+        config->cas,manifest_cid,0u,size,encoded,&read);
+    if(storage!=M3_CHUNK_STORE_OK || read!=size) {
+        free(encoded);
+        return put_storage_error(inv,storage!=M3_CHUNK_STORE_OK?storage:M3_CHUNK_STORE_CORRUPT);
+    }
+    const m3_namespace_local_result_t committed=m3_namespace_local_store_commit_put_v1(
+        config->namespace_store,config->cas->root,name->tenant_id,name->bucket,name->bucket_size,
+        name->object_key,name->object_key_size,encoded,size);
+    free(encoded);
+    if(committed!=M3_NAMESPACE_LOCAL_OK)
+        return respond(inv,503u,"object namespace commit failed");
+    return chttp_invocation_respond(inv,200u,NULL,NULL,0u);
+}
+
+CHTTP_ACTION(m3_gateway_put_action);
+int m3_gateway_put_action(void *self,const chttp_invocation *inv) {
+    const M3GatewayBean *bean=self;
+    const m3_gateway_chttp_config_v1_t *config=bean->config;
+    const chttp_server_request_view *request=chttp_invocation_request(inv);
+    m3_namespace_lookup_request_v1_t name;
+    if(!parse_object_name(request,config,&name) || request->method!=CHTTP_METHOD_PUT ||
+       chttp_server_request_header(request,"If-Match") ||
+       chttp_server_request_header(request,"If-None-Match") ||
+       chttp_server_request_header(request,"x-amz-copy-source"))
+        return respond(inv,400u,"invalid object PUT");
+    if(request->body_size>(size_t)bean->object_byte_limit)
+        return respond(inv,413u,"object exceeds configured limit");
+
+    const uint64_t wall=realtime_ms();
+    if(!wall) return respond(inv,503u,"object clock unavailable");
+    if(!verify_request(request,config->write_credential,"PUT",wall))
+        return respond(inv,403u,"object write denied");
+    m3_chunk_cid_v1_t expected={
+        .hash_algorithm=M3_CHUNK_STORE_HASH_ALGORITHM_SHA256,.size=request->body_size};
+    const char *payload_hash=chttp_server_request_header(request,"x-amz-content-sha256");
+    if(m3_sigv4_sha256_decode_v1(payload_hash,expected.digest)!=0)
+        return respond(inv,400u,"invalid object digest");
+
+    m3_chunk_cid_v1_t manifest_cid={0};
+    const m3_chunk_store_result_t prepared=m3_object_prepare_local_v1(config->cas,&expected,
+        request->body,request->body_size,(size_t)bean->object_byte_limit,put_chunk_bytes(config),
+        NULL,&manifest_cid);
+    if(prepared!=M3_CHUNK_STORE_OK) return put_storage_error(inv,prepared);
+    return commit_object_name(inv,config,&name,&manifest_cid);
+}
+
+static int valid_credential(const m3_sigv4_credential_v1_t *credential) {
+    return credential && credential->access_key[0] &&
+        memchr(credential->access_key,0,sizeof(credential->access_key)) &&
+        credential->region && credential->region[0] &&
+        credential->service && !strcmp(credential->service,"s3");
+}
+
+static int valid_write_limits(const m3_gateway_chttp_config_v1_t *config) {
+    if(!config->write_credential) return 1;
+    const size_t chunk_bytes=put_chunk_bytes(config);
+    if(!valid_credential(config->write_credential) || !chunk_bytes ||
+       config->max_object_bytes>config->namespace_store->max_object_bytes)
+        return 0;
+    const size_t chunks=1u+(config->max_object_bytes-1u)/chunk_bytes;
+    if(chunks>config->namespace_store->max_chunks || chunks>M3_OBJECT_SNAPSHOT_MAX_CHUNKS)
+        return 0;
+    const size_t manifest_bytes=m3_object_manifest_encoded_size_v2(chunks,0u);
+    return manifest_bytes && manifest_bytes<=config->cas->max_chunk_bytes &&
+        manifest_bytes<=config->namespace_store->max_manifest_bytes;
+}
+
+int m3_gateway_chttp_start_v1(m3_gateway_chttp_v1_t *owner,
+    const m3_gateway_chttp_config_v1_t *config) {
     if(!owner || owner->app.impl || !config || !config->host || !config->tls ||
        config->tls->size!=sizeof(*config->tls) || !config->tls->cert_file || !config->tls->key_file ||
        !config->namespace_store || !config->namespace_store->open || !config->cas || !config->cas->open ||
-       !config->credential || !config->credential->access_key[0] || !config->credential->region ||
-       !config->credential->service || strcmp(config->credential->service,"s3") ||
-       !memchr(config->credential->access_key,0,sizeof(config->credential->access_key)) ||
+       !valid_credential(config->read_credential) ||
        !config->max_object_bytes || config->max_object_bytes>M3_OBJECT_SNAPSHOT_MAX_BYTES ||
-       !config->read_timeout_ms || config->read_timeout_ms>UINT32_MAX-GATEWAY_HANDLER_SLACK_MS)
+       !config->read_timeout_ms || config->read_timeout_ms>UINT32_MAX-GATEWAY_HANDLER_SLACK_MS ||
+       !valid_write_limits(config))
         return SALTS_EINVAL;
     uint8_t tenant=0u;
     for(size_t i=0;i<sizeof(config->tenant_id);++i) tenant|=config->tenant_id[i];
@@ -171,12 +268,15 @@ int m3_gateway_read_chttp_start_v1(m3_gateway_read_chttp_v1_t *owner,
     memset(owner,0,sizeof(*owner));
     owner->config=*config;
     owner->provider=(salts_configurator_provider_binding){sizeof(owner->provider),
-        SALTS_CONFIGURATOR_PROVIDER_BINDING_ABI_VERSION,cmeta_component_meta(M3GatewayReadComponent),
+        SALTS_CONFIGURATOR_PROVIDER_BINDING_ABI_VERSION,cmeta_component_meta(M3GatewayComponent),
         &owner->config,NULL,create_bean,NULL,NULL};
     owner->deployment=(salts_configurator_deployment){&owner->provider,NULL,NULL};
-    owner->action=(chttp_action)CHTTP_GET("/:bucket/:object",m3_gateway_get_action);
-    owner->controller=(chttp_controller){.component_id="M3GatewayReadComponent",
-        .receiver=cmeta_reflected_data(M3GatewayReadBean),.actions=&owner->action,.action_count=1u};
+    owner->actions[0]=(chttp_action)CHTTP_GET(OBJECT_PATH,m3_gateway_get_action);
+    if(config->write_credential)
+        owner->actions[1]=(chttp_action)CHTTP_MAPPING(CHTTP_METHOD_PUT,OBJECT_PATH,m3_gateway_put_action);
+    owner->controller=(chttp_controller){.component_id="M3GatewayComponent",
+        .receiver=cmeta_reflected_data(M3GatewayBean),.actions=owner->actions,
+        .action_count=config->write_credential?2u:1u};
 
     chttp_application_config app=chttp_application_config_default();
     const size_t body_limit=config->max_object_bytes>GATEWAY_MIN_RESPONSE_BYTES?
@@ -189,13 +289,14 @@ int m3_gateway_read_chttp_start_v1(m3_gateway_read_chttp_v1_t *owner,
     app.http.network.max_send_bytes=body_limit+GATEWAY_WIRE_OVERHEAD;
     app.http.max_target_bytes=GATEWAY_TARGET_BYTES;
     app.http.max_route_param_bytes=GATEWAY_TARGET_BYTES;
-    app.http.max_request_body_bytes=1u;
+    app.http.max_request_body_bytes=config->write_credential?config->max_object_bytes:1u;
     app.http.max_response_body_bytes=body_limit;
     app.http.max_buffered_response_body_bytes=body_limit;
     app.workers.workers=1u;
     app.workers.capacity=GATEWAY_WORK_CAPACITY;
     app.workers.reply_bytes=body_limit+GATEWAY_REPLY_OVERHEAD;
-    app.workers.retained_bytes=GATEWAY_WORK_CAPACITY*(app.workers.reply_bytes+GATEWAY_WIRE_OVERHEAD);
+    app.workers.retained_bytes=GATEWAY_WORK_CAPACITY*
+        (app.http.max_request_body_bytes+app.workers.reply_bytes+GATEWAY_WIRE_OVERHEAD);
     app.deadlines.handler_ms=config->read_timeout_ms+GATEWAY_HANDLER_SLACK_MS;
     app.components=&owner->deployment;
     app.component_count=1u;
@@ -206,11 +307,11 @@ int m3_gateway_read_chttp_start_v1(m3_gateway_read_chttp_v1_t *owner,
     return result==SALTS_OK?chttp_application_start(&owner->app):result;
 }
 
-int m3_gateway_read_chttp_port_v1(const m3_gateway_read_chttp_v1_t *owner,uint16_t *port) {
+int m3_gateway_chttp_port_v1(const m3_gateway_chttp_v1_t *owner,uint16_t *port) {
     return owner?chttp_application_port(&owner->app,port):SALTS_EINVAL;
 }
 
-int m3_gateway_read_chttp_close_v1(m3_gateway_read_chttp_v1_t *owner,uint32_t timeout_ms) {
+int m3_gateway_chttp_close_v1(m3_gateway_chttp_v1_t *owner,uint32_t timeout_ms) {
     if(!owner) return SALTS_EINVAL;
     const int result=owner->app.impl?chttp_application_close(&owner->app,timeout_ms):SALTS_OK;
     if(!owner->app.impl) memset(owner,0,sizeof(*owner));
