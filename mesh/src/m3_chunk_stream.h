@@ -47,10 +47,11 @@ typedef enum {
  * CAS result is a local publication fact, not a remote signed receipt. */
 typedef struct {
     m3_chunk_store_v1_t *store;
+    mesh_service_authority_v1_t *authority;
     mesh_service_claim_v1_t claim;
     m3_chunk_cid_v1_t cid;
     mesh_stream_transport_config_v1_t config;
-    uint64_t admission_generation;
+    uint64_t admission_generation,grant_generation,deadline_ms;
     uint8_t *bytes;
     size_t received;
     m3_chunk_stream_state_t state;
@@ -61,8 +62,13 @@ typedef struct {
     uint8_t claimed,created,sealed;
 } m3_chunk_stream_import_v1_t;
 
+/* Pin the original local grant and absolute monotonic application deadline.
+ * The caller supplies the generation from its trusted admission, not a
+ * wire field. Selection and every receive event (especially CLOSE)
+ * enforce this lifetime even before the application progress callback. */
 int m3_chunk_stream_import_init_v1(m3_chunk_stream_import_v1_t *importer,
-    m3_chunk_store_v1_t *store,const mesh_service_claim_v1_t *claim,
+    m3_chunk_store_v1_t *store,mesh_service_authority_v1_t *authority,
+    const mesh_service_claim_v1_t *claim,uint64_t grant_generation,uint64_t deadline_ms,
     const m3_chunk_cid_v1_t *cid,size_t max_bytes,
     const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation);
 /* Exact trusted receiver selection callback for Service Access. The

@@ -26,6 +26,9 @@ typedef struct {
     mesh_transport_endpoint_registry_t *endpoints;
     mesh_transport_endpoint_handle_v1_t endpoint;
     mesh_service_stream_key_v1_t key;
+    mesh_service_authority_v1_t *response_authority;
+    mesh_service_claim_v1_t response_claim;
+    uint64_t response_grant;
     uint64_t payload_size;
     uint8_t expected_owner[32],*bytes;
     size_t frame_limit;

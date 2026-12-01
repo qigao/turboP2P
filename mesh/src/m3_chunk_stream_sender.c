@@ -104,6 +104,10 @@ static int abort_endpoint(m3_chunk_stream_sender_v1_t *s,int result) {
     return drain(s,result);
 }
 static int acquire(m3_chunk_stream_sender_v1_t *s) {
+    if(s->response_authority &&
+       mesh_service_authority_authorize_v1(s->response_authority,&s->response_claim)!=s->response_grant) {
+        s->cancelling=1; s->result=MESH_ERR_UNAUTHORIZED;
+    }
     mesh_service_access_info_v1_t info;
     int rc=mesh_service_access_query_v1(s->access,&s->key,&info);
     if(rc!=MESH_OK) return rc;
@@ -147,6 +151,9 @@ static int stream_progress(m3_chunk_stream_sender_v1_t *s) {
         return drain(s,result);
     }
     if(info.result!=MESH_OK) return abort_endpoint(s,info.result);
+    if(s->response_authority &&
+       mesh_service_authority_authorize_v1(s->response_authority,&s->response_claim)!=s->response_grant)
+        return abort_endpoint(s,MESH_ERR_UNAUTHORIZED);
     if(info.pending) return MESH_ERR_BUSY;
     if(s->cancelling) {
         if(info.secure_state!=MESH_TRANSPORT_SECURE_READY ||
@@ -399,6 +406,12 @@ int m3_chunk_pull_response_start_v1(m3_chunk_pull_receiver_v1_t *r,
     r->state=M3_CHUNK_PULL_RESPONDED;
     if(mesh_service_authority_authorize_v1(r->authority,&r->data_claim)!=r->data_grant)
         return MESH_ERR_UNAUTHORIZED;
-    return start_cid(sender,source,&r->request.cid,r->max_bytes,
+    int rc=start_cid(sender,source,&r->request.cid,r->max_bytes,
         access,endpoints,r->data_claim.responder_node_id,&r->request.delivery,stream,1);
+    if(rc==MESH_OK) {
+        sender->response_authority=r->authority;
+        sender->response_claim=r->data_claim;
+        sender->response_grant=r->data_grant;
+    }
+    return rc;
 }

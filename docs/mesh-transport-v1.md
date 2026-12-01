@@ -953,3 +953,13 @@ generic Stream/Record/Management/Routing semantics are unchanged.
 Actual missing and corrupt source paths qualify scheduler error
 propagation before any successful destination publication. Original
 authorization is mandatory even for a failure terminal.
+
+
+## T1b.3d.9j — Object lifetime fences
+
+Application import pins the original grant and deadline at the receive
+callback itself, independent of client polling order. Pull source
+response pins its original grant across queued acquisition and sends.
+A fresh grant is not a continuation of the old task. Actual request
+barrier regrant and no-response deadline are qualified in the existing
+native fixture. No transport wire change.

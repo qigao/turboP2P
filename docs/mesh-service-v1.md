@@ -355,3 +355,36 @@ unknown-commit mappings are implemented but their distinct real
 fault-injection paths and all timeout/revocation permutations remain
 unqualified. No new transport kind, CI file or test executable.
 Exact-head CI required; workflow/run name T1b.3d.9i.
+
+
+## T1b.3d.9j — Original Object authorization and deadline fences
+
+CI #264 passed exact `db45388`. Bind the Chunk Import itself to its
+original owner-local authorization generation and absolute monotonic
+application deadline. The trusted owner admits this generation before
+initialization; validate at initialization, exact ticket selection and
+the application event boundary before processing OPEN/DATA/CLOSE/CANCEL.
+This closes the event-before-client-progress gap: a later grant or
+expired task must not publish bytes simply because Fabric is progressed
+before the task. An already committed CAS fact is never rolled back.
+The original source Pull response sender also retains its data grant
+generation across Access acquisition and before each application send,
+including a source-error terminal. Revocation aborts its original
+child; no rediscovery or replay under a replacement grant.
+
+Extend the same real Object transfer fixture, after the missing/corrupt
+source gates and explicit source repair. Complete an actual remote
+Pull request, revoke and regrant both data authorizations before
+response admission, and prove the old source response and original
+client both fail UNAUTHORIZED with the new generations live. A second
+fresh real request reaches the response-policy barrier, then waits
+for its original 5-second absolute local deadline without a response.
+Require TIMEOUT, one terminal, no importer or destination publication,
+unchanged scheduler cursor and no automatic retry. Fresh acquisition
+with a distinct epoch completes the original object. These gates
+qualify the request/response barrier, not every in-flight revocation,
+late-CLOSE timing permutation or actual IO/unknown-commit fault
+injection. The callback-boundary fence is production code; further
+native late-response/active-CLOSE qualification remains. No new
+protocol, CI executable, background owner or compatibility API.
+Workflow/run name T1b.3d.9j; exact-head CI required.

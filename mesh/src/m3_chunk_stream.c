@@ -39,12 +39,23 @@ int m3_chunk_stream_scope_v1(mesh_service_scope_v1_t *scope,const m3_chunk_cid_v
     *scope=next;
     return MESH_OK;
 }
+static int import_current(mesh_service_authority_v1_t *authority,const mesh_service_claim_v1_t *claim,
+    uint64_t generation,uint64_t deadline_ms) {
+    uint64_t now=monotonic_ms();
+    if(!now) return MESH_ERR_NETWORK;
+    if(now>=deadline_ms) return MESH_ERR_TIMEOUT;
+    if(mesh_service_authority_authorize_v1(authority,claim)!=generation) return MESH_ERR_UNAUTHORIZED;
+    return MESH_OK;
+}
 int m3_chunk_stream_import_init_v1(m3_chunk_stream_import_v1_t *a,
-    m3_chunk_store_v1_t *store,const mesh_service_claim_v1_t *claim,
+    m3_chunk_store_v1_t *store,mesh_service_authority_v1_t *authority,
+    const mesh_service_claim_v1_t *claim,uint64_t grant_generation,uint64_t deadline_ms,
     const m3_chunk_cid_v1_t *cid,size_t max_bytes,
     const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation) {
-    if(!a || a->store || !store || !store->open || !claim || !valid_cid(cid) ||
-       !config || !admission_generation) return MESH_ERR_INVALID_ARG;
+    if(!a || a->store || !store || !store->open || !authority || !claim || !grant_generation ||
+       !valid_cid(cid) || !config || !admission_generation) return MESH_ERR_INVALID_ARG;
+    int current=import_current(authority,claim,grant_generation,deadline_ms);
+    if(current!=MESH_OK) return current;
     if(cid->size>max_bytes || cid->size>store->max_chunk_bytes) return MESH_ERR_RESOURCE_EXHAUSTED;
     mesh_service_scope_v1_t expected=claim->service;
     int rc=m3_chunk_stream_scope_v1(&expected,cid);
@@ -56,8 +67,9 @@ int m3_chunk_stream_import_init_v1(m3_chunk_stream_import_v1_t *a,
     transport.receiver.max_total_size=cid->size;
     uint8_t *bytes=malloc((size_t)cid->size);
     if(!bytes) return MESH_ERR_NO_MEMORY;
-    *a=(m3_chunk_stream_import_v1_t){.store=store,.claim=*claim,.cid=*cid,
-        .config=transport,.admission_generation=admission_generation,.bytes=bytes};
+    *a=(m3_chunk_stream_import_v1_t){.store=store,.authority=authority,.claim=*claim,.cid=*cid,
+        .config=transport,.admission_generation=admission_generation,.grant_generation=grant_generation,
+        .deadline_ms=deadline_ms,.bytes=bytes};
     return MESH_OK;
 }
 static int reject(m3_chunk_stream_import_v1_t *a,int rc) {
@@ -68,6 +80,8 @@ static int consume(void *context,const mesh_stream_receive_event_v1_t *event) {
     m3_chunk_stream_import_v1_t *a=context;
     if(a->sealed && event->frame.type!=MESH_STREAM_FRAME_CANCEL)
         return reject(a,MESH_ERR_CLOSED);
+    int current=import_current(a->authority,&a->claim,a->grant_generation,a->deadline_ms);
+    if(current!=MESH_OK) return reject(a,current);
     switch(event->frame.type) {
     case MESH_STREAM_FRAME_OPEN:
         if(a->state!=M3_CHUNK_STREAM_AWAIT_OPEN ||
@@ -169,7 +183,9 @@ int m3_chunk_stream_select_receiver_v1(void *context,const mesh_stream_bind_clai
        a->config.receiver.stream_epoch!=claims->stream_epoch ||
        a->admission_generation!=claims->admission_generation) return MESH_ERR_UNAUTHORIZED;
     if(a->claimed) return MESH_ERR_ALREADY_EXISTS;
-    int rc=m3_chunk_stream_receipt_request_id_v1(claims,a->receipt_request_id);
+    int rc=import_current(a->authority,&a->claim,a->grant_generation,a->deadline_ms);
+    if(rc!=MESH_OK) return rc;
+    rc=m3_chunk_stream_receipt_request_id_v1(claims,a->receipt_request_id);
     if(rc!=MESH_OK) return rc;
     a->claimed=1u;
     *config=a->config; *event=consume; *event_context=a;

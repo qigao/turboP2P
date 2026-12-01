@@ -67,8 +67,9 @@ int m3_object_pull_client_begin_response_v1(m3_object_pull_client_v1_t *c,
     if(memcmp(stream->receiver.stream_id,c->response_key.stream_id,MESH_STREAM_ID_SIZE) ||
        stream->receiver.stream_epoch!=c->response_key.stream_epoch)
         return finish(c,MESH_ERR_INVALID_ARG);
-    int rc=m3_chunk_stream_import_init_v1(c->importer,c->destination,&c->data_claim,&c->request.cid,
-        c->max_chunk_bytes,stream,c->response_key.admission_generation);
+    int rc=m3_chunk_stream_import_init_v1(c->importer,c->destination,c->authority,&c->data_claim,
+        c->data_grant,c->deadline_ms,&c->request.cid,c->max_chunk_bytes,stream,
+        c->response_key.admission_generation);
     if(rc!=MESH_OK) return finish(c,rc);
     c->owns_importer=1u; c->state=M3_OBJECT_PULL_RECEIVING;
     return MESH_OK;
