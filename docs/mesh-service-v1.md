@@ -437,3 +437,17 @@ source missing/corrupt, barrier regrant and no-response timeout gates.
 No production protocol, authorization or timeout changes. The
 additional fixture capacities account for the new distinct requests.
 Exact-head CI required; workflow/run name T1b.3d.9k.
+
+
+### T1b.3d.9k — CI #267 error-terminal observation correction
+
+Exact HEAD 22548a6: Core/Data 25/25, Management/Object 21/22.
+The extended native fixture reaches the late-CLOSE receiver rejection,
+then calls the success-only routed_stream_info helper, whose assertion
+requires endpoint result MESH_OK. The actual endpoint result is
+MESH_ERR_NETWORK (-4), the registry's existing mapping for application
+rejection. Query the retained endpoint directly and assert the closed
+secure state, exact endpoint error and original application TIMEOUT
+separately. Preserve the no-CAS-publication and scheduler terminal
+assertions. Do not change the production error mapping, the success-only
+helper, deadlines, authorization, or test selection. Exact-head CI required.

@@ -4623,7 +4623,14 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
                     while(importer->state==M3_CHUNK_STREAM_END && monotonic_ms()<deadline)
                         pump_access(f,access);
                     check_equal(M3_CHUNK_STREAM_FAILED,importer->state);
-                    mesh_transport_endpoint_info_v1_t rejected=routed_stream_info(endpoints[2],client.response);
+                    /* Query the expected error terminal directly. The
+                     * success-only routed_stream_info helper deliberately
+                     * asserts MESH_OK on the endpoint's result. */
+                    mesh_transport_endpoint_info_v1_t rejected={0};
+                    check_equal(MESH_OK,mesh_transport_endpoint_query_v1(
+                        endpoints[2],client.response,&rejected));
+                    check_equal(MESH_TRANSPORT_SECURE_CLOSED,rejected.secure_state);
+                    check_equal(MESH_ERR_NETWORK,rejected.result);
                     check_equal(MESH_ERR_TIMEOUT,rejected.receiver.last_application_result);
                     check_equal(0,client.abort_result);
                     close_rejected_by_callback=1;
