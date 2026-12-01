@@ -4867,14 +4867,10 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
 }
 /* Application-owned request mailbox. Admission only copies one CID;
  * the native transfer driver acts outside the scheduler callback. */
-typedef struct {
-    m3_chunk_cid_v1_t cid;
-    size_t submitted;
-} object_requests_t;
-static int request_object_cid(void *context,const m3_chunk_cid_v1_t *cid) {
-    object_requests_t *requests=context;
-    requests->cid=*cid; ++requests->submitted;
-    return MESH_OK;
+static m3_chunk_cid_v1_t pending_object_cid(const m3_object_transfer_v1_t *task) {
+    m3_chunk_cid_v1_t cid={0};
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_pending_v1(task,&cid));
+    return cid;
 }
 static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_transport_endpoint_registry_t *endpoints[3],mesh_service_authority_v1_t *auth[3],
@@ -5076,7 +5072,6 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
     m3_chunk_pull_handle_v1_t handle[2]={{0}};
     m3_object_pull_client_v1_t client[2]={{0}};
     m3_object_transfer_v1_t task[2]={{0}};
-    object_requests_t mailbox[2]={{0}};
     m3_chunk_stream_import_v1_t importer[2]={{0}};
     m3_chunk_store_v1_t c_store={0};
     m3_chunk_store_v1_t *stores[2]={&c_store,destination};
@@ -5113,10 +5108,11 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
             manifest_bytes,got,&created));
         check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(stores[i],&whole[i],0u,0u,NULL,&got));
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task[i],stores[i],&manifest[i],
-            &whole[i],sizeof(bytes[i]),request_object_cid,&mailbox[i]));
+            &whole[i],sizeof(bytes[i])));
         check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task[i]));
-        check_equal(1u,mailbox[i].submitted);
-        check_equal(whole[i].digest,mailbox[i].cid.digest,32u);
+        check_equal(0u,task[i].admitted_count);
+        m3_chunk_cid_v1_t needed=pending_object_cid(&task[i]);
+        check_equal(whole[i].digest,needed.digest,32u);
         /* Preserve the Object service identity; bind a distinct resource
          * to each ordered certified responder principal. */
         memcpy(data[i].responder_node_id,forward[i]->responder_node_id,32u);
@@ -5162,6 +5158,12 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
     for(size_t i=0;i<2u;++i) check_equal(MESH_OK,m3_object_pull_client_start_v1(&client[i],
         &task[i],access[i+1u],endpoints[i+1u],auth[i+1u],stores[i],&importer[i],&data[i],&request[i],
         &tickets[i],&request_config[i],1200u,monotonic_ms()+35000u));
+    for(size_t i=0;i<2u;++i) {
+        check_equal(M3_OBJECT_TRANSFER_WAITING,task[i].state);
+        check_equal(1u,task[i].admitted_count);
+        m3_chunk_cid_v1_t no_pending={0};
+        check_equal(M3_OBJECT_TRANSFER_INVALID_STATE,m3_object_transfer_pending_v1(&task[i],&no_pending));
+    }
     uint64_t deadline=monotonic_ms()+10000u;
     while(monotonic_ms()<deadline) {
         pump_access(f,access);
@@ -5309,7 +5311,7 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
         m3_chunk_pull_info_v1_t info=object_pull_info(registry,handle[i]);
         check_equal(i?expected:MESH_OK,completed[i]);
         check_equal(M3_CHUNK_PULL_SERVER_DONE,info.state);
-        check_equal(1u,mailbox[i].submitted);
+        check_equal(1u,task[i].admitted_count);
         size_t got=0u;
         m3_object_snapshot_v1_t snapshot={0};
         if(i==1u && failed) {
@@ -5406,21 +5408,24 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     check_equal(M3_CHUNK_STORE_OK,m3_object_prepare_local_v1(source,&object_cid,bytes,sizeof(bytes),
         sizeof(bytes),1200u,NULL,&manifest_cid));
     m3_object_transfer_v1_t task={0};
-    object_requests_t requests={0};
     m3_object_snapshot_v1_t snapshot={0};
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
-        &object_cid,sizeof(bytes),request_object_cid,&requests));
+        &object_cid,sizeof(bytes)));
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-    check_equal(1u,requests.submitted);
-    check_equal(manifest_cid.digest,requests.cid.digest,32u);
+    check_equal(0u,task.admitted_count);
+    m3_chunk_cid_v1_t needed=pending_object_cid(&task);
+    check_equal(manifest_cid.digest,needed.digest,32u);
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-    check_equal(1u,requests.submitted);
+    check_equal(0u,task.admitted_count);
+    needed=pending_object_cid(&task);
+    check_equal(manifest_cid.digest,needed.digest,32u);
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_take_v1(&task,&snapshot));
-    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_destroy_v1(&task));
-    check_equal(M3_OBJECT_TRANSFER_INVALID_ARG,m3_object_transfer_complete_v1(&task,&second_cid,MESH_OK,M3_CHUNK_STORE_OK));
+    check_equal(M3_OBJECT_TRANSFER_INVALID_ARG,m3_object_transfer_admit_v1(&task,&second_cid,MESH_OK));
+    check_equal(M3_OBJECT_TRANSFER_INVALID_STATE,m3_object_transfer_complete_v1(&task,&needed,MESH_OK,M3_CHUNK_STORE_OK));
+    check_equal(M3_OBJECT_TRANSFER_NEED_REQUEST,task.state);
     int delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
         management,importer,source,destination,
-        &requests.cid,original,original_request,4u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
+        &needed,original,original_request,4u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
     check_equal(MESH_OK,delivered);
     check_equal(M3_OBJECT_TRANSFER_SCANNING,task.state);
     m3_object_manifest_owned_v2_t rejected={0};
@@ -5433,36 +5438,48 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     check_equal(second_cid.digest,task.manifest.manifest.chunks[1].digest,32u);
     check_equal(third_cid.digest,task.manifest.manifest.chunks[2].digest,32u);
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-    check_equal(2u,requests.submitted);
+    check_equal(1u,task.admitted_count);
     check_equal(1u,task.cursor);
-    check_equal(second_cid.digest,requests.cid.digest,32u); /* skip verified first CID */
+    needed=pending_object_cid(&task);
+    check_equal(second_cid.digest,needed.digest,32u); /* skip verified first CID */
     check_equal(M3_OBJECT_SNAPSHOT_NOT_FOUND,m3_object_snapshot_load_v1(destination,&object_cid,
         &task.manifest.manifest,sizeof(bytes),&snapshot));
     check_true(!snapshot.initialized && !snapshot.bytes);
     delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
         management,importer,source,destination,
-        &requests.cid,original,original_request,5u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
+        &needed,original,original_request,5u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
     check_equal(MESH_OK,delivered);
     check_equal(M3_OBJECT_TRANSFER_SCANNING,task.state);
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-    check_equal(3u,requests.submitted);
+    check_equal(2u,task.admitted_count);
     check_equal(2u,task.cursor);
-    check_equal(third_cid.digest,requests.cid.digest,32u);
+    needed=pending_object_cid(&task);
+    check_equal(third_cid.digest,needed.digest,32u);
     /* Real third stream is cancelled after one DATA write. Retain the
      * task until the actual endpoint owners have drained. */
     delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
         management,importer,source,destination,
-        &requests.cid,original,original_request,6u,1,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
+        &needed,original,original_request,6u,1,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
     check_equal(MESH_ERR_CLOSED,delivered);
     check_equal(M3_OBJECT_TRANSFER_STOPPED,task.state);
     check_equal(M3_OBJECT_TRANSFER_CANCELLED,m3_object_transfer_progress_v1(&task));
     check_equal(M3_OBJECT_TRANSFER_CANCELLED,m3_object_transfer_take_v1(&task,&snapshot));
-    check_equal(3u,requests.submitted);
+    check_equal(3u,task.admitted_count);
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
-    /* Discard the original task, mailbox, association lifetimes and
+    /* Discard the original task, association lifetimes and
      * opened destination CAS. A fresh task gets only trusted CIDs. */
     m3_chunk_store_close_v1(destination);
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_open_v1(destination,destination_root,1200u));
+    /* A planned but unadmitted missing CID has no network borrower.
+     * Cancel it without a synthetic completion and release the task. */
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
+        &object_cid,sizeof(bytes)));
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+    needed=pending_object_cid(&task);
+    check_equal(third_cid.digest,needed.digest,32u);
+    check_equal(M3_OBJECT_TRANSFER_CANCELLED,m3_object_transfer_cancel_v1(&task));
+    check_equal(0u,task.admitted_count);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
     /* Actual source failures, not synthetic terminal injection. The
      * third CID is absent, then physically corrupt at the same size.
      * The client must receive exact authenticated terminal errors before
@@ -5471,6 +5488,17 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     char hex[65],path[M3_CHUNK_STORE_PATH_MAX];
     mesh_test_bytes_to_hex(third_cid.digest,32u,hex,sizeof(hex));
     (void)snprintf(path,sizeof(path),"%s/%.2s/%s.chunk",source->chunks_path,hex,hex+2u);
+    /* The policy owner can decline an exact pending CID without
+     * claiming that a network child was admitted. No retry occurs. */
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
+        &object_cid,sizeof(bytes)));
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+    needed=pending_object_cid(&task);
+    check_equal(M3_OBJECT_TRANSFER_DELIVERY_FAILED,m3_object_transfer_admit_v1(&task,&needed,MESH_ERR_UNAUTHORIZED));
+    check_equal(MESH_ERR_UNAUTHORIZED,task.delivery_result);
+    check_equal(0u,task.admitted_count);
+    check_equal(M3_OBJECT_TRANSFER_DELIVERY_FAILED,m3_object_transfer_progress_v1(&task));
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
     const m3_chunk_store_result_t failures[2]={M3_CHUNK_STORE_NOT_FOUND,M3_CHUNK_STORE_CORRUPT};
     const int errors[2]={MESH_ERR_NOT_FOUND,MESH_ERR_CONFLICT};
     for(size_t i=0;i<2u;++i) {
@@ -5481,16 +5509,16 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
             fs_buf_t data={(char *)corrupt,sizeof(corrupt)};
             check_equal(0,fs_write_file(path,&data));
         }
-        object_requests_t failed={0};
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
-            &object_cid,sizeof(bytes),request_object_cid,&failed));
+            &object_cid,sizeof(bytes)));
         check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-        check_equal(1u,failed.submitted);
+        check_equal(0u,task.admitted_count);
         check_equal(2u,task.cursor);
-        check_equal(third_cid.digest,failed.cid.digest,32u);
+        needed=pending_object_cid(&task);
+        check_equal(third_cid.digest,needed.digest,32u);
         delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
             management,importer,source,destination,
-            &failed.cid,original,original_request,7u+i,0,failures[i],OBJECT_LIFETIME_NORMAL,&task);
+            &needed,original,original_request,7u+i,0,failures[i],OBJECT_LIFETIME_NORMAL,&task);
         check_equal(errors[i],delivered);
         check_equal(errors[i],task.delivery_result);
         check_equal(M3_OBJECT_TRANSFER_FAILED,task.state);
@@ -5498,7 +5526,7 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
         check_equal(M3_OBJECT_TRANSFER_DELIVERY_FAILED,m3_object_transfer_progress_v1(&task));
         check_equal(M3_OBJECT_TRANSFER_DELIVERY_FAILED,m3_object_transfer_take_v1(&task,&snapshot));
         check_true(!snapshot.initialized && !snapshot.bytes);
-        check_equal(1u,failed.submitted);
+        check_equal(1u,task.admitted_count);
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
     }
     /* Explicit administrator repair and a fresh request, no automatic
@@ -5520,16 +5548,16 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
 #endif
     };
     for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
-        object_requests_t failed={0};
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
-            &object_cid,sizeof(bytes),request_object_cid,&failed));
+            &object_cid,sizeof(bytes)));
         check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-        check_equal(1u,failed.submitted);
+        check_equal(0u,task.admitted_count);
         check_equal(2u,task.cursor);
-        check_equal(third_cid.digest,failed.cid.digest,32u);
+        needed=pending_object_cid(&task);
+        check_equal(third_cid.digest,needed.digest,32u);
         delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
             management,importer,source,destination,
-            &failed.cid,original,original_request,9u+i,0,M3_CHUNK_STORE_OK,cases[i],&task);
+            &needed,original,original_request,9u+i,0,M3_CHUNK_STORE_OK,cases[i],&task);
         check_equal(terminal_errors[i],delivered);
         check_equal(terminal_errors[i],task.delivery_result);
         check_equal(M3_OBJECT_TRANSFER_FAILED,task.state);
@@ -5539,23 +5567,23 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
         check_equal(failure,m3_object_transfer_progress_v1(&task));
         check_equal(failure,m3_object_transfer_take_v1(&task,&snapshot));
         check_true(!snapshot.initialized && !snapshot.bytes);
-        check_equal(1u,failed.submitted);
+        check_equal(1u,task.admitted_count);
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
     }
-    object_requests_t resumed={0};
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
-        &object_cid,sizeof(bytes),request_object_cid,&resumed));
+        &object_cid,sizeof(bytes)));
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-    check_equal(1u,resumed.submitted);
+    check_equal(0u,task.admitted_count);
     check_equal(2u,task.cursor);
-    check_equal(third_cid.digest,resumed.cid.digest,32u);
+    needed=pending_object_cid(&task);
+    check_equal(third_cid.digest,needed.digest,32u);
     delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
         management,importer,source,destination,
-        &resumed.cid,original,original_request,14u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
+        &needed,original,original_request,14u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task);
     check_equal(MESH_OK,delivered);
     check_equal(M3_OBJECT_TRANSFER_SCANNING,task.state);
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_progress_v1(&task));
-    check_equal(1u,resumed.submitted);
+    check_equal(1u,task.admitted_count);
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_take_v1(&task,&snapshot));
     check_equal(sizeof(bytes),snapshot.size); check_equal(bytes,snapshot.bytes,sizeof(bytes));
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
@@ -5565,15 +5593,16 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
      * successful recovery gate. Fail the actual destination directory
      * fsync after rename. The file exists but the old CAS owner is fenced. */
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_delete_v1(destination,&third_cid));
-    object_requests_t unknown={0};
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
-        &object_cid,sizeof(bytes),request_object_cid,&unknown));
+        &object_cid,sizeof(bytes)));
     check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-    check_equal(1u,unknown.submitted);
+    check_equal(0u,task.admitted_count);
     check_equal(2u,task.cursor);
+    needed=pending_object_cid(&task);
+    check_equal(third_cid.digest,needed.digest,32u);
     delivered=transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,pull_receiver,
         management,importer,source,destination,
-        &unknown.cid,original,original_request,15u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_STORAGE_UNKNOWN,&task);
+        &needed,original,original_request,15u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_STORAGE_UNKNOWN,&task);
     check_equal(MESH_ERR_UNKNOWN_COMMIT,delivered);
     check_equal(M3_CHUNK_STORE_COMMIT_UNKNOWN,task.storage_result);
     check_equal(MESH_ERR_UNKNOWN_COMMIT,task.delivery_result);
@@ -5582,7 +5611,7 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     check_equal(M3_OBJECT_TRANSFER_STORAGE_FAILED,m3_object_transfer_progress_v1(&task));
     check_equal(M3_OBJECT_TRANSFER_STORAGE_FAILED,m3_object_transfer_take_v1(&task,&snapshot));
     check_true(!snapshot.initialized && !snapshot.bytes);
-    check_equal(1u,unknown.submitted);
+    check_equal(1u,task.admitted_count);
     size_t fenced_read=0u;
     uint8_t fenced_created=0u;
     check_equal(M3_CHUNK_STORE_COMMIT_UNKNOWN,m3_chunk_store_read_range_v1(destination,
@@ -5612,11 +5641,10 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     check_equal(bytes+2400u,recovered,sizeof(recovered));
 #endif
     /* A completely cached object admits no transfer on a fresh task. */
-    object_requests_t cached={0};
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
-        &object_cid,sizeof(bytes),request_object_cid,&cached));
+        &object_cid,sizeof(bytes)));
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_progress_v1(&task));
-    check_equal(0u,cached.submitted);
+    check_equal(0u,task.admitted_count);
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_take_v1(&task,&snapshot));
     check_equal(sizeof(bytes),snapshot.size); check_equal(bytes,snapshot.bytes,sizeof(bytes));
     m3_object_snapshot_destroy_v1(&snapshot);

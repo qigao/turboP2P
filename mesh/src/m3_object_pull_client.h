@@ -42,9 +42,10 @@ typedef struct {
     uint8_t owns_importer,accepted;
 } m3_object_pull_client_v1_t;
 
-/* Start the scheduler's exact WAITING CID with a bounded absolute local
- * deadline across both directions. Failure before admission leaves the
- * scheduler's pending child with its caller; success owns its terminal. */
+/* Start the scheduler's exact NEED_REQUEST CID with a bounded absolute
+ * local deadline across both directions. Invalid/mismatched arguments
+ * leave the pending CID untouched. Actual admission errors terminate
+ * the task with no child; success enters WAITING and owns its terminal. */
 int m3_object_pull_client_start_v1(m3_object_pull_client_v1_t *client,
     m3_object_transfer_v1_t *task,mesh_service_access_t *access,
     mesh_transport_endpoint_registry_t *endpoints,mesh_service_authority_v1_t *authority,

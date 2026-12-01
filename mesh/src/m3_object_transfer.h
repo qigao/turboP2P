@@ -20,6 +20,7 @@ typedef enum {
 typedef enum {
     M3_OBJECT_TRANSFER_EMPTY=0,
     M3_OBJECT_TRANSFER_SCANNING,
+    M3_OBJECT_TRANSFER_NEED_REQUEST,
     M3_OBJECT_TRANSFER_WAITING,
     M3_OBJECT_TRANSFER_CANCELLING,
     M3_OBJECT_TRANSFER_READY,
@@ -28,19 +29,10 @@ typedef enum {
     M3_OBJECT_TRANSFER_TAKEN
 } m3_object_transfer_state_t;
 
-/* Submit exactly one CID to the trusted application transfer owner.
- * Zero admits a child, nonzero is its exact admission error. On success,
- * report its one terminal through complete, outside the admission call
- * and only after the original network/receiver borrowers have drained.
- * The CID pointer is borrowed for this call; copy it before returning.
- * The owner, not the scheduler, selects and authorizes the real Service
- * Access acquisition. No implicit policy, retries, or background polling. */
-typedef int (*m3_object_transfer_request_fn)(void *context,const m3_chunk_cid_v1_t *cid);
-
-/* One bounded, serialized application task. Store and callback context
- * are borrowed. The only durable progress is verified local CAS bytes.
- * Recreate from the same trusted manifest/object CIDs to resume; no
- * saved cursor, progress database, or unverified partial-byte checkpoint.
+/* One bounded, serialized application task. The store is borrowed.
+ * The only durable progress is verified local CAS bytes. Recreate from
+ * trusted manifest/object CIDs to resume. NEED_REQUEST exposes one exact
+ * CID but owns no network child; WAITING owns an admitted child.
  * Keep the task alive until its admitted child reports the terminal. */
 typedef struct {
     const m3_chunk_store_v1_t *store;
@@ -48,8 +40,7 @@ typedef struct {
     size_t max_bytes,cursor;
     m3_object_manifest_owned_v2_t manifest;
     m3_object_snapshot_v1_t snapshot;
-    m3_object_transfer_request_fn request;
-    void *context;
+    size_t admitted_count;
     m3_object_transfer_state_t state;
     m3_object_transfer_result_t result;
     m3_chunk_store_result_t storage_result;
@@ -61,12 +52,22 @@ typedef struct {
  * independently supplied by the trusted application. */
 m3_object_transfer_result_t m3_object_transfer_init_v1(m3_object_transfer_v1_t *task,
     const m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *manifest,
-    const m3_chunk_cid_v1_t *object,size_t max_bytes,
-    m3_object_transfer_request_fn request,void *context);
-/* Verify the existing manifest/chunks, admit at most one missing CID,
- * or reconstruct the complete snapshot. BUSY while the child is pending.
- * A terminal error remains terminal; no automatic re-admission. */
+    const m3_chunk_cid_v1_t *object,size_t max_bytes);
+/* Verify the existing manifest/chunks, expose at most one missing CID,
+ * or reconstruct the complete snapshot. BUSY while policy or a real
+ * child is pending. A terminal error remains terminal; no automatic
+ * re-admission or callback/mailbox. */
 m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1_t *task);
+/* Copy the one missing CID while NEED_REQUEST. This is an observation,
+ * not ownership or permission. Repeat queries do not admit children. */
+m3_object_transfer_result_t m3_object_transfer_pending_v1(const m3_object_transfer_v1_t *task,
+    m3_chunk_cid_v1_t *out);
+/* Record the actual outcome of trusted policy/child admission for that
+ * exact CID. Success transfers the one child terminal obligation to
+ * its owner and enters WAITING; error terminates without a child.
+ * Calls are serialized; no reentrant progress during admission. */
+m3_object_transfer_result_t m3_object_transfer_admit_v1(m3_object_transfer_v1_t *task,
+    const m3_chunk_cid_v1_t *cid,int admission_result);
 /* Success from the child is not proof of durable data: independently
  * verify the exact CID in local CAS before advancing. Pass the actual
  * local import storage result (OK if no local storage failure occurred).
@@ -75,8 +76,9 @@ m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1
  * No unrelated CID completion or implicit retry. */
 m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1_t *task,
     const m3_chunk_cid_v1_t *cid,int delivery_result,m3_chunk_store_result_t storage_result);
-/* Stop scheduling. BUSY means the caller must cancel/drain the admitted
- * child and deliver its terminal. Already committed CAS chunks remain. */
+/* Stop scheduling. NEED_REQUEST can be cancelled immediately. BUSY
+ * means the caller must cancel/drain the actual admitted child and
+ * deliver its terminal. Already committed CAS chunks remain. */
 m3_object_transfer_result_t m3_object_transfer_cancel_v1(m3_object_transfer_v1_t *task);
 /* Transfer ownership of the verified snapshot exactly once. */
 m3_object_transfer_result_t m3_object_transfer_take_v1(m3_object_transfer_v1_t *task,

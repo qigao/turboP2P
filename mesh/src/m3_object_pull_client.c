@@ -6,6 +6,10 @@ static int same_cid(const m3_chunk_cid_v1_t *a,const m3_chunk_cid_v1_t *b) {
     return a->hash_algorithm==b->hash_algorithm && a->size==b->size &&
         !memcmp(a->digest,b->digest,sizeof(a->digest));
 }
+static int admission_failed(m3_object_transfer_v1_t *task,const m3_chunk_cid_v1_t *cid,int rc) {
+    (void)m3_object_transfer_admit_v1(task,cid,rc);
+    return rc;
+}
 static int finish(m3_object_pull_client_v1_t *c,int rc) {
     const m3_chunk_store_result_t storage=c->owns_importer?
         c->importer->storage_result:M3_CHUNK_STORE_OK;
@@ -36,17 +40,18 @@ int m3_object_pull_client_start_v1(m3_object_pull_client_v1_t *c,
     const mesh_stream_mgmt_ticket_request_v1_t *pull_ticket,
     const mesh_stream_transport_config_v1_t *pull_stream,size_t max_bytes,uint64_t deadline_ms) {
     if(!c || c->state!=M3_OBJECT_PULL_EMPTY || !task ||
-       task->state!=M3_OBJECT_TRANSFER_WAITING || !access || !endpoints || !authority ||
+       task->state!=M3_OBJECT_TRANSFER_NEED_REQUEST || !access || !endpoints || !authority ||
        !destination || task->store!=destination || !importer || importer->store ||
        !data_claim || !request || !pull_ticket || !pull_stream ||
        !same_cid(&task->pending_cid,&request->cid)) return MESH_ERR_INVALID_ARG;
     if(!request->cid.size || request->cid.size>max_bytes ||
-       request->cid.size>destination->max_chunk_bytes) return MESH_ERR_RESOURCE_EXHAUSTED;
+       request->cid.size>destination->max_chunk_bytes)
+        return admission_failed(task,&request->cid,MESH_ERR_RESOURCE_EXHAUSTED);
     uint64_t now=monotonic_ms();
-    if(!now) return MESH_ERR_NETWORK;
-    if(now>=deadline_ms) return MESH_ERR_TIMEOUT;
+    if(!now) return admission_failed(task,&request->cid,MESH_ERR_NETWORK);
+    if(now>=deadline_ms) return admission_failed(task,&request->cid,MESH_ERR_TIMEOUT);
     uint64_t grant=mesh_service_authority_authorize_v1(authority,data_claim);
-    if(!grant) return MESH_ERR_UNAUTHORIZED;
+    if(!grant) return admission_failed(task,&request->cid,MESH_ERR_UNAUTHORIZED);
     m3_object_pull_client_v1_t next={.task=task,.access=access,.endpoints=endpoints,
         .authority=authority,.destination=destination,.importer=importer,.request=*request,
         .data_claim=*data_claim,.data_grant=grant,.deadline_ms=deadline_ms,
@@ -56,7 +61,10 @@ int m3_object_pull_client_start_v1(m3_object_pull_client_v1_t *c,
     next.response_key.admission_generation=request->delivery.admission_generation;
     int rc=m3_chunk_pull_sender_start_v1(&next.request_sender,data_claim,request,
         access,endpoints,pull_ticket,pull_stream);
-    if(rc!=MESH_OK) return rc;
+    if(rc!=MESH_OK) return admission_failed(task,&request->cid,rc);
+    /* All exact pending-CID/state preconditions were checked above.
+     * Access start queues synchronously, without application callbacks. */
+    (void)m3_object_transfer_admit_v1(task,&request->cid,MESH_OK);
     *c=next;
     return MESH_OK;
 }

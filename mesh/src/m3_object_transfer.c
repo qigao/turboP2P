@@ -12,21 +12,37 @@ static m3_object_transfer_result_t fail(m3_object_transfer_v1_t *t,m3_object_tra
 }
 m3_object_transfer_result_t m3_object_transfer_init_v1(m3_object_transfer_v1_t *t,
     const m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *manifest,
-    const m3_chunk_cid_v1_t *object,size_t max_bytes,
-    m3_object_transfer_request_fn request,void *context) {
+    const m3_chunk_cid_v1_t *object,size_t max_bytes) {
     if(!t || t->state!=M3_OBJECT_TRANSFER_EMPTY || !store || !store->open ||
-       !manifest || !object || !max_bytes || !request)
+       !manifest || !object || !max_bytes)
         return M3_OBJECT_TRANSFER_INVALID_ARG;
     *t=(m3_object_transfer_v1_t){.store=store,.manifest_cid=*manifest,.object_cid=*object,
-        .max_bytes=max_bytes,.request=request,.context=context,.state=M3_OBJECT_TRANSFER_SCANNING};
+        .max_bytes=max_bytes,.state=M3_OBJECT_TRANSFER_SCANNING};
     return M3_OBJECT_TRANSFER_OK;
 }
-static m3_object_transfer_result_t admit(m3_object_transfer_v1_t *t,const m3_chunk_cid_v1_t *cid) {
+static m3_object_transfer_result_t need_request(m3_object_transfer_v1_t *t,const m3_chunk_cid_v1_t *cid) {
     t->pending_cid=*cid;
-    t->state=M3_OBJECT_TRANSFER_WAITING;
-    t->delivery_result=t->request(t->context,&t->pending_cid);
-    if(t->delivery_result!=0) return fail(t,M3_OBJECT_TRANSFER_DELIVERY_FAILED);
+    t->state=M3_OBJECT_TRANSFER_NEED_REQUEST;
     return M3_OBJECT_TRANSFER_BUSY;
+}
+m3_object_transfer_result_t m3_object_transfer_pending_v1(const m3_object_transfer_v1_t *t,
+    m3_chunk_cid_v1_t *out) {
+    if(!t || !out) return M3_OBJECT_TRANSFER_INVALID_ARG;
+    if(t->state!=M3_OBJECT_TRANSFER_NEED_REQUEST) return M3_OBJECT_TRANSFER_INVALID_STATE;
+    *out=t->pending_cid;
+    return M3_OBJECT_TRANSFER_OK;
+}
+m3_object_transfer_result_t m3_object_transfer_admit_v1(m3_object_transfer_v1_t *t,
+    const m3_chunk_cid_v1_t *cid,int admission_result) {
+    if(!t || !cid) return M3_OBJECT_TRANSFER_INVALID_ARG;
+    if(t->state!=M3_OBJECT_TRANSFER_NEED_REQUEST) return M3_OBJECT_TRANSFER_INVALID_STATE;
+    if(!same_cid(cid,&t->pending_cid)) return M3_OBJECT_TRANSFER_INVALID_ARG;
+    t->delivery_result=admission_result;
+    t->storage_result=M3_CHUNK_STORE_OK;
+    if(admission_result!=0) return fail(t,M3_OBJECT_TRANSFER_DELIVERY_FAILED);
+    ++t->admitted_count;
+    t->state=M3_OBJECT_TRANSFER_WAITING;
+    return M3_OBJECT_TRANSFER_OK;
 }
 static m3_chunk_store_result_t load_manifest(m3_object_transfer_v1_t *t) {
     return m3_object_manifest_load_cas_v2(t->store,&t->manifest_cid,&t->object_cid,
@@ -35,6 +51,7 @@ static m3_chunk_store_result_t load_manifest(m3_object_transfer_v1_t *t) {
 m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1_t *t) {
     if(!t) return M3_OBJECT_TRANSFER_INVALID_ARG;
     switch(t->state) {
+    case M3_OBJECT_TRANSFER_NEED_REQUEST:
     case M3_OBJECT_TRANSFER_WAITING:
     case M3_OBJECT_TRANSFER_CANCELLING: return M3_OBJECT_TRANSFER_BUSY;
     case M3_OBJECT_TRANSFER_READY: return M3_OBJECT_TRANSFER_OK;
@@ -46,13 +63,13 @@ m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1
     if(!t->manifest.manifest.version) {
         t->storage_result=load_manifest(t);
         if(t->storage_result==M3_CHUNK_STORE_NOT_FOUND)
-            return admit(t,&t->manifest_cid);
+            return need_request(t,&t->manifest_cid);
         if(t->storage_result!=M3_CHUNK_STORE_OK) return fail(t,M3_OBJECT_TRANSFER_STORAGE_FAILED);
     }
     t->storage_result=m3_object_manifest_next_missing_v2(t->store,&t->manifest.manifest,&t->cursor);
     if(t->storage_result!=M3_CHUNK_STORE_OK) return fail(t,M3_OBJECT_TRANSFER_STORAGE_FAILED);
     if(t->cursor<t->manifest.manifest.chunk_count)
-        return admit(t,&t->manifest.manifest.chunks[t->cursor]);
+        return need_request(t,&t->manifest.manifest.chunks[t->cursor]);
     t->snapshot_result=m3_object_snapshot_load_v1(t->store,&t->object_cid,
         &t->manifest.manifest,t->max_bytes,&t->snapshot);
     if(t->snapshot_result!=M3_OBJECT_SNAPSHOT_OK) return fail(t,M3_OBJECT_TRANSFER_SNAPSHOT_FAILED);
@@ -92,6 +109,7 @@ m3_object_transfer_result_t m3_object_transfer_cancel_v1(m3_object_transfer_v1_t
         t->state=M3_OBJECT_TRANSFER_CANCELLING;
         return M3_OBJECT_TRANSFER_BUSY;
     case M3_OBJECT_TRANSFER_SCANNING:
+    case M3_OBJECT_TRANSFER_NEED_REQUEST:
         t->state=M3_OBJECT_TRANSFER_STOPPED;
         t->result=M3_OBJECT_TRANSFER_CANCELLED;
         return M3_OBJECT_TRANSFER_CANCELLED;
@@ -104,7 +122,8 @@ m3_object_transfer_result_t m3_object_transfer_take_v1(m3_object_transfer_v1_t *
     if(!t || !out || out->initialized || out->bytes) return M3_OBJECT_TRANSFER_INVALID_ARG;
     if(t->state==M3_OBJECT_TRANSFER_FAILED || t->state==M3_OBJECT_TRANSFER_STOPPED) return t->result;
     if(t->state!=M3_OBJECT_TRANSFER_READY)
-        return t->state==M3_OBJECT_TRANSFER_SCANNING || t->state==M3_OBJECT_TRANSFER_WAITING ||
+        return t->state==M3_OBJECT_TRANSFER_SCANNING || t->state==M3_OBJECT_TRANSFER_NEED_REQUEST ||
+            t->state==M3_OBJECT_TRANSFER_WAITING ||
             t->state==M3_OBJECT_TRANSFER_CANCELLING?M3_OBJECT_TRANSFER_BUSY:M3_OBJECT_TRANSFER_INVALID_STATE;
     *out=t->snapshot;
     memset(&t->snapshot,0,sizeof(t->snapshot));

@@ -1030,3 +1030,13 @@ destination staging fsync failure during concurrent actual Object
 responses. The healthy routed peer retains its original grants,
 independent credit and verified CAS completion. No shared transport
 shutdown, retry, or protocol change.
+
+
+## T1b.3d.9r — Object application admission boundary
+
+A missing CID is only a plan until the trusted application
+admits its real Pull child. Explicit NEED_REQUEST and WAITING
+states distinguish policy from transport ownership. Admission
+errors and cancellation before admission do not retain a native
+borrower; an admitted child still requires checked terminal
+drain. No Transport protocol change.

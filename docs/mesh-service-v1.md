@@ -654,3 +654,29 @@ unchanged. No new CI file or test executable. Linux storage
 injection qualifies the local pre-publication IO failure; the
 existing single-peer unknown-commit qualification remains.
 Exact-head CI required; workflow/run name T1b.3d.9q.
+
+
+## T1b.3d.9r — Explicit Object admission ownership
+
+CI #275 passed exact 6859828. Remove the scheduler's external
+request callback/mailbox. Scanning exposes one stable missing
+CID in NEED_REQUEST; no network child exists yet. Repeated
+progress/pending observations do not admit anything. The
+trusted policy owner may decline or cancel the planned request
+without inventing a child terminal or retaining the task.
+The formal Pull Client records the exact result of its
+synchronous Access admission: only success enters WAITING
+and owns the original child's one terminal. Admission failures
+preserve the delivery error and admit no child. No successful
+completion before admission, wrong-CID admission, automatic
+retry, compatibility callback, or duplicate scheduler. Existing
+CAS verification and checked drain remain the only way to
+advance an admitted request. Track actual admitted_count, not
+callback notifications. Migrate every prior Object gate to the
+explicit pending/actual admission contract and add pre-admission
+cancel and policy-refusal checks to the existing real fixture.
+The trusted owner still supplies independently authorized
+ticket/stream policy; this does not yet provide unrestricted
+dynamic gateway provisioning. No new network owner, wire type,
+CI file or executable. Exact-head CI required; workflow/run
+name T1b.3d.9r.
