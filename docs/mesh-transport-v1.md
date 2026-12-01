@@ -1010,3 +1010,14 @@ owners. Same-peer request concurrency, exact key dispatch,
 capacity, terminal retention, cancellation isolation and stale
 slot handles are exercised on the existing native fixture.
 No new transport protocol.
+
+
+## T1b.3d.9p — Concurrent distinct-peer data endpoints
+
+The existing three-node native fixture now provisions two distinct
+certified Object clients on one source registry and requires two
+simultaneously acquired real response endpoints before DATA begins.
+One path is routed through the relay, the other serves the relay's
+own client. Destination CAS and scheduler completion remain
+independent. Directional policies remain explicit and owner-local.
+No change to the Transport wire.

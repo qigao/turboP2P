@@ -594,3 +594,32 @@ alias or compatibility layer. Both the sender implementation and
 Object Pull client include this header. Keep all registry behavior,
 concurrent native qualification and workflow/run caption unchanged.
 The new concurrency tests have not yet run; exact-head CI required.
+
+
+## T1b.3d.9p — Multi-peer concurrent Object delivery
+
+CI #273 passed exact 51182e1. Extend the existing real A-B-C
+fixture with two independently authorized Object clients and a
+shared source Pull registry. C communicates over the actual B relay,
+while B has its own direct path. Each client owns its own CAS, a
+verified local manifest, a missing CID, scheduler and Pull client.
+The trusted owner explicitly retires the prior C association, installs
+the two reverse management policies and admits the two authenticated
+requests. Drain both request directions before changing policy;
+install both forward directions. Hold the shared source registry
+until both actual data acquisitions are available and both client
+endpoints have been accepted. One registry progress takes both
+senders; assert both STREAMING with zero DATA admitted before
+allowing further progress. Drive both real responses through the
+existing typed Stream/CAS path. Require separate committed chunks,
+one scheduler submission per client, distinct verified complete
+snapshots and absence of the other client's CID in each destination.
+Close/reopen the new C CAS and verify its persisted bytes. Retain
+the renewed C forward policy for the existing final transit
+revocation qualification and outer checked cleanup. Adjust only
+fixture grant/ticket/catalog capacities for the independent peers.
+No new production API, transport, network owner or test executable.
+Prior same-peer cancellation and stale-handle gates remain intact.
+This gate does not claim every cross-peer fault/cancellation
+permutation, nor dynamic namespace/gateway provisioning.
+Exact-head CI required; workflow/run name T1b.3d.9p.
