@@ -903,3 +903,13 @@ Manifest and missing chunks use the existing CID-scoped application
 Stream. Object completion is the original verified CAS snapshot, not
 a Record or per-chunk transfer terminal. Preserve all prior concurrent
 Media, cancellation and reverse receipt gates. No wire change.
+
+
+## T1b.3d.9e — Application-owned Object transfer scheduling
+
+MeshObject owns manifest/CAS progress and whole-object verification.
+The existing Service Access/Stream owners handle actual transfers;
+the task accepts one explicitly admitted child terminal at a time and
+rechecks the local CAS before advancing. Cancellation drains the child.
+Resume rebuilds the missing plan from persisted CIDs without retaining
+the original cursor or network lifetime. No Transport changes.

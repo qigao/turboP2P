@@ -177,3 +177,40 @@ No new test executable, transport or CI file. This slice uses an
 explicit application-owned transfer sequence, not a complete remote
 pull scheduler, durable object-level receipt, or filesystem download.
 Workflow/run name T1b.3d.9d; exact-head native CI required.
+
+
+## T1b.3d.9e — Object transfer scheduler and CAS resume
+
+CI #259 passed exact `4d5ea0c`. Introduce the formal owner-loop Object
+transfer task in MeshObject. The task owns the verified decoded manifest,
+the one pending CID and eventual snapshot, not a transport owner. Its
+trusted application admission callback schedules exactly one missing
+manifest/chunk CID, then reports the original child terminal only
+after draining the admitted network/receiver owners. Success triggers
+local CAS verification of that exact CID; it cannot advance from a
+Record ACK or a mismatched terminal. Failed admission/terminal and
+storage/snapshot failures stop the task without retry, retaining original
+error domains. Cancellation seals new work and retains the pending
+child until its terminal. The caller cancels the actual network child.
+Final snapshot ownership transfers once after whole-object validation.
+No implicit grants, destination selection, thread, retry, or new wire
+format. No persistence besides the existing immutable CAS; a fresh
+task receives the original trusted manifest and whole-object CID and
+starts its scan from the beginning.
+
+Replace the fixture's manually sequenced manifest/missing-chunk selection
+with this production task. Prepare a 3600-byte, three-chunk Object,
+reuse the first already committed chunk, transfer the manifest and
+second chunk, cancel the third after half its real Stream payload,
+and prove the task cannot be destroyed before the terminal. Reclaim
+the original management peers, destroy the task and reopen destination
+CAS. A fresh task admits only the third CID under a fresh Stream epoch
+and explicit management policy. Reconstruct and validate all bytes;
+a fully cached fresh task emits no requests. The native application
+fixture's explicit mailbox/transfer driver still supplies the grants,
+Service Access acquisition and wire IO. This is bounded one-child
+receiver-side scheduling and CAS-derived resume, not an autonomous
+remote pull protocol, crash-injected process restart, partial-chunk
+journal or concurrent downloader. Legacy non-built swarm download
+sources are outside this slice. Existing workflow/run name T1b.3d.9e;
+exact-head native CI required.

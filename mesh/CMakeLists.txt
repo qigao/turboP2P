@@ -152,6 +152,7 @@ if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MES
     src/m3_object_manifest.c
     src/m3_chunk_store.c
     src/m3_object_snapshot.c
+    src/m3_object_transfer.c
     src/mesh_release.c)
   target_link_libraries(mesh_object PRIVATE Salts::Core Salts::Crypto OpenSSL::Crypto)
   if(TARGET mesh_stream)

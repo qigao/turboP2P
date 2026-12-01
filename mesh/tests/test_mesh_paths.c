@@ -16,6 +16,7 @@
 #ifdef MESH_TEST_ROUTED_OBJECT
 #include "m3_chunk_stream.h"
 #include "m3_object_snapshot.h"
+#include "m3_object_transfer.h"
 #endif
 #endif
 #ifdef MESH_TEST_ROUTED_STREAM
@@ -4356,12 +4357,13 @@ static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *ac
 }
 /* Transfer one manifest/chunk CID using only the real source CAS, scoped
  * service admission and the production typed Stream endpoint. */
-static void transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
+static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_transport_endpoint_registry_t *endpoints[3],mesh_service_authority_v1_t *auth[3],
     mesh_mgmt_service_publisher_v1_t *publisher,m3_chunk_stream_import_v1_t *importer,
     m3_chunk_store_v1_t *source,m3_chunk_store_v1_t *destination,
     const m3_chunk_cid_v1_t *cid,const mesh_service_claim_v1_t *original,
-    const mesh_stream_mgmt_ticket_request_v1_t *original_request,uint64_t epoch) {
+    const mesh_stream_mgmt_ticket_request_v1_t *original_request,uint64_t epoch,int cancel,
+    m3_object_transfer_v1_t *task) {
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
     check_true(cid->size>1u && cid->size<=1200u);
     size_t length=(size_t)cid->size,first=(length+1u)/2u,got=0u;
@@ -4422,6 +4424,11 @@ static void transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *acces
     routed_stream_wait_credit(f,endpoints[0],h[0],first,0u);
     check_equal(MESH_OK,mesh_transport_endpoint_write_v1(endpoints[0],h[0],bytes,first,0u));
     routed_stream_wait_credit(f,endpoints[0],h[0],length,first);
+    if(cancel) {
+        check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_cancel_v1(task));
+        check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_destroy_v1(task));
+        check_equal(MESH_OK,mesh_transport_endpoint_cancel_stream_v1(endpoints[0],h[0],7u));
+    } else {
     check_equal(MESH_OK,mesh_transport_endpoint_write_v1(endpoints[0],h[0],bytes+first,length-first,1u));
     deadline=monotonic_ms()+5000u;
     while(routed_stream_info(endpoints[0],h[0]).sender_state!=MESH_STREAM_SESSION_END_RECEIVED &&
@@ -4429,22 +4436,42 @@ static void transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *acces
     check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(endpoints[0],h[0]).sender_state);
     check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,cid,0u,0u,NULL,&got));
     check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(endpoints[0],h[0],0u));
+    }
     deadline=monotonic_ms()+5000u;
     while((routed_stream_info(endpoints[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
            routed_stream_info(endpoints[2],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) &&
           monotonic_ms()<deadline) routing_poll_three(f);
     check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[0],h[0]).secure_state);
     check_equal(MESH_TRANSPORT_SECURE_CLOSED,routed_stream_info(endpoints[2],h[1]).secure_state);
-    check_equal(M3_CHUNK_STREAM_COMMITTED,importer->state);
-    check_equal(M3_CHUNK_STORE_OK,importer->storage_result);
-    check_equal(1u,importer->created);
-    check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(destination,cid,0u,length,verified,&got));
-    check_equal(length,got); check_equal(bytes,verified,length);
+    if(cancel) {
+        check_equal(M3_CHUNK_STREAM_CANCELLED,importer->state);
+        check_equal(first,importer->received);
+        check_equal(0u,importer->created);
+        check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,cid,0u,0u,NULL,&got));
+    } else {
+        check_equal(M3_CHUNK_STREAM_COMMITTED,importer->state);
+        check_equal(M3_CHUNK_STORE_OK,importer->storage_result);
+        check_equal(1u,importer->created);
+        check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(destination,cid,0u,length,verified,&got));
+        check_equal(length,got); check_equal(bytes,verified,length);
+    }
     check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[0],h[0]));
     check_equal(MESH_OK,mesh_transport_endpoint_release_v1(endpoints[2],h[1]));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[0],grants[0]));
     check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[2],grants[1]));
     m3_chunk_stream_import_destroy_v1(importer);
+    return cancel?MESH_ERR_CLOSED:MESH_OK;
+}
+/* Application-owned request mailbox. Admission only copies one CID;
+ * the native transfer driver acts outside the scheduler callback. */
+typedef struct {
+    m3_chunk_cid_v1_t cid;
+    size_t submitted;
+} object_requests_t;
+static int request_object_cid(void *context,const m3_chunk_cid_v1_t *cid) {
+    object_requests_t *requests=context;
+    requests->cid=*cid; ++requests->submitted;
+    return MESH_OK;
 }
 static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
     mesh_transport_endpoint_registry_t *endpoints[3],mesh_service_authority_v1_t *auth[3],
@@ -4453,13 +4480,16 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
     const char *destination_root,const m3_chunk_cid_v1_t *first_cid,const uint8_t first_bytes[1200],
     const mesh_service_claim_v1_t *original,const mesh_stream_mgmt_ticket_request_v1_t *original_request,
     const mesh_service_claim_v1_t *management) {
-    uint8_t bytes[2400];
+    uint8_t bytes[3600];
     memcpy(bytes,first_bytes,1200u);
     for(size_t i=1200u;i<sizeof(bytes);++i) bytes[i]=(uint8_t)((i+91u)%251u);
-    m3_chunk_cid_v1_t object_cid={0},manifest_cid={0},second_cid={0};
+    m3_chunk_cid_v1_t object_cid={0},manifest_cid={0},second_cid={0},third_cid={0};
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_cid_calculate_v1(bytes,sizeof(bytes),&object_cid));
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_cid_calculate_v1(bytes+1200u,1200u,&second_cid));
+    check_equal(M3_CHUNK_STORE_OK,m3_chunk_cid_calculate_v1(bytes+2400u,1200u,&third_cid));
     check_true(memcmp(first_cid->digest,second_cid.digest,32u)!=0);
+    check_true(memcmp(second_cid.digest,third_cid.digest,32u)!=0);
+    check_true(memcmp(first_cid->digest,third_cid.digest,32u)!=0);
     check_equal(M3_CHUNK_STORE_OK,m3_object_prepare_local_v1(source,&object_cid,bytes,sizeof(bytes),
         sizeof(bytes),1200u,NULL,&manifest_cid));
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
@@ -4468,47 +4498,100 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
         check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registries[i?2u:0u],management,
             backend,monotonic_ms()+60000u,&policy[i]));
     check_equal(MESH_OK,mesh_service_access_listen_v1(access[2],management->initiator_node_id));
-    m3_object_manifest_owned_v2_t manifest={0},rejected={0};
-    check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_object_manifest_load_cas_v2(destination,&manifest_cid,
-        &object_cid,sizeof(bytes),&manifest));
-    transfer_object_cid(f,access,endpoints,auth,publisher,importer,source,destination,
-        &manifest_cid,original,original_request,4u);
+    m3_object_transfer_v1_t task={0};
+    object_requests_t requests={0};
+    m3_object_snapshot_v1_t snapshot={0};
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
+        &object_cid,sizeof(bytes),request_object_cid,&requests));
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+    check_equal(1u,requests.submitted);
+    check_equal(manifest_cid.digest,requests.cid.digest,32u);
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+    check_equal(1u,requests.submitted);
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_take_v1(&task,&snapshot));
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_destroy_v1(&task));
+    check_equal(M3_OBJECT_TRANSFER_INVALID_ARG,m3_object_transfer_complete_v1(&task,&second_cid,MESH_OK));
+    int delivered=transfer_object_cid(f,access,endpoints,auth,publisher,importer,source,destination,
+        &requests.cid,original,original_request,4u,0,&task);
+    check_equal(MESH_OK,delivered);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_complete_v1(&task,&requests.cid,delivered));
+    m3_object_manifest_owned_v2_t rejected={0};
     m3_chunk_cid_v1_t wrong=object_cid; wrong.digest[0]^=1u;
     check_equal(M3_CHUNK_STORE_DIGEST_MISMATCH,m3_object_manifest_load_cas_v2(destination,&manifest_cid,
         &wrong,sizeof(bytes),&rejected));
     check_true(!rejected.owned_chunks && !rejected.manifest.version);
-    check_equal(M3_CHUNK_STORE_OK,m3_object_manifest_load_cas_v2(destination,&manifest_cid,
-        &object_cid,sizeof(bytes),&manifest));
-    check_equal(2u,manifest.manifest.chunk_count);
-    check_equal(first_cid->digest,manifest.manifest.chunks[0].digest,32u);
-    check_equal(second_cid.digest,manifest.manifest.chunks[1].digest,32u);
-    size_t cursor=0u;
-    check_equal(M3_CHUNK_STORE_OK,m3_object_manifest_next_missing_v2(destination,&manifest.manifest,&cursor));
-    check_equal(1u,cursor); /* original first chunk was already verified in CAS */
-    m3_object_snapshot_v1_t snapshot={0};
+    check_equal(3u,task.manifest.manifest.chunk_count);
+    check_equal(first_cid->digest,task.manifest.manifest.chunks[0].digest,32u);
+    check_equal(second_cid.digest,task.manifest.manifest.chunks[1].digest,32u);
+    check_equal(third_cid.digest,task.manifest.manifest.chunks[2].digest,32u);
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+    check_equal(2u,requests.submitted);
+    check_equal(1u,task.cursor);
+    check_equal(second_cid.digest,requests.cid.digest,32u); /* skip verified first CID */
     check_equal(M3_OBJECT_SNAPSHOT_NOT_FOUND,m3_object_snapshot_load_v1(destination,&object_cid,
-        &manifest.manifest,sizeof(bytes),&snapshot));
+        &task.manifest.manifest,sizeof(bytes),&snapshot));
     check_true(!snapshot.initialized && !snapshot.bytes);
-    transfer_object_cid(f,access,endpoints,auth,publisher,importer,source,destination,
-        &manifest.manifest.chunks[cursor],original,original_request,5u);
-    check_equal(M3_CHUNK_STORE_OK,m3_object_manifest_next_missing_v2(destination,&manifest.manifest,&cursor));
-    check_equal(manifest.manifest.chunk_count,cursor);
+    delivered=transfer_object_cid(f,access,endpoints,auth,publisher,importer,source,destination,
+        &requests.cid,original,original_request,5u,0,&task);
+    check_equal(MESH_OK,delivered);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_complete_v1(&task,&requests.cid,delivered));
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+    check_equal(3u,requests.submitted);
+    check_equal(2u,task.cursor);
+    check_equal(third_cid.digest,requests.cid.digest,32u);
+    /* Real third stream is cancelled after one DATA write. Retain the
+     * task until the actual endpoint owners have drained. */
+    delivered=transfer_object_cid(f,access,endpoints,auth,publisher,importer,source,destination,
+        &requests.cid,original,original_request,6u,1,&task);
+    check_equal(MESH_ERR_CLOSED,delivered);
+    check_equal(M3_OBJECT_TRANSFER_CANCELLED,m3_object_transfer_complete_v1(&task,&requests.cid,delivered));
+    check_equal(M3_OBJECT_TRANSFER_CANCELLED,m3_object_transfer_progress_v1(&task));
+    check_equal(M3_OBJECT_TRANSFER_CANCELLED,m3_object_transfer_take_v1(&task,&snapshot));
+    check_equal(3u,requests.submitted);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
     reclaim_access_peer(f,access,0u,management->responder_node_id);
     reclaim_access_peer(f,access,2u,management->initiator_node_id);
     for(size_t i=0;i<2u;++i)
         check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registries[i?2u:0u],policy[i]));
-    m3_object_manifest_owned_destroy_v2(&manifest);
-    /* Verify the actual persisted manifest and both chunks after reopen,
-     * using only the original independently supplied object identities. */
+    /* Discard the original task, mailbox, association lifetimes and
+     * opened destination CAS. A fresh task gets only trusted CIDs. */
     m3_chunk_store_close_v1(destination);
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_open_v1(destination,destination_root,1200u));
-    check_equal(M3_CHUNK_STORE_OK,m3_object_manifest_load_cas_v2(destination,&manifest_cid,
-        &object_cid,sizeof(bytes),&manifest));
-    check_equal(M3_OBJECT_SNAPSHOT_OK,m3_object_snapshot_load_v1(destination,&object_cid,
-        &manifest.manifest,sizeof(bytes),&snapshot));
+    object_requests_t resumed={0};
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
+        &object_cid,sizeof(bytes),request_object_cid,&resumed));
+    check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+    check_equal(1u,resumed.submitted);
+    check_equal(2u,task.cursor);
+    check_equal(third_cid.digest,resumed.cid.digest,32u);
+    for(size_t i=0;i<2u;++i)
+        check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registries[i?2u:0u],management,
+            backend,monotonic_ms()+60000u,&policy[i]));
+    check_equal(MESH_OK,mesh_service_access_listen_v1(access[2],management->initiator_node_id));
+    delivered=transfer_object_cid(f,access,endpoints,auth,publisher,importer,source,destination,
+        &resumed.cid,original,original_request,7u,0,&task);
+    check_equal(MESH_OK,delivered);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_complete_v1(&task,&resumed.cid,delivered));
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_progress_v1(&task));
+    check_equal(1u,resumed.submitted);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_take_v1(&task,&snapshot));
+    check_equal(sizeof(bytes),snapshot.size); check_equal(bytes,snapshot.bytes,sizeof(bytes));
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
+    m3_object_snapshot_destroy_v1(&snapshot);
+    reclaim_access_peer(f,access,0u,management->responder_node_id);
+    reclaim_access_peer(f,access,2u,management->initiator_node_id);
+    for(size_t i=0;i<2u;++i)
+        check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registries[i?2u:0u],policy[i]));
+    /* A completely cached object admits no transfer on a fresh task. */
+    object_requests_t cached={0};
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
+        &object_cid,sizeof(bytes),request_object_cid,&cached));
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_progress_v1(&task));
+    check_equal(0u,cached.submitted);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_take_v1(&task,&snapshot));
     check_equal(sizeof(bytes),snapshot.size); check_equal(bytes,snapshot.bytes,sizeof(bytes));
     m3_object_snapshot_destroy_v1(&snapshot);
-    m3_object_manifest_owned_destroy_v2(&manifest);
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
 }
 #endif
 static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
@@ -4554,7 +4637,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     m3_chunk_stream_receipt_receiver_v1_t receipt_receiver={0};
 #endif
     for(size_t k=0;k<3u;++k) {
-        mesh_stream_bind_store_config_v1_t store_cfg={k==2u?6u:4u,30000u,{mesh_service_authority_authorize_v1,auth[k]}};
+        mesh_stream_bind_store_config_v1_t store_cfg={k==2u?8u:4u,30000u,{mesh_service_authority_authorize_v1,auth[k]}};
         mesh_stream_registry_config_v1_t endpoint_cfg={3u,2u,3u+k};
         check_equal(MESH_STREAM_BIND_OK,mesh_stream_bind_store_init_v1(&stores[k],&store_cfg));
         check_equal(MESH_OK,mesh_transport_endpoint_registry_create_v1(n[node[k]],&endpoint_cfg,&endpoints[k]));
@@ -4566,7 +4649,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
             .signer=k==2u?middle_signer:templates[k].signer,
             .dispatch=k==2u?side_template->dispatch:templates[k].dispatch,
             .association_capacity=1u,.request_capacity=3u,.control_capacity=2u,
-            .catalog_capacity=k?4u:6u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=30000u};
+            .catalog_capacity=k?4u:8u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=30000u};
 #ifdef MESH_TEST_ROUTED_OBJECT
         if(k==0u) {
             cfg.stream.receiver=m3_chunk_stream_select_receipt_receiver_v1;
