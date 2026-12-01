@@ -862,3 +862,29 @@ original receipts and one CAS publication, checks snapshot handoff
 after slot release, and cancels a request that reused the first slot.
 The HTTP to Mesh owner handoff remains tracked by #88.
 Workflow and run name T1b.3d.9y. Exact-head CI required.
+
+## T1b.3d.9z — Signed GET through the Mesh owner
+
+CI #286 passed exact `ec38c73`. A read-only gateway can opt into a
+handoff to the original Mesh owner. After SigV4 verification, the
+serialized CHttp worker copies one tenant and name into a bounded slot
+with the original monotonic deadline. The Mesh owner claims that input
+and starts the named read with the existing namespace, grants and Pull
+registry. It finishes the claim with the verified snapshot after the
+read releases the original Pull slot. CHttp copies the body and releases
+the snapshot on its worker.
+
+Expiry detaches the HTTP waiter with 504. Checked gateway close seals
+admission and wakes the waiter. A detached claim stays live until its
+original owner cancels and drains the read and completes the claim.
+Further admitted GETs receive 503 while the slot is occupied. Close
+returns EBUSY while the original claim is outstanding. The generation
+checks fence earlier claims after slot reuse or gateway restart.
+
+The routed test sends an unsigned TLS GET and observes no claim. A
+signed TLS GET then reads a missing CID over the authenticated Mesh
+link and returns exactly the verified object bytes. The concurrent
+native read keeps its independent receipt and the two reads produce
+one CAS publication. The gateway TLS suite also checks timeout,
+sealed admission, slot retention and checked close. Workflow and run
+name T1b.3d.9z. Exact-head CI required.

@@ -1,13 +1,11 @@
-#include "m3_gateway_chttp.h"
+#include "m3_gateway_test_http.h"
 #include "tinytest.h"
 
-#include <http_client/http.h>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 enum {
   TEST_IO_TIMEOUT_MS = 5000,
@@ -16,36 +14,14 @@ enum {
   TEST_MAX_MANIFEST_BYTES = 512
 };
 
-static const char EMPTY_PAYLOAD_SHA256[] =
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 static const uint8_t BUCKET[] = "objects";
 static const uint8_t PAYLOAD[] = {'o', 'b', 0u, 0xffu, 'j'};
 static const uint8_t TENANT[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE] = {1u};
 static const char NOT_FOUND[] = "object not found";
-static const char *const H1[] = {"http/1.1"};
-static const cnet_tls_server_config SERVER_TLS = {
-  .size = sizeof(SERVER_TLS), .cert_file = M3_GATEWAY_TEST_TLS_DIR "/server-current-cert.pem",
-  .key_file = M3_GATEWAY_TEST_TLS_DIR "/server-current-key.pem",
-  .client_auth = CNET_TLS_CLIENT_AUTH_NONE, .alpn_protocols = H1, .alpn_protocol_count = 1u
-};
-
 typedef struct {
   m3_gateway_chttp_v1_t gateway;
-  chttp_client client;
-  chttp_tls_profile tls;
-  char authority[32];
-  char uri[40];
+  gateway_http_client http;
 } gateway_fixture;
-
-typedef struct {
-  chttp_method method;
-  const char *target;
-  const char *signed_target;
-  const m3_sigv4_credential_v1_t *credential;
-  const char *payload_hash;
-  const void *body;
-  size_t body_size;
-} gateway_request;
 
 static m3_chunk_cid_v1_t put_object(m3_namespace_local_store_v1_t *names,
     m3_chunk_store_v1_t *cas, uint64_t index, const uint8_t *tenant, const char *key,
@@ -63,85 +39,24 @@ static m3_chunk_cid_v1_t put_object(m3_namespace_local_store_v1_t *names,
   return cid;
 }
 
-static void init_http_client(chttp_client *client) {
-  const chttp_client_config config = {
-    .network = {
-      .backend =
-#if defined(_WIN32)
-          NATIVE_IO_BACKEND_IOCP,
-#elif defined(__linux__)
-          NATIVE_IO_BACKEND_EPOLL,
-#else
-          NATIVE_IO_BACKEND_KQUEUE,
-#endif
-      .connection_capacity = 1u, .command_capacity = 32u, .event_capacity = 32u,
-      .request_capacity = 16u, .completion_batch_capacity = 8u,
-      .max_send_bytes = 128u * 1024u, .receive_buffer_bytes = 16u * 1024u,
-      .command_buffer_bytes = 512u * 1024u, .event_buffer_bytes = 512u * 1024u,
-      .connect_timeout_ms = TEST_IO_TIMEOUT_MS, .write_timeout_ms = TEST_IO_TIMEOUT_MS,
-      .tls_handshake_timeout_ms = TEST_IO_TIMEOUT_MS, .tls_io_buffer_bytes = CNET_TLS_MIN_IO_BUFFER_BYTES
-    },
-    .request_capacity = 1u, .max_start_line_bytes = 2048u,
-    .max_header_count = 32u, .max_header_bytes = 4096u,
-    .max_request_body_bytes = TEST_MAX_OBJECT_BYTES + 1u,
-    .max_response_body_bytes = TEST_MAX_OBJECT_BYTES,
-    .max_informational_responses = 2u
-  };
-  check_equal(SALTS_OK, chttp_client_init(client, &config));
-}
-
 static void open_gateway(gateway_fixture *fixture, const m3_gateway_chttp_config_v1_t *config) {
-  const cnet_tls_client_config client_config = {
-    .size = sizeof(client_config), .ca_file = M3_GATEWAY_TEST_TLS_DIR "/ca.pem",
-    .server_name = "localhost", .alpn_protocols = H1, .alpn_protocol_count = 1u
-  };
   check_equal(SALTS_OK, m3_gateway_chttp_start_v1(&fixture->gateway, config));
   uint16_t port = 0u;
   check_equal(SALTS_OK, m3_gateway_chttp_port_v1(&fixture->gateway, &port));
   check_true(port != 0u);
-  snprintf(fixture->authority, sizeof(fixture->authority), "127.0.0.1:%u", (unsigned)port);
-  snprintf(fixture->uri, sizeof(fixture->uri), "tls://%s", fixture->authority);
-  check_equal(SALTS_OK, chttp_tls_profile_init(&fixture->tls, &client_config));
-  init_http_client(&fixture->client);
+  check_equal(SALTS_OK, gateway_http_client_open(&fixture->http, port,
+      TEST_MAX_OBJECT_BYTES + 1u, TEST_MAX_OBJECT_BYTES, TEST_IO_TIMEOUT_MS));
 }
 
 static void close_gateway(gateway_fixture *fixture) {
-  check_equal(SALTS_OK, chttp_client_destroy(&fixture->client, TEST_IO_TIMEOUT_MS));
-  check_equal(SALTS_OK, chttp_tls_profile_destroy(&fixture->tls));
+  check_equal(SALTS_OK, gateway_http_client_close(&fixture->http));
   check_equal(SALTS_OK, m3_gateway_chttp_close_v1(&fixture->gateway, TEST_IO_TIMEOUT_MS));
 }
 
 static void expect_response(gateway_fixture *fixture, const gateway_request *request,
     unsigned status, const void *body, size_t size) {
-  const time_t epoch = time(NULL);
-  const struct tm *utc = gmtime(&epoch);
-  char date[17], authorization[512];
-  check_not_null(utc);
-  check_equal(16u, strftime(date, sizeof(date), "%Y%m%dT%H%M%SZ", utc));
-  const chttp_header headers[] = {
-    {"x-amz-date", date}, {"x-amz-content-sha256", request->payload_hash},
-    {"Authorization", authorization}
-  };
-  const m3_sigv4_credential_v1_t *credential = request->credential;
-  if (credential) {
-    const char *method = request->method == CHTTP_METHOD_PUT ? "PUT" : "GET";
-    check_equal(M3_SIGV4_OK, m3_sigv4_sign_request_v1(method, request->signed_target, NULL,
-        request->payload_hash, credential->secret_key, credential->access_key,
-        credential->region, credential->service, fixture->authority, date,
-        authorization, sizeof(authorization)));
-  }
-  const chttp_options options = {
-    .connection_uri = fixture->uri, .authority = fixture->authority,
-    .target = request->target, .tls = &fixture->tls,
-    .timeout_ms = TEST_IO_TIMEOUT_MS, .protocol = CHTTP_HTTP_1_1,
-    .headers = headers, .header_count = credential ? 3u : 2u,
-    .body = request->body, .body_size = request->body_size
-  };
   chttp_response response = {0};
-  chttp_error error = {0};
-  const int result = request->method == CHTTP_METHOD_PUT ?
-      chttp_put(&fixture->client, &options, &response, &error) :
-      chttp_get(&fixture->client, &options, &response, &error);
+  const int result = gateway_http_request(&fixture->http, request, &response);
   if (status == 413u && result == SALTS_EPROTO) {
     /* H1 can terminate the upload at framing admission before exposing 413. */
     check_equal(response.status_code, 0u);
@@ -206,7 +121,7 @@ static void test_local_signed_get(void) {
   };
   check_equal(1, RAND_bytes(credential.secret_key, (int)sizeof(credential.secret_key)));
   m3_gateway_chttp_config_v1_t config = {
-    .host = "127.0.0.1", .tls = &SERVER_TLS, .read_credential = &credential,
+    .host = "127.0.0.1", .tls = &GATEWAY_TEST_SERVER_TLS, .read_credential = &credential,
     .namespace_store = &namespace_store, .cas = &cas,
     .max_object_bytes = TEST_MAX_OBJECT_BYTES, .read_timeout_ms = 3000u
   };
@@ -260,7 +175,7 @@ static void test_local_signed_put(void) {
   check_equal(1, RAND_bytes(reader.secret_key, (int)sizeof(reader.secret_key)));
   check_equal(1, RAND_bytes(writer.secret_key, (int)sizeof(writer.secret_key)));
   m3_gateway_chttp_config_v1_t config = {
-    .host = "127.0.0.1", .tls = &SERVER_TLS, .read_credential = &reader,
+    .host = "127.0.0.1", .tls = &GATEWAY_TEST_SERVER_TLS, .read_credential = &reader,
     .write_credential = &writer, .namespace_store = &names, .cas = &cas,
     .max_object_bytes = TEST_MAX_OBJECT_BYTES, .read_timeout_ms = 3000u
   };
@@ -330,11 +245,84 @@ static void test_local_signed_put(void) {
   free(root);
 }
 
+static void test_mesh_read_detaches_and_drains(void) {
+  static const char target[] = "/objects/held";
+  m3_sigv4_credential_v1_t reader = {
+    .access_key = "m3-handoff-reader", .region = "us-east-1", .service = "s3"
+  };
+  check_equal(1, RAND_bytes(reader.secret_key, (int)sizeof(reader.secret_key)));
+  m3_gateway_chttp_config_v1_t config = {
+    .host = "127.0.0.1", .tls = &GATEWAY_TEST_SERVER_TLS, .read_credential = &reader,
+    .max_object_bytes = TEST_MAX_OBJECT_BYTES
+  };
+  memcpy(config.tenant_id, TENANT, sizeof(config.tenant_id));
+  m3_gateway_chttp_v1_t gateway = {0};
+  m3_gateway_mesh_read_ticket_v1_t previous = {0};
+  for (uint64_t generation = 1u; generation <= 2u; ++generation) {
+    const bool close_first = generation == 2u;
+    config.mesh_read_owner_generation = generation;
+    config.read_timeout_ms = close_first ? 30000u : 1000u;
+    check_equal(SALTS_OK, m3_gateway_chttp_start_v1(&gateway, &config));
+    gateway_http_job job = {
+      .request = {.method = CHTTP_METHOD_GET, .target = target, .signed_target = target,
+          .credential = &reader, .payload_hash = EMPTY_PAYLOAD_SHA256},
+      .max_response_bytes = TEST_MAX_OBJECT_BYTES, .timeout_ms = TEST_IO_TIMEOUT_MS
+    };
+    check_equal(SALTS_OK, m3_gateway_chttp_port_v1(&gateway, &job.port));
+    sync_thread_t worker = {0};
+    check_equal(0, sync_thread_create(&worker, gateway_http_job_run, &job));
+    m3_gateway_mesh_read_work_v1_t work = {0};
+    check_equal(SALTS_OK, gateway_test_wait_claim(&gateway, &work));
+    check_equal(TENANT, work.name.tenant_id, sizeof(TENANT));
+    check_equal(BUCKET, work.name.bucket, sizeof(BUCKET) - 1u);
+    check_equal("held", work.name.object_key, 4u);
+    check_equal(TEST_MAX_OBJECT_BYTES, work.max_bytes);
+    m3_gateway_read_result_v1_t cancelled = {.result = M3_OBJECT_TRANSFER_CANCELLED};
+    if (close_first) {
+      check_equal(work.ticket.generation, previous.generation);
+      check_equal(SALTS_ENOENT,
+          m3_gateway_mesh_read_complete_v1(&gateway.read_handoff, previous, &cancelled));
+      check_equal(SALTS_EBUSY, m3_gateway_chttp_close_v1(&gateway, TEST_IO_TIMEOUT_MS));
+    }
+    check_equal(0, sync_thread_join(&worker));
+    sync_thread_destroy(&worker);
+    check_equal(SALTS_OK, job.close_result);
+    if (close_first) {
+      check_true(job.result != SALTS_OK || job.response.status_code == 503u);
+    } else {
+      check_equal(SALTS_OK, job.result);
+      check_equal(504u, job.response.status_code);
+      chttp_response_destroy(&job.response);
+      gateway_http_job_run(&job);
+      check_equal(SALTS_OK, job.result);
+      check_equal(503u, job.response.status_code);
+      check_equal(SALTS_EBUSY, m3_gateway_chttp_close_v1(&gateway, TEST_IO_TIMEOUT_MS));
+    }
+    chttp_response_destroy(&job.response);
+    bool requested = false;
+    check_equal(SALTS_OK, m3_gateway_mesh_read_cancel_requested_v1(
+        &gateway.read_handoff, work.ticket, &requested));
+    check_true(requested);
+    check_equal("held", work.name.object_key, 4u);
+    check_equal(SALTS_ECANCELED,
+        m3_gateway_mesh_read_complete_v1(&gateway.read_handoff, work.ticket, &cancelled));
+    check_equal(M3_OBJECT_TRANSFER_CANCELLED, cancelled.result);
+    check_equal(SALTS_ENOENT,
+        m3_gateway_mesh_read_complete_v1(&gateway.read_handoff, work.ticket, &cancelled));
+    previous = work.ticket;
+    check_equal(SALTS_OK, m3_gateway_chttp_close_v1(&gateway, TEST_IO_TIMEOUT_MS));
+  }
+  OPENSSL_cleanse(reader.secret_key, sizeof(reader.secret_key));
+}
+
 spec("M3 signed local Object gateway over TLS") {
   it("authorizes a tenant and serves only a complete verified local Object") {
     test_local_signed_get();
   }
   it("commits signed PUTs through CAS and preserves the namespace on failure") {
     test_local_signed_put();
+  }
+  it("keeps the original Mesh claim after HTTP timeout or close") {
+    test_mesh_read_detaches_and_drains();
   }
 }

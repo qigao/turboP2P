@@ -24,6 +24,7 @@
 #include "m3_chunk_stream_sender.h"
 #include "m3_object_pull_client.h"
 #include "m3_object_named_read.h"
+#include "m3_gateway_test_http.h"
 #if defined(__linux__)
 #include <errno.h>
 #include <fcntl.h>
@@ -4905,18 +4906,16 @@ static m3_object_transfer_result_t named_read_progress(m3_object_named_read_v1_t
     return result;
 }
 
-static void verify_named_read_snapshot(m3_object_named_read_v1_t *read,
-    const uint8_t *expected,size_t size) {
+static void take_named_read_snapshot(m3_object_named_read_v1_t *read,
+    const uint8_t *expected,size_t size,m3_object_snapshot_v1_t *snapshot) {
     check_equal(M3_OBJECT_TRANSFER_OK,named_read_progress(read));
     check_true(!read->pull.registry);
-    m3_object_snapshot_v1_t snapshot={0};
-    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_named_read_take_v1(read,&snapshot));
+    check_equal(M3_OBJECT_TRANSFER_OK,m3_object_named_read_take_v1(read,snapshot));
     m3_object_snapshot_v1_t repeated={0};
     check_equal(M3_OBJECT_TRANSFER_INVALID_STATE,m3_object_named_read_take_v1(read,&repeated));
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_named_read_destroy_v1(read));
-    check_equal(size,snapshot.size);
-    check_equal(expected,snapshot.bytes,size);
-    m3_object_snapshot_destroy_v1(&snapshot);
+    check_equal(size,snapshot->size);
+    check_equal(expected,snapshot->bytes,size);
 }
 
 static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
@@ -4937,6 +4936,7 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(source,&manifest,0u,
         (size_t)manifest.size,manifest_bytes,&got));
     static const uint8_t bucket[]="objects",key[]="mesh-pull";
+    static const char target[]="/objects/mesh-pull";
     const m3_namespace_lookup_request_v1_t lookup={.tenant_id={1u},.bucket=bucket,
         .bucket_size=sizeof(bucket)-1u,.object_key=key,.object_key_size=sizeof(key)-1u,
         .require_linearizable=1u};
@@ -4950,6 +4950,35 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,&manifest,0u,0u,NULL,&got));
     check_equal(M3_CHUNK_STORE_NOT_FOUND,m3_chunk_store_read_range_v1(destination,&cid,0u,0u,NULL,&got));
 
+    const m3_sigv4_credential_v1_t reader={
+        .access_key="m3-routed-test",.region="us-east-1",.service="s3",.secret_key={0x37u}};
+    m3_gateway_chttp_config_v1_t gateway_config={.host="127.0.0.1",.tls=&GATEWAY_TEST_SERVER_TLS,
+        .read_credential=&reader,.max_object_bytes=sizeof(bytes),.read_timeout_ms=30000u,
+        .mesh_read_owner_generation=1u};
+    memcpy(gateway_config.tenant_id,lookup.tenant_id,sizeof(lookup.tenant_id));
+    m3_gateway_chttp_v1_t gateway={0};
+    check_equal(SALTS_OK,m3_gateway_chttp_start_v1(&gateway,&gateway_config));
+    gateway_http_job http={.request={.method=CHTTP_METHOD_GET,.target=target,.signed_target=target,
+        .payload_hash=EMPTY_PAYLOAD_SHA256},.max_response_bytes=sizeof(bytes),.timeout_ms=35000u};
+    check_equal(SALTS_OK,m3_gateway_chttp_port_v1(&gateway,&http.port));
+    gateway_http_job_run(&http);
+    check_equal(SALTS_OK,http.result);
+    check_equal(SALTS_OK,http.close_result);
+    check_equal(403u,http.response.status_code);
+    chttp_response_destroy(&http.response);
+    m3_gateway_mesh_read_work_v1_t work={0};
+    check_equal(SALTS_ENOENT,m3_gateway_mesh_read_claim_v1(&gateway.read_handoff,&work));
+    http.request.credential=&reader;
+    sync_thread_t http_worker={0};
+    check_equal(0,sync_thread_create(&http_worker,gateway_http_job_run,&http));
+    check_equal(SALTS_OK,gateway_test_wait_claim(&gateway,&work));
+    check_equal(sizeof(bytes),work.max_bytes);
+    check_equal(lookup.tenant_id,work.name.tenant_id,sizeof(lookup.tenant_id));
+    check_equal(lookup.bucket_size,work.name.bucket_size);
+    check_equal(bucket,work.name.bucket,lookup.bucket_size);
+    check_equal(lookup.object_key_size,work.name.object_key_size);
+    check_equal(key,work.name.object_key,lookup.object_key_size);
+
     mesh_service_claim_v1_t data=*base,pull[3];
     check_equal(MESH_OK,m3_chunk_stream_scope_v1(&data.service,&cid));
     uint64_t data_grant[2]={0},pull_grant[2][2]={{0}},policy[2]={0};
@@ -4962,10 +4991,10 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     m3_object_pull_client_handle_v1_t client[3]={{0}};
     m3_object_named_read_v1_t read[3]={0};
     mesh_service_stream_key_v1_t incoming[3];
-    const uint64_t read_deadline=monotonic_ms()+30000u;
+    const uint64_t read_deadline=work.deadline_ms;
     for(size_t i=0;i<3u;++i) {
         check_equal(M3_NAMESPACE_LOOKUP_OK,m3_object_named_read_start_v1(&read[i],clients,
-            destination,&adapter,&lookup,sizeof(bytes),read_deadline));
+            destination,&adapter,i ? &lookup : &work.name,work.max_bytes,read_deadline));
         check_equal(M3_OBJECT_TRANSFER_SCANNING,read[i].transfer.state);
         check_equal(manifest.digest,read[i].transfer.manifest_cid.digest,sizeof(manifest.digest));
         check_equal(M3_OBJECT_TRANSFER_BUSY,named_read_progress(&read[i]));
@@ -5182,7 +5211,20 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
      * slots with fresh generations, then cancel the third queued request. */
     check_equal(MESH_ERR_RESOURCE_EXHAUSTED,m3_object_named_read_start_pull_v1(&read[2],
         &data,&request[2],&ticket[2],&config[2],monotonic_ms()+30000u));
-    verify_named_read_snapshot(&read[0],bytes,sizeof(bytes));
+    m3_gateway_read_result_v1_t reply={.result=M3_OBJECT_TRANSFER_OK};
+    take_named_read_snapshot(&read[0],bytes,sizeof(bytes),&reply.snapshot);
+    check_equal(SALTS_OK,m3_gateway_mesh_read_complete_v1(&gateway.read_handoff,work.ticket,&reply));
+    check_true(!reply.snapshot.initialized && !reply.snapshot.bytes);
+    check_equal(0,sync_thread_join(&http_worker));
+    sync_thread_destroy(&http_worker);
+    check_equal(SALTS_OK,http.result);
+    check_equal(SALTS_OK,http.close_result);
+    check_equal(200u,http.response.status_code);
+    check_equal(sizeof(bytes),http.response.body_size);
+    check_not_null(http.response.body);
+    check_equal(bytes,http.response.body,sizeof(bytes));
+    chttp_response_destroy(&http.response);
+    check_equal(SALTS_OK,m3_gateway_chttp_close_v1(&gateway,GATEWAY_TEST_IO_TIMEOUT_MS));
     check_equal(MESH_OK,m3_chunk_pull_registry_release_v1(registry,handle[0]));
     check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[0],&pull[2],backend,&pull_grant[0][0]));
     check_equal(MESH_OK,m3_chunk_pull_registry_admit_v1(registry,&data,&request[2],&ticket[2],
@@ -5211,7 +5253,9 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     check_equal(MESH_OK,object_client_info(clients,client[1]).result);
     check_equal(MESH_ERR_BUSY,m3_chunk_pull_registry_cancel_v1(registry,handle[2]));
     check_equal(MESH_ERR_CLOSED,object_pull_progress(registry,handle[2]));
-    verify_named_read_snapshot(&read[1],bytes,sizeof(bytes));
+    m3_object_snapshot_v1_t snapshot={0};
+    take_named_read_snapshot(&read[1],bytes,sizeof(bytes),&snapshot);
+    m3_object_snapshot_destroy_v1(&snapshot);
     check_equal(M3_OBJECT_TRANSFER_CANCELLED,named_read_progress(&read[2]));
     check_true(!read[2].pull.registry);
     m3_object_snapshot_v1_t cancelled={0};

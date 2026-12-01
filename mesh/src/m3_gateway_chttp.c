@@ -6,7 +6,6 @@
 #include <string.h>
 
 enum {
-    GATEWAY_TARGET_BYTES=1023u,
     GATEWAY_WORK_CAPACITY=4u,
     GATEWAY_REPLY_OVERHEAD=64u,
     GATEWAY_MIN_RESPONSE_BYTES=128u,
@@ -21,7 +20,7 @@ static const char OBJECT_PATH[] = "/:bucket/:object";
 _Static_assert(M3_OBJECT_SNAPSHOT_MAX_BYTES <= INT_MAX, "CMeta object byte limit fits in int");
 
 typedef struct M3GatewayBean {
-    const m3_gateway_chttp_config_v1_t *config;
+    m3_gateway_chttp_v1_t *gateway;
     int object_byte_limit;
 } M3GatewayBean;
 cmeta_reflect_data(M3GatewayBean,"turbop2p.M3GatewayBean",cmeta_field(int,object_byte_limit));
@@ -38,12 +37,12 @@ static const cmeta_object_lifecycle bean_lifecycle={
 
 static cmeta_status create_bean(void *context,const cmeta_data_desc *data,const void *config,
     const salts_configurator_dependency *dependencies,size_t count,cmeta_object_ref *out) {
-    const m3_gateway_chttp_config_v1_t *source=context;
+    m3_gateway_chttp_v1_t *gateway=context;
     (void)data; (void)config; (void)dependencies;
-    if(!source || count) return CMETA_INVALID_ARGUMENT;
+    if(!gateway || count) return CMETA_INVALID_ARGUMENT;
     M3GatewayBean *bean=malloc(sizeof(*bean));
     if(!bean) return CMETA_OUT_OF_MEMORY;
-    *bean=(M3GatewayBean){.config=source,.object_byte_limit=(int)source->max_object_bytes};
+    *bean=(M3GatewayBean){.gateway=gateway,.object_byte_limit=(int)gateway->config.max_object_bytes};
     cmeta_status result=cmeta_object_borrow(out,bean,cmeta_reflected_data(M3GatewayBean),NULL);
     if(result==CMETA_OK) result=cmeta_object_take(out,&bean_lifecycle);
     if(result!=CMETA_OK) {
@@ -73,8 +72,8 @@ static int parse_object_name(const chttp_server_request_view *request,
     if(!separator) return 0;
     const char *key=separator+1;
     const size_t bucket_size=(size_t)(separator-bucket),key_size=strlen(key);
-    if(bucket_size>config->namespace_store->max_bucket_bytes ||
-       key_size>config->namespace_store->max_object_key_bytes ||
+    const m3_namespace_local_store_v1_t *local=config->namespace_store;
+    if((local && (bucket_size>local->max_bucket_bytes || key_size>local->max_object_key_bytes)) ||
        !literal_name(bucket,bucket_size) || !literal_name(key,key_size)) return 0;
     *lookup=(m3_namespace_lookup_request_v1_t){.bucket=(const uint8_t *)bucket,.bucket_size=bucket_size,
         .object_key=(const uint8_t *)key,.object_key_size=key_size,.require_linearizable=1u};
@@ -109,34 +108,48 @@ static int lookup_error(const chttp_invocation *inv,m3_namespace_lookup_result_t
     }
 }
 
-static int reply_object(const chttp_invocation *inv,m3_object_transfer_v1_t *task) {
-    m3_object_snapshot_v1_t snapshot={0};
-    m3_object_transfer_result_t result=m3_object_transfer_progress_v1(task);
-    if(result==M3_OBJECT_TRANSFER_OK) result=m3_object_transfer_take_v1(task,&snapshot);
-    switch(result) {
+static int reply_object(const chttp_invocation *inv,m3_gateway_read_result_v1_t *reply) {
+    switch(reply->result) {
     case M3_OBJECT_TRANSFER_OK: {
-        int rc=chttp_invocation_respond(inv,200u,"application/octet-stream",snapshot.bytes,snapshot.size);
-        m3_object_snapshot_destroy_v1(&snapshot);
+        int rc=chttp_invocation_respond(inv,200u,"application/octet-stream",
+            reply->snapshot.bytes,reply->snapshot.size);
+        m3_object_snapshot_destroy_v1(&reply->snapshot);
         return rc;
     }
-    case M3_OBJECT_TRANSFER_LOOKUP_FAILED: return lookup_error(inv,task->lookup_result);
+    case M3_OBJECT_TRANSFER_LOOKUP_FAILED: return lookup_error(inv,reply->lookup_result);
     case M3_OBJECT_TRANSFER_TIMEOUT: return respond(inv,504u,"object read deadline");
     case M3_OBJECT_TRANSFER_STORAGE_FAILED:
-        if(task->storage_result==M3_CHUNK_STORE_CORRUPT || task->storage_result==M3_CHUNK_STORE_DIGEST_MISMATCH)
+        if(reply->storage_result==M3_CHUNK_STORE_CORRUPT || reply->storage_result==M3_CHUNK_STORE_DIGEST_MISMATCH)
             return respond(inv,500u,"invalid object data");
         return respond(inv,503u,"object store unavailable");
     case M3_OBJECT_TRANSFER_SNAPSHOT_FAILED:
-        if(task->snapshot_result==M3_OBJECT_SNAPSHOT_INTEGRITY)
+        if(reply->snapshot_result==M3_OBJECT_SNAPSHOT_INTEGRITY)
             return respond(inv,500u,"invalid object data");
         return respond(inv,503u,"object snapshot unavailable");
     default: return respond(inv,503u,"object unavailable on this store");
     }
 }
 
+static int read_on_mesh_owner(const chttp_invocation *inv,m3_gateway_mesh_read_v1_t *handoff,
+    const m3_namespace_lookup_request_v1_t *name,size_t max_bytes,uint64_t deadline_ms) {
+    bool cancelled=false;
+    if(chttp_invocation_cancelled(inv,&cancelled)!=SALTS_OK || cancelled) return SALTS_ECANCELED;
+    m3_gateway_read_result_v1_t reply={0};
+    const int status=m3_gateway_mesh_read_wait_v1(handoff,name,max_bytes,deadline_ms,&reply);
+    if(status==SALTS_ETIMEDOUT) return respond(inv,504u,"object read deadline");
+    if(status==SALTS_ECANCELED) return respond(inv,503u,"object read closing");
+    if(status!=SALTS_OK) return respond(inv,503u,"object read unavailable");
+    if(chttp_invocation_cancelled(inv,&cancelled)!=SALTS_OK || cancelled) {
+        m3_object_snapshot_destroy_v1(&reply.snapshot);
+        return SALTS_ECANCELED;
+    }
+    return reply_object(inv,&reply);
+}
+
 CHTTP_ACTION(m3_gateway_get_action);
 int m3_gateway_get_action(void *self,const chttp_invocation *inv) {
     const M3GatewayBean *bean=self;
-    const m3_gateway_chttp_config_v1_t *config=bean->config;
+    const m3_gateway_chttp_config_v1_t *config=&bean->gateway->config;
     const chttp_server_request_view *request=chttp_invocation_request(inv);
     m3_namespace_lookup_request_v1_t lookup;
     if(!parse_object_name(request,config,&lookup) || request->method!=CHTTP_METHOD_GET ||
@@ -150,13 +163,25 @@ int m3_gateway_get_action(void *self,const chttp_invocation *inv) {
        !verify_request(request,config->read_credential,"GET",wall))
         return respond(inv,403u,"object read denied");
 
+    const uint64_t deadline_ms=started+config->read_timeout_ms;
+    if(config->mesh_read_owner_generation)
+        return read_on_mesh_owner(inv,&bean->gateway->read_handoff,&lookup,
+            (size_t)bean->object_byte_limit,deadline_ms);
+
     /* The local adapter completes inline on this serialized worker. */
     const m3_namespace_lookup_adapter_v1_t adapter=m3_namespace_local_store_adapter_v1(config->namespace_store);
     m3_object_transfer_v1_t task={0};
     const m3_namespace_lookup_result_t admission=m3_object_transfer_start_named_v1(&task,config->cas,
-        &adapter,&lookup,(size_t)bean->object_byte_limit,started+config->read_timeout_ms);
+        &adapter,&lookup,(size_t)bean->object_byte_limit,deadline_ms);
     if(admission!=M3_NAMESPACE_LOOKUP_OK) return lookup_error(inv,admission);
-    const int result=reply_object(inv,&task);
+    m3_gateway_read_result_v1_t reply={0};
+    reply.result=m3_object_transfer_progress_v1(&task);
+    if(reply.result==M3_OBJECT_TRANSFER_OK)
+        reply.result=m3_object_transfer_take_v1(&task,&reply.snapshot);
+    reply.lookup_result=task.lookup_result;
+    reply.storage_result=task.storage_result;
+    reply.snapshot_result=task.snapshot_result;
+    const int result=reply_object(inv,&reply);
     return m3_object_transfer_destroy_v1(&task)==M3_OBJECT_TRANSFER_OK?result:SALTS_EPROTO;
 }
 
@@ -201,7 +226,7 @@ static int commit_object_name(const chttp_invocation *inv,const m3_gateway_chttp
 CHTTP_ACTION(m3_gateway_put_action);
 int m3_gateway_put_action(void *self,const chttp_invocation *inv) {
     const M3GatewayBean *bean=self;
-    const m3_gateway_chttp_config_v1_t *config=bean->config;
+    const m3_gateway_chttp_config_v1_t *config=&bean->gateway->config;
     const chttp_server_request_view *request=chttp_invocation_request(inv);
     m3_namespace_lookup_request_v1_t name;
     if(!parse_object_name(request,config,&name) || request->method!=CHTTP_METHOD_PUT ||
@@ -251,15 +276,22 @@ static int valid_write_limits(const m3_gateway_chttp_config_v1_t *config) {
         manifest_bytes<=config->namespace_store->max_manifest_bytes;
 }
 
+static int valid_store_profile(const m3_gateway_chttp_config_v1_t *config) {
+    if(config->mesh_read_owner_generation)
+        return !config->namespace_store && !config->cas && !config->write_credential;
+    return config->namespace_store && config->namespace_store->open && config->cas &&
+        config->cas->open && valid_write_limits(config);
+}
+
 int m3_gateway_chttp_start_v1(m3_gateway_chttp_v1_t *owner,
     const m3_gateway_chttp_config_v1_t *config) {
-    if(!owner || owner->app.impl || !config || !config->host || !config->tls ||
+    if(!owner || owner->app.impl || owner->read_handoff.owner_generation ||
+       !config || !config->host || !config->tls ||
        config->tls->size!=sizeof(*config->tls) || !config->tls->cert_file || !config->tls->key_file ||
-       !config->namespace_store || !config->namespace_store->open || !config->cas || !config->cas->open ||
        !valid_credential(config->read_credential) ||
        !config->max_object_bytes || config->max_object_bytes>M3_OBJECT_SNAPSHOT_MAX_BYTES ||
        !config->read_timeout_ms || config->read_timeout_ms>UINT32_MAX-GATEWAY_HANDLER_SLACK_MS ||
-       !valid_write_limits(config))
+       !valid_store_profile(config))
         return SALTS_EINVAL;
     uint8_t tenant=0u;
     for(size_t i=0;i<sizeof(config->tenant_id);++i) tenant|=config->tenant_id[i];
@@ -267,9 +299,13 @@ int m3_gateway_chttp_start_v1(m3_gateway_chttp_v1_t *owner,
 
     memset(owner,0,sizeof(*owner));
     owner->config=*config;
+    if(config->mesh_read_owner_generation) {
+        const int status=m3_gateway_mesh_read_init_v1(&owner->read_handoff,config->mesh_read_owner_generation);
+        if(status!=SALTS_OK) return status;
+    }
     owner->provider=(salts_configurator_provider_binding){sizeof(owner->provider),
         SALTS_CONFIGURATOR_PROVIDER_BINDING_ABI_VERSION,cmeta_component_meta(M3GatewayComponent),
-        &owner->config,NULL,create_bean,NULL,NULL};
+        owner,NULL,create_bean,NULL,NULL};
     owner->deployment=(salts_configurator_deployment){&owner->provider,NULL,NULL};
     owner->actions[0]=(chttp_action)CHTTP_GET(OBJECT_PATH,m3_gateway_get_action);
     if(config->write_credential)
@@ -287,8 +323,8 @@ int m3_gateway_chttp_start_v1(m3_gateway_chttp_v1_t *owner,
     app.http.network.tls_io_buffer_bytes=CNET_TLS_MIN_IO_BUFFER_BYTES;
     app.http.network.tls_handshake_timeout_ms=app.http.network.connect_timeout_ms;
     app.http.network.max_send_bytes=body_limit+GATEWAY_WIRE_OVERHEAD;
-    app.http.max_target_bytes=GATEWAY_TARGET_BYTES;
-    app.http.max_route_param_bytes=GATEWAY_TARGET_BYTES;
+    app.http.max_target_bytes=M3_GATEWAY_READ_NAME_MAX;
+    app.http.max_route_param_bytes=M3_GATEWAY_READ_NAME_MAX;
     app.http.max_request_body_bytes=config->write_credential?config->max_object_bytes:1u;
     app.http.max_response_body_bytes=body_limit;
     app.http.max_buffered_response_body_bytes=body_limit;
@@ -313,7 +349,17 @@ int m3_gateway_chttp_port_v1(const m3_gateway_chttp_v1_t *owner,uint16_t *port) 
 
 int m3_gateway_chttp_close_v1(m3_gateway_chttp_v1_t *owner,uint32_t timeout_ms) {
     if(!owner) return SALTS_EINVAL;
+    const bool routed=owner->read_handoff.owner_generation!=0u;
+    if(routed) {
+        const int sealed=m3_gateway_mesh_read_seal_v1(&owner->read_handoff);
+        if(sealed!=SALTS_OK) return sealed;
+    }
     const int result=owner->app.impl?chttp_application_close(&owner->app,timeout_ms):SALTS_OK;
-    if(!owner->app.impl) memset(owner,0,sizeof(*owner));
+    if(owner->app.impl) return result;
+    if(routed) {
+        const int drained=m3_gateway_mesh_read_destroy_v1(&owner->read_handoff);
+        if(drained!=SALTS_OK) return result==SALTS_OK ? drained : result;
+    }
+    memset(owner,0,sizeof(*owner));
     return result;
 }

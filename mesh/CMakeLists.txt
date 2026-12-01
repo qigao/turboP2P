@@ -197,7 +197,8 @@ find_package(Chttp 0.1.8 EXACT CONFIG REQUIRED
   PATHS "$ENV{CHTTP_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
 if(TARGET mesh_object)
-  add_library(mesh_gateway_chttp STATIC src/m3_gateway_chttp.c src/m3_gateway_sigv4.c)
+  add_library(mesh_gateway_chttp STATIC
+    src/m3_gateway_chttp.c src/m3_gateway_mesh_read.c src/m3_gateway_sigv4.c)
   target_link_libraries(mesh_gateway_chttp PRIVATE TurboP2P::MeshObject
     CHttp::App CHttp::Server CMeta::CMeta Salts::Core Salts::Crypto OpenSSL::Crypto)
   set_target_properties(mesh_gateway_chttp PROPERTIES FOLDER mesh)
@@ -333,8 +334,10 @@ if(BUILD_TESTS)
         TurboP2P::MeshServiceControl Salts::CNet CMeta::CSTL)
       target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTED_MANAGEMENT=1)
       if(TARGET mesh_object)
-        target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshObject)
-        target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTED_OBJECT=1)
+        target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshObject
+          mesh_gateway_chttp CHttp::App CHttp::Client)
+        target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTED_OBJECT=1
+          M3_GATEWAY_TEST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
           # Export only the test executable's narrowly scoped fsync fault
           # injector to the real shared SDK / MeshObject calls.
