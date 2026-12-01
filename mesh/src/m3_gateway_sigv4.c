@@ -1,7 +1,8 @@
 #include "m3_gateway_sigv4.h"
 
-#include <salts/crypto.h>
-#include <turbo_crypto.h>
+#include <crypto/sha256.h>
+#include <openssl/crypto.h>
+#include <openssl/hmac.h>
 
 #include <ctype.h>
 #include <stdio.h>
@@ -230,12 +231,12 @@ static size_t header_value_normalize(const char *in, char *out, size_t cap) {
     } else {
       if (pending_space && o > 0u) {
         if (o + 1u >= cap)
-          return 0u;
+          return SIZE_MAX;
         out[o++] = ' ';
       }
       pending_space = 0;
       if (o + 1u >= cap)
-        return 0u;
+        return SIZE_MAX;
       out[o++] = *in;
     }
   }
@@ -359,6 +360,7 @@ static int parse_amzdate(const char *s, int64_t *out_epoch) {
 static int build_canonical_headers(const char *signed_headers, m3_sigv4_header_lookup_fn lookup,
                                    void *lookup_context, char *out, size_t cap) {
   size_t o = 0u;
+  int signed_host = 0;
   const char *p = signed_headers;
 
   while (p && *p) {
@@ -380,8 +382,13 @@ static int build_canonical_headers(const char *signed_headers, m3_sigv4_header_l
     if (!value)
       return -1;
     value_len = header_value_normalize(value, normalized, sizeof(normalized));
-    if (value_len == 0u && normalized[0] != '\0')
+    if (value_len == SIZE_MAX)
       return -1;
+    if (strcmp(name, "host") == 0) {
+      if (signed_host || value_len == 0u)
+        return -1;
+      signed_host = 1;
+    }
     if (o + name_len + 1u + value_len + 1u + 1u >= cap)
       return -1;
     memcpy(out + o, name, name_len);
@@ -396,7 +403,7 @@ static int build_canonical_headers(const char *signed_headers, m3_sigv4_header_l
       break;
   }
   out[o] = '\0';
-  return 0;
+  return signed_host ? 0 : -1;
 }
 
 /* Presigned URL signature parameters carried in the query string. */
@@ -516,11 +523,35 @@ static m3_sigv4_result_t m3_sigv4_resolve_credential(const char *scope_access_ke
   return M3_SIGV4_OK;
 }
 
-/* Shared pipeline: credential resolution, scope/time-window checks, canonical
- * request rebuild, HMAC chain and constant-time signature comparison. */
-static m3_sigv4_result_t m3_sigv4_verify_core(const m3_sigv4_verify_context_t *ctx) {
-  m3_sigv4_credential_v1_t cred;
-  m3_sigv4_result_t rc;
+static int hmac_sha256(const uint8_t *key, int key_size, const void *data, size_t size,
+                       uint8_t output[M3_SIGV4_SECRET_KEY_SIZE]) {
+  unsigned int length = 0u;
+  return HMAC(EVP_sha256(), key, key_size, data, size, output, &length) != NULL &&
+      length == M3_SIGV4_SECRET_KEY_SIZE;
+}
+
+static int calculate_signature(const uint8_t secret[M3_SIGV4_SECRET_KEY_SIZE],
+                               const char *date, const char *region, const char *service,
+                               const char *message, uint8_t signature[M3_SIGV4_SECRET_KEY_SIZE]) {
+  static const uint8_t prefix[] = "AWS4";
+  uint8_t seed[sizeof(prefix) - 1u + M3_SIGV4_SECRET_KEY_SIZE];
+  uint8_t first[M3_SIGV4_SECRET_KEY_SIZE], second[M3_SIGV4_SECRET_KEY_SIZE];
+
+  memcpy(seed, prefix, sizeof(prefix) - 1u);
+  memcpy(seed + sizeof(prefix) - 1u, secret, M3_SIGV4_SECRET_KEY_SIZE);
+  const int ok = hmac_sha256(seed, sizeof(seed), date, 8u, first) &&
+      hmac_sha256(first, sizeof(first), region, strlen(region), second) &&
+      hmac_sha256(second, sizeof(second), service, strlen(service), first) &&
+      hmac_sha256(first, sizeof(first), M3_SIGV4_TERMINATOR, sizeof(M3_SIGV4_TERMINATOR) - 1u, second) &&
+      hmac_sha256(second, sizeof(second), message, strlen(message), signature);
+  OPENSSL_cleanse(seed, sizeof(seed));
+  OPENSSL_cleanse(first, sizeof(first));
+  OPENSSL_cleanse(second, sizeof(second));
+  return ok;
+}
+
+static m3_sigv4_result_t verify_credential(const m3_sigv4_verify_context_t *ctx,
+                                           const m3_sigv4_credential_v1_t *cred) {
   int64_t amzdate_epoch = 0;
   int64_t skew;
   char canonical_uri_enc[1024];
@@ -531,27 +562,25 @@ static m3_sigv4_result_t m3_sigv4_verify_core(const m3_sigv4_verify_context_t *c
   uint8_t canonical_digest[M3_SIGV4_SECRET_KEY_SIZE];
   char canonical_digest_hex[65];
   char string_to_sign[8192];
-  uint8_t signing_key[M3_SIGV4_SECRET_KEY_SIZE];
   uint8_t signature[M3_SIGV4_SECRET_KEY_SIZE];
-  char signature_hex[65];
   uint8_t expected[M3_SIGV4_SECRET_KEY_SIZE];
 
-  rc = m3_sigv4_resolve_credential(ctx->scope_access_key, ctx->credential, ctx->resolver,
-                                   ctx->resolver_context, &cred);
-  if (rc != M3_SIGV4_OK)
-    return rc;
-  if (strcmp(ctx->scope_region, cred.region) != 0 ||
-      strcmp(ctx->scope_service, cred.service) != 0 ||
+  if (strlen(ctx->signature_hex) != 2u * sizeof(expected) ||
+      hex_decode(ctx->signature_hex, 2u * sizeof(expected), expected, sizeof(expected)) != 0)
+    return M3_SIGV4_MALFORMED_AUTH;
+  if (strcmp(ctx->scope_region, cred->region) != 0 ||
+      strcmp(ctx->scope_service, cred->service) != 0 ||
       strcmp(ctx->scope_terminator, M3_SIGV4_TERMINATOR) != 0) {
     return M3_SIGV4_BAD_SIGNATURE;
   }
 
   /* Time window. */
-  if (parse_amzdate(ctx->amzdate, &amzdate_epoch) != 0) {
+  if (parse_amzdate(ctx->amzdate, &amzdate_epoch) != 0 ||
+      strlen(ctx->scope_date) != 8u || memcmp(ctx->scope_date, ctx->amzdate, 8u) != 0) {
     return M3_SIGV4_MALFORMED_AUTH;
   }
   skew =
-      cred.clock_skew_seconds > 0 ? cred.clock_skew_seconds : M3_SIGV4_DEFAULT_CLOCK_SKEW_SECONDS;
+      cred->clock_skew_seconds > 0 ? cred->clock_skew_seconds : M3_SIGV4_DEFAULT_CLOCK_SKEW_SECONDS;
   if (ctx->expires_seconds > 0) {
     if (ctx->now_seconds > amzdate_epoch + ctx->expires_seconds ||
         ctx->now_seconds < amzdate_epoch - skew) {
@@ -591,7 +620,7 @@ static m3_sigv4_result_t m3_sigv4_verify_core(const m3_sigv4_verify_context_t *c
         return M3_SIGV4_MALFORMED_AUTH;
       }
     }
-    n = snprintf(canonical_request, sizeof(canonical_request), "%s\n%s\n%s\n%s%s\n%s", ctx->method,
+    n = snprintf(canonical_request, sizeof(canonical_request), "%s\n%s\n%s\n%s\n%s\n%s", ctx->method,
                  canonical_uri_enc, canonical_query, canonical_headers, signed_headers,
                  payload_hash);
     if (n < 0 || (size_t)n >= sizeof(canonical_request)) {
@@ -607,8 +636,11 @@ static m3_sigv4_result_t m3_sigv4_verify_core(const m3_sigv4_verify_context_t *c
   {
     char scope[192];
     int n;
-    snprintf(scope, sizeof(scope), "%s/%s/%s/%s", ctx->scope_date, ctx->scope_region,
-             ctx->scope_service, ctx->scope_terminator);
+    n = snprintf(scope, sizeof(scope), "%s/%s/%s/%s", ctx->scope_date, ctx->scope_region,
+                 ctx->scope_service, ctx->scope_terminator);
+    if (n < 0 || (size_t)n >= sizeof(scope)) {
+      return M3_SIGV4_MALFORMED_AUTH;
+    }
     n = snprintf(string_to_sign, sizeof(string_to_sign), "%s\n%s\n%s\n%s", M3_SIGV4_ALGORITHM,
                  ctx->amzdate, scope, canonical_digest_hex);
     if (n < 0 || (size_t)n >= sizeof(string_to_sign)) {
@@ -616,43 +648,21 @@ static m3_sigv4_result_t m3_sigv4_verify_core(const m3_sigv4_verify_context_t *c
     }
   }
 
-  /* Signing key = HMAC chain over date/region/service. */
-  {
-    uint8_t first[32];
-    uint8_t buf[36];
-
-    memcpy(buf, "AWS4", 4u);
-    memcpy(buf + 4u, cred.secret_key, M3_SIGV4_SECRET_KEY_SIZE);
-    if (turbo_crypto_hmac_sha256(buf, sizeof(buf), ctx->scope_date, 8u, first) != TURBO_CRYPTO_OK) {
-      return M3_SIGV4_MALFORMED_AUTH;
-    }
-    if (turbo_crypto_hmac_sha256(first, sizeof(first), ctx->scope_region, strlen(ctx->scope_region),
-                                 signing_key) != TURBO_CRYPTO_OK) {
-      return M3_SIGV4_MALFORMED_AUTH;
-    }
-    if (turbo_crypto_hmac_sha256(signing_key, sizeof(signing_key), ctx->scope_service,
-                                 strlen(ctx->scope_service), signing_key) != TURBO_CRYPTO_OK) {
-      return M3_SIGV4_MALFORMED_AUTH;
-    }
-    if (turbo_crypto_hmac_sha256(signing_key, sizeof(signing_key), M3_SIGV4_TERMINATOR,
-                                 sizeof(M3_SIGV4_TERMINATOR) - 1u,
-                                 signing_key) != TURBO_CRYPTO_OK) {
-      return M3_SIGV4_MALFORMED_AUTH;
-    }
-  }
-  if (turbo_crypto_hmac_sha256(signing_key, sizeof(signing_key), string_to_sign,
-                               strlen(string_to_sign), signature) != TURBO_CRYPTO_OK) {
+  if (!calculate_signature(cred->secret_key, ctx->scope_date, ctx->scope_region,
+                           ctx->scope_service, string_to_sign, signature)) {
     return M3_SIGV4_MALFORMED_AUTH;
   }
-  hex_encode(signature, sizeof(signature), signature_hex);
+  return CRYPTO_memcmp(expected, signature, sizeof(expected)) == 0 ?
+      M3_SIGV4_OK : M3_SIGV4_BAD_SIGNATURE;
+}
 
-  if (hex_decode(ctx->signature_hex, strlen(ctx->signature_hex), expected, sizeof(expected)) != 0) {
-    return M3_SIGV4_MALFORMED_AUTH;
-  }
-  if (turbo_crypto_verify(expected, signature, sizeof(expected)) != TURBO_CRYPTO_OK) {
-    return M3_SIGV4_BAD_SIGNATURE;
-  }
-  return M3_SIGV4_OK;
+static m3_sigv4_result_t m3_sigv4_verify_core(const m3_sigv4_verify_context_t *ctx) {
+  m3_sigv4_credential_v1_t credential = {0};
+  m3_sigv4_result_t result = m3_sigv4_resolve_credential(ctx->scope_access_key,
+      ctx->credential, ctx->resolver, ctx->resolver_context, &credential);
+  if (result == M3_SIGV4_OK) result = verify_credential(ctx, &credential);
+  OPENSSL_cleanse(credential.secret_key, sizeof(credential.secret_key));
+  return result;
 }
 
 m3_sigv4_result_t m3_sigv4_sign_request_v1(
@@ -667,7 +677,6 @@ m3_sigv4_result_t m3_sigv4_sign_request_v1(
   char date[9];
   uint8_t canonical_digest[32];
   char canonical_digest_hex[65];
-  uint8_t signing_key[32];
   uint8_t signature[32];
   char signature_hex[65];
   int n;
@@ -685,7 +694,8 @@ m3_sigv4_result_t m3_sigv4_sign_request_v1(
                payload_hash, amzdate);
   if (n < 0 || (size_t)n >= sizeof(canonical_headers))
     return M3_SIGV4_MALFORMED_AUTH;
-  n = snprintf(canonical_request, sizeof(canonical_request), "%s\n%s\n%s\n%shost;x-amz-content-sha256;x-amz-date\n%s",
+  n = snprintf(canonical_request, sizeof(canonical_request),
+               "%s\n%s\n%s\n%s\nhost;x-amz-content-sha256;x-amz-date\n%s",
                method, canonical_uri, raw_query ? raw_query : "", canonical_headers,
                payload_hash);
   if (n < 0 || (size_t)n >= sizeof(canonical_request))
@@ -705,31 +715,7 @@ m3_sigv4_result_t m3_sigv4_sign_request_v1(
   if (n < 0 || (size_t)n >= sizeof(string_to_sign))
     return M3_SIGV4_MALFORMED_AUTH;
 
-  /* Signing key = HMAC chain over date/region/service/terminator. */
-  {
-    uint8_t first[32];
-    uint8_t buf[36];
-    const uint8_t aws4[] = "AWS4";
-
-    memcpy(buf, aws4, 4);
-    memcpy(buf + 4, secret_key, 32);
-    if (turbo_crypto_hmac_sha256(buf, sizeof(buf), date, 8u, first) !=
-        TURBO_CRYPTO_OK ||
-        turbo_crypto_hmac_sha256(first, sizeof(first), region, strlen(region),
-                                 signing_key) != TURBO_CRYPTO_OK) {
-      return M3_SIGV4_MALFORMED_AUTH;
-    }
-    if (turbo_crypto_hmac_sha256(signing_key, sizeof(signing_key), service,
-                                 strlen(service), first) != TURBO_CRYPTO_OK ||
-        turbo_crypto_hmac_sha256(first, sizeof(first), M3_SIGV4_TERMINATOR,
-                                 strlen(M3_SIGV4_TERMINATOR), signing_key) !=
-            TURBO_CRYPTO_OK) {
-      return M3_SIGV4_MALFORMED_AUTH;
-    }
-  }
-  if (turbo_crypto_hmac_sha256(signing_key, sizeof(signing_key), string_to_sign,
-                               strlen(string_to_sign), signature) !=
-      TURBO_CRYPTO_OK) {
+  if (!calculate_signature(secret_key, date, region, service, string_to_sign, signature)) {
     return M3_SIGV4_MALFORMED_AUTH;
   }
   hex_encode(signature, sizeof(signature), signature_hex);
@@ -739,6 +725,19 @@ m3_sigv4_result_t m3_sigv4_sign_request_v1(
   if (n < 0 || (size_t)n >= cap)
     return M3_SIGV4_MALFORMED_AUTH;
   return M3_SIGV4_OK;
+}
+
+/* Split the credential scope in caller-owned storage. Each field is required. */
+static int split_scope(char *scope, char *fields[5]) {
+  for (size_t i = 0; i < 4u; ++i) {
+    char *end = strchr(scope, '/');
+    if (!end || end == scope) return 0;
+    *end = '\0';
+    fields[i] = scope;
+    scope = end + 1;
+  }
+  fields[4] = scope;
+  return *scope && !strchr(scope, '/');
 }
 
 m3_sigv4_result_t m3_sigv4_verify_request_ex_v1(const m3_sigv4_credential_v1_t *credential,
@@ -751,8 +750,6 @@ m3_sigv4_result_t m3_sigv4_verify_request_ex_v1(const m3_sigv4_credential_v1_t *
   parsed_auth_t auth;
   char scope_copy[256];
   char *slash[5];
-  int scope_parts = 0;
-  char *token;
   const char *amzdate;
   m3_sigv4_verify_context_t ctx;
 
@@ -776,12 +773,7 @@ m3_sigv4_result_t m3_sigv4_verify_request_ex_v1(const m3_sigv4_credential_v1_t *
     return M3_SIGV4_MALFORMED_AUTH;
   }
   strcpy(scope_copy, auth.credential);
-  token = strtok(scope_copy, "/");
-  while (token && scope_parts < 5) {
-    slash[scope_parts++] = token;
-    token = strtok(NULL, "/");
-  }
-  if (scope_parts != 5)
+  if (!split_scope(scope_copy, slash))
     return M3_SIGV4_MALFORMED_AUTH;
 
   amzdate = x_amz_date ? x_amz_date : date;
@@ -831,8 +823,6 @@ m3_sigv4_result_t m3_sigv4_verify_presigned_v1(const m3_sigv4_credential_v1_t *c
   presigned_query_t params;
   char scope_copy[256];
   char *slash[5];
-  int scope_parts = 0;
-  char *token;
   char *end;
   long long expires;
   m3_sigv4_verify_context_t ctx;
@@ -853,12 +843,7 @@ m3_sigv4_result_t m3_sigv4_verify_presigned_v1(const m3_sigv4_credential_v1_t *c
     return M3_SIGV4_MALFORMED_AUTH;
   }
   strcpy(scope_copy, params.credential);
-  token = strtok(scope_copy, "/");
-  while (token && scope_parts < 5) {
-    slash[scope_parts++] = token;
-    token = strtok(NULL, "/");
-  }
-  if (scope_parts != 5)
+  if (!split_scope(scope_copy, slash))
     return M3_SIGV4_MALFORMED_AUTH;
 
   expires = strtoll(params.expires, &end, 10);

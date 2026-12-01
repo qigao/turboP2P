@@ -195,6 +195,24 @@ endif()
 # It does not own a guest engine, object store or compute worker.
 find_package(Chttp 0.1.8 EXACT CONFIG REQUIRED
   PATHS "$ENV{CHTTP_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+
+if(TARGET mesh_object)
+  add_library(mesh_gateway_read STATIC src/m3_gateway_read_chttp.c src/m3_gateway_sigv4.c)
+  target_link_libraries(mesh_gateway_read PRIVATE TurboP2P::MeshObject
+    CHttp::App CHttp::Server CMeta::CMeta Salts::Core Salts::Crypto OpenSSL::Crypto)
+  set_target_properties(mesh_gateway_read PROPERTIES FOLDER mesh)
+  if(BUILD_TESTS)
+    turbop2p_add_mesh_native_test(test_m3_gateway_sigv4 mesh_gateway_read)
+    target_link_libraries(test_m3_gateway_sigv4 PRIVATE OpenSSL::Crypto)
+    turbop2p_add_mesh_native_test(test_m3_gateway_read_chttp mesh_gateway_read)
+    target_link_libraries(test_m3_gateway_read_chttp PRIVATE
+      TurboP2P::MeshObject CHttp::App CHttp::Client OpenSSL::Crypto)
+    target_compile_definitions(test_m3_gateway_read_chttp PRIVATE
+      M3_GATEWAY_TEST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
+    set_tests_properties(test_m3_gateway_read_chttp PROPERTIES TIMEOUT 60)
+  endif()
+endif()
+
 turbop2p_add_mesh_data_library(mesh_management MeshManagement
   src/mesh_mgmt_codec.c
   src/mesh_mgmt_envelope.c

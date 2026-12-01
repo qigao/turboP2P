@@ -789,3 +789,27 @@ also checks that a shorter per-Pull deadline takes precedence.
 The local namespace test exercises expiry while scanning, with a
 pending CID, and before taking a prepared snapshot. Workflow and
 run name T1b.3d.9v. Exact-head CI required.
+
+## T1b.3d.9w — Signed local Object GET
+
+CI #280 passed exact `d91e9f2`. The optional CHttp gateway build
+composes MeshObject with a TLS listener and one serialized CHttp
+worker. The caller configures one credential and tenant and retains
+both local stores through checked App close.
+
+`GET /:bucket/:object` accepts literal bucket and object names and a
+header SigV4 signature for an empty request body. The worker verifies
+the request before resolving the configured tenant's committed
+namespace. The named Object read verifies the local CAS snapshot
+under one monotonic deadline. CHttp copies the snapshot into its
+bounded response before the worker releases it. This profile returns
+403 for invalid authorization, 404 for an absent name, 503 for
+unavailable local data, and 504 when the Object read expires.
+
+The native TLS test checks a signed binary response, missing or
+mismatched signatures, tenant isolation, and a missing CAS chunk.
+Re-enabled SigV4 tests use the current crypto dependencies and check
+a signature from curl against the canonical request format.
+[AWS SigV4 canonical request](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html#create-canonical-request)
+
+Workflow and run name T1b.3d.9w. Exact-head CI required.
