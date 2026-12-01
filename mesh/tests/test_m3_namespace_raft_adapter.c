@@ -1,4 +1,5 @@
 #include "m3_namespace_raft_adapter.h"
+#include "m3_object_manifest.h"
 
 #include <tinytest.h>
 #include <turbo_error.h>

@@ -1,4 +1,5 @@
 #include "m3_namespace_local_store.h"
+#include "m3_object_manifest.h"
 
 /* Placement records per chunk are bounded by the data plane replica cap. */
 #define M3_NAMESPACE_LOCAL_MAX_PLACEMENTS_PER_CHUNK 8u

@@ -1,7 +1,7 @@
 #ifndef M3_NAMESPACE_LOCAL_STORE_H
 #define M3_NAMESPACE_LOCAL_STORE_H
 
-#include "m3_object_resolver.h"
+#include "m3_namespace_lookup.h"
 
 #include <stddef.h>
 #include <stdint.h>

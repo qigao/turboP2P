@@ -1,4 +1,5 @@
 #include "m3_namespace_local_store.h"
+#include "m3_object_manifest.h"
 
 #include "tinytest.h"
 

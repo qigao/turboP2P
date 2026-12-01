@@ -484,3 +484,25 @@ or cross-platform durability proof. No production test switch,
 substitute durable-replace implementation, extra executable or CI
 file. Linux syscall gates only; ordinary Object tests remain enabled
 elsewhere. Exact-head CI required; workflow/run name T1b.3d.9l.
+
+
+## T1b.3d.9m — Retire the superseded swarm object downloader
+
+CI #269 passed exact 69ff708. Delete the unbuilt M3 chunk fetch,
+object download and object resolver implementation/header pairs.
+They formed a second owner loop from P2P swarm fetch through a
+V1 manifest to file assembly, outside the now-qualified Service
+Access / MTS1 / Object Transfer / CAS path. No bridge, compatibility
+entry point, fallback, or alternative transfer scheduler. The current
+native target graph and foundation sources do not reference these
+three implementations. Preserve the independent namespace lookup
+contract in m3_namespace_lookup.h, not a download facade; migrate the
+local namespace owner and explicit manifest-codec consumers directly.
+Namespace local/Raft metadata, the dormant gateway, repair and store
+node capabilities are not claimed migrated by this slice. Their old
+direct chunk request/response data plane must be migrated or retired
+as a coherent application slice before enabling them in the formal
+build. Keep the actual native qualification for push, authenticated
+pull, resume, grant/deadline fences and storage errors unchanged.
+No new test executable, no old installer/consumer build. Exact-head
+CI required; workflow/run name T1b.3d.9m.

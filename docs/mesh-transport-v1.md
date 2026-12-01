@@ -981,3 +981,13 @@ Preserve actual importer IO/COMMIT_UNKNOWN in the Object scheduler,
 not as a successful delivery. Test real staging and destination-parent
 fsync errors on Linux without changing Transport wire or production
 storage code. The ambiguous owner is fenced until explicit reconciliation.
+
+
+## T1b.3d.9m — Single formal Object transfer path
+
+Remove the obsolete unbuilt swarm downloader and its old resolver
+composition. Namespace lookup is an independent metadata contract,
+not an alternative transfer engine. Use the qualified Object
+Scheduler / Pull Client / Chunk Stream Sender / CAS for actual
+Object transfer; dormant gateway and repair integrations are a
+separate migration, not automatic compatibility consumers.
