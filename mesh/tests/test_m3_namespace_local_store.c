@@ -597,6 +597,13 @@ static void deliver_lookup(deferred_lookup_t *deferred) {
   if (result != M3_NAMESPACE_LOOKUP_OK) complete(result, NULL, user_data);
 }
 
+static void wait_for_deadline(uint64_t expires) {
+  for (uint64_t now = monotonic_ms(); now < expires; now = monotonic_ms()) {
+    check_true(now != 0u);
+    sleep_ms((uint32_t)(expires - now));
+  }
+}
+
 static void test_named_lookup_owns_deferred_completion(void) {
   static const uint8_t bucket[] = "objects";
   uint8_t key[] = "committed";
@@ -664,10 +671,7 @@ static void test_named_lookup_owns_deferred_completion(void) {
     const uint64_t expires = monotonic_ms() + LOOKUP_TIMEOUT_MS;
     check_equal(M3_NAMESPACE_LOOKUP_OK, m3_object_transfer_start_named_v1(&task, &cas, &adapter,
         &request, TEST_MAX_OBJECT_BYTES, expires));
-    for (uint64_t now = monotonic_ms(); now < expires; now = monotonic_ms()) {
-      check_true(now != 0u);
-      sleep_ms((uint32_t)(expires - now));
-    }
+    wait_for_deadline(expires);
     if (progress_first) {
       check_equal(M3_OBJECT_TRANSFER_BUSY, m3_object_transfer_progress_v1(&task));
       check_equal(M3_OBJECT_TRANSFER_LOOKUP_DRAINING, task.state);
@@ -690,6 +694,65 @@ static void test_named_lookup_owns_deferred_completion(void) {
   m3_namespace_local_store_destroy_v1(&namespace_store);
 }
 
+static void test_named_read_deadline_after_lookup(void) {
+  static const uint8_t payload[] = {0x01, 0x23, 0x45, 0x67};
+  static const uint8_t bucket[] = "objects", key[] = "deadline";
+  const m3_namespace_lookup_request_v1_t request = {.tenant_id = {1}, .bucket = bucket,
+      .bucket_size = sizeof(bucket) - 1u, .object_key = key, .object_key_size = sizeof(key) - 1u,
+      .require_linearizable = 1u};
+  char *root = tt_make_temp_dir("m3-read-deadline");
+  check_not_null(root);
+  m3_chunk_store_v1_t cas = {0};
+  check_equal(M3_CHUNK_STORE_OK, m3_chunk_store_open_v1(&cas, root, TEST_MAX_OBJECT_BYTES));
+  m3_chunk_cid_v1_t cid = {0}, manifest_cid = {0};
+  check_equal(M3_CHUNK_STORE_OK, m3_chunk_cid_calculate_v1(payload, sizeof(payload), &cid));
+  check_equal(M3_CHUNK_STORE_OK, m3_object_prepare_local_v1(&cas, &cid, payload, sizeof(payload),
+      TEST_MAX_OBJECT_BYTES, sizeof(payload), NULL, &manifest_cid));
+  uint8_t manifest[TEST_MAX_MANIFEST_BYTES];
+  size_t manifest_size = 0u;
+  check_equal(M3_CHUNK_STORE_OK, m3_chunk_store_read_range_v1(&cas, &manifest_cid, 0u,
+      (size_t)manifest_cid.size, manifest, &manifest_size));
+  m3_namespace_local_store_v1_t metadata;
+  init_store(&metadata, TEST_NAMESPACE_CAPACITY);
+  check_equal(M3_NAMESPACE_LOCAL_OK, m3_namespace_local_store_apply_put_v1(&metadata, 1u,
+      request.tenant_id, request.bucket, request.bucket_size, request.object_key,
+      request.object_key_size, manifest, manifest_size));
+  const m3_namespace_lookup_adapter_v1_t adapter = m3_namespace_local_store_adapter_v1(&metadata);
+  m3_object_transfer_v1_t scanning = {0}, planned = {0}, prepared = {0};
+  m3_object_transfer_v1_t *tasks[] = {&scanning, &planned, &prepared};
+  enum { READ_TIMEOUT_MS = 500 };
+  const uint64_t expires = monotonic_ms() + READ_TIMEOUT_MS;
+  for (size_t i = 0; i < sizeof(tasks) / sizeof(tasks[0]); ++i) {
+    check_equal(M3_NAMESPACE_LOOKUP_OK, m3_object_transfer_start_named_v1(tasks[i], &cas, &adapter,
+        &request, TEST_MAX_OBJECT_BYTES, expires));
+    check_equal(M3_OBJECT_TRANSFER_SCANNING, tasks[i]->state);
+    check_equal(expires, tasks[i]->deadline_ms);
+  }
+  check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_progress_v1(&prepared));
+  check_true(prepared.snapshot.initialized);
+  check_equal(M3_CHUNK_STORE_OK, m3_chunk_store_delete_v1(&cas, &cid));
+  check_equal(M3_OBJECT_TRANSFER_BUSY, m3_object_transfer_progress_v1(&planned));
+  check_equal(M3_OBJECT_TRANSFER_NEED_REQUEST, planned.state);
+
+  wait_for_deadline(expires);
+  check_equal(M3_OBJECT_TRANSFER_TIMEOUT, m3_object_transfer_progress_v1(&scanning));
+  check_equal(M3_OBJECT_TRANSFER_TIMEOUT, m3_object_transfer_progress_v1(&planned));
+  m3_chunk_cid_v1_t pending = {0};
+  check_equal(M3_OBJECT_TRANSFER_INVALID_STATE, m3_object_transfer_pending_v1(&planned, &pending));
+  m3_object_snapshot_v1_t snapshot = {0};
+  check_equal(M3_OBJECT_TRANSFER_TIMEOUT, m3_object_transfer_take_v1(&prepared, &snapshot));
+  check_true(!snapshot.bytes && !prepared.snapshot.bytes);
+  for (size_t i = 0; i < sizeof(tasks) / sizeof(tasks[0]); ++i) {
+    check_equal(0u, tasks[i]->admitted_count);
+    check_equal(M3_OBJECT_TRANSFER_TIMEOUT, m3_object_transfer_progress_v1(tasks[i]));
+    check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_destroy_v1(tasks[i]));
+  }
+  m3_namespace_local_store_destroy_v1(&metadata);
+  m3_chunk_store_close_v1(&cas);
+  check_equal(0, tt_remove_tree(root));
+  free(root);
+}
+
 spec("M3 local namespace committed state machine") {
   it("replays PUT and tombstone deterministically with index fencing") {
     test_replay_is_deterministic_and_fenced();
@@ -706,5 +769,8 @@ spec("M3 local namespace committed state machine") {
   }
   it("retains a deferred named lookup until its original completion") {
     test_named_lookup_owns_deferred_completion();
+  }
+  it("expires a named read through snapshot handoff") {
+    test_named_read_deadline_after_lookup();
   }
 }

@@ -4614,9 +4614,10 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     m3_chunk_pull_handle_v1_t handle={0};
     request_remote_cid(f,access,endpoints,auth,registries,pull_publisher,pull_receiver,&handle,
         &claim,management,&pull,clients,&client,task,destination,
-        lifetime==OBJECT_LIFETIME_DEADLINE?5000u:late_close?10000u:15000u);
+        lifetime==OBJECT_LIFETIME_DEADLINE?5000u:15000u);
     m3_object_pull_client_info_v1_t observed=object_client_info(clients,client);
     const uint64_t client_deadline=observed.deadline_ms;
+    if(task->deadline_ms) check_equal(task->deadline_ms,client_deadline);
     if(lifetime==OBJECT_LIFETIME_REGRANT || lifetime==OBJECT_LIFETIME_DEADLINE) {
         /* Request delivered, both reverse owners reclaimed. The original
          * response is not yet admitted. Test the real local lifetime,
@@ -4810,6 +4811,7 @@ static int transfer_object_cid(mesh_fabric_t *f[3],mesh_service_access_t *access
     check_equal(terminal,object_pull_progress(pull_receiver,handle));
     check_equal(M3_OBJECT_PULL_DONE,observed.state);
     check_equal(storage_failure?M3_OBJECT_TRANSFER_STORAGE_FAILED:
+        late_close && task->deadline_ms?M3_OBJECT_TRANSFER_TIMEOUT:
         interrupted || source_result!=M3_CHUNK_STORE_OK?M3_OBJECT_TRANSFER_DELIVERY_FAILED:
         cancel?M3_OBJECT_TRANSFER_CANCELLED:M3_OBJECT_TRANSFER_OK,observed.task_result);
     check_equal(expected_storage,task->storage_result);
@@ -4939,9 +4941,10 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
     m3_object_pull_client_handle_v1_t client[3]={{0}},rejected={0};
     m3_object_transfer_v1_t task[3]={{0}};
     mesh_service_stream_key_v1_t incoming[3];
+    const uint64_t read_deadline=monotonic_ms()+30000u;
     for(size_t i=0;i<3u;++i) {
         check_equal(M3_NAMESPACE_LOOKUP_OK,m3_object_transfer_start_named_v1(&task[i],destination,
-            &adapter,&lookup,sizeof(bytes),monotonic_ms()+5000u));
+            &adapter,&lookup,sizeof(bytes),read_deadline));
         check_equal(M3_OBJECT_TRANSFER_SCANNING,task[i].state);
         check_equal(manifest.digest,task[i].manifest_cid.digest,sizeof(manifest.digest));
         check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task[i]));
@@ -4991,9 +4994,12 @@ static void qualify_concurrent_pull_requests(mesh_fabric_t *f[3],mesh_service_ac
         publish_pull_scope(f,access,pull_publisher,&pull[i]);
     }
     check_equal(MESH_OK,mesh_service_access_listen_v1(access[0],pull[0].initiator_node_id));
-    for(size_t i=0;i<2u;++i)
+    const uint64_t phase_deadline[2]={read_deadline-5000u,read_deadline+5000u};
+    for(size_t i=0;i<2u;++i) {
         check_equal(MESH_OK,m3_object_pull_client_registry_start_v1(clients,&task[i],destination,
-            &data,&request[i],&ticket[i],&config[i],monotonic_ms()+30000u,&client[i]));
+            &data,&request[i],&ticket[i],&config[i],phase_deadline[i],&client[i]));
+        check_equal(i?read_deadline:phase_deadline[i],object_client_info(clients,client[i]).deadline_ms);
+    }
     mesh_stream_mgmt_ticket_request_v1_t alternate=ticket[0];
     mesh_stream_transport_config_v1_t alternate_config=config[0];
     alternate.stream_id[1]^=0x80u;
@@ -5699,10 +5705,41 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
 #endif
     };
     for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
-        check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
-            &object_cid,sizeof(bytes)));
+        const int named=cases[i]==OBJECT_LIFETIME_LATE_CLOSE;
+        if(named) {
+            /* Give both real chunk acquisitions one budget from the
+             * namespace lookup, including the time spent on the first. */
+            uint8_t manifest_bytes[1200];
+            size_t manifest_size=0u;
+            check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_read_range_v1(source,&manifest_cid,0u,
+                (size_t)manifest_cid.size,manifest_bytes,&manifest_size));
+            static const uint8_t bucket[]="objects",key[]="deadline";
+            const m3_namespace_lookup_request_v1_t lookup={.tenant_id={1u},.bucket=bucket,
+                .bucket_size=sizeof(bucket)-1u,.object_key=key,.object_key_size=sizeof(key)-1u,
+                .require_linearizable=1u};
+            m3_namespace_local_store_v1_t metadata={0};
+            check_equal(M3_NAMESPACE_LOCAL_OK,m3_namespace_local_store_init_v1(&metadata,1u,
+                lookup.bucket_size,lookup.object_key_size,sizeof(manifest_bytes),sizeof(bytes),3u));
+            check_equal(M3_NAMESPACE_LOCAL_OK,m3_namespace_local_store_apply_put_v1(&metadata,1u,
+                lookup.tenant_id,lookup.bucket,lookup.bucket_size,lookup.object_key,lookup.object_key_size,
+                manifest_bytes,manifest_size));
+            const m3_namespace_lookup_adapter_v1_t adapter=m3_namespace_local_store_adapter_v1(&metadata);
+            check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_delete_v1(destination,&second_cid));
+            check_equal(M3_NAMESPACE_LOOKUP_OK,m3_object_transfer_start_named_v1(&task,destination,
+                &adapter,&lookup,sizeof(bytes),monotonic_ms()+12000u));
+            m3_namespace_local_store_destroy_v1(&metadata);
+            check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
+            needed=pending_object_cid(&task);
+            check_equal(second_cid.digest,needed.digest,32u);
+            check_equal(MESH_OK,transfer_object_cid(f,access,endpoints,auth,registries,publisher,pull_publisher,
+                pull_receiver,management,clients,source,destination,&needed,original,original_request,
+                27u,0,M3_CHUNK_STORE_OK,OBJECT_LIFETIME_NORMAL,&task));
+        } else {
+            check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,
+                &object_cid,sizeof(bytes)));
+        }
         check_equal(M3_OBJECT_TRANSFER_BUSY,m3_object_transfer_progress_v1(&task));
-        check_equal(0u,task.admitted_count);
+        check_equal(named?1u:0u,task.admitted_count);
         check_equal(2u,task.cursor);
         needed=pending_object_cid(&task);
         check_equal(third_cid.digest,needed.digest,32u);
@@ -5714,11 +5751,11 @@ static void qualify_multi_chunk_object(mesh_fabric_t *f[3],mesh_service_access_t
         check_equal(M3_OBJECT_TRANSFER_FAILED,task.state);
         check_equal(2u,task.cursor);
         const m3_object_transfer_result_t failure=cases[i]==OBJECT_LIFETIME_STORAGE_IO?
-            M3_OBJECT_TRANSFER_STORAGE_FAILED:M3_OBJECT_TRANSFER_DELIVERY_FAILED;
+            M3_OBJECT_TRANSFER_STORAGE_FAILED:named?M3_OBJECT_TRANSFER_TIMEOUT:M3_OBJECT_TRANSFER_DELIVERY_FAILED;
         check_equal(failure,m3_object_transfer_progress_v1(&task));
         check_equal(failure,m3_object_transfer_take_v1(&task,&snapshot));
         check_true(!snapshot.initialized && !snapshot.bytes);
-        check_equal(1u,task.admitted_count);
+        check_equal(named?2u:1u,task.admitted_count);
         check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_destroy_v1(&task));
     }
     check_equal(M3_OBJECT_TRANSFER_OK,m3_object_transfer_init_v1(&task,destination,&manifest_cid,

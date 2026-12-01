@@ -48,8 +48,11 @@ static int lookup(const m3_object_pull_client_registry_v1_t *r,m3_object_pull_cl
 static int finish(m3_object_pull_client_slot_t *c,int rc) {
     c->task_result=m3_object_transfer_complete_v1(c->task,&c->cid,rc,c->importer.storage_result);
     c->result=rc;
-    if(rc==MESH_OK && c->task_result!=M3_OBJECT_TRANSFER_OK)
-        c->result=MESH_ERR_CONFLICT;
+    if(rc==MESH_OK && c->task_result!=M3_OBJECT_TRANSFER_OK) {
+        if(c->task_result==M3_OBJECT_TRANSFER_TIMEOUT) c->result=MESH_ERR_TIMEOUT;
+        else if(c->task_result==M3_OBJECT_TRANSFER_CLOCK_FAILED) c->result=MESH_ERR_NETWORK;
+        else c->result=MESH_ERR_CONFLICT;
+    }
     c->state=M3_OBJECT_PULL_DONE;
     return c->result;
 }
@@ -92,6 +95,7 @@ int m3_object_pull_client_registry_start_v1(m3_object_pull_client_registry_v1_t 
        !data_claim || !request || !pull_ticket || !pull_stream ||
        m3_object_transfer_pending_v1(task,&pending)!=M3_OBJECT_TRANSFER_OK ||
        task->store!=destination || !same_cid(&pending,&request->cid)) return MESH_ERR_INVALID_ARG;
+    if(task->deadline_ms && task->deadline_ms<deadline_ms) deadline_ms=task->deadline_ms;
 
     mesh_service_stream_key_v1_t outgoing=request_key(pull_ticket),response=request_key(&request->delivery);
     size_t free_slot=r->capacity;

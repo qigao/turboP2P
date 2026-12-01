@@ -57,8 +57,8 @@ int m3_object_pull_client_registry_init_v1(m3_object_pull_client_registry_v1_t *
     mesh_service_authority_v1_t *authority,size_t capacity,size_t max_chunk_bytes,
     uint64_t owner_generation);
 /* Start the scheduler's exact pending CID with one absolute deadline
- * across both directions. Invalid arguments or an unavailable slot leave
- * the plan pending. Policy or Access admission failure terminates the
+ * across both directions, capped by the named read's deadline. Invalid
+ * arguments or an unavailable slot leave the plan pending. Policy or Access admission failure terminates the
  * task without a child. Success enters WAITING and returns the slot handle.
  * Use a fresh complete acquisition key for each request and response. */
 int m3_object_pull_client_registry_start_v1(m3_object_pull_client_registry_v1_t *registry,

@@ -72,9 +72,18 @@ static m3_namespace_lookup_result_t lookup_deadline_result(uint64_t deadline_ms)
     return now>=deadline_ms?M3_NAMESPACE_LOOKUP_TIMEOUT:M3_NAMESPACE_LOOKUP_OK;
 }
 
+/* Call once there is no borrowed child or its original terminal arrived. */
+static m3_object_transfer_result_t enforce_read_deadline(m3_object_transfer_v1_t *t) {
+    if(!t->deadline_ms) return M3_OBJECT_TRANSFER_OK;
+    const m3_namespace_lookup_result_t result=lookup_deadline_result(t->deadline_ms);
+    if(result==M3_NAMESPACE_LOOKUP_OK) return M3_OBJECT_TRANSFER_OK;
+    m3_object_snapshot_destroy_v1(&t->snapshot);
+    return fail(t,result==M3_NAMESPACE_LOOKUP_TIMEOUT?M3_OBJECT_TRANSFER_TIMEOUT:M3_OBJECT_TRANSFER_CLOCK_FAILED);
+}
+
 static void check_lookup_deadline(m3_object_transfer_v1_t *t) {
     if(t->state!=M3_OBJECT_TRANSFER_LOOKUP_PENDING) return;
-    const m3_namespace_lookup_result_t result=lookup_deadline_result(t->lookup_deadline_ms);
+    const m3_namespace_lookup_result_t result=lookup_deadline_result(t->deadline_ms);
     if(result==M3_NAMESPACE_LOOKUP_OK) return;
     t->lookup_result=result;
     t->result=M3_OBJECT_TRANSFER_LOOKUP_FAILED;
@@ -102,20 +111,21 @@ static void complete_lookup(m3_namespace_lookup_result_t lookup_result,
         fail(t,M3_OBJECT_TRANSFER_LOOKUP_FAILED);
         return;
     }
+    resolved.deadline_ms=t->deadline_ms;
     *t=resolved;
 }
 
 m3_namespace_lookup_result_t m3_object_transfer_start_named_v1(m3_object_transfer_v1_t *t,
     const m3_chunk_store_v1_t *store,const m3_namespace_lookup_adapter_v1_t *adapter,
-    const m3_namespace_lookup_request_v1_t *request,size_t max_bytes,uint64_t lookup_deadline_ms) {
+    const m3_namespace_lookup_request_v1_t *request,size_t max_bytes,uint64_t deadline_ms) {
     if(!t || t->state!=M3_OBJECT_TRANSFER_EMPTY || !store || !store->open || !max_bytes ||
        !adapter || !adapter->start || !request || request->require_linearizable!=1u)
         return M3_NAMESPACE_LOOKUP_INVALID_ARG;
-    m3_namespace_lookup_result_t result=lookup_deadline_result(lookup_deadline_ms);
+    m3_namespace_lookup_result_t result=lookup_deadline_result(deadline_ms);
     if(result!=M3_NAMESPACE_LOOKUP_OK) return result;
 
     *t=(m3_object_transfer_v1_t){.store=store,.max_bytes=max_bytes,.state=M3_OBJECT_TRANSFER_LOOKUP_PENDING,
-        .lookup_deadline_ms=lookup_deadline_ms};
+        .deadline_ms=deadline_ms};
     result=adapter->start(adapter->context,request,complete_lookup,t);
     if(result!=M3_NAMESPACE_LOOKUP_OK) memset(t,0,sizeof(*t));
     return result;
@@ -140,7 +150,10 @@ m3_object_transfer_result_t m3_object_transfer_admit_v1(m3_object_transfer_v1_t 
     if(!same_cid(cid,&t->pending_cid)) return M3_OBJECT_TRANSFER_INVALID_ARG;
     t->delivery_result=admission_result;
     t->storage_result=M3_CHUNK_STORE_OK;
-    if(admission_result!=0) return fail(t,M3_OBJECT_TRANSFER_DELIVERY_FAILED);
+    if(admission_result!=0) {
+        const m3_object_transfer_result_t deadline=enforce_read_deadline(t);
+        return deadline==M3_OBJECT_TRANSFER_OK?fail(t,M3_OBJECT_TRANSFER_DELIVERY_FAILED):deadline;
+    }
     ++t->admitted_count;
     t->state=M3_OBJECT_TRANSFER_WAITING;
     return M3_OBJECT_TRANSFER_OK;
@@ -156,15 +169,19 @@ m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1
         check_lookup_deadline(t);
         return M3_OBJECT_TRANSFER_BUSY;
     case M3_OBJECT_TRANSFER_LOOKUP_DRAINING:
-    case M3_OBJECT_TRANSFER_NEED_REQUEST:
     case M3_OBJECT_TRANSFER_WAITING:
     case M3_OBJECT_TRANSFER_CANCELLING: return M3_OBJECT_TRANSFER_BUSY;
-    case M3_OBJECT_TRANSFER_READY: return M3_OBJECT_TRANSFER_OK;
     case M3_OBJECT_TRANSFER_FAILED:
     case M3_OBJECT_TRANSFER_STOPPED: return t->result;
+    case M3_OBJECT_TRANSFER_NEED_REQUEST:
+    case M3_OBJECT_TRANSFER_READY:
     case M3_OBJECT_TRANSFER_SCANNING: break;
     default: return M3_OBJECT_TRANSFER_INVALID_STATE;
     }
+    m3_object_transfer_result_t deadline=enforce_read_deadline(t);
+    if(deadline!=M3_OBJECT_TRANSFER_OK) return deadline;
+    if(t->state==M3_OBJECT_TRANSFER_NEED_REQUEST) return M3_OBJECT_TRANSFER_BUSY;
+    if(t->state==M3_OBJECT_TRANSFER_READY) return M3_OBJECT_TRANSFER_OK;
     if(!t->manifest.manifest.version) {
         t->storage_result=load_manifest(t);
         if(t->storage_result==M3_CHUNK_STORE_NOT_FOUND)
@@ -173,11 +190,15 @@ m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1
     }
     t->storage_result=m3_object_manifest_next_missing_v2(t->store,&t->manifest.manifest,&t->cursor);
     if(t->storage_result!=M3_CHUNK_STORE_OK) return fail(t,M3_OBJECT_TRANSFER_STORAGE_FAILED);
+    deadline=enforce_read_deadline(t);
+    if(deadline!=M3_OBJECT_TRANSFER_OK) return deadline;
     if(t->cursor<t->manifest.manifest.chunk_count)
         return need_request(t,&t->manifest.manifest.chunks[t->cursor]);
     t->snapshot_result=m3_object_snapshot_load_v1(t->store,&t->object_cid,
         &t->manifest.manifest,t->max_bytes,&t->snapshot);
     if(t->snapshot_result!=M3_OBJECT_SNAPSHOT_OK) return fail(t,M3_OBJECT_TRANSFER_SNAPSHOT_FAILED);
+    deadline=enforce_read_deadline(t);
+    if(deadline!=M3_OBJECT_TRANSFER_OK) return deadline;
     t->state=M3_OBJECT_TRANSFER_READY;
     return M3_OBJECT_TRANSFER_OK;
 }
@@ -195,14 +216,19 @@ m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1
         return t->result;
     }
     if(storage_result!=M3_CHUNK_STORE_OK) return fail(t,M3_OBJECT_TRANSFER_STORAGE_FAILED);
+    m3_object_transfer_result_t deadline=enforce_read_deadline(t);
+    if(deadline!=M3_OBJECT_TRANSFER_OK) return deadline;
     if(delivery_result!=0) return fail(t,M3_OBJECT_TRANSFER_DELIVERY_FAILED);
-    if(!t->manifest.manifest.version) t->storage_result=load_manifest(t);
+    const int had_manifest=t->manifest.manifest.version!=0u;
+    if(!had_manifest) t->storage_result=load_manifest(t);
     else {
         size_t verified=0u;
         t->storage_result=m3_chunk_store_read_range_v1(t->store,cid,0u,0u,NULL,&verified);
-        if(t->storage_result==M3_CHUNK_STORE_OK) ++t->cursor;
     }
     if(t->storage_result!=M3_CHUNK_STORE_OK) return fail(t,M3_OBJECT_TRANSFER_STORAGE_FAILED);
+    deadline=enforce_read_deadline(t);
+    if(deadline!=M3_OBJECT_TRANSFER_OK) return deadline;
+    if(had_manifest) ++t->cursor;
     t->state=M3_OBJECT_TRANSFER_SCANNING;
     return M3_OBJECT_TRANSFER_OK;
 }
@@ -239,6 +265,8 @@ m3_object_transfer_result_t m3_object_transfer_take_v1(m3_object_transfer_v1_t *
             t->state==M3_OBJECT_TRANSFER_WAITING || t->state==M3_OBJECT_TRANSFER_LOOKUP_PENDING ||
             t->state==M3_OBJECT_TRANSFER_LOOKUP_DRAINING ||
             t->state==M3_OBJECT_TRANSFER_CANCELLING?M3_OBJECT_TRANSFER_BUSY:M3_OBJECT_TRANSFER_INVALID_STATE;
+    const m3_object_transfer_result_t deadline=enforce_read_deadline(t);
+    if(deadline!=M3_OBJECT_TRANSFER_OK) return deadline;
     *out=t->snapshot;
     memset(&t->snapshot,0,sizeof(t->snapshot));
     t->state=M3_OBJECT_TRANSFER_TAKEN;

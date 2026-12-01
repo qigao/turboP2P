@@ -767,3 +767,25 @@ deadline expiry at progress and at callback, checked destruction
 and task reuse. The real Mesh Pull test starts named reads directly
 through the scheduler and observes the tombstoned lookup's exact
 result. Workflow and run name T1b.3d.9u. Exact-head CI required.
+
+## T1b.3d.9v — One deadline for the named Object read
+
+CI #279 passed exact `0cac3ee`. The deadline from named-read start
+survives namespace resolution. Scanning, each admitted Pull, and
+snapshot handoff honor that original absolute monotonic deadline.
+A Pull keeps the earlier of its own deadline and the read's
+deadline in both directions. Accepted children still drain their
+original terminals. The scheduler retains exact delivery results,
+preserves local storage failures and reports a read timeout after drain.
+Verified chunks already published to CAS can be used by a later
+read. A prepared snapshot expires if handoff is late.
+
+The real Mesh test starts a named read with two missing chunks.
+It completes the first Pull and then delivers the second chunk's
+actual CLOSE after the shared expiry. Both client slots use the
+original deadline. The second import rejects CLOSE before CAS
+publication and the task waits for drain. The concurrent fixture
+also checks that a shorter per-Pull deadline takes precedence.
+The local namespace test exercises expiry while scanning, with a
+pending CID, and before taking a prepared snapshot. Workflow and
+run name T1b.3d.9v. Exact-head CI required.

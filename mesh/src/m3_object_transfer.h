@@ -16,7 +16,9 @@ typedef enum {
     M3_OBJECT_TRANSFER_DELIVERY_FAILED=-4,
     M3_OBJECT_TRANSFER_SNAPSHOT_FAILED=-5,
     M3_OBJECT_TRANSFER_CANCELLED=-6,
-    M3_OBJECT_TRANSFER_LOOKUP_FAILED=-7
+    M3_OBJECT_TRANSFER_LOOKUP_FAILED=-7,
+    M3_OBJECT_TRANSFER_TIMEOUT=-8,
+    M3_OBJECT_TRANSFER_CLOCK_FAILED=-9
 } m3_object_transfer_result_t;
 
 typedef enum {
@@ -52,7 +54,7 @@ typedef struct {
     m3_object_snapshot_result_t snapshot_result;
     int delivery_result;
     m3_namespace_lookup_result_t lookup_result;
-    uint64_t lookup_deadline_ms;
+    uint64_t deadline_ms; /* Named read deadline. Zero for CID-based init. */
 } m3_object_transfer_v1_t;
 
 /* Zero-initialize before init. The expected CIDs and byte budget are
@@ -69,8 +71,8 @@ m3_namespace_lookup_result_t m3_object_transfer_init_resolved_v1(m3_object_trans
     const m3_chunk_store_v1_t *store,m3_namespace_lookup_result_t lookup_result,
     const m3_namespace_lookup_response_v1_t *response,size_t max_bytes);
 /* Start a trusted, linearizable named read with an absolute monotonic
- * lookup deadline. A failed start leaves the task empty. M3_NAMESPACE_LOOKUP_OK
- * means the adapter accepted the lookup. Progress reports any callback failure
+ * deadline through snapshot handoff. A failed start leaves the task empty.
+ * M3_NAMESPACE_LOOKUP_OK means the adapter accepted the lookup. Progress reports any callback failure
  * as LOOKUP_FAILED with its exact lookup_result, including an inline failure.
  * Start, progress and the provider's callback run on the same serialized
  * owner. Keep the provider live and progressing until the original callback
@@ -78,7 +80,7 @@ m3_namespace_lookup_result_t m3_object_transfer_init_resolved_v1(m3_object_trans
  * only for this call. */
 m3_namespace_lookup_result_t m3_object_transfer_start_named_v1(m3_object_transfer_v1_t *task,
     const m3_chunk_store_v1_t *store,const m3_namespace_lookup_adapter_v1_t *adapter,
-    const m3_namespace_lookup_request_v1_t *request,size_t max_bytes,uint64_t lookup_deadline_ms);
+    const m3_namespace_lookup_request_v1_t *request,size_t max_bytes,uint64_t deadline_ms);
 /* Verify the existing manifest/chunks, expose at most one missing CID,
  * or reconstruct the complete snapshot. BUSY while lookup, policy or
  * an admitted Pull is pending. Terminal errors persist. */
@@ -89,8 +91,9 @@ m3_object_transfer_result_t m3_object_transfer_pending_v1(const m3_object_transf
     m3_chunk_cid_v1_t *out);
 /* Record the actual outcome of trusted policy/child admission for that
  * exact CID. Success transfers the one child terminal obligation to
- * its owner and enters WAITING; error terminates without a child.
- * Calls are serialized; no reentrant progress during admission. */
+ * its owner and enters WAITING. The child owner must cap admission at
+ * the task's deadline and deliver the terminal for every accepted child.
+ * Error terminates without a child. Calls are serialized. */
 m3_object_transfer_result_t m3_object_transfer_admit_v1(m3_object_transfer_v1_t *task,
     const m3_chunk_cid_v1_t *cid,int admission_result);
 /* Success from the child is not proof of durable data: independently
@@ -105,7 +108,8 @@ m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1
  * retains an accepted namespace callback or admitted Pull child through
  * its original completion. Already committed CAS chunks remain. */
 m3_object_transfer_result_t m3_object_transfer_cancel_v1(m3_object_transfer_v1_t *task);
-/* Transfer ownership of the verified snapshot exactly once. */
+/* Transfer ownership of the verified snapshot exactly once within the
+ * named read's original deadline. */
 m3_object_transfer_result_t m3_object_transfer_take_v1(m3_object_transfer_v1_t *task,
     m3_object_snapshot_v1_t *out);
 /* BUSY retains a task with an accepted lookup or admitted Pull.
