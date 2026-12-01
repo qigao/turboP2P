@@ -609,6 +609,11 @@ int mesh_service_stream_control_cancel_v1(mesh_service_stream_control_v1_t *c,in
     int rc=cleanup_failed(c,s,now);
     return rc==MESH_ERR_BUSY?MESH_OK:rc;
 }
+int mesh_service_stream_control_idle_v1(const mesh_service_stream_control_v1_t *c) {
+    for(size_t i=0;i<c->capacity;++i)
+        if(c->slots[i].state!=MESH_SERVICE_STREAM_EMPTY) return 0;
+    return 1;
+}
 int mesh_service_stream_control_stop_v1(mesh_service_stream_control_v1_t *c) {
     if(!c || !c->initialized) return MESH_ERR_INVALID_ARG;
     if(c->processing) return MESH_ERR_BUSY;

@@ -739,3 +739,31 @@ without MTS1 B cannot acknowledge the corresponding Noise Record. No
 production retry, queue, timeout, authorization or protocol change.
 Keep all three acquisition and exact payload assertions; exact-head CI
 must confirm the complete regression. Workflow/run name T1b.3d.8b.
+
+
+## T1b.3d.8c — Service Access Capacity and Lifecycle Management
+
+CI #249 passed exact `a118809` (three real streams, B transit and local
+destination). Access capacity remains explicit and bounded. A live peer
+can only be reclaimed when both its access requests and its control
+transactions are absent: incoming unclaimed endpoints and notice-only
+native continuations count as occupied. BUSY does not seal an active
+peer. Closing/closed peers retain their original storage through checked
+stop and destroy; a closed peer can retire unclaimed incoming state.
+Failed open seals the exact failed peer instead of retaining a reusable
+IDLE lifetime. No implicit eviction, reconnect, alternate destination,
+new background poll, or new transport implementation.
+
+Extend the existing real A-B-C fixture rather than adding a new CI
+target. Take B first, leaving C's two control slots retained; explicitly
+reject a third C transaction with RESOURCE_EXHAUSTED and consume only
+that failed acquisition. A responder with unclaimed inbound transactions
+must reject release without closing the association. Preserve all three
+original payload and revocation assertions. After original transfers,
+explicitly reclaim both C management owners, observe old management
+grant removal and intact application grants, listen and re-submit the
+previously rejected key. Require a fresh association ID and management
+grant generation under the original policy, then transfer and close
+another actual 1200-byte stream. Withdraw transit as before. No
+association-capacity policy changes or new tests outside the existing
+fixture. Workflow/run name T1b.3d.8c; exact-head native CI required.

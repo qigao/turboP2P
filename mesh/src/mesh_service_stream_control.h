@@ -98,6 +98,10 @@ int mesh_service_stream_control_take_v1(mesh_service_stream_control_v1_t *contro
  * Never cancel a handed-off endpoint through this controller. */
 int mesh_service_stream_control_cancel_v1(mesh_service_stream_control_v1_t *control,
     int initiator,const mesh_service_stream_key_v1_t *key);
+/* True only when every admitted outgoing/incoming transaction, including
+ * notice-only native continuations, has been consumed or settled.
+ * Serialized owner, initialized controller; no endpoint ownership implied. */
+int mesh_service_stream_control_idle_v1(const mesh_service_stream_control_v1_t *control);
 /* Seal all unclaimed operations; BUSY retains native callback storage.
  * Handed-off endpoints are independently application-owned. */
 int mesh_service_stream_control_stop_v1(mesh_service_stream_control_v1_t *control);

@@ -74,12 +74,14 @@ int mesh_service_access_take_v1(mesh_service_access_t *access,const mesh_service
 int mesh_service_access_accept_v1(mesh_service_access_t *access,const uint8_t remote_node[32],
     const mesh_service_stream_key_v1_t *key,mesh_transport_endpoint_handle_v1_t *out);
 int mesh_service_access_cancel_v1(mesh_service_access_t *access,const mesh_service_stream_key_v1_t *key);
-/* Explicitly retire one peer, only after consuming its referenced outgoing
- * acquisitions. Seals unclaimed incoming operations and drains the original
- * control/native owners. BUSY retains the closing slot; retry after progress.
- * No handed-off endpoint is closed. A subsequent explicit acquisition or
- * listen may create a fresh association under current policy, never a
- * resurrected lifetime. */
+/* Explicitly reclaim one idle peer: all referenced outgoing acquisitions
+ * must be consumed, and a live control link must have no retained incoming,
+ * outgoing or notice-only transaction. BUSY for active work does not seal
+ * the peer. An already closed link may discard its unclaimed incoming work.
+ * Once retirement begins, BUSY retains the closing slot until native drain;
+ * retry the same release after progress. Capacity is not freed before destroy.
+ * No automatic eviction, reconnect or handed-off endpoint close. Subsequent
+ * explicit acquisition/listen creates a fresh lifetime under current policy. */
 int mesh_service_access_release_peer_v1(mesh_service_access_t *access,const uint8_t remote_node[32]);
 /* Seal the pool, cancel its exact DHT query, stop all original children
  * and drain retained native callbacks. BUSY retains the entire owner.

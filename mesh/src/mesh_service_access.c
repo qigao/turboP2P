@@ -199,7 +199,11 @@ static int select_peer(mesh_service_access_t *a,access_request_t *r) {
         rc=create_peer(a,remote,&policy,&p);
         if(rc!=MESH_OK) return rc;
         rc=mesh_mgmt_association_open_v1(p->association,remote);
-        if(rc!=MESH_OK) return rc;
+        if(rc!=MESH_OK) {
+            p->closing=1;
+            mesh_mgmt_association_close_v1(p->association);
+            return rc;
+        }
     }
     r->peer=p; r->state=MESH_SERVICE_ACCESS_CONNECTING; return MESH_OK;
 }
@@ -384,6 +388,12 @@ int mesh_service_access_release_peer_v1(mesh_service_access_t *a,const uint8_t r
     if(!p) return MESH_ERR_NOT_FOUND;
     for(size_t i=0;i<a->config.request_capacity;++i)
         if(a->requests[i].peer==p) return MESH_ERR_BUSY;
+    if(!p->closing && p->control.initialized && !mesh_service_stream_control_idle_v1(&p->control)) {
+        mesh_mgmt_association_info_v1_t info;
+        int rc=mesh_mgmt_association_query_v1(p->association,&info);
+        if(rc!=MESH_OK) return rc;
+        if(info.state!=MESH_MGMT_ASSOCIATION_CLOSED) return MESH_ERR_BUSY;
+    }
     return release_peer(p);
 }
 int mesh_service_access_destroy_v1(mesh_service_access_t *a) {
