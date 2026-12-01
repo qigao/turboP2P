@@ -11,6 +11,7 @@ extern "C" {
 
 /* Application capability interpreted only by the configured Object service. */
 #define M3_CHUNK_STREAM_IMPORT_CAPABILITY UINT64_C(1)
+#define M3_CHUNK_STREAM_RECEIPT_CAPABILITY UINT64_C(2)
 #define M3_CHUNK_STREAM_CONTENT_TYPE "application/octet-stream"
 
 /* Bind the configured service scope to one exact canonical CID (algorithm,
@@ -70,6 +71,51 @@ int m3_chunk_stream_import_receipt_v1(const m3_chunk_stream_import_v1_t *importe
 /* Call only after all borrowers have stopped. Discard partial bytes;
  * never remove a valid already-published CAS chunk. */
 void m3_chunk_stream_import_destroy_v1(m3_chunk_stream_import_v1_t *importer);
+
+/* Reverse the exact original import principals and construct a distinct
+ * receipt-delivery scope for that acquisition. This is not a grant.
+ * Both the management policy and receipt application grant are explicit. */
+int m3_chunk_stream_receipt_claim_v1(const mesh_stream_bind_claims_v1_t *original,
+    const m3_chunk_cid_v1_t *cid,mesh_service_claim_v1_t *out);
+
+typedef enum {
+    M3_CHUNK_RECEIPT_AWAIT_OPEN=0,
+    M3_CHUNK_RECEIPT_RECEIVING,
+    M3_CHUNK_RECEIPT_END,
+    M3_CHUNK_RECEIPT_VERIFIED,
+    M3_CHUNK_RECEIPT_CANCELLED,
+    M3_CHUNK_RECEIPT_FAILED
+} m3_chunk_receipt_receive_state_t;
+
+/* Bounded one-shot receiver on the original import initiator. The expected
+ * signer, CID and request ID are derived from its own retained import
+ * claims, never from the received receipt. No remote bytes are published
+ * until the canonical signed receipt verifies and normal CLOSE is accepted. */
+typedef struct {
+    mesh_service_claim_v1_t claim;
+    m3_chunk_cid_v1_t cid;
+    uuid_t request_id;
+    mesh_stream_transport_config_v1_t config;
+    uint64_t admission_generation,max_age_ms;
+    uint8_t bytes[M3_CHUNK_RECEIPT_ENCODED_SIZE];
+    size_t received;
+    m3_chunk_receipt_receive_state_t state;
+    m3_chunk_receipt_result_t result;
+    m3_chunk_receipt_v1_t receipt;
+    uint8_t claimed;
+} m3_chunk_stream_receipt_receiver_v1_t;
+
+/* Initialize before admission. Reinitialize only after all original
+ * control and endpoint borrowers have drained. No heap allocation. */
+int m3_chunk_stream_receipt_receiver_init_v1(m3_chunk_stream_receipt_receiver_v1_t *receiver,
+    const mesh_stream_bind_claims_v1_t *original,const m3_chunk_cid_v1_t *cid,
+    const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation,uint64_t max_age_ms);
+int m3_chunk_stream_select_receipt_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
+    mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *on_event,void **event_context);
+/* Copy verified application evidence only; BUSY before verification, CLOSED
+ * on failure/cancellation. A Record ACK cannot make this API succeed. */
+int m3_chunk_stream_received_receipt_v1(const m3_chunk_stream_receipt_receiver_v1_t *receiver,
+    m3_chunk_receipt_v1_t *out);
 #ifdef __cplusplus
 }
 #endif

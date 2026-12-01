@@ -885,3 +885,13 @@ local signed receipt issuance only after original CAS completion.
 No changes to generic Transport, Record or Routing. Receipt delivery
 over a separately authorized application path is not yet implemented.
 Workflow/run name T1b.3d.9b; exact-head native CI required.
+
+
+## T1b.3d.9c — reverse Object receipt Stream
+
+No new Transport semantics. A separate explicitly authorized reverse
+Service Access acquisition delivers signed receipt bytes through the
+existing OPEN/DATA/CLOSE path. The original sender's Object receiver
+verifies the exact signer and original request before exposing evidence.
+The native fixture exercises corrupted then valid remote receipts,
+while preserving independent C management and Media gates.

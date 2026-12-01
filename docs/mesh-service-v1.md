@@ -114,3 +114,35 @@ NOT remote receipt delivery or crash-durable receipt journaling. The
 network sender must not treat a Record ACK as an Object commit.
 Existing CAS durability caveats (including deployment directory
 durability) remain. No new transport wire kind or CI executable.
+
+
+## T1b.3d.9c — Authenticated remote receipt delivery
+
+CI #257 passed exact `250734e`. Deliver the existing signed M3RCPT1
+bytes as a normal, separate reverse Stream: the original importer is
+the new sender, and the original chunk sender is the receiver. Derive
+the exact reverse claim from retained original import claims, CID and
+the original receipt request ID. Capability 2 is receipt delivery;
+the resource digest is SHA-256("M3-CHUNK-RECEIPT-DELIVERY-v1" ||
+original request UUID). Neither scope construction nor a valid receipt
+grants a reverse connection. Install the reverse management policy
+and application grant explicitly on both owners, and publish the
+receipt receiver through the existing scoped catalog.
+
+A fixed 176-byte application receiver binds the exact reverse
+identities, scope and acquisition key. It accepts only complete
+BLOB data with canonical content type and normal CLOSE, decodes the
+original receipt, verifies the pinned original store key and checks
+original store/CID/request/age binding. Partial, cancelled or failed
+delivery exposes no verified receipt. This does not require a new
+Transport frame, ACK type or background owner.
+
+Extend the real A-B-C fixture after durable B import and original
+A-to-B management release: B discovers A and sends a tampered signed
+receipt over a real protected reverse endpoint, which A rejects.
+A second explicitly admitted reverse stream delivers the authentic
+receipt, with 88-byte credit increments, verified only at CLOSE.
+Keep C's independent association and previous data gates. The
+application explicitly sends the receipt after commit; no automatic
+reverse authorization, reconnect, resend or durable receipt journal.
+Exact-head CI required. Workflow/run name T1b.3d.9c.

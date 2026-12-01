@@ -164,3 +164,129 @@ int m3_chunk_stream_select_receiver_v1(void *context,const mesh_stream_bind_clai
 void m3_chunk_stream_import_destroy_v1(m3_chunk_stream_import_v1_t *a) {
     free(a->bytes); memset(a,0,sizeof(*a));
 }
+
+int m3_chunk_stream_receipt_claim_v1(const mesh_stream_bind_claims_v1_t *original,
+    const m3_chunk_cid_v1_t *cid,mesh_service_claim_v1_t *out) {
+    if(!out) return MESH_ERR_INVALID_ARG;
+    mesh_service_claim_v1_t claim;
+    if(!mesh_stream_bind_service_claim_v1(original,&claim)) return MESH_ERR_INVALID_ARG;
+    mesh_service_scope_v1_t scope=claim.service;
+    int rc=m3_chunk_stream_scope_v1(&scope,cid);
+    if(rc!=MESH_OK) return rc;
+    if(!mesh_service_scope_equal_v1(&scope,&claim.service)) return MESH_ERR_UNAUTHORIZED;
+    uuid_t request_id;
+    rc=m3_chunk_stream_receipt_request_id_v1(original,request_id);
+    if(rc!=MESH_OK) return rc;
+    static const uint8_t domain[]="M3-CHUNK-RECEIPT-DELIVERY-v1";
+    uint8_t bytes[sizeof(domain)-1u+sizeof(uuid_t)];
+    memcpy(bytes,domain,sizeof(domain)-1u);
+    memcpy(bytes+sizeof(domain)-1u,request_id,sizeof(uuid_t));
+    m3_chunk_cid_v1_t digest;
+    if(m3_chunk_cid_calculate_v1(bytes,sizeof(bytes),&digest)!=M3_CHUNK_STORE_OK)
+        return MESH_ERR_NETWORK;
+    scope.capabilities=M3_CHUNK_STREAM_RECEIPT_CAPABILITY;
+    memcpy(scope.resource_digest,digest.digest,32u);
+    mesh_service_claim_v1_t reverse={.service=scope};
+    memcpy(reverse.mesh_id_hash,claim.mesh_id_hash,32u);
+    memcpy(reverse.initiator_node_id,claim.responder_node_id,32u);
+    memcpy(reverse.initiator_principal_key,claim.responder_principal_key,32u);
+    memcpy(reverse.responder_node_id,claim.initiator_node_id,32u);
+    memcpy(reverse.responder_principal_key,claim.initiator_principal_key,32u);
+    *out=reverse;
+    return MESH_OK;
+}
+int m3_chunk_stream_receipt_receiver_init_v1(m3_chunk_stream_receipt_receiver_v1_t *r,
+    const mesh_stream_bind_claims_v1_t *original,const m3_chunk_cid_v1_t *cid,
+    const mesh_stream_transport_config_v1_t *config,uint64_t admission_generation,uint64_t max_age_ms) {
+    if(!r || !config || !admission_generation || !max_age_ms) return MESH_ERR_INVALID_ARG;
+    m3_chunk_stream_receipt_receiver_v1_t next={0};
+    int rc=m3_chunk_stream_receipt_claim_v1(original,cid,&next.claim);
+    if(rc!=MESH_OK) return rc;
+    rc=m3_chunk_stream_receipt_request_id_v1(original,next.request_id);
+    if(rc!=MESH_OK) return rc;
+    next.cid=*cid; next.config=*config;
+    next.config.receiver.allowed_class_mask=MESH_STREAM_CLASS_BLOB_MASK;
+    next.config.receiver.allow_unknown_total_size=0u;
+    next.config.receiver.max_total_size=M3_CHUNK_RECEIPT_ENCODED_SIZE;
+    next.admission_generation=admission_generation; next.max_age_ms=max_age_ms;
+    *r=next;
+    return MESH_OK;
+}
+static int receipt_fail(m3_chunk_stream_receipt_receiver_v1_t *r,m3_chunk_receipt_result_t result) {
+    r->state=M3_CHUNK_RECEIPT_FAILED; r->result=result;
+    return MESH_ERR_UNAUTHORIZED;
+}
+static int consume_receipt(void *context,const mesh_stream_receive_event_v1_t *event) {
+    m3_chunk_stream_receipt_receiver_v1_t *r=context;
+    switch(event->frame.type) {
+    case MESH_STREAM_FRAME_OPEN:
+        if(r->state!=M3_CHUNK_RECEIPT_AWAIT_OPEN ||
+           event->open.stream_class!=MESH_STREAM_CLASS_BLOB || !event->open.total_size_known ||
+           event->open.total_size!=sizeof(r->bytes) ||
+           event->open.content_type_len!=sizeof(M3_CHUNK_STREAM_CONTENT_TYPE)-1u ||
+           memcmp(event->open.content_type,M3_CHUNK_STREAM_CONTENT_TYPE,sizeof(M3_CHUNK_STREAM_CONTENT_TYPE)-1u))
+            return receipt_fail(r,M3_CHUNK_RECEIPT_CORRUPT);
+        r->state=M3_CHUNK_RECEIPT_RECEIVING;
+        return MESH_OK;
+    case MESH_STREAM_FRAME_DATA:
+        if(r->state!=M3_CHUNK_RECEIPT_RECEIVING || event->frame.payload_len>sizeof(r->bytes)-r->received)
+            return receipt_fail(r,M3_CHUNK_RECEIPT_CORRUPT);
+        if(event->frame.payload_len) memcpy(r->bytes+r->received,event->frame.payload,event->frame.payload_len);
+        r->received+=event->frame.payload_len;
+        if(event->frame.flags&MESH_STREAM_FLAG_END_STREAM) {
+            if(r->received!=sizeof(r->bytes)) return receipt_fail(r,M3_CHUNK_RECEIPT_CORRUPT);
+            r->state=M3_CHUNK_RECEIPT_END;
+        }
+        return MESH_OK;
+    case MESH_STREAM_FRAME_CLOSE: {
+        if(r->state!=M3_CHUNK_RECEIPT_END || event->reason_code)
+            return receipt_fail(r,M3_CHUNK_RECEIPT_CORRUPT);
+        m3_chunk_receipt_v1_t receipt;
+        m3_chunk_receipt_result_t rc=m3_chunk_receipt_decode_v1(r->bytes,r->received,&receipt);
+        if(rc==M3_CHUNK_RECEIPT_OK)
+            rc=m3_chunk_receipt_verify_v1(r->claim.initiator_principal_key,&receipt);
+        if(rc==M3_CHUNK_RECEIPT_OK)
+            rc=m3_chunk_receipt_check_binding_v1(&receipt,r->claim.initiator_node_id,
+                &r->cid,r->request_id,realtime_ms(),r->max_age_ms);
+        if(rc!=M3_CHUNK_RECEIPT_OK) return receipt_fail(r,rc);
+        r->receipt=receipt; r->result=M3_CHUNK_RECEIPT_OK;
+        r->state=M3_CHUNK_RECEIPT_VERIFIED;
+        return MESH_OK;
+    }
+    case MESH_STREAM_FRAME_CANCEL:
+        r->state=M3_CHUNK_RECEIPT_CANCELLED;
+        return MESH_OK;
+    default:
+        return receipt_fail(r,M3_CHUNK_RECEIPT_CORRUPT);
+    }
+}
+int m3_chunk_stream_select_receipt_receiver_v1(void *context,const mesh_stream_bind_claims_v1_t *claims,
+    mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
+    m3_chunk_stream_receipt_receiver_v1_t *r=context;
+    mesh_service_claim_v1_t actual;
+    if(!r || !config || !event || !event_context ||
+       !mesh_stream_bind_service_claim_v1(claims,&actual)) return MESH_ERR_INVALID_ARG;
+    const mesh_service_claim_v1_t *expected=&r->claim;
+    if(!mesh_service_scope_equal_v1(&actual.service,&expected->service) ||
+       memcmp(actual.mesh_id_hash,expected->mesh_id_hash,32u) ||
+       memcmp(actual.initiator_node_id,expected->initiator_node_id,32u) ||
+       memcmp(actual.initiator_principal_key,expected->initiator_principal_key,32u) ||
+       memcmp(actual.responder_node_id,expected->responder_node_id,32u) ||
+       memcmp(actual.responder_principal_key,expected->responder_principal_key,32u) ||
+       memcmp(r->config.receiver.stream_id,claims->stream_id,MESH_STREAM_ID_SIZE) ||
+       r->config.receiver.stream_epoch!=claims->stream_epoch ||
+       r->admission_generation!=claims->admission_generation) return MESH_ERR_UNAUTHORIZED;
+    if(r->claimed) return MESH_ERR_ALREADY_EXISTS;
+    r->claimed=1u;
+    *config=r->config; *event=consume_receipt; *event_context=r;
+    return MESH_OK;
+}
+int m3_chunk_stream_received_receipt_v1(const m3_chunk_stream_receipt_receiver_v1_t *r,
+    m3_chunk_receipt_v1_t *out) {
+    if(!r || !out) return MESH_ERR_INVALID_ARG;
+    memset(out,0,sizeof(*out));
+    if(r->state==M3_CHUNK_RECEIPT_FAILED || r->state==M3_CHUNK_RECEIPT_CANCELLED) return MESH_ERR_CLOSED;
+    if(r->state!=M3_CHUNK_RECEIPT_VERIFIED) return MESH_ERR_BUSY;
+    *out=r->receipt;
+    return MESH_OK;
+}
