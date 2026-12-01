@@ -144,10 +144,10 @@ static void expect_response(gateway_fixture *fixture, const gateway_request *req
       chttp_get(&fixture->client, &options, &response, &error);
   if (status == 413u && result == SALTS_EPROTO) {
     /* H1 can terminate the upload at framing admission before exposing 413. */
-    check_equal(0u, response.status_code);
+    check_equal(response.status_code, 0u);
   } else {
-    check_equal(SALTS_OK, result);
-    check_equal(status, response.status_code);
+    check_equal(result, SALTS_OK);
+    check_equal(response.status_code, status);
   }
   if (body || status == 200u)
     check_equal(size, response.body_size);
@@ -271,8 +271,9 @@ static void test_local_signed_put(void) {
   expect_put(&fixture, &writer, uploaded, rejected, sizeof(rejected), EMPTY_PAYLOAD_SHA256,
       400u, "object digest mismatch");
   expect_put(&fixture, &writer, too_large, oversized, sizeof(oversized), NULL, 413u, NULL);
-  expect_get(&fixture, &reader, too_large, too_large, 404u, NOT_FOUND, sizeof(NOT_FOUND) - 1u);
   expect_put(&fixture, &writer, uploaded, multi_chunk, sizeof(multi_chunk), NULL, 200u, NULL);
+  /* Named lookup requires a committed local index, supplied by the first PUT. */
+  expect_get(&fixture, &reader, too_large, too_large, 404u, NOT_FOUND, sizeof(NOT_FOUND) - 1u);
   expect_get(&fixture, &reader, uploaded, uploaded, 200u, multi_chunk, sizeof(multi_chunk));
   expect_put(&fixture, &writer, uploaded, PAYLOAD, sizeof(PAYLOAD), NULL, 200u, NULL);
   expect_put(&fixture, &writer, "/objects/empty", NULL, 0u, EMPTY_PAYLOAD_SHA256, 200u, NULL);

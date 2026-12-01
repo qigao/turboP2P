@@ -826,9 +826,11 @@ The worker verifies SigV4 and submits the signed SHA-256 and body to
 the existing Object writer. The writer checks the digest and
 publishes chunks and a V2 manifest to CAS. The namespace assigns the
 next local index and saves the new version using its existing atomic
-state file. A save failure restores the prior in-memory entry and
-index. Verified immutable chunks can remain in CAS after a namespace
-failure. An uncertain CAS commit gets its own 503 response.
+state file. The first successful PUT supplies the local index required
+for named lookup on an empty store. A save failure restores the prior
+in-memory entry and index. Verified immutable chunks can remain in CAS
+after a namespace failure. An uncertain CAS commit gets its own 503
+response.
 
 The worker returns 200 after the namespace save succeeds. A client
 disconnect after commit can leave the version visible even if the
