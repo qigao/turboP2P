@@ -426,8 +426,15 @@ static int open_wal(
     goto finish;
   tr_raft_service_status_t status;
   result = tr_raft_service_status(adapter->service, &status);
-  if (result == SALTS_OK && status.core.applied_index < recovery.commit_index)
+  if (result != SALTS_OK)
+    goto finish;
+  if (status.faulted || status.core.applied_index < staged.applied_index)
+    result = SALTS_EPROTO;
+  else if (status.core.applied_index < recovery.commit_index)
     result = SALTS_EBUSY;
+  else
+    /* Configuration entries do not invoke the namespace replay callback. */
+    staged.applied_index = status.core.applied_index;
 
 finish:
   tr_raft_wal_recovery_destroy(&recovery);
@@ -516,6 +523,11 @@ int m3_namespace_raft_adapter_poll_v1(
     result = tr_raft_service_take_read_state(adapter->service, &read_state);
     if (result == SALTS_ENOENT || result == SALTS_EBUSY) return SALTS_OK;
     if (result != SALTS_OK) return result;
+    /* take_read_state also waits for local apply. The WAL service invokes
+     * this store's apply_batch for every namespace entry, so a trailing
+     * configuration change can advance the fence without changing a name. */
+    if (adapter->wal && adapter->reads.store->applied_index < read_state.index)
+      adapter->reads.store->applied_index = read_state.index;
     result = m3_namespace_read_index_complete_v1(&adapter->reads, read_state.context_id,
         read_state.index);
     if (result == SALTS_ENOENT) continue;

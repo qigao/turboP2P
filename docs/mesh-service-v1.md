@@ -1351,3 +1351,22 @@ reopens durable namespace state. `test_m3_raft_cluster` exercises majority
 commit, leadership changes and recovery. `test_mesh_paths` sends signed
 gateway requests across independent object stores using the WAL-backed
 namespace and authorized Mesh Pull.
+
+## T1b.3d.10p — Read committed objects after a Raft membership change
+
+TurboRaft applies membership entries internally. If the latest applied entry
+changed the voter set, the namespace could still report the index of the last
+object write. A signed GET then returned HTTP 503 after a successful quorum
+read. Reopening a WAL with the same trailing entry could also report a stale
+namespace until another object write.
+
+The WAL-backed adapter now publishes the local service's applied index after
+successful replay. During reads, TurboRaft releases a ReadIndex result only
+after quorum confirmation and local application through that index. The
+adapter advances the namespace to that point if needed. An older queued
+result preserves any newer version already applied to the namespace.
+
+The three-voter test reads the original uploaded bytes after a membership
+change. The WAL test reopens a journal ending in a membership entry with
+automatic checkpoints disabled and verifies the manifest at the recovered
+index.

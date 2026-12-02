@@ -240,6 +240,37 @@ spec("M3 namespace recovery from the TurboRaft WAL") {
     check_equal(status.core.learner_count, 1u);
   }
 
+  it("reopens the applied namespace through a trailing membership entry without a checkpoint") {
+    char prefix[SALTS_FS_MAX_PATH];
+    check_equal(fs_path_join(prefix, sizeof(prefix), fixture.directory, "raft"), SALTS_OK);
+    m3_namespace_raft_wal_config_v1_t boot = checkpoint_config(prefix);
+    boot.snapshot_entry_threshold = 0u;
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_OK);
+    tr_raft_service_t *service = elect_single_voter(&fixture);
+    fixture.original = make_manifest(0x41u, &fixture.original_size);
+    check_equal(propose_manifest(&fixture, 1u, key, sizeof(key) - 1u,
+        fixture.original, fixture.original_size), SALTS_OK);
+    const uint64_t put = fixture.restored.applied_index;
+    const tr_raft_node_id_t learner = 2u;
+    const tr_raft_membership_change_t change = {.transition_id = 7u, .voters = boot.core.voters,
+        .voter_count = 1u, .learners = &learner, .learner_count = 1u};
+    check_equal(tr_raft_service_change_membership(service, &change), SALTS_OK);
+    tr_raft_service_status_t status;
+    check_equal(tr_raft_service_status(service, &status), SALTS_OK);
+    check_greater(status.core.applied_index, put);
+    check_equal(status.core.log_base_index, 0u);
+
+    check_equal(m3_namespace_raft_adapter_close_v1(&fixture.namespace_adapter), SALTS_OK);
+    m3_namespace_local_store_destroy_v1(&fixture.restored);
+    init_namespace(&fixture.restored, NAMESPACE_CAPACITY);
+    boot.wal.create_if_missing = false;
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(
+        &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_OK);
+    verify_local(&fixture, status.core.applied_index, key, sizeof(key) - 1u,
+        fixture.original, fixture.original_size);
+  }
+
   it("recovers committed writes after the next checkpoint exceeds its byte limit") {
     char prefix[SALTS_FS_MAX_PATH];
     check_equal(fs_path_join(prefix, sizeof(prefix), fixture.directory, "raft"), SALTS_OK);

@@ -536,6 +536,11 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
     check_committed(leader, receipt.index, &cluster.updated);
 
+    /* Leave the confirmed barrier queued while a newer PUT is applied. */
+    const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_raft_lookup_adapter_v1(leader->adapter);
+    lookup_capture_t delayed = {0};
+    check_equal(lookup.start(lookup.context, &lookup_request, capture_lookup, &delayed), M3_NAMESPACE_LOOKUP_OK);
+    drain_messages(&cluster);
     const tr_raft_membership_change_t change = {.transition_id = 1u, .voters = voters,
         .voter_count = 2u, .learners = &voters[2], .learner_count = 1u};
     check_equal(tr_raft_service_change_membership_with_receipt(node_service(leader), &change, &receipt), SALTS_OK);
@@ -548,6 +553,8 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_equal(m3_namespace_local_store_lookup_at_least_v1(&leader->store, put.index,
         &lookup_request, capture_lookup, &capture), M3_NAMESPACE_LOOKUP_OK);
     check_lookup(&capture, put.index, &cluster.original);
+    check_read_poll(leader, 1u);
+    check_lookup(&delayed, put.index, &cluster.original);
   }
 
   it("commits with a majority and persists a restarted follower's catch-up") {
@@ -697,7 +704,7 @@ spec("M3 namespace across three TurboRaft WAL voters") {
   }
 
 #ifdef M3_GATEWAY_TEST_TLS_DIR
-  it("acknowledges a signed PUT after quorum apply and serves the uploaded CAS bytes") {
+  it("acknowledges a signed PUT after quorum apply and serves its bytes after a membership change") {
     const uint8_t bytes[] = {'p', 0u, 't'};
     const uint64_t original = elect_and_commit(&cluster);
     cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
@@ -725,8 +732,22 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
     check_equal(cluster.nodes[SECOND_VOTER - 1u].store.applied_index, index);
     check_equal(cluster.nodes[THIRD_VOTER - 1u].store.applied_index, original);
+    const tr_raft_membership_change_t change = {.transition_id = 1u, .voters = voters,
+        .voter_count = 2u, .learners = &voters[2], .learner_count = 1u};
+    tr_raft_operation_status_t membership;
+    check_equal(tr_raft_service_change_membership_with_receipt(node_service(leader), &change, &membership),
+        SALTS_OK);
+    check_equal(membership.state, TR_RAFT_OPERATION_PENDING);
+    check_greater(membership.index, index);
+    check_read_poll(leader, 0u);
+    check_equal(leader->store.applied_index, index);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_true(node_status(leader).applied_index >= membership.index);
+
     const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_raft_lookup_adapter_v1(leader->adapter);
     raft_gateway_begin_get(&gateway, &lookup);
+    check_read_poll(leader, 0u);
     drain_messages(&cluster);
     check_read_poll(leader, 1u);
     check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_OK);
