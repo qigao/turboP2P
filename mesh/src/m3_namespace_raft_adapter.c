@@ -14,6 +14,7 @@ struct m3_namespace_raft_adapter_s {
   tr_raft_wal_storage_t *wal;
   tr_raft_index_t snapshot_entry_threshold;
   m3_namespace_read_index_v1_t reads;
+  uint64_t last_read_id, previous_batch_last_id;
   uint8_t closing;
 };
 
@@ -170,8 +171,18 @@ static int apply_batch(void *context, const tr_raft_entry_t *entries,
 static m3_namespace_lookup_result_t submit_read_index(void *context, uint64_t request_id) {
   m3_namespace_raft_adapter_v1_t *adapter = context;
   if (!adapter->service) return M3_NAMESPACE_LOOKUP_INVALID_ARG;
+  tr_raft_service_status_t status;
+  if (tr_raft_service_status(adapter->service, &status) != SALTS_OK)
+    return M3_NAMESPACE_LOOKUP_UNAVAILABLE;
   const int result = tr_raft_service_read_index(adapter->service, request_id);
-  if (result == SALTS_OK) return M3_NAMESPACE_LOOKUP_OK;
+  if (result == SALTS_OK) {
+    /* When the core starts a fresh batch, older IDs can only be in the
+     * service's confirmed queue or have been discarded on step-down. */
+    if (!status.core.pending_read_count)
+      adapter->previous_batch_last_id = adapter->last_read_id;
+    adapter->last_read_id = request_id;
+    return M3_NAMESPACE_LOOKUP_OK;
+  }
   return result == SALTS_EINVAL ? M3_NAMESPACE_LOOKUP_INVALID_ARG
                                  : M3_NAMESPACE_LOOKUP_UNAVAILABLE;
 }
@@ -517,11 +528,18 @@ int m3_namespace_raft_adapter_poll_v1(
   int result = m3_namespace_read_index_expire_v1(&adapter->reads, out_completed);
   if (result != SALTS_OK) return result;
 
-  /* Callbacks may enqueue another request, so bound the provider work per poll. */
+  tr_raft_service_status_t status;
+  result = tr_raft_service_status(adapter->service, &status);
+  if (result != SALTS_OK) return result;
+  /* Capture both queues before callbacks can submit more reads. Raft drops
+   * unconfirmed IDs on step-down but keeps already confirmed results. */
+  const uint64_t retire_through = status.core.pending_read_count
+      ? adapter->previous_batch_last_id : adapter->last_read_id;
   for (size_t i = 0u; i < adapter->reads.capacity; ++i) {
     tr_raft_read_state_t read_state;
     result = tr_raft_service_take_read_state(adapter->service, &read_state);
-    if (result == SALTS_ENOENT || result == SALTS_EBUSY) return SALTS_OK;
+    if (result == SALTS_ENOENT) break;
+    if (result == SALTS_EBUSY) return SALTS_OK;
     if (result != SALTS_OK) return result;
     /* take_read_state also waits for local apply. The WAL service invokes
      * this store's apply_batch for every namespace entry, so a trailing
@@ -533,6 +551,16 @@ int m3_namespace_raft_adapter_poll_v1(
     if (result == SALTS_ENOENT) continue;
     if (result != SALTS_OK) return SALTS_EPROTO;
     ++*out_completed;
+  }
+  /* Defer retirement if a prior confirmation may still be behind the poll
+   * limit. Callbacks may already have advanced either ID to a newer batch. */
+  if (retire_through && status.completed_read_count <= adapter->reads.capacity) {
+    if (adapter->last_read_id == retire_through) adapter->last_read_id = 0u;
+    if (adapter->previous_batch_last_id <= retire_through) adapter->previous_batch_last_id = 0u;
+    size_t retired = 0u;
+    result = m3_namespace_read_index_retire_through_v1(&adapter->reads, retire_through, &retired);
+    if (result != SALTS_OK) return result;
+    *out_completed += retired;
   }
   return SALTS_OK;
 }

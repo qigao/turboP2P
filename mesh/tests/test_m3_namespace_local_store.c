@@ -859,6 +859,10 @@ static void test_read_index_admission_and_close(void) {
       capture_lookup, &next));
   const uint64_t next_id = provider.submitted_id;
   check_true(next_id != closed_id);
+  size_t retired = 0u;
+  check_equal(m3_namespace_read_index_retire_through_v1(&reads, closed_id, &retired), SALTS_EINVAL);
+  check_equal(m3_namespace_read_index_retire_through_v1(&reads, next_id + 1u, &retired), SALTS_EINVAL);
+  check_equal(retired, 0u);
   check_equal(SALTS_ENOENT, m3_namespace_read_index_complete_v1(&reads, closed_id, 1u));
   check_equal(1u, first.calls);
   check_equal(0u, next.calls);

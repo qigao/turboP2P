@@ -108,15 +108,24 @@ int m3_namespace_read_index_complete_v1(m3_namespace_read_index_v1_t *owner,
 
 int m3_namespace_read_index_expire_v1(m3_namespace_read_index_v1_t *owner,
     size_t *out_completed) {
+  return m3_namespace_read_index_retire_through_v1(owner, 0u, out_completed);
+}
+
+int m3_namespace_read_index_retire_through_v1(m3_namespace_read_index_v1_t *owner,
+    uint64_t last_id, size_t *out_completed) {
   if (!owner || !owner->slots || !out_completed) return SALTS_EINVAL;
+  *out_completed = 0u;
+  if (last_id && ((last_id >> 32u) != owner->generation ||
+      !(uint32_t)last_id || (uint32_t)last_id > owner->sequence)) return SALTS_EINVAL;
   if (owner->busy) return SALTS_EBUSY;
   const uint64_t now = monotonic_ms();
-  *out_completed = 0u;
   owner->busy = 1u;
   for (size_t i = 0u; i < owner->capacity; ++i) {
     m3_namespace_read_index_slot_t *slot = &owner->slots[i];
     if (!slot->request_id) continue;
-    const m3_namespace_lookup_result_t status = deadline_status(slot->name.deadline_ms, now);
+    m3_namespace_lookup_result_t status = deadline_status(slot->name.deadline_ms, now);
+    if (status == M3_NAMESPACE_LOOKUP_OK && slot->request_id <= last_id)
+      status = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
     if (status != M3_NAMESPACE_LOOKUP_OK) {
       finish_slot(owner, slot, status, 0u);
       ++*out_completed;

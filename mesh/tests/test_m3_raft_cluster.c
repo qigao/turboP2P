@@ -234,6 +234,21 @@ static void capture_lookup(m3_namespace_lookup_result_t result,
   }
 }
 
+typedef struct {
+  m3_namespace_lookup_adapter_v1_t lookup;
+  lookup_capture_t original, retry;
+  m3_namespace_lookup_result_t admission;
+} retry_lookup_t;
+
+static void retry_unavailable_lookup(m3_namespace_lookup_result_t result,
+    const m3_namespace_lookup_response_v1_t *response, void *context) {
+  retry_lookup_t *request = context;
+  capture_lookup(result, response, &request->original);
+  if (result == M3_NAMESPACE_LOOKUP_UNAVAILABLE)
+    request->admission = request->lookup.start(request->lookup.context, &lookup_request,
+        capture_lookup, &request->retry);
+}
+
 static void check_lookup(const lookup_capture_t *capture, uint64_t index,
     const manifest_bytes_t *manifest) {
   check_equal(capture->calls, 1u);
@@ -883,6 +898,50 @@ spec("M3 namespace across three TurboRaft WAL voters") {
   }
 #endif
 
+  it("keeps a confirmed read and releases an abandoned read across two elections") {
+    elect_and_commit(&cluster);
+    cluster_node_t *node = &cluster.nodes[FIRST_VOTER - 1u];
+    const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_raft_lookup_adapter_v1(node->adapter);
+    static lookup_capture_t current;
+    static retry_lookup_t abandoned;
+    current = (lookup_capture_t){0};
+    abandoned = (retry_lookup_t){.lookup = lookup};
+    check_equal(lookup.start(lookup.context, &lookup_request, capture_lookup, &cluster.read),
+        M3_NAMESPACE_LOOKUP_OK);
+    drain_messages(&cluster);
+    cluster.isolated = FIRST_VOTER;
+    check_equal(lookup.start(lookup.context, &lookup_request, retry_unavailable_lookup, &abandoned),
+        M3_NAMESPACE_LOOKUP_OK);
+
+    tick(&cluster, SECOND_VOTER, election_timeout(SECOND_VOTER));
+    check_equal(node_status(&cluster.nodes[SECOND_VOTER - 1u]).role, TR_RAFT_LEADER);
+    cluster.isolated = 0u;
+    tick(&cluster, SECOND_VOTER, HEARTBEAT_TICKS);
+    check_equal(node_status(node).role, TR_RAFT_FOLLOWER);
+    /* The namespace owner does not poll until this same node leads again. */
+    tick(&cluster, FIRST_VOTER, election_timeout(FIRST_VOTER));
+    check_equal(node_status(node).role, TR_RAFT_LEADER);
+    const tr_raft_operation_status_t write = propose_put(node, 2u, &cluster.updated);
+    drain_messages(&cluster);
+    check_committed(node, write.index, &cluster.updated);
+    check_equal(lookup.start(lookup.context, &lookup_request, capture_lookup, &current), M3_NAMESPACE_LOOKUP_OK);
+
+    check_read_poll(node, 2u);
+    check_lookup(&cluster.read, write.index, &cluster.updated);
+    check_equal(abandoned.original.calls, 1u);
+    check_equal(abandoned.original.result, M3_NAMESPACE_LOOKUP_UNAVAILABLE);
+    check_false(abandoned.original.has_response);
+    check_equal(abandoned.admission, M3_NAMESPACE_LOOKUP_OK);
+    check_equal(abandoned.retry.calls, 0u);
+    check_equal(current.calls, 0u);
+    drain_messages(&cluster);
+    check_read_poll(node, 2u);
+    check_lookup(&current, write.index, &cluster.updated);
+    check_lookup(&abandoned.retry, write.index, &cluster.updated);
+    check_read_poll(node, 0u);
+    check_equal(abandoned.original.calls, 1u);
+  }
+
   it("fences an isolated leader's read and write through failover") {
     const uint64_t original_index = elect_and_commit(&cluster);
     cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
@@ -922,6 +981,10 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_false(cluster.read.has_response);
     check_read_poll(leader, 0u);
 
+    static lookup_capture_t abandoned;
+    abandoned = (lookup_capture_t){0};
+    check_equal(lookup.start(lookup.context, &lookup_request, capture_lookup, &abandoned),
+        M3_NAMESPACE_LOOKUP_OK);
     tick(&cluster, SECOND_VOTER, election_timeout(SECOND_VOTER));
     cluster_node_t *new_leader = &cluster.nodes[SECOND_VOTER - 1u];
     check_equal(node_status(new_leader).role, TR_RAFT_LEADER);
@@ -943,6 +1006,10 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_equal(tr_raft_service_operation_status(node_service(leader),
         receipt.term, receipt.index, &superseded), SALTS_OK);
     check_equal(superseded.state, TR_RAFT_OPERATION_LOST);
+    check_read_poll(leader, 1u);
+    check_equal(abandoned.calls, 1u);
+    check_equal(abandoned.result, M3_NAMESPACE_LOOKUP_UNAVAILABLE);
+    check_false(abandoned.has_response);
     check_read_poll(leader, 0u);
     check_equal(cluster.read.calls, 1u);
   }

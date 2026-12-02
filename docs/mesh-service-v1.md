@@ -1370,3 +1370,20 @@ The three-voter test reads the original uploaded bytes after a membership
 change. The WAL test reopens a journal ending in a membership entry with
 automatic checkpoints disabled and verifies the manifest at the recovered
 index.
+
+## T1b.3d.10q — Settle pending reads after a change of leader
+
+When a leader steps down, TurboRaft discards reads still waiting for quorum.
+A namespace caller can omit its deadline. Previously such a read could keep
+its callback and slot until the adapter closed, even after a new election.
+
+The adapter tracks the last submitted request ID when the core starts a new
+batch of reads. Polling delivers queued confirmations and returns
+`M3_NAMESPACE_LOOKUP_UNAVAILABLE` once for any older request that Raft no
+longer retains. An elapsed deadline still returns `M3_NAMESPACE_LOOKUP_TIMEOUT`.
+The callback can immediately submit another lookup.
+
+The three-voter test elects a successor and then re-elects the original
+leader before the next namespace poll. It checks a previously confirmed
+read, an abandoned read, a current-term read and a retry from the abandoned
+read's callback.

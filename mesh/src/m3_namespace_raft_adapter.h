@@ -115,9 +115,10 @@ int m3_namespace_raft_adapter_bind_service_v1(
 m3_namespace_lookup_adapter_v1_t m3_namespace_raft_lookup_adapter_v1(
     m3_namespace_raft_adapter_v1_t *adapter);
 
-/** The WAL owner accounts for membership entries through each locally applied,
- * quorum-confirmed read barrier. Callbacks may enqueue reads but must not
- * destroy the adapter during poll. */
+/** Settle confirmed reads and report UNAVAILABLE for barriers discarded on
+ * step-down. The WAL owner accounts for membership entries through each
+ * locally applied, quorum-confirmed barrier. Callbacks may enqueue reads
+ * but must not destroy the adapter during poll. */
 int m3_namespace_raft_adapter_poll_v1(
     m3_namespace_raft_adapter_v1_t *adapter, size_t *out_completed);
 
