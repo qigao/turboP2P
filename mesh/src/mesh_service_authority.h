@@ -94,8 +94,10 @@ int mesh_service_authority_grant_v1(mesh_service_authority_v1_t *authority,
 int mesh_service_authority_revoke_v1(mesh_service_authority_v1_t *authority,uint64_t generation);
 /* Live check of exact scope and both identities against current membership.
  * Detached Networks, old policy epochs and replaced physical member
- * lifetimes invalidate the original grant even after the peer reconnects. */
-uint64_t mesh_service_authority_authorize_v1(void *context,
+ * lifetimes invalidate the original grant even after the peer reconnects.
+ * Stream and Service Control check this callback's identity. Import its
+ * canonical DLL address in consumers so those checks work across modules. */
+MESH_API uint64_t mesh_service_authority_authorize_v1(void *context,
                                             const mesh_service_claim_v1_t *claim);
 
 /* Copy the exact certified members of a currently authorized claim.

@@ -1293,3 +1293,47 @@ and restart after closing with a submitted PUT.
 ```sh
 ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_(raft_cluster|gateway_chttp|gateway_sigv4)$'
 ```
+
+## T1b.3d.10n — Serve a signed GET from a Mesh peer
+
+A reader with an empty CAS can serve an object written at another gateway.
+The namespace lookup supplies the committed manifest. With TurboRaft enabled,
+the read waits for ReadIndex confirmation. The reader checks each referenced
+chunk in its own CAS and requests missing chunks by CID. HTTP 200 carries
+the verified object bytes from the pinned manifest, even if the name changes
+while a chunk is in flight.
+
+Build with MeshObject, Management and Stream. Configure the gateway's Mesh
+read owner and give a zero-initialized `m3_gateway_chttp_pull_reader_v1_t`
+the namespace lookup adapter, destination CAS, Pull client registry and a
+source-selection callback. Call `m3_gateway_chttp_poll_pull_read_v1` on the
+original owner and drive namespace, Service Access and Pull registry progress
+there. Use one reader per gateway and keep its address and providers stable
+until close completes.
+
+The callback receives the authenticated tenant, object name and exact missing
+CID. It supplies the authorized data claim, Pull request, management ticket,
+Stream configuration and absolute monotonic deadline. Returning
+`MESH_ERR_BUSY` defers selection until the next poll. Denied selection or
+failed Pull admission ends the GET with HTTP 503. Request expiry returns 504.
+The gateway keeps the transport read timeout at least as long as the Mesh
+handler deadline so a pending GET can deliver its bytes or its timeout reply.
+If close reports `SALTS_EBUSY`, continue driving the original providers and
+polling the reader until it releases the claim, then close again.
+
+When the client registry reports `M3_OBJECT_PULL_AWAIT_RESPONSE_POLICY`,
+the owner establishes the return-path policy and listener, then calls
+`m3_object_pull_client_registry_begin_response_v1` with `reader.read.pull`
+and the authorized response Stream configuration. The gateway poll releases
+that handle after the transfer settles.
+
+The routed path test sends a signed PUT, starts signed GETs against a
+separate empty CAS, and checks denied selection, concurrent transfers of the
+same chunk, exact response bytes and close during an admitted Pull. The
+optional WAL build runs the same sequence with a single Raft voter. The
+three-voter suite covers quorum loss and change of leader separately.
+
+```sh
+ctest --test-dir build/native-product --output-on-failure -R '^test_mesh_paths$'
+ctest --test-dir build/native-wal --output-on-failure -R '^(test_mesh_paths|test_m3_raft_cluster)$'
+```

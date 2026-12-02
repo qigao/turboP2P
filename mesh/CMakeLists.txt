@@ -332,6 +332,8 @@ if(TARGET mesh_stream)
     target_sources(mesh_object PRIVATE
       src/m3_chunk_stream_sender.c src/m3_object_pull_client.c src/m3_object_named_read.c)
     target_link_libraries(mesh_object PRIVATE TurboP2P::MeshServiceControl Salts::CNet CMeta::CSTL)
+    target_sources(mesh_gateway_chttp PRIVATE src/m3_gateway_chttp_pull.c)
+    target_link_libraries(mesh_gateway_chttp PRIVATE TurboP2P::MeshServiceControl)
   endif()
 endif()
 
@@ -368,6 +370,9 @@ if(BUILD_TESTS)
       if(TARGET mesh_object)
         target_link_libraries(test_mesh_paths PRIVATE TurboP2P::MeshObject
           mesh_gateway_chttp CHttp::App CHttp::Client)
+        if(TARGET mesh_namespace_raft)
+          target_link_libraries(test_mesh_paths PRIVATE mesh_namespace_raft)
+        endif()
         target_compile_definitions(test_mesh_paths PRIVATE MESH_TEST_ROUTED_OBJECT=1
           M3_GATEWAY_TEST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flowmq_tls")
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

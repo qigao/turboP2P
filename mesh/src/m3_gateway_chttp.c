@@ -375,6 +375,10 @@ int m3_gateway_chttp_start_v1(m3_gateway_chttp_v1_t *owner,
     app.workers.retained_bytes=GATEWAY_WORK_CAPACITY*
         (app.http.max_request_body_bytes+app.workers.reply_bytes+GATEWAY_WIRE_OVERHEAD);
     app.deadlines.handler_ms=config->read_timeout_ms+GATEWAY_HANDLER_SLACK_MS;
+    /* HTTP/1 can already be waiting for more input while the Mesh owner is
+     * resolving the current request. Keep the socket alive for its reply. */
+    if(config->mesh_read_owner_generation && app.http.network.read_timeout_ms<app.deadlines.handler_ms)
+        app.http.network.read_timeout_ms=app.deadlines.handler_ms;
     app.components=&owner->deployment;
     app.component_count=1u;
     app.dependency_capacity=1u;

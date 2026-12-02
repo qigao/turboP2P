@@ -287,15 +287,18 @@ static void test_mesh_read_detaches_and_drains(void) {
   memcpy(config.tenant_id, TENANT, sizeof(config.tenant_id));
   m3_gateway_chttp_v1_t gateway = {0};
   m3_gateway_mesh_read_ticket_v1_t previous = {0};
+  const uint32_t transport_timeout_ms = chttp_application_config_default().http.network.read_timeout_ms;
   for (uint64_t generation = 1u; generation <= 2u; ++generation) {
     const bool close_first = generation == 2u;
     config.mesh_read_owner_generation = generation;
-    config.read_timeout_ms = close_first ? 30000u : 1000u;
+    /* The HTTP client must receive the gateway's 504 even when the owner
+     * wait outlasts CHttp's default network read timeout. */
+    config.read_timeout_ms = close_first ? 30000u : transport_timeout_ms + 1000u;
     check_equal(SALTS_OK, m3_gateway_chttp_start_v1(&gateway, &config));
     gateway_http_job job = {
       .request = {.method = CHTTP_METHOD_GET, .target = target, .signed_target = target,
           .credential = &reader, .payload_hash = EMPTY_PAYLOAD_SHA256},
-      .max_response_bytes = TEST_MAX_OBJECT_BYTES, .timeout_ms = TEST_IO_TIMEOUT_MS
+      .max_response_bytes = TEST_MAX_OBJECT_BYTES, .timeout_ms = config.read_timeout_ms + TEST_IO_TIMEOUT_MS
     };
     check_equal(SALTS_OK, m3_gateway_chttp_port_v1(&gateway, &job.port));
     sync_thread_t worker = {0};
