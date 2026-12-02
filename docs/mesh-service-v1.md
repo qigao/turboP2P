@@ -1387,3 +1387,19 @@ The three-voter test elects a successor and then re-elects the original
 leader before the next namespace poll. It checks a previously confirmed
 read, an abandoned read, a current-term read and a retry from the abandoned
 read's callback.
+
+## T1b.3d.10r — Release namespace reads when the Raft service faults
+
+A failed checkpoint can leave the service unable to deliver even a queued
+quorum confirmation. The namespace owner now settles its retained reads
+during the poll that observes the fault. Each outstanding lookup receives
+`M3_NAMESPACE_LOOKUP_UNAVAILABLE` unless its deadline has already expired.
+The poll returns the provider error and includes those callbacks in
+`out_completed`. A signed GET can then return HTTP 503 immediately. A
+temporary pause for backup keeps pending reads eligible for completion.
+
+The WAL test forces a checkpoint past its configured byte limit with a
+confirmed read waiting. The three-voter test triggers the same failure
+between two confirmed callbacks, with another read still awaiting quorum.
+After reopening the WAL and committing a membership change in the new term,
+the same gateway reads the original object bytes.

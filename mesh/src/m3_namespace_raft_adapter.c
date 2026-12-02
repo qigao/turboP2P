@@ -516,6 +516,18 @@ m3_namespace_lookup_adapter_v1_t m3_namespace_raft_lookup_adapter_v1(
   return m3_namespace_read_index_adapter_v1(adapter ? &adapter->reads : NULL);
 }
 
+static int retire_reads(m3_namespace_raft_adapter_v1_t *adapter,
+    uint64_t through, size_t *out_completed) {
+  if (!through) return SALTS_OK;
+  /* Callbacks may have submitted a newer batch while confirmations drained. */
+  if (adapter->last_read_id == through) adapter->last_read_id = 0u;
+  if (adapter->previous_batch_last_id <= through) adapter->previous_batch_last_id = 0u;
+  size_t retired = 0u;
+  const int result = m3_namespace_read_index_retire_through_v1(&adapter->reads, through, &retired);
+  *out_completed += retired;
+  return result;
+}
+
 int m3_namespace_raft_adapter_poll_v1(
     m3_namespace_raft_adapter_v1_t *adapter, size_t *out_completed) {
   if (!out_completed) {
@@ -535,12 +547,12 @@ int m3_namespace_raft_adapter_poll_v1(
    * unconfirmed IDs on step-down but keeps already confirmed results. */
   const uint64_t retire_through = status.core.pending_read_count
       ? adapter->previous_batch_last_id : adapter->last_read_id;
+  const bool confirmations_fit = status.completed_read_count <= adapter->reads.capacity;
+  int take_result = SALTS_OK;
   for (size_t i = 0u; i < adapter->reads.capacity; ++i) {
     tr_raft_read_state_t read_state;
-    result = tr_raft_service_take_read_state(adapter->service, &read_state);
-    if (result == SALTS_ENOENT) break;
-    if (result == SALTS_EBUSY) return SALTS_OK;
-    if (result != SALTS_OK) return result;
+    take_result = tr_raft_service_take_read_state(adapter->service, &read_state);
+    if (take_result != SALTS_OK) break;
     /* take_read_state also waits for local apply. The WAL service invokes
      * this store's apply_batch for every namespace entry, so a trailing
      * configuration change can advance the fence without changing a name. */
@@ -552,17 +564,22 @@ int m3_namespace_raft_adapter_poll_v1(
     if (result != SALTS_OK) return SALTS_EPROTO;
     ++*out_completed;
   }
-  /* Defer retirement if a prior confirmation may still be behind the poll
-   * limit. Callbacks may already have advanced either ID to a newer batch. */
-  if (retire_through && status.completed_read_count <= adapter->reads.capacity) {
-    if (adapter->last_read_id == retire_through) adapter->last_read_id = 0u;
-    if (adapter->previous_batch_last_id <= retire_through) adapter->previous_batch_last_id = 0u;
-    size_t retired = 0u;
-    result = m3_namespace_read_index_retire_through_v1(&adapter->reads, retire_through, &retired);
+  if (adapter->last_read_id) {
+    /* A callback or a transport operation inside take_read_state can fault
+     * the service during this poll. Even queued proofs are then inaccessible. */
+    result = tr_raft_service_status(adapter->service, &status);
     if (result != SALTS_OK) return result;
-    *out_completed += retired;
+    if (status.faulted) {
+      result = retire_reads(adapter, adapter->last_read_id, out_completed);
+      if (result != SALTS_OK) return result;
+      return take_result == SALTS_OK || take_result == SALTS_ENOENT || take_result == SALTS_EBUSY
+          ? SALTS_EPROTO : take_result;
+    }
   }
-  return SALTS_OK;
+  if (take_result == SALTS_EBUSY) return SALTS_OK;
+  if (take_result != SALTS_OK && take_result != SALTS_ENOENT) return take_result;
+  /* A prior confirmation beyond this poll's limit still owns its callback. */
+  return confirmations_fit ? retire_reads(adapter, retire_through, out_completed) : SALTS_OK;
 }
 
 static int validate_after_pending(m3_namespace_local_store_v1_t *store,

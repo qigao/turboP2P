@@ -50,9 +50,10 @@ int m3_namespace_read_index_complete_v1(m3_namespace_read_index_v1_t *owner,
 int m3_namespace_read_index_expire_v1(m3_namespace_read_index_v1_t *owner,
     size_t *out_completed);
 
-/* After draining provider confirmations, settle retained IDs through last_id
- * as UNAVAILABLE. Supply an ID issued by this owner, or zero to expire only
- * deadlines. An elapsed deadline still yields TIMEOUT. */
+/* Settle retained IDs through last_id as UNAVAILABLE once the provider has
+ * delivered or can no longer deliver their confirmations. Supply an ID issued
+ * by this owner, or zero to expire deadlines only. An elapsed deadline still
+ * yields TIMEOUT. */
 int m3_namespace_read_index_retire_through_v1(m3_namespace_read_index_v1_t *owner,
     uint64_t last_id, size_t *out_completed);
 

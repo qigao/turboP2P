@@ -292,13 +292,28 @@ spec("M3 namespace recovery from the TurboRaft WAL") {
           fixture.original, fixture.original_size), SALTS_OK);
     check_equal(propose_manifest(&fixture, 3u, second_key, sizeof(second_key) - 1u,
         fixture.updated, fixture.updated_size), SALTS_OK);
+    const m3_namespace_lookup_request_v1_t request = {.tenant_id = {9u}, .bucket = bucket,
+        .bucket_size = sizeof(bucket) - 1u, .object_key = key, .object_key_size = sizeof(key) - 1u,
+        .require_linearizable = 1u};
+    const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_raft_lookup_adapter_v1(fixture.namespace_adapter);
+    static close_capture_t held;
+    held = (close_capture_t){.owner = &fixture.namespace_adapter};
+    check_equal(lookup.start(lookup.context, &request, capture_closed_read, &held), M3_NAMESPACE_LOOKUP_OK);
     check_equal(propose_manifest(&fixture, 4u, second_key, sizeof(second_key) - 1u,
         fixture.updated, fixture.updated_size), SALTS_ENOSPC);
     tr_raft_service_status_t status;
     check_equal(tr_raft_service_status(service, &status), SALTS_OK);
     check_true(status.faulted);
     check_equal(status.core.log_base_index, 2u);
+    check_equal(status.completed_read_count, 1u);
+    size_t completed = 0u;
+    check_equal(m3_namespace_raft_adapter_poll_v1(fixture.namespace_adapter, &completed), SALTS_EPROTO);
+    check_equal(completed, 1u);
+    check_equal(held.calls, 1u);
+    check_equal(held.result, M3_NAMESPACE_LOOKUP_UNAVAILABLE);
+    check_equal(held.reentrant_close, SALTS_EBUSY);
     inspect_closed_checkpoint(&fixture, &boot.wal, 2u, 4u);
+    check_equal(held.calls, 1u);
     check_equal(m3_namespace_raft_adapter_open_wal_v1(
         &boot, &fixture.restored, &fixture.namespace_adapter), SALTS_ENOSPC);
     check_null(fixture.namespace_adapter);

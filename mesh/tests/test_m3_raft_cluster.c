@@ -249,6 +249,22 @@ static void retry_unavailable_lookup(m3_namespace_lookup_result_t result,
         capture_lookup, &request->retry);
 }
 
+#ifdef M3_GATEWAY_TEST_TLS_DIR
+typedef struct {
+  tr_raft_service_t *service;
+  lookup_capture_t read;
+  int snapshot_result;
+} checkpoint_read_t;
+
+static void checkpoint_after_read(m3_namespace_lookup_result_t result,
+    const m3_namespace_lookup_response_v1_t *response, void *context) {
+  checkpoint_read_t *checkpoint = context;
+  capture_lookup(result, response, &checkpoint->read);
+  if (result == M3_NAMESPACE_LOOKUP_OK)
+    checkpoint->snapshot_result = tr_raft_service_trigger_snapshot(checkpoint->service);
+}
+#endif
+
 static void check_lookup(const lookup_capture_t *capture, uint64_t index,
     const manifest_bytes_t *manifest) {
   check_equal(capture->calls, 1u);
@@ -719,6 +735,73 @@ spec("M3 namespace across three TurboRaft WAL voters") {
   }
 
 #ifdef M3_GATEWAY_TEST_TLS_DIR
+  it("releases a signed GET when the leader faults between read confirmations") {
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    check_equal(node_close(leader), SALTS_OK);
+    leader->config.wal.create_if_missing = false;
+    leader->config.wal.max_snapshot_bytes = cluster.original.size;
+    leader->config.snapshot_entry_threshold = WAL_CAPACITY;
+    init_store(leader);
+    check_equal(m3_namespace_raft_adapter_open_wal_v1(&leader->config, &leader->store, &leader->adapter), SALTS_OK);
+    char cas_root[SALTS_FS_MAX_PATH];
+    check_equal(fs_path_join(cas_root, sizeof(cas_root), cluster.directory, "cas"), SALTS_OK);
+    raft_gateway_open(&gateway, cas_root, lookup_request.tenant_id, NULL);
+    static const uint8_t bytes[] = {'w', 0, 'r'};
+    uint8_t encoded[MANIFEST_CAPACITY];
+    const manifest_bytes_t manifest = {encoded,
+        raft_gateway_manifest(&gateway, bytes, sizeof(bytes), encoded, sizeof(encoded))};
+    tick(&cluster, FIRST_VOTER, election_timeout(FIRST_VOTER));
+    const tr_raft_operation_status_t committed = propose_put(leader, 1u, &manifest);
+    drain_messages(&cluster);
+    const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_raft_lookup_adapter_v1(leader->adapter);
+    static checkpoint_read_t checkpoint;
+    checkpoint = (checkpoint_read_t){.service = node_service(leader)};
+    check_equal(lookup.start(lookup.context, &lookup_request, checkpoint_after_read, &checkpoint),
+        M3_NAMESPACE_LOOKUP_OK);
+    drain_messages(&cluster);
+    raft_gateway_begin_get(&gateway, &lookup);
+    drain_messages(&cluster);
+    static retry_lookup_t pending;
+    pending = (retry_lookup_t){.lookup = lookup};
+    check_equal(lookup.start(lookup.context, &lookup_request, retry_unavailable_lookup, &pending),
+        M3_NAMESPACE_LOOKUP_OK);
+    tr_raft_service_status_t status;
+    check_equal(tr_raft_service_status(checkpoint.service, &status), SALTS_OK);
+    check_equal(status.completed_read_count, 2u);
+    check_equal(status.core.pending_read_count, 1u);
+
+    size_t completed = 0u;
+    check_equal(m3_namespace_raft_adapter_poll_v1(leader->adapter, &completed), SALTS_EPROTO);
+    check_lookup(&checkpoint.read, committed.index, &manifest);
+    check_equal(checkpoint.snapshot_result, SALTS_ENOSPC);
+    check_equal(completed, 3u);
+    check_equal(pending.original.result, M3_NAMESPACE_LOOKUP_UNAVAILABLE);
+    check_false(pending.original.has_response);
+    check_equal(pending.admission, M3_NAMESPACE_LOOKUP_UNAVAILABLE);
+    check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_OK);
+    static const char unavailable[] = "object metadata unavailable";
+    raft_gateway_expect(&gateway, 503u, unavailable, sizeof(unavailable) - 1u);
+    check_equal(m3_namespace_raft_adapter_poll_v1(leader->adapter, &completed), SALTS_EPROTO);
+    check_equal(completed, 0u);
+    check_equal(node_close(leader), SALTS_OK);
+    check_equal(pending.original.calls, 1u);
+    check_equal(pending.retry.calls, 0u);
+    node_open(&cluster, FIRST_VOTER, false);
+    check_committed(leader, committed.index, &manifest);
+    tick(&cluster, FIRST_VOTER, election_timeout(FIRST_VOTER));
+    /* Establish a current-term commit while preserving the recovered object. */
+    const tr_raft_membership_change_t change = {.transition_id = 1u, .voters = voters,
+        .voter_count = 2u, .learners = &voters[2], .learner_count = 1u};
+    check_equal(tr_raft_service_change_membership(node_service(leader), &change), SALTS_OK);
+    drain_messages(&cluster);
+    const m3_namespace_lookup_adapter_v1_t reopened = m3_namespace_raft_lookup_adapter_v1(leader->adapter);
+    raft_gateway_begin_get(&gateway, &reopened);
+    drain_messages(&cluster);
+    check_read_poll(leader, 1u);
+    check_equal(m3_gateway_chttp_poll_local_read_v1(&gateway.gateway, NULL, NULL), SALTS_OK);
+    raft_gateway_expect(&gateway, 200u, bytes, sizeof(bytes));
+  }
+
   it("acknowledges a signed PUT after quorum apply and serves its bytes after a membership change") {
     const uint8_t bytes[] = {'p', 0u, 't'};
     const uint64_t original = elect_and_commit(&cluster);
@@ -897,6 +980,20 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_equal(m3_gateway_chttp_close_v1(&gateway.gateway, GATEWAY_TEST_IO_TIMEOUT_MS), SALTS_OK);
   }
 #endif
+
+  it("keeps a pending read while the Raft service is paused for backup") {
+    elect_and_commit(&cluster);
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_raft_lookup_adapter_v1(leader->adapter);
+    check_equal(lookup.start(lookup.context, &lookup_request, capture_lookup, &cluster.read),
+        M3_NAMESPACE_LOOKUP_OK);
+    check_equal(tr_raft_service_prepare_backup(node_service(leader)), SALTS_OK);
+    check_read_poll(leader, 0u);
+    check_equal(cluster.read.calls, 0u);
+    check_equal(node_close(leader), SALTS_OK);
+    check_equal(cluster.read.calls, 1u);
+    check_equal(cluster.read.result, M3_NAMESPACE_LOOKUP_UNAVAILABLE);
+  }
 
   it("keeps a confirmed read and releases an abandoned read across two elections") {
     elect_and_commit(&cluster);
