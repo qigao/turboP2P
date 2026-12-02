@@ -159,10 +159,13 @@ jobs:
             -DTURBOP2P_BUILD_MESH_COMPUTE=OFF -DTURBOP2P_BUILD_MESH_MEDIA=OFF
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build --preset native-release --parallel 4
-      - name: Test the Windows WAL, gateway and Mesh paths
-        shell: bash
+      - name: Test the Windows x64 product
+        shell: pwsh
         run: |
-          set -euo pipefail
-          for test in test_m3_namespace_local_store test_m3_namespace_raft_wal test_m3_raft_cluster test_m3_gateway_chttp test_mesh_paths; do
-            ctest --preset native-release --no-tests=error -R "^${test}$"
-          done
+          Copy-Item -LiteralPath $env:WINTUN_DLL -Destination build/native-release/bin
+          $suite = ctest --preset native-release --show-only=json-v1 | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($test in 'test_m3_namespace_local_store', 'test_m3_namespace_raft_wal', 'test_m3_raft_cluster', 'test_m3_gateway_chttp', 'test_mesh_paths') {
+            if ($test -notin $suite.tests.name) { throw "Missing Windows regression: $test" }
+          }
+          ctest --preset native-release --no-tests=error

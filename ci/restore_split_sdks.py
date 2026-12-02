@@ -68,6 +68,19 @@ if os.environ["RUNNER_OS"] == "Windows":
     ], cwd=stage, check=True)
     openssl_root = stage / "clang64"
     env["OPENSSL_ROOT_DIR"] = openssl_root.as_posix()
+    # tunnel_create loads Wintun from the executable directory before any
+    # adapter is opened. Stage the published x64 runtime for the CTest job.
+    wintun = lock["wintun"]
+    archive = archives / wintun["asset"]
+    transport.verified_download(
+        f"https://www.wintun.net/builds/{archive.name}", archive,
+        wintun["sha256"], wintun["size"],
+        initial_hosts=("www.wintun.net",), redirect_hosts=("www.wintun.net",),
+    )
+    with zipfile.ZipFile(archive) as package:
+        package.extract("wintun/LICENSE.txt", stage)
+        runtime = package.extract("wintun/bin/amd64/wintun.dll", stage)
+    env["WINTUN_DLL"] = Path(runtime).as_posix()
     dll_roots = [*sdk_roots, Path(env["VCPKG_INSTALLED_DIR"]) / lock["triplet"], openssl_root]
     with Path(os.environ["GITHUB_PATH"]).open("a", encoding="utf-8") as output:
         for directory in dll_roots:

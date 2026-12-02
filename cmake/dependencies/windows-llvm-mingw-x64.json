@@ -63,5 +63,10 @@
     "asset": "mingw-w64-clang-x86_64-openssl-3.6.5-1-any.pkg.tar.zst",
     "sha256": "c6be6a00e4c5672306d3abefa195d8341d57f6d9c52a066bc6145d50038e4c62",
     "size": 8178262
+  },
+  "wintun": {
+    "asset": "wintun-0.14.1.zip",
+    "sha256": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
+    "size": 750540
   }
 }

@@ -16,13 +16,16 @@ and `cmake/dependencies/windows-llvm-mingw-x64.json`. Use the selected
 toolchain and SDK roots with `cmake --preset native-release`. The Linux x64 CI
 job covers multiple product configurations, including Compute. The Windows
 x64 LLVM-MinGW job builds Routing, VPN, Stream, Object, Management and the
-TurboRaft 0.3.2 namespace. It runs the local namespace, WAL, three-voter
-cluster, CHttp gateway and routed Mesh path tests. Compute and Media are
-disabled in this Windows configuration. Other architectures, macOS and
-Android still need qualification.
+TurboRaft 0.3.2 namespace. CTest runs the full Windows suite for this graph,
+including the local namespace, WAL, three-voter cluster, CHttp gateway and
+routed Mesh paths. The tunnel proxy tests use the pinned Wintun x64 DLL.
+Compute and Media are disabled in this Windows configuration. Other
+architectures, macOS and Android still need qualification.
 
 FlowMQ IPC still fails at configure time. The historical CoroNet test and
-P2P examples remain migration inventory outside the active build.
+P2P examples remain migration inventory outside the active build. Pub/sub
+semantics, cache behavior and directory transfers still need product regression
+coverage.
 
 This is a staged production boundary, not a complete TurboP2P release.
 

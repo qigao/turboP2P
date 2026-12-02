@@ -459,14 +459,21 @@ static void qualify_registered_secure_stream(live_service_t *live,const mesh_str
         .total_size_known=1u,.total_size=12u};
     check_equal(MESH_ERR_BUSY,mesh_transport_endpoint_open_stream_v1(r[0],h[0],&open));
     check_equal(MESH_OK,mesh_transport_endpoint_activate_v1(r[0],h[0]));
-    /* The initiator's first flight reaches a provisioned but held responder.
-     * Progress both Fabric owners; the responder cannot advance until release. */
-    for(size_t i=0;i<8u;++i) mts_poll(live);
-    check_false(mts_query(r[1],h[1]).activated);
-    check_equal(MESH_TRANSPORT_SECURE_HANDSHAKE,mts_query(r[1],h[1]).secure_state);
-    check_false(mts_query(r[1],h[1]).pending);
-    check_equal(MESH_OK,mesh_transport_endpoint_activate_v1(r[1],h[1]));
+    /* A held responder queues the first flight and owes a record receipt.
+     * Wait for ingress before inspecting its Noise and Stream state. */
     uint64_t deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
+    mesh_transport_endpoint_info_v1_t held;
+    do {
+        check_true(monotonic_ms()<deadline);
+        mts_poll(live);
+        held=mts_query(r[1],h[1]);
+    } while(!held.pending);
+    check_false(held.activated);
+    check_equal(held.secure_state,MESH_TRANSPORT_SECURE_HANDSHAKE);
+    check_equal(held.receiver.state,MESH_STREAM_CHANNEL_UNINITIALIZED);
+    check_equal(events.opens,0u);
+    check_equal(MESH_OK,mesh_transport_endpoint_activate_v1(r[1],h[1]));
+    deadline=monotonic_ms()+TEST_RUN_TIMEOUT_MS;
     while(mts_query(r[0],h[0]).secure_state!=MESH_TRANSPORT_SECURE_READY ||
           mts_query(r[1],h[1]).receiver.state!=MESH_STREAM_CHANNEL_READY) {
         check_true(monotonic_ms()<deadline); mts_poll(live);

@@ -1410,5 +1410,6 @@ The Windows LLVM-MinGW job builds the root Release graph against the locked
 split SDKs. It compiles TurboRaft 0.3.2 from the same revision as Linux,
 using its locked Windows parser generators. The product links the CLANG64
 OpenSSL import libraries and loads the DLLs from that same verified package.
-CTest requires each of the five Windows regressions listed in the
-[split SDK transition](split-sdk-production-transition.md) to be present.
+The job checks that all five Raft, gateway and Mesh path regressions are
+registered, then runs the entire configured root CTest suite. Tunnel proxy
+tests load the released x64 Wintun DLL next to the test executable.
