@@ -1,5 +1,5 @@
-name: T1b.3d.10s
-run-name: T1b.3d.10s
+name: T1b.3d.10t
+run-name: T1b.3d.10t
 on:
   pull_request:
     branches: [master]
@@ -142,10 +142,23 @@ jobs:
         run: ccache --show-stats
 
   windows-raft:
+    name: ${{ matrix.job }}
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: windows-raft
+            media_compute: 'OFF'
+          - job: windows-media-compute
+            media_compute: 'ON'
+    env:
+      MEDIA_COMPUTE: ${{ matrix.media_compute }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-salts-sdk
+        with:
+          restore-turbowasm: ${{ matrix.media_compute }}
       - uses: ./.github/actions/setup-turboraft
       - name: Build the Windows x64 product with the Raft namespace
         shell: pwsh
@@ -156,7 +169,7 @@ jobs:
             "-DOPENSSL_CRYPTO_LIBRARY=$env:OPENSSL_ROOT_DIR/lib/libcrypto.dll.a" `
             "-DOPENSSL_SSL_LIBRARY=$env:OPENSSL_ROOT_DIR/lib/libssl.dll.a" `
             -DTURBOP2P_BUILD_MESH_ROUTING=ON -DTURBOP2P_BUILD_TURBORAFT_M3=ON `
-            -DTURBOP2P_BUILD_MESH_COMPUTE=OFF -DTURBOP2P_BUILD_MESH_MEDIA=OFF
+            "-DTURBOP2P_BUILD_MESH_COMPUTE=$env:MEDIA_COMPUTE" "-DTURBOP2P_BUILD_MESH_MEDIA=$env:MEDIA_COMPUTE"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build --preset native-release --parallel 4
       - name: Test the Windows x64 product
@@ -165,7 +178,11 @@ jobs:
           Copy-Item -LiteralPath $env:WINTUN_DLL -Destination build/native-release/bin
           $suite = ctest --preset native-release --show-only=json-v1 | ConvertFrom-Json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($test in 'test_m3_namespace_local_store', 'test_m3_namespace_raft_wal', 'test_m3_raft_cluster', 'test_m3_gateway_chttp', 'test_mesh_paths') {
+          $required = @('test_m3_namespace_local_store', 'test_m3_namespace_raft_wal', 'test_m3_raft_cluster', 'test_m3_gateway_chttp', 'test_mesh_paths')
+          if ($env:MEDIA_COMPUTE -eq 'ON') {
+            $required += 'test_mesh_stream_media_pull_multisource', 'test_mesh_mgmt_execution_runner', 'test_mesh_mgmt_execution_node_unsupported'
+          }
+          foreach ($test in $required) {
             if ($test -notin $suite.tests.name) { throw "Missing Windows regression: $test" }
           }
           ctest --preset native-release --no-tests=error

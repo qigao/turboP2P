@@ -27,6 +27,8 @@ archives.mkdir()
 env = {"VCPKG_TARGET_TRIPLET": lock["triplet"]}
 sdk_roots = []
 for item in lock["inputs"]:
+    if item["environment"] == "TURBOWASM_ROOT" and os.environ.get("RESTORE_TURBOWASM") == "OFF":
+        continue
     archive = archives / item["asset"]
     url = f"https://github.com/{item['repository']}/releases/download/v{item['version']}/{item['asset']}"
     transport.verified_download(url, archive, item["sha256"], item["size"])

@@ -57,6 +57,15 @@
       "size": 2953216,
       "environment": "CHTTP_ROOT",
       "payload": "."
+    },
+    {
+      "repository": "qigao/turbowasm",
+      "version": "0.4.0",
+      "asset": "TurboWasm-0.4.0-windows-llvm-mingw-x64.zip",
+      "sha256": "cdb98f81bbc178931eedf40b44e47825271eb1d37787f25b317a39042cd7fea4",
+      "size": 852453,
+      "environment": "TURBOWASM_ROOT",
+      "payload": "."
     }
   ],
   "openssl": {

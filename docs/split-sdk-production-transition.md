@@ -19,8 +19,11 @@ x64 LLVM-MinGW job builds Routing, VPN, Stream, Object, Management and the
 TurboRaft 0.3.2 namespace. CTest runs the full Windows suite for this graph,
 including the local namespace, WAL, three-voter cluster, CHttp gateway and
 routed Mesh paths. The tunnel proxy tests use the pinned Wintun x64 DLL.
-Compute and Media are disabled in this Windows configuration. Other
-architectures, macOS and Android still need qualification.
+A second Windows x64 job enables Media and Compute against the released
+TurboWasm 0.4.0 LLVM-MinGW SDK. It runs the full root suite, including
+multisource media pull, real Wasm guests and the Windows execution node's
+`PLATFORM_UNSUPPORTED` result. The isolated execution worker requires Linux.
+Other architectures, macOS and Android still need qualification.
 
 FlowMQ IPC still fails at configure time. The historical CoroNet test and
 P2P examples remain migration inventory outside the active build. Pub/sub

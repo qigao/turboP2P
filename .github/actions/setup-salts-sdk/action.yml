@@ -1,5 +1,10 @@
 name: Restore pinned split Salts SDK family
 description: Restore original published native x64 SDK archives with the shared curl downloader.
+inputs:
+  restore-turbowasm:
+    description: Set to OFF for a build without the optional Compute SDK
+    required: false
+    default: 'ON'
 runs:
   using: composite
   steps:
@@ -14,6 +19,8 @@ runs:
         python-version: '3.12'
     - name: Restore locked upstream inputs
       shell: bash
+      env:
+        RESTORE_TURBOWASM: ${{ inputs.restore-turbowasm }}
       run: python ci/restore_split_sdks.py
     - uses: qigao/vcpkg-cache/.github/actions/setup-llvm-mingw@v0.1.9
       if: runner.os == 'Windows'

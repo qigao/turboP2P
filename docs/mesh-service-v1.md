@@ -1413,3 +1413,14 @@ OpenSSL import libraries and loads the DLLs from that same verified package.
 The job checks that all five Raft, gateway and Mesh path regressions are
 registered, then runs the entire configured root CTest suite. Tunnel proxy
 tests load the released x64 Wintun DLL next to the test executable.
+
+## T1b.3d.10t — Windows x64 Media and Compute
+
+The base Windows job builds and tests the Raft-backed namespace without
+restoring TurboWasm. A second clean build enables both optional modules and
+runs the entire root suite. LLVM-MinGW builds the Windows product. The
+guest fixtures use a host Clang with the wasm32 backend and `wasm-ld`.
+The Compute suite runs those guests with the pinned TurboWasm runtime and
+checks that the Windows execution node rejects initialization before opening
+its store or accepting work. Media tests cover single-source and multisource
+pulls alongside the index and playlist.

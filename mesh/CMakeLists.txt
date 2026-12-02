@@ -540,6 +540,8 @@ if(BUILD_TESTS)
       MESH_SG_REAL_EXECUTION=1
       MESH_TEST_EXECUTION_SUCCESS_WASM="${mesh_execution_success_guest}"
       MESH_TEST_EXECUTION_WORKER="$<TARGET_FILE:mesh-execution-worker>")
+  else()
+    target_link_libraries(test_mesh_mgmt_execution_node_unsupported PRIVATE CMeta::CSTL)
   endif()
   target_include_directories(test_mesh_mgmt_sg_multi_runtime PRIVATE
     ${PROJECT_SOURCE_DIR}/p2p/src ${PROJECT_SOURCE_DIR}/vendor/uthash/src
