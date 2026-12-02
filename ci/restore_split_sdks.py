@@ -42,8 +42,10 @@ for item in lock["inputs"]:
         with tarfile.open(archive, "r:*") as package:
             package.extractall(destination, filter="data")
     payload = (destination / item["payload"]).resolve(strict=True)
-    env[item["environment"]] = payload.as_posix()
-    if item["environment"] != "VCPKG_INSTALLED_DIR":
+    root_variable = item["environment"]
+    env[root_variable] = payload.as_posix()
+    if root_variable.endswith("_ROOT"):
+        env[root_variable.removesuffix("_ROOT") + "_VERSION"] = item["version"]
         library_paths.append((payload / "lib").as_posix())
     print(f"{item['repository']} {item['version']} {item['sha256']}", flush=True)
 

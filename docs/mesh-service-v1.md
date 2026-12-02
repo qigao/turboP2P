@@ -1337,3 +1337,17 @@ three-voter suite covers quorum loss and change of leader separately.
 ctest --test-dir build/native-product --output-on-failure -R '^test_mesh_paths$'
 ctest --test-dir build/native-wal --output-on-failure -R '^(test_mesh_paths|test_m3_raft_cluster)$'
 ```
+
+## T1b.3d.10o — Linux CI for the WAL-backed gateway
+
+The Linux x64 PR workflow builds the TurboRaft 0.3.2 source with the same
+Clang toolchain, split Salts SDKs, CHttp and xxHash as the gateway. The
+provider's lock files select the re2c and Lemon host tools. CI installs the
+provider in a private prefix and enables `TURBOP2P_BUILD_TURBORAFT_M3` in
+the native product build after testing the default namespace configuration.
+
+Three CTest entries must run successfully. `test_m3_namespace_raft_wal`
+reopens durable namespace state. `test_m3_raft_cluster` exercises majority
+commit, leadership changes and recovery. `test_mesh_paths` sends signed
+gateway requests across independent object stores using the WAL-backed
+namespace and authorized Mesh Pull.
