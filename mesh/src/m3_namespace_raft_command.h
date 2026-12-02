@@ -25,6 +25,11 @@ typedef struct {
   size_t size;
 } m3_namespace_raft_entry_v1_t;
 
+/** Check name and manifest lengths against the v1 entry bound before staging
+ * payload bytes. Returns SALTS_OK with the frame size or SALTS_EINVAL. */
+int m3_namespace_raft_frame_size_v1(size_t bucket_size,size_t object_key_size,
+    size_t manifest_size,size_t *out_size);
+
 /** Write the canonical M3NS v1 frame within its 512-byte entry bound.
  * Returns SALTS_OK or SALTS_EINVAL. On error out_size is zero when supplied. */
 int m3_namespace_raft_command_encode_v1(

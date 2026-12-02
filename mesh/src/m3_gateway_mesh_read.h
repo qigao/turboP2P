@@ -18,6 +18,11 @@ typedef struct {
     m3_object_snapshot_v1_t snapshot;
 } m3_gateway_read_result_v1_t;
 
+typedef struct {
+    m3_chunk_cid_v1_t expected;
+    uint8_t *bytes;
+} m3_gateway_put_body_v1_t;
+
 typedef enum {
     M3_GATEWAY_MESH_READ_EMPTY = 0,
     M3_GATEWAY_MESH_READ_QUEUED,
@@ -38,6 +43,9 @@ typedef struct {
     m3_namespace_lookup_request_v1_t name;
     uint8_t names[M3_GATEWAY_READ_NAME_MAX];
     m3_gateway_read_result_v1_t reply;
+    m3_gateway_put_body_v1_t put;
+    unsigned put_status;
+    bool is_put;
     m3_gateway_mesh_read_state_t state;
     bool sealed;
 } m3_gateway_mesh_read_v1_t;
@@ -81,6 +89,18 @@ int m3_gateway_mesh_read_cancel_requested_v1(m3_gateway_mesh_read_v1_t *handoff,
  * claim and leaves the reply with the Mesh owner. A stale ticket has no effect. */
 int m3_gateway_mesh_read_complete_v1(m3_gateway_mesh_read_v1_t *handoff,
     m3_gateway_mesh_read_ticket_v1_t ticket,m3_gateway_read_result_v1_t *reply);
+
+/* PUT shares the GET slot and generation fence. The worker copies a bounded
+ * body into the slot. A successful PUT claim moves it to the original owner,
+ * which frees body->bytes after preparing the object. Completion supplies the
+ * HTTP status. A timed-out proposal may still commit in Raft. */
+int m3_gateway_mesh_put_wait_v1(m3_gateway_mesh_read_v1_t *handoff,
+    const m3_namespace_lookup_request_v1_t *name,size_t max_bytes,uint64_t deadline_ms,
+    const m3_chunk_cid_v1_t *expected,const uint8_t *bytes,unsigned *out_status);
+int m3_gateway_mesh_put_claim_v1(m3_gateway_mesh_read_v1_t *handoff,
+    m3_gateway_mesh_read_work_v1_t *out,m3_gateway_put_body_v1_t *body);
+int m3_gateway_mesh_put_complete_v1(m3_gateway_mesh_read_v1_t *handoff,
+    m3_gateway_mesh_read_ticket_v1_t ticket,unsigned http_status);
 
 #ifdef __cplusplus
 }

@@ -462,6 +462,11 @@ int m3_namespace_raft_adapter_open_peer_checkpoint_v1(
   return open_wal(config, store, checkpoint, out_adapter);
 }
 
+const m3_namespace_local_store_v1_t *m3_namespace_raft_wal_store_v1(
+    const m3_namespace_raft_adapter_v1_t *adapter) {
+  return adapter && adapter->wal && !adapter->closing ? adapter->reads.store : NULL;
+}
+
 tr_raft_service_t *m3_namespace_raft_adapter_service_v1(m3_namespace_raft_adapter_v1_t *adapter) {
   return adapter && !adapter->closing ? adapter->service : NULL;
 }

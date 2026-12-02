@@ -1,4 +1,7 @@
 #include "m3_gateway_chttp.h"
+#ifdef M3_GATEWAY_HAS_RAFT
+#include "m3_namespace_raft_adapter.h"
+#endif
 #include <cmeta/data_reflect.h>
 #include <core/clock.h>
 #include <limits.h>
@@ -255,6 +258,26 @@ int m3_gateway_put_action(void *self,const chttp_invocation *inv) {
     if(m3_sigv4_sha256_decode_v1(payload_hash,expected.digest)!=0)
         return respond(inv,400u,"invalid object digest");
 
+    if(config->raft_writer) {
+        const uint64_t now=monotonic_ms();
+        if(!now || now>UINT64_MAX-config->read_timeout_ms)
+            return respond(inv,503u,"object clock unavailable");
+        bool cancelled=false;
+        if(chttp_invocation_cancelled(inv,&cancelled)!=SALTS_OK || cancelled) return SALTS_ECANCELED;
+        unsigned http_status=0u;
+        const int rc=m3_gateway_mesh_put_wait_v1(&bean->gateway->read_handoff,&name,
+            config->max_object_bytes,now+config->read_timeout_ms,&expected,request->body,&http_status);
+        if(rc==SALTS_ETIMEDOUT) return respond(inv,504u,"object write deadline");
+        if(rc!=SALTS_OK) return respond(inv,503u,"object write unavailable");
+        switch(http_status) {
+        case 200u: return chttp_invocation_respond(inv,200u,NULL,NULL,0u);
+        case 400u: return respond(inv,400u,"invalid object PUT");
+        case 413u: return respond(inv,413u,"object metadata exceeds configured limit");
+        case 500u: return respond(inv,500u,"invalid object data");
+        default: return respond(inv,503u,"object write unavailable");
+        }
+    }
+
     m3_chunk_cid_v1_t manifest_cid={0};
     const m3_chunk_store_result_t prepared=m3_object_prepare_local_v1(config->cas,&expected,
         request->body,request->body_size,(size_t)bean->object_byte_limit,put_chunk_bytes(config),
@@ -270,25 +293,35 @@ static int valid_credential(const m3_sigv4_credential_v1_t *credential) {
         credential->service && !strcmp(credential->service,"s3");
 }
 
-static int valid_write_limits(const m3_gateway_chttp_config_v1_t *config) {
+static int valid_write_limits(const m3_gateway_chttp_config_v1_t *config,
+    const m3_namespace_local_store_v1_t *store) {
     if(!config->write_credential) return 1;
     const size_t chunk_bytes=put_chunk_bytes(config);
     if(!valid_credential(config->write_credential) || !chunk_bytes ||
-       config->max_object_bytes>config->namespace_store->max_object_bytes)
+       config->max_object_bytes>store->max_object_bytes)
         return 0;
     const size_t chunks=1u+(config->max_object_bytes-1u)/chunk_bytes;
-    if(chunks>config->namespace_store->max_chunks || chunks>M3_OBJECT_SNAPSHOT_MAX_CHUNKS)
+    if(chunks>store->max_chunks || chunks>M3_OBJECT_SNAPSHOT_MAX_CHUNKS)
         return 0;
     const size_t manifest_bytes=m3_object_manifest_encoded_size_v2(chunks,0u);
     return manifest_bytes && manifest_bytes<=config->cas->max_chunk_bytes &&
-        manifest_bytes<=config->namespace_store->max_manifest_bytes;
+        manifest_bytes<=store->max_manifest_bytes;
 }
 
 static int valid_store_profile(const m3_gateway_chttp_config_v1_t *config) {
+    if(config->raft_writer) {
+#ifdef M3_GATEWAY_HAS_RAFT
+        const m3_namespace_local_store_v1_t *store=m3_namespace_raft_wal_store_v1(config->raft_writer);
+        return config->mesh_read_owner_generation && !config->namespace_store && store &&
+            config->cas && config->cas->open && config->write_credential && valid_write_limits(config,store);
+#else
+        return 0;
+#endif
+    }
     if(config->mesh_read_owner_generation)
         return !config->namespace_store && !config->cas && !config->write_credential;
     return config->namespace_store && config->namespace_store->open && config->cas &&
-        config->cas->open && valid_write_limits(config);
+        config->cas->open && valid_write_limits(config,config->namespace_store);
 }
 
 int m3_gateway_chttp_start_v1(m3_gateway_chttp_v1_t *owner,

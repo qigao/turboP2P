@@ -27,8 +27,8 @@ static uint16_t read_u16(const uint8_t *input) {
   return (uint16_t)(((uint16_t)input[0] << 8u) | input[1]);
 }
 
-static int checked_frame_size(size_t bucket_size, size_t object_key_size,
-                              size_t manifest_size, size_t *out_size) {
+int m3_namespace_raft_frame_size_v1(size_t bucket_size, size_t object_key_size,
+                                   size_t manifest_size, size_t *out_size) {
   size_t size = COMMAND_HEADER_SIZE;
 
   if (!out_size || bucket_size == 0u || object_key_size == 0u ||
@@ -73,7 +73,7 @@ int m3_namespace_raft_command_encode_v1(
        (command->manifest_bytes || command->manifest_size != 0u))) {
     return SALTS_EINVAL;
   }
-  if (checked_frame_size(command->bucket_size, command->object_key_size,
+  if (m3_namespace_raft_frame_size_v1(command->bucket_size, command->object_key_size,
                          command->manifest_size, &size) != SALTS_OK ||
       output_capacity < size) {
     return SALTS_EINVAL;
@@ -127,7 +127,7 @@ int m3_namespace_raft_command_decode_v1(
        decoded.manifest_size == 0u) ||
       (decoded.type == M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE &&
        decoded.manifest_size != 0u) ||
-      checked_frame_size(decoded.bucket_size, decoded.object_key_size,
+      m3_namespace_raft_frame_size_v1(decoded.bucket_size, decoded.object_key_size,
                          decoded.manifest_size, &expected_size) != SALTS_OK ||
       expected_size != size) {
     return SALTS_EPROTO;

@@ -82,6 +82,11 @@ int m3_namespace_raft_adapter_close_v1(m3_namespace_raft_adapter_v1_t **adapter)
  * Service operations and transport callbacks finish before close. */
 tr_raft_service_t *m3_namespace_raft_adapter_service_v1(m3_namespace_raft_adapter_v1_t *adapter);
 
+/* Borrow the WAL-backed namespace on its owner for configuration validation.
+ * Returns NULL for a closed or externally bound service. */
+const m3_namespace_local_store_v1_t *m3_namespace_raft_wal_store_v1(
+    const m3_namespace_raft_adapter_v1_t *adapter);
+
 /**
  * Prepare a fresh namespace and the recovery fields of core from one open
  * WAL recovery. Keep recovery alive through service creation because core

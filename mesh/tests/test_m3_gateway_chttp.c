@@ -84,10 +84,7 @@ static void expect_put(gateway_fixture *fixture, const m3_sigv4_credential_v1_t 
     unsigned status, const char *message) {
   char calculated_hash[2u*M3_CHUNK_CID_DIGEST_SIZE + 1u];
   if (!hash) {
-    m3_chunk_cid_v1_t cid = {0};
-    check_equal(M3_CHUNK_STORE_OK, m3_chunk_cid_calculate_v1(body, size, &cid));
-    for (size_t i = 0u; i < sizeof(cid.digest); ++i)
-      snprintf(calculated_hash + 2u*i, 3u, "%02x", (unsigned)cid.digest[i]);
+    check_equal(gateway_test_payload_hash(body, size, calculated_hash), M3_CHUNK_STORE_OK);
     hash = calculated_hash;
   }
   const gateway_request request = {.method = CHTTP_METHOD_PUT, .target = target,

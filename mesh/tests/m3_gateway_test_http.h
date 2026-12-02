@@ -119,10 +119,21 @@ typedef struct {
     chttp_response response;
 } gateway_http_job;
 
+static inline m3_chunk_store_result_t gateway_test_payload_hash(const uint8_t *body,size_t size,
+    char hex[2u*M3_CHUNK_CID_DIGEST_SIZE+1u]) {
+    m3_chunk_cid_v1_t cid={0};
+    const m3_chunk_store_result_t result=m3_chunk_cid_calculate_v1(body,size,&cid);
+    if(result!=M3_CHUNK_STORE_OK) return result;
+    for(size_t i=0u;i<sizeof(cid.digest);++i)
+        snprintf(hex+2u*i,3u,"%02x",(unsigned)cid.digest[i]);
+    return M3_CHUNK_STORE_OK;
+}
+
 static inline void gateway_http_job_run(void *context) {
     gateway_http_job *job = context;
     gateway_http_client http = {0};
-    job->result = gateway_http_client_open(&http, job->port, 1u, job->max_response_bytes, job->timeout_ms);
+    const size_t request_limit = job->request.body_size ? job->request.body_size : 1u;
+    job->result = gateway_http_client_open(&http, job->port, request_limit, job->max_response_bytes, job->timeout_ms);
     if (job->result == SALTS_OK)
         job->result = gateway_http_request(&http, &job->request, &job->response);
     job->close_result = gateway_http_client_close(&http);

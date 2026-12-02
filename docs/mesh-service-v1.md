@@ -1255,3 +1255,41 @@ cluster cases with the optional WAL build from T1b.3d.10e.
 ```sh
 ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_(namespace_local_store|namespace_raft_wal|raft_cluster)$'
 ```
+
+## T1b.3d.10m — Acknowledge signed PUT after Raft applies the namespace entry
+
+The optional CHttp gateway accepts `PUT /:bucket/:object` on the namespace
+leader. Enable MeshObject, Management and the TurboRaft M3 build. On the
+serialized owner, set `mesh_read_owner_generation`, `raft_writer` (an open
+WAL-backed adapter), `cas`, and the read and write credentials. Leave
+`namespace_store` null. Retain the adapter and CAS through gateway close.
+With this profile, object bytes live in the receiving owner's CAS. Raft
+replicates the name and manifest. A follower serving a GET still needs the
+chunks referenced by that manifest.
+
+The HTTP worker verifies the write signature and copies at most
+`max_object_bytes` into the single owner handoff shared with GET. On the
+owner, drive Raft as usual and call `m3_gateway_chttp_poll_raft_put_v1`.
+Continue to poll GET with `m3_gateway_chttp_poll_local_read_v1` and the
+Raft lookup adapter. PUT polling checks that the name and manifest fit the
+WAL entry, verifies the signed body digest, prepares the local CAS, and
+submits the manifest once. A poll returns `SALTS_ENOENT` when no PUT is
+queued and `SALTS_EBUSY` while the receipt awaits application.
+
+HTTP 200 confirms local CAS publication and application of the proposal's
+exact term and index. A displaced or expired receipt, or an unavailable
+leader, returns 503. The existing `read_timeout_ms` bounds the worker wait
+for either method. Expiry returns 504. An unclaimed PUT expires without a
+storage write. After submission, the entry may still commit even if the
+client times out or the gateway closes. A subsequent signed, quorum-fenced
+GET can read the current version. If checked close returns `SALTS_EBUSY`
+with a claimed PUT, poll it to release the claim and close again.
+
+The signed TLS tests with three WAL voters cover majority application,
+GET of the uploaded bytes, rejection of a read credential and a bad digest,
+late commit after timeout, overwrite at the same index in a newer term,
+and restart after closing with a submitted PUT.
+
+```sh
+ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_(raft_cluster|gateway_chttp|gateway_sigv4)$'
+```
