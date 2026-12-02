@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -536,10 +537,10 @@ static m3_namespace_local_result_t apply_change(m3_namespace_local_store_v1_t *s
 
 static m3_namespace_local_result_t namespace_apply_batch(
     m3_namespace_local_store_v1_t *store, const char *root,
-    const m3_namespace_committed_change_v1_t *entries, size_t entry_count) {
+    const m3_namespace_committed_change_v1_t *entries, size_t entry_count, bool validate_only) {
   if (!store || !store->open || !entries || !entry_count)
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
-  if (!root && entry_count == 1u)
+  if (!validate_only && !root && entry_count == 1u)
     return apply_change(store, entries, NULL);
   if (entry_count > SIZE_MAX / sizeof(*entries) ||
       entry_count > SIZE_MAX / sizeof(m3_namespace_entry_undo_t))
@@ -563,7 +564,7 @@ static m3_namespace_local_result_t namespace_apply_batch(
   /* The exclusive owner can serialize the staged state before publishing it. */
   if (result == M3_NAMESPACE_LOCAL_OK && root)
     result = m3_namespace_local_store_persist_v1(store, root);
-  if (result == M3_NAMESPACE_LOCAL_OK) {
+  if (result == M3_NAMESPACE_LOCAL_OK && !validate_only) {
     for (size_t i = 0u; i < applied; ++i)
       free(undo[i].before.manifest_bytes);
   } else {
@@ -584,7 +585,13 @@ static m3_namespace_local_result_t namespace_apply_batch(
 m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
     m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
     size_t entry_count) {
-  return namespace_apply_batch(store, NULL, entries, entry_count);
+  return namespace_apply_batch(store, NULL, entries, entry_count, false);
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_validate_batch_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
+    size_t entry_count) {
+  return namespace_apply_batch(store, NULL, entries, entry_count, true);
 }
 
 m3_namespace_local_result_t m3_namespace_local_store_commit_batch_v1(
@@ -592,7 +599,7 @@ m3_namespace_local_result_t m3_namespace_local_store_commit_batch_v1(
     const m3_namespace_committed_change_v1_t *entries, size_t entry_count) {
   if (!root || !root[0])
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
-  return namespace_apply_batch(store, root, entries, entry_count);
+  return namespace_apply_batch(store, root, entries, entry_count, false);
 }
 
 static m3_namespace_lookup_result_t

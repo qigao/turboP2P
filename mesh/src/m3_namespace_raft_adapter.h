@@ -25,7 +25,11 @@ typedef struct {
   size_t max_pending_reads;
   /** Applied entries between local checkpoints, bounded by the WAL and core
    * log entry limits. Zero disables local checkpoints.
-   * Peers behind a compacted prefix require snapshot delivery via transport. */
+   * Peers behind a compacted prefix require snapshot delivery via transport.
+   * TurboRaft 0.3.2 cannot safely replace an older WAL checkpoint while
+   * retaining a log suffix. Such a local snapshot faults the service with
+   * ENOTSUP before storage changes. Reopen with a higher threshold or zero
+   * to replay the durable commit and continue. */
   tr_raft_index_t snapshot_entry_threshold;
 } m3_namespace_raft_wal_config_v1_t;
 
@@ -58,7 +62,9 @@ typedef struct {
  * Open requires the same empty store and exclusive ownership as open_wal.
  * The image is borrowed for the call. Success permits the final peer ACK.
  * A failure leaves the output empty. After a WAL write, ordinary open can
- * recover durable state. Repeating the same durable checkpoint is supported. */
+ * recover durable state. Repeating the same durable checkpoint is supported.
+ * ENOTSUP rejects a replacement that would keep a matching local suffix
+ * and discard an older image still needed for WAL recovery in 0.3.2. */
 int m3_namespace_raft_adapter_open_peer_checkpoint_v1(
     const m3_namespace_raft_wal_config_v1_t *config, m3_namespace_local_store_v1_t *store,
     const m3_namespace_raft_peer_checkpoint_v1_t *checkpoint,
@@ -108,7 +114,11 @@ m3_namespace_lookup_adapter_v1_t m3_namespace_raft_lookup_adapter_v1(
 int m3_namespace_raft_adapter_poll_v1(
     m3_namespace_raft_adapter_v1_t *adapter, size_t *out_completed);
 
-/** Submit bounded metadata and return its Raft fencing receipt. */
+/** Submit bounded metadata and return its Raft fencing receipt on success.
+ * A WAL-backed leader validates the proposed namespace change after its
+ * unapplied log suffix before submitting it. An accepted proposal can still
+ * be pending. Use the receipt's term and index to query its application.
+ * EBUSY at a local checkpoint boundary allows retry after Raft progress. */
 int m3_namespace_raft_propose_v1(
     m3_namespace_raft_adapter_v1_t *adapter, uint64_t command_id,
     const m3_namespace_raft_command_v1_t *command,

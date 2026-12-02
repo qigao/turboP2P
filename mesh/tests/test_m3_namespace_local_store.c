@@ -1025,6 +1025,15 @@ static void test_persisted_batch_resumes_at_saved_index(void) {
   batch[1].change.manifest_bytes = old_manifest;
   batch[1].change.manifest_size = old_size;
 
+  check_equal(m3_namespace_local_store_validate_batch_v1(&store, batch, 2u), M3_NAMESPACE_LOCAL_OK);
+  check_equal(store.count, 1u);
+  check_equal(store.applied_index, 1u);
+  namespace_lookup_capture_t before = lookup(&store, tenant_id, "bkt", "primary");
+  check_equal(before.result, M3_NAMESPACE_LOOKUP_OK);
+  check_equal(before.manifest_size, old_size);
+  check_equal(before.manifest, old_manifest, old_size);
+  check_equal(lookup(&store, tenant_id, "bkt", "secondary").result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
+
   char staging_path[SALTS_FS_MAX_PATH];
   check_equal(fs_path_join(staging_path, sizeof(staging_path), root, "namespace.bin.tmp"), 0);
   check_equal(fs_mkdir(staging_path, 0700), 0);

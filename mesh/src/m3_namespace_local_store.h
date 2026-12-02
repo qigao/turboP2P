@@ -83,6 +83,12 @@ m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
     m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
     size_t entry_count);
 
+/** Check the same ordered changes on the exclusive store owner. Both success
+ * and failure restore the original entries, manifest storage and applied index. */
+m3_namespace_local_result_t m3_namespace_local_store_validate_batch_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
+    size_t entry_count);
+
 /**
  * Commit a batch to the existing namespace snapshot under root. The exclusive
  * owner must have provisioned or loaded the namespace at root. A successful

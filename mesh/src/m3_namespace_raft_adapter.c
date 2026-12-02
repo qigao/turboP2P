@@ -12,6 +12,7 @@ _Static_assert(M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES <= TR_RAFT_MAX_ENTRY_BYTES,
 struct m3_namespace_raft_adapter_s {
   tr_raft_service_t *service;
   tr_raft_wal_storage_t *wal;
+  tr_raft_index_t snapshot_entry_threshold;
   m3_namespace_read_index_v1_t reads;
   uint8_t closing;
 };
@@ -247,7 +248,14 @@ static int create_checkpoint(void *context, tr_raft_index_t applied_index,
 static int store_checkpoint(void *context, tr_raft_index_t index, tr_raft_term_t term,
     const tr_raft_conf_t *membership, const uint8_t *bytes, size_t size) {
   m3_namespace_raft_adapter_v1_t *adapter = context;
-  const int result = tr_raft_wal_storage_store_snapshot(
+  /* TurboRaft 0.3.2 deletes the previous image even when its snapshot
+   * record remains in a live segment alongside a retained log suffix. */
+  tr_raft_service_status_t status;
+  int result = tr_raft_service_status(adapter->service, &status);
+  if (result != SALTS_OK) return result;
+  if (status.core.log_base_index && index < status.core.last_log_index)
+    return SALTS_ENOTSUP;
+  result = tr_raft_wal_storage_store_snapshot(
       adapter->wal, index, term, membership, bytes, size);
   if (result == SALTS_OK)
     adapter->reads.store->applied_index = index;
@@ -340,6 +348,12 @@ static int recover_peer(tr_raft_wal_storage_t *wal, tr_raft_wal_recovery_t *reco
     if (result == SALTS_OK)
       result = acknowledge_term(wal, recovery, peer->leader_term);
   } else {
+    /* A matching entry past the commit retains the entries after it. A
+     * conflicting or newer remote checkpoint replaces the entire suffix. */
+    const uint64_t covered = point->index - recovery->snapshot_index;
+    if (recovery->snapshot_index && covered < recovery->entry_count &&
+        recovery->entries[covered - 1u].term == point->term)
+      return SALTS_ENOTSUP;
     result = tr_raft_wal_storage_install_snapshot(wal, peer->leader_term, point->index,
         point->term, &point->configuration, peer->bytes, peer->size);
     if (result != SALTS_OK) return result;
@@ -395,6 +409,7 @@ static int open_wal(
     goto finish;
   service.state_machine = m3_namespace_raft_state_machine_v1(adapter);
   if (config->snapshot_entry_threshold) {
+    adapter->snapshot_entry_threshold = config->snapshot_entry_threshold;
     const size_t namespace_limit = m3_namespace_local_store_snapshot_limit_v1(store);
     service.snapshot_policy = (tr_raft_snapshot_policy_t){
         .applied_entry_threshold = config->snapshot_entry_threshold,
@@ -505,6 +520,72 @@ int m3_namespace_raft_adapter_poll_v1(
   return SALTS_OK;
 }
 
+static int validate_after_pending(m3_namespace_local_store_v1_t *store,
+    const tr_raft_status_t *core, const tr_raft_wal_recovery_t *wal,
+    const m3_namespace_committed_change_v1_t *candidate) {
+  if (wal->snapshot_index > core->applied_index || wal->commit_index != core->commit_index ||
+      core->last_log_index - wal->snapshot_index != wal->entry_count || !wal->entries)
+    return SALTS_EPROTO;
+  const size_t first = (size_t)(core->applied_index - wal->snapshot_index);
+  const size_t pending = wal->entry_count - first;
+  if (pending >= SIZE_MAX / sizeof(*candidate))
+    return SALTS_ENOMEM;
+  m3_namespace_committed_change_v1_t *changes = malloc((pending + 1u) * sizeof(*changes));
+  if (!changes)
+    return SALTS_ENOMEM;
+  size_t count = 0u;
+  int result = SALTS_OK;
+  for (size_t i = first; i < wal->entry_count; ++i) {
+    const tr_raft_entry_t *entry = &wal->entries[i];
+    /* TurboRaft applies its zero-command-ID membership entries outside the namespace. */
+    if (!entry->command_id)
+      continue;
+    result = m3_namespace_raft_command_decode_v1(entry->data, entry->data_length, &changes[count].change);
+    if (result != SALTS_OK)
+      break;
+    changes[count++].index = entry->index;
+  }
+  if (result == SALTS_OK) {
+    changes[count++] = *candidate;
+    result = map_store_result(m3_namespace_local_store_validate_batch_v1(store, changes, count));
+  }
+  free(changes);
+  return result;
+}
+
+static int validate_wal_proposal(m3_namespace_raft_adapter_v1_t *adapter,
+    const m3_namespace_raft_command_v1_t *command) {
+  tr_raft_service_status_t status;
+  int result = tr_raft_service_status(adapter->service, &status);
+  if (result != SALTS_OK) return result;
+  /* Leave leadership, fault and backup rejections to the service's normal admission path. */
+  if (status.core.role != TR_RAFT_LEADER || status.faulted || status.backup_prepared ||
+      status.core.leadership_transfer_target)
+    return SALTS_OK;
+  if (status.core.applied_index > status.core.last_log_index ||
+      adapter->reads.store->applied_index > status.core.applied_index)
+    return SALTS_EPROTO;
+  if (status.core.last_log_index == UINT64_MAX)
+    return SALTS_ENOSPC;
+  /* Give the current-term batch a chance to commit at its snapshot boundary.
+   * A new leader still needs its first current-term write to commit older entries. */
+  if (adapter->snapshot_entry_threshold && status.core.applied_index < status.core.last_log_index &&
+      status.core.last_log_term == status.core.term &&
+      status.core.last_log_index - status.core.log_base_index >= adapter->snapshot_entry_threshold)
+    return SALTS_EBUSY;
+  const m3_namespace_committed_change_v1_t next = {
+      .index = status.core.last_log_index + 1u, .change = *command};
+  if (status.core.applied_index == status.core.last_log_index)
+    return map_store_result(m3_namespace_local_store_validate_batch_v1(adapter->reads.store, &next, 1u));
+
+  tr_raft_wal_recovery_t wal = {0};
+  result = tr_raft_wal_storage_load(adapter->wal, &wal);
+  if (result == SALTS_OK)
+    result = validate_after_pending(adapter->reads.store, &status.core, &wal, &next);
+  tr_raft_wal_recovery_destroy(&wal);
+  return result;
+}
+
 int m3_namespace_raft_propose_v1(
     m3_namespace_raft_adapter_v1_t *adapter, uint64_t command_id,
     const m3_namespace_raft_command_v1_t *command,
@@ -522,6 +603,10 @@ int m3_namespace_raft_propose_v1(
                                                &size);
   if (result != SALTS_OK) {
     return SALTS_EINVAL;
+  }
+  if (adapter->wal) {
+    result = validate_wal_proposal(adapter, command);
+    if (result != SALTS_OK) return result;
   }
   proposal.command_id = command_id;
   proposal.data = bytes;

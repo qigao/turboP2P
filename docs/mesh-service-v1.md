@@ -1203,3 +1203,55 @@ build from T1b.3d.10e, build it, and run the gateway and cluster tests.
 ```sh
 ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_(gateway_chttp|raft_cluster)$'
 ```
+
+## T1b.3d.10l — Validate namespace writes before appending to the WAL
+
+CI #299 passed commit `fcf9f09`. A valid Raft frame can carry an invalid
+manifest, create a name beyond the namespace capacity, or update placement
+for a different object version. Previously a WAL-backed leader could append
+such a command and discover the error only when applying committed entries.
+
+On the namespace owner, `m3_namespace_raft_propose_v1` now stages the
+command using the same batch rules as committed replay. Validation restores
+the original entries, manifests and applied index before returning. When
+the leader has applied its log through the last index, it checks just the
+candidate. Otherwise it loads the bounded WAL recovery, decodes the pending
+namespace entries in order, and checks them together with the candidate.
+TurboRaft handles membership entries itself. Checking a pending suffix
+costs an additional WAL recovery read, the provider's bounded recovery
+buffer, and temporary storage for the staged changes. The externally bound
+service adapter retains its existing admission behavior.
+
+A namespace validation error occurs before Raft submission. Accepted writes
+still use the original term and index receipt. Storage or snapshot errors
+from the subsequent service call can occur after a commit, as described
+in T1b.3d.10h.
+
+With TurboRaft 0.3.2, replacing an earlier snapshot while retaining a log
+suffix can remove the old image while its record is still in a live WAL
+segment. On commit `fcf9f09`, checkpointing every entry during five
+pipelined PUTs produced `SALTS_EPROTO` on the subsequent checkpoint and
+on WAL reopen. The adapter now returns `SALTS_EBUSY` before extending a
+pending current-term batch past its checkpoint boundary. Drive Raft and
+retry the write. A new leader can still submit its first current-term entry.
+
+If other service operations or replication nevertheless request an unsafe
+replacement, the adapter returns `SALTS_ENOTSUP` before touching the
+checkpoint. A local checkpoint error faults the service. Reopen it with
+a higher threshold or automatic snapshots disabled to replay the durable
+commit and retain the pending log. A peer transfer that hits the same
+restriction is rejected before acknowledging installation. These guards
+can be removed once the pinned provider passes the retained-suffix
+checkpoint and reopen cases with its original snapshot policy.
+
+The three-voter regression covers a malformed manifest, competing writes for
+the last free name, a conflicting placement update, and a valid overwrite.
+It also reopens a WAL with an uncommitted PUT and validates another change
+against the recovered version after re-election. A direct service proposal
+also exercises the checkpoint guard and verifies that the replica reopens
+with its committed state and pending suffix intact. Run the namespace and
+cluster cases with the optional WAL build from T1b.3d.10e.
+
+```sh
+ctest --test-dir build/native-wal --output-on-failure -R '^test_m3_(namespace_local_store|namespace_raft_wal|raft_cluster)$'
+```

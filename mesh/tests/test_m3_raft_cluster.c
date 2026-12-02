@@ -156,7 +156,7 @@ static int node_close(cluster_node_t *node) {
   return result;
 }
 
-static void drain_messages(cluster_t *cluster) {
+static int deliver_messages(cluster_t *cluster) {
   for (size_t delivered = 0u; cluster->count && delivered < DELIVERY_LIMIT; ++delivered) {
     const tr_raft_message_t message = cluster->messages[cluster->head];
     cluster->head = (cluster->head + 1u) % MESSAGE_CAPACITY;
@@ -170,10 +170,15 @@ static void drain_messages(cluster_t *cluster) {
       const size_t source = message.from == FIRST_VOTER ? LINK_LEADER : LINK_FOLLOWER;
       delivered_message = &link_deliver(&cluster->link, source, &payload)->data.raft;
     }
-    check_equal(tr_raft_service_step(node_service(&cluster->nodes[message.to - 1u]), delivered_message),
-        SALTS_OK);
+    const int result = tr_raft_service_step(node_service(&cluster->nodes[message.to - 1u]), delivered_message);
+    if (result != SALTS_OK) return result;
   }
   check_equal(cluster->count, 0u);
+  return SALTS_OK;
+}
+
+static void drain_messages(cluster_t *cluster) {
+  check_equal(deliver_messages(cluster), SALTS_OK);
 }
 
 static void tick(cluster_t *cluster, tr_raft_node_id_t id, uint32_t elapsed_ticks) {
@@ -374,6 +379,167 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     }
     check_equal(close_result, SALTS_OK);
     check_equal(remove_result, 0);
+  }
+
+  it("rejects inapplicable writes before they enter the WAL, including behind an uncommitted PUT") {
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    check_equal(node_close(leader), SALTS_OK);
+    leader->config.snapshot_entry_threshold = NAMESPACE_CAPACITY;
+    node_open(&cluster, FIRST_VOTER, false);
+    uint64_t initial = elect_and_commit(&cluster);
+    for (size_t i = 1u; i < NAMESPACE_CAPACITY; ++i) {
+      initial = propose_put(leader, 1u + i, &cluster.original).index;
+      drain_messages(&cluster);
+      tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    }
+    check_equal(node_status(leader).log_base_index, initial);
+    m3_namespace_raft_command_v1_t command = {
+        .type = M3_NAMESPACE_RAFT_COMMAND_PUT, .tenant_id = {9u},
+        .bucket = bucket, .bucket_size = sizeof(bucket) - 1u, .object_key = key,
+        .object_key_size = sizeof(key) - 1u, .manifest_bytes = cluster.original.bytes,
+        .manifest_size = 1u};
+    tr_raft_operation_status_t receipt = {0};
+    check_equal(m3_namespace_raft_propose_v1(leader->adapter, 10u, &command, &receipt), SALTS_EPROTO);
+    check_equal(node_status(leader).last_log_index, initial);
+    check_equal(cluster.count, 0u);
+    check_committed(leader, initial, &cluster.original);
+
+    /* Fill the remaining slots without delivering the replication traffic. */
+    uint8_t new_key = 0u;
+    command.object_key = &new_key;
+    command.object_key_size = 1u;
+    command.manifest_size = cluster.original.size;
+    for (size_t i = 1u; i < NAMESPACE_CAPACITY; ++i) {
+      new_key = (uint8_t)('a' + i);
+      check_equal(m3_namespace_raft_propose_v1(leader->adapter, 10u + i, &command, &receipt), SALTS_OK);
+      check_equal(receipt.state, TR_RAFT_OPERATION_PENDING);
+    }
+    const uint64_t full = receipt.index;
+    const uint8_t last_key = new_key;
+    new_key = 'z';
+    check_equal(m3_namespace_raft_propose_v1(leader->adapter, 20u, &command, &receipt), SALTS_ENOMEM);
+    check_equal(node_status(leader).last_log_index, full);
+    check_equal(leader->store.count, 1u);
+    check_committed(leader, initial, &cluster.original);
+
+    /* Placement depends on the precise version staged by the pending PUT. */
+    new_key = last_key;
+    command.type = M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT;
+    command.manifest_bytes = cluster.updated.bytes;
+    command.manifest_size = cluster.updated.size;
+    check_equal(m3_namespace_raft_propose_v1(leader->adapter, 21u, &command, &receipt), SALTS_EPROTO);
+    check_equal(node_status(leader).last_log_index, full);
+    command.manifest_bytes = cluster.original.bytes;
+    command.manifest_size = cluster.original.size;
+    check_equal(m3_namespace_raft_propose_v1(leader->adapter, 22u, &command, &receipt), SALTS_OK);
+    check_committed(leader, initial, &cluster.original);
+    command.type = M3_NAMESPACE_RAFT_COMMAND_PUT;
+    command.object_key = key;
+    command.object_key_size = sizeof(key) - 1u;
+    command.manifest_bytes = cluster.updated.bytes;
+    command.manifest_size = cluster.updated.size;
+    check_equal(m3_namespace_raft_propose_v1(leader->adapter, 23u, &command, &receipt), SALTS_EBUSY);
+    check_equal(node_status(leader).last_log_index, full + 1u);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    const tr_raft_operation_status_t overwrite = propose_put(leader, 23u, &cluster.updated);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    for (size_t i = 0u; i < VOTER_COUNT; ++i) {
+      check_equal(cluster.nodes[i].store.count, (size_t)NAMESPACE_CAPACITY);
+      check_committed(&cluster.nodes[i], overwrite.index, &cluster.updated);
+    }
+    check_equal(node_close(leader), SALTS_OK);
+    node_open(&cluster, FIRST_VOTER, false);
+    check_committed(leader, overwrite.index, &cluster.updated);
+  }
+
+  it("preserves a recoverable WAL when a replacement checkpoint would keep a suffix") {
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    check_equal(node_close(leader), SALTS_OK);
+    leader->config.snapshot_entry_threshold = 1u;
+    node_open(&cluster, FIRST_VOTER, false);
+    const uint64_t base = elect_and_commit(&cluster);
+    tr_raft_service_t *service = node_service(leader);
+    tr_raft_conf_t conf;
+    check_equal(tr_raft_service_configuration(service, &conf), SALTS_OK);
+    /* The service also accepts entries outside the namespace proposer. Its
+     * checkpoint callback must independently protect the prior durable image. */
+    const m3_namespace_raft_command_v1_t command = {
+        .type = M3_NAMESPACE_RAFT_COMMAND_PUT, .tenant_id = {9u}, .bucket = bucket,
+        .bucket_size = sizeof(bucket) - 1u, .object_key = key, .object_key_size = sizeof(key) - 1u,
+        .manifest_bytes = cluster.updated.bytes, .manifest_size = cluster.updated.size};
+    uint8_t encoded[TR_RAFT_MAX_ENTRY_BYTES];
+    size_t size = 0u;
+    check_equal(m3_namespace_raft_command_encode_v1(&command, encoded, sizeof(encoded), &size), SALTS_OK);
+    tr_raft_proposal_t put = {.data = encoded, .data_length = size};
+    for (put.command_id = 2u; put.command_id <= 5u; ++put.command_id)
+      check_equal(tr_raft_service_propose(service, &put), SALTS_OK);
+    check_equal(deliver_messages(&cluster), SALTS_ENOTSUP);
+    tr_raft_service_status_t failed;
+    check_equal(tr_raft_service_status(service, &failed), SALTS_OK);
+    check_true(failed.faulted);
+    check_equal(failed.core.log_base_index, base);
+    check_equal(failed.core.applied_index, base + 1u);
+    check_equal(failed.core.commit_index, base + 1u);
+    check_equal(failed.core.last_log_index, base + 4u);
+
+    uint8_t image[SNAPSHOT_CAPACITY];
+    size_t image_size = 0u;
+    m3_namespace_local_store_v1_t view = leader->store;
+    view.applied_index = base + 2u; /* All four writes contain the same manifest. */
+    check_equal(m3_namespace_local_store_write_snapshot_v1(&view, image, sizeof(image), &image_size),
+        M3_NAMESPACE_LOCAL_OK);
+    check_equal(node_close(leader), SALTS_OK);
+    init_store(leader);
+    check_equal(activate_follower(leader, failed.core.term, view.applied_index, failed.core.term,
+        &conf, image, image_size), SALTS_ENOTSUP);
+    check_null(leader->adapter);
+    check_equal(leader->store.applied_index, 0u);
+    m3_namespace_local_store_destroy_v1(&leader->store);
+    leader->config.snapshot_entry_threshold = 0u;
+    node_open(&cluster, FIRST_VOTER, false);
+    check_equal(node_status(leader).log_base_index, base);
+    check_equal(node_status(leader).last_log_index, failed.core.last_log_index);
+    check_committed(leader, failed.core.commit_index, &cluster.updated);
+  }
+
+  it("validates against a recovered uncommitted write and skips Raft membership entries") {
+    const uint64_t original = elect_and_commit(&cluster);
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    cluster.isolated = FIRST_VOTER;
+    const tr_raft_operation_status_t pending = propose_put(leader, 2u, &cluster.updated);
+    check_equal(node_close(leader), SALTS_OK);
+    node_open(&cluster, FIRST_VOTER, false);
+    check_committed(leader, original, &cluster.original);
+    check_equal(node_status(leader).last_log_index, pending.index);
+    cluster.isolated = 0u;
+    tick(&cluster, FIRST_VOTER, election_timeout(FIRST_VOTER));
+    check_equal(node_status(leader).role, TR_RAFT_LEADER);
+    check_committed(leader, original, &cluster.original);
+    const m3_namespace_raft_command_v1_t placement = {
+        .type = M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT, .tenant_id = {9u},
+        .bucket = bucket, .bucket_size = sizeof(bucket) - 1u, .object_key = key,
+        .object_key_size = sizeof(key) - 1u, .manifest_bytes = cluster.updated.bytes,
+        .manifest_size = cluster.updated.size};
+    tr_raft_operation_status_t receipt;
+    check_equal(m3_namespace_raft_propose_v1(leader->adapter, 3u, &placement, &receipt), SALTS_OK);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(leader, receipt.index, &cluster.updated);
+
+    const tr_raft_membership_change_t change = {.transition_id = 1u, .voters = voters,
+        .voter_count = 2u, .learners = &voters[2], .learner_count = 1u};
+    check_equal(tr_raft_service_change_membership_with_receipt(node_service(leader), &change, &receipt), SALTS_OK);
+    check_equal(receipt.state, TR_RAFT_OPERATION_PENDING);
+    const tr_raft_operation_status_t put = propose_put(leader, 4u, &cluster.original);
+    check_equal(put.index, receipt.index + 1u);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    lookup_capture_t capture = {0};
+    check_equal(m3_namespace_local_store_lookup_at_least_v1(&leader->store, put.index,
+        &lookup_request, capture_lookup, &capture), M3_NAMESPACE_LOOKUP_OK);
+    check_lookup(&capture, put.index, &cluster.original);
   }
 
   it("commits with a majority and persists a restarted follower's catch-up") {
