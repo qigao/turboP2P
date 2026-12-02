@@ -1,5 +1,5 @@
 name: Restore pinned split Salts SDK family
-description: Restore original published Linux Clang x64 SDK archives with the shared curl downloader.
+description: Restore original published native x64 SDK archives with the shared curl downloader.
 runs:
   using: composite
   steps:
@@ -15,5 +15,9 @@ runs:
     - name: Restore locked upstream inputs
       shell: bash
       run: python ci/restore_split_sdks.py
+    - uses: qigao/vcpkg-cache/.github/actions/setup-llvm-mingw@v0.1.9
+      if: runner.os == 'Windows'
     - uses: qigao/vcpkg-cache/.github/actions/setup-llvm-native@v0.1.9
+      if: runner.os == 'Linux'
     - uses: qigao/vcpkg-cache/.github/actions/setup-ccache@v0.1.9
+      if: runner.os == 'Linux'

@@ -1,5 +1,5 @@
-name: T1b.3d.10r
-run-name: T1b.3d.10r
+name: T1b.3d.10s
+run-name: T1b.3d.10s
 on:
   pull_request:
     branches: [master]
@@ -74,41 +74,11 @@ jobs:
           cmake --build build/native-product --parallel 2
           ctest --test-dir build/native-product --output-on-failure \
             -R '^test_mesh_mgmt_(execution_|sg_multi_runtime$)'
-      - name: Check out TurboRaft 0.3.2
-        uses: actions/checkout@v4
-        with:
-          repository: qigao/turboraft
-          ref: 3e311ba3e23585a75c16cea1a5d462edcf332c09
-          path: build/ci-infrastructure/turboraft
-          persist-credentials: false
-      - name: Restore TurboRaft's locked parser generators
+      - uses: ./.github/actions/setup-turboraft
+      - name: Test WAL-backed gateway and namespace
         shell: bash
         run: |
           set -euo pipefail
-          for tool in re2c lemon; do
-            lock="build/ci-infrastructure/turboraft/cmake/$tool.lock.json"
-            asset=$(jq -er '.source | .id + "." + .version + ".nupkg"' "$lock")
-            archive="$RUNNER_TEMP/$asset"
-            curl --fail --silent --show-error --location --retry 3 --output "$archive" \
-              "https://github.com/qigao/vcpkg-cache/releases/download/v0.1.9/$asset"
-            required=(--executable "bin/$tool")
-            if [[ "$tool" == lemon ]]; then required+=(--require share/lemon/lempar.c); fi
-            python build/ci-infrastructure/vcpkg-cache/scripts/restore-native-dependency.py \
-              locked "$lock" --archive "$archive" --destination "$RUNNER_TEMP/raft-$tool" \
-              --payload tools/linux-x64 --env-prefix "${tool^^}" "${required[@]}"
-          done
-      - name: Build TurboRaft and test WAL-backed gateway and namespace
-        shell: bash
-        run: |
-          set -euo pipefail
-          export TURBORAFT_ROOT="$RUNNER_TEMP/turboraft-sdk"
-          cmake -S build/ci-infrastructure/turboraft -B build/turboraft -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$LLVM_NATIVE_TOOLCHAIN_FILE" \
-            -DCMAKE_PREFIX_PATH="$VCPKG_INSTALLED_DIR/$VCPKG_TARGET_TRIPLET" \
-            -DCMAKE_INSTALL_PREFIX="$TURBORAFT_ROOT" \
-            -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_BENCHMARKS=OFF
-          cmake --build build/turboraft --parallel 2
-          cmake --install build/turboraft
           cmake -S . -B build/native-product \
             -DTURBOP2P_BUILD_MESH_COMPUTE=OFF -DTURBOP2P_BUILD_TURBORAFT_M3=ON
           cmake --build build/native-product --parallel 2
@@ -170,3 +140,29 @@ jobs:
       - name: Report ccache compilation statistics
         shell: bash
         run: ccache --show-stats
+
+  windows-raft:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-salts-sdk
+      - uses: ./.github/actions/setup-turboraft
+      - name: Build the Windows x64 product with the Raft namespace
+        shell: pwsh
+        run: |
+          cmake --preset native-release `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:QIGAO_COMPILER_TOOLCHAIN_FILE" `
+            "-DOPENSSL_INCLUDE_DIR=$env:OPENSSL_ROOT_DIR/include" `
+            "-DOPENSSL_CRYPTO_LIBRARY=$env:OPENSSL_ROOT_DIR/lib/libcrypto.dll.a" `
+            "-DOPENSSL_SSL_LIBRARY=$env:OPENSSL_ROOT_DIR/lib/libssl.dll.a" `
+            -DTURBOP2P_BUILD_MESH_ROUTING=ON -DTURBOP2P_BUILD_TURBORAFT_M3=ON `
+            -DTURBOP2P_BUILD_MESH_COMPUTE=OFF -DTURBOP2P_BUILD_MESH_MEDIA=OFF
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build --preset native-release --parallel 4
+      - name: Test the Windows WAL, gateway and Mesh paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test in test_m3_namespace_local_store test_m3_namespace_raft_wal test_m3_raft_cluster test_m3_gateway_chttp test_mesh_paths; do
+            ctest --preset native-release --no-tests=error -R "^${test}$"
+          done

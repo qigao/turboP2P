@@ -1,4 +1,4 @@
-"""Restore exact released Linux Clang x64 SDK inputs using the shared curl transport.
+"""Restore exact released native SDK inputs using the shared curl transport.
 
 The lock pins the original producer archives; this is not an SDK ABI probe.
 """
@@ -7,11 +7,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tarfile
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
-lock = json.loads((root / "cmake/dependencies/linux-clang-x64.json").read_text())
+profile = {"Linux": "linux-clang-x64", "Windows": "windows-llvm-mingw-x64"}[os.environ["RUNNER_OS"]]
+lock = json.loads((root / "cmake/dependencies" / f"{profile}.json").read_text())
 infra = root / "build/ci-infrastructure/vcpkg-cache"
 spec = importlib.util.spec_from_file_location(
     "qigao_download", infra / "scripts/setup-compiler-toolchain.py"
@@ -23,7 +25,7 @@ stage.mkdir()
 archives = stage / "archives"
 archives.mkdir()
 env = {"VCPKG_TARGET_TRIPLET": lock["triplet"]}
-library_paths = []
+sdk_roots = []
 for item in lock["inputs"]:
     archive = archives / item["asset"]
     url = f"https://github.com/{item['repository']}/releases/download/v{item['version']}/{item['asset']}"
@@ -46,13 +48,36 @@ for item in lock["inputs"]:
     env[root_variable] = payload.as_posix()
     if root_variable.endswith("_ROOT"):
         env[root_variable.removesuffix("_ROOT") + "_VERSION"] = item["version"]
-        library_paths.append((payload / "lib").as_posix())
+        sdk_roots.append(payload)
     print(f"{item['repository']} {item['version']} {item['sha256']}", flush=True)
 
-# TurboWasm's installed Config uses the producer's CNet root spelling.
-# Both names refer to the exact same restored SaltsCNet archive.
-env["SALTSCORE_ROOT"] = env["SALTS_CNET_ROOT"]
-env["LD_LIBRARY_PATH"] = ":".join(library_paths)
+if os.environ["RUNNER_OS"] == "Windows":
+    # The Windows vcpkg release includes xxHash. The product also needs the
+    # OpenSSL headers, UCRT import libraries and matching runtime DLLs.
+    openssl = lock["openssl"]
+    archive = archives / openssl["asset"]
+    transport.verified_download(
+        f"https://repo.msys2.org/mingw/clang64/{archive.name}", archive,
+        openssl["sha256"], openssl["size"],
+        initial_hosts=("repo.msys2.org",), redirect_hosts=("repo.msys2.org",),
+    )
+    subprocess.run([
+        "cmake", "-E", "tar", "xf", str(archive), "--", "clang64/include/openssl",
+        "clang64/lib/libcrypto.dll.a", "clang64/lib/libssl.dll.a",
+        "clang64/bin/libcrypto-3-x64.dll", "clang64/bin/libssl-3-x64.dll",
+    ], cwd=stage, check=True)
+    openssl_root = stage / "clang64"
+    env["OPENSSL_ROOT_DIR"] = openssl_root.as_posix()
+    dll_roots = [*sdk_roots, Path(env["VCPKG_INSTALLED_DIR"]) / lock["triplet"], openssl_root]
+    with Path(os.environ["GITHUB_PATH"]).open("a", encoding="utf-8") as output:
+        for directory in dll_roots:
+            if (directory / "bin").is_dir():
+                output.write(f"{directory / 'bin'}\n")
+else:
+    # TurboWasm's installed Config uses the producer's CNet root spelling.
+    env["SALTSCORE_ROOT"] = env["SALTS_CNET_ROOT"]
+    env["LD_LIBRARY_PATH"] = ":".join((path / "lib").as_posix() for path in sdk_roots)
+
 with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
     for name, value in env.items():
         output.write(f"{name}={value}\n")

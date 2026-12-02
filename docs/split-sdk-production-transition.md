@@ -11,19 +11,18 @@ P2P/MMP/SG/Tunnel source tests (including link-wrap fault injection).
 The root build runs the existing public lifecycle regression against the
 actual P2P shared target, plus Tunnel tests. It is not an SDK consumer test.
 
-Use the locked released family in `cmake/dependencies/linux-clang-x64.json`.
-After restoring the SDK roots, select native Clang (Windows: llvm-mingw) and
-configure with `cmake --preset native-release` (with an explicit toolchain when
-needed), then build and test that preset. CI currently qualifies Linux x64
-only; Windows, macOS, ARM64 and Android require native matrix qualification.
+The native release locks are in `cmake/dependencies/linux-clang-x64.json`
+and `cmake/dependencies/windows-llvm-mingw-x64.json`. Use the selected
+toolchain and SDK roots with `cmake --preset native-release`. The Linux x64 CI
+job covers multiple product configurations, including Compute. The Windows
+x64 LLVM-MinGW job builds Routing, VPN, Stream, Object, Management and the
+TurboRaft 0.3.2 namespace. It runs the local namespace, WAL, three-voter
+cluster, CHttp gateway and routed Mesh path tests. Compute and Media are
+disabled in this Windows configuration. Other architectures, macOS and
+Android still need qualification.
 
-**Incomplete:** CHttp control services and optional providers still need a
-coordinated port to the checked lifecycle and current SDK interfaces. Enabling
-FlowMQ IPC or Raft M3 is a configure error until that migration lands. No old SDK is resolved. The historical CoroNet test
-and P2P examples remain migration inventory outside the active build; their
-unported scenarios are not represented as passing. Pub/sub semantics,
-cache and directory transfer behavior still need real product regression
-coverage. TurboWasm remains blocked on a compatible released provider.
+FlowMQ IPC still fails at configure time. The historical CoroNet test and
+P2P examples remain migration inventory outside the active build.
 
 This is a staged production boundary, not a complete TurboP2P release.
 

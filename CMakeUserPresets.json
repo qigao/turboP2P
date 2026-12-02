@@ -1,7 +1,9 @@
 {
     "version": 6,
     "include": [
-        "CMakePresets.json"
+        "CMakePresets.json",
+        "presets/AndroidPresets.json",
+        "presets/TestPresets.json"
     ],
     "configurePresets": [
         {
@@ -108,7 +110,7 @@
                 "PATH": "$env{PKG_ROOT}/turbonet-debug/bin${pathListSep}$env{PKG_ROOT}/turboutils/bin${pathListSep}${sourceDir}/vcpkg_installed/x64-windows/debug/bin${pathListSep}$env{MSVC_ROOT}/bin/Hostx64/x64${pathListSep}$env{TURBOUTILS_ROOT}/bin${pathListSep}C:/tools/vcpkg/installed/x64-windows/bin${pathListSep}$penv{PATH}"
             },
             "inherits": [
-                "base-win-dev-user",
+                "dev-win-msvc-ninja",
                 "win-paths"
             ]
         },
@@ -124,7 +126,7 @@
                 "PATH": "$env{PKG_ROOT}/turbonet/bin${pathListSep}$env{PROJECT_ROOT}/turbonet/turbo-utils/build/Msvc-Release/bin${pathListSep}${sourceDir}/vcpkg_installed/x64-windows/bin${pathListSep}$env{TURBOUTILS_ROOT}/bin${pathListSep}C:/tools/vcpkg/installed/x64-windows/bin${pathListSep}$penv{PATH}"
             },
             "inherits": [
-                "base-win-release-user",
+                "release-win-msvc-ninja",
                 "win-paths"
             ]
         },
@@ -135,7 +137,7 @@
                 "CMAKE_PREFIX_PATH": "$env{PKG_ROOT}/turboutils;$env{PKG_ROOT}/turbonet;${sourceDir}/vcpkg_installed/x64-linux/debug"
             },
             "inherits": [
-                "base-linux-dev-user",
+                "dev-linux-ninja",
                 "linux-paths"
             ]
         },

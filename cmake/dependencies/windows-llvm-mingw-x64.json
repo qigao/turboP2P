@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "profile": "windows-llvm-mingw-x64",
+  "triplet": "qigao-x64-windows-llvm-mingw",
+  "infrastructure": "ec58174a83d92c8423feeb9d4aac05219bb03424",
+  "inputs": [
+    {
+      "repository": "qigao/vcpkg-cache",
+      "version": "0.1.9",
+      "asset": "installed-qigao-x64-windows-llvm-mingw.tar.xz",
+      "sha256": "55e2b2277bb8904607a67ffe3e7fa416cf7a23d8f932207a5707a624fefec706",
+      "size": 22374032,
+      "environment": "VCPKG_INSTALLED_DIR",
+      "payload": "vcpkg_installed"
+    },
+    {
+      "repository": "qigao/salts-base",
+      "version": "0.1.11",
+      "asset": "salts-base-0.1.11-windows-llvm-mingw-x64.tar",
+      "sha256": "ec61a1d3e2fef150c7abc8191a41d86cc3ff2b2a10a882098fc36dcbf6fefd2e",
+      "size": 8005120,
+      "environment": "SALTS_BASE_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/cmeta",
+      "version": "0.1.12",
+      "asset": "cmeta-0.1.12-windows-llvm-mingw-x64.tar",
+      "sha256": "a098c9696ef886d08badf001b92a1aa681d30e7ee972d2737d9968eec5beb3ff",
+      "size": 2427904,
+      "environment": "CMETA_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/salts-cnet",
+      "version": "0.1.22",
+      "asset": "salts-cnet-0.1.22-windows-x64.tar",
+      "sha256": "3376536aec57705d50756bc6332a6b20f1d9d5ca7f6dc1478cc242d41fc0978d",
+      "size": 3659776,
+      "environment": "SALTS_CNET_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/salts-utils",
+      "version": "0.1.11",
+      "asset": "salts-utils-0.1.11-windows-llvm-mingw-x64.tar",
+      "sha256": "75a12bd19e32bf6d2101bd4ce07267d08e73f7b272bed30f4fe444c1b4131e7a",
+      "size": 6536704,
+      "environment": "SALTS_UTILS_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/chttp",
+      "version": "0.1.8",
+      "asset": "chttp-0.1.8-windows-llvm-mingw-x64.tar",
+      "sha256": "720a70a4506287393cacfa54cf5298130c27c202003dd43811ad0241850e2bb2",
+      "size": 2953216,
+      "environment": "CHTTP_ROOT",
+      "payload": "."
+    }
+  ],
+  "openssl": {
+    "asset": "mingw-w64-clang-x86_64-openssl-3.6.5-1-any.pkg.tar.zst",
+    "sha256": "c6be6a00e4c5672306d3abefa195d8341d57f6d9c52a066bc6145d50038e4c62",
+    "size": 8178262
+  }
+}

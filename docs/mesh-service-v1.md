@@ -1403,3 +1403,12 @@ confirmed read waiting. The three-voter test triggers the same failure
 between two confirmed callbacks, with another read still awaiting quorum.
 After reopening the WAL and committing a membership change in the new term,
 the same gateway reads the original object bytes.
+
+## T1b.3d.10s — Windows x64 Raft and gateway qualification
+
+The Windows LLVM-MinGW job builds the root Release graph against the locked
+split SDKs. It compiles TurboRaft 0.3.2 from the same revision as Linux,
+using its locked Windows parser generators. The product links the CLANG64
+OpenSSL import libraries and loads the DLLs from that same verified package.
+CTest requires each of the five Windows regressions listed in the
+[split SDK transition](split-sdk-production-transition.md) to be present.

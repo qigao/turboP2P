@@ -22,6 +22,11 @@ endif()
 if(BUILD_TESTS)
   enable_testing()
 endif()
+# CMake implements WINDOWS_EXPORT_ALL_SYMBOLS for MS-compatible toolchains.
+# Mesh DLLs also share internal functions when linked with the MinGW driver.
+if(MINGW)
+  add_link_options("$<$<BOOL:$<TARGET_PROPERTY:WINDOWS_EXPORT_ALL_SYMBOLS>>:LINKER:--export-all-symbols>")
+endif()
 add_subdirectory(vendor/monocypher)
 add_subdirectory(vendor/croar)
 add_subdirectory(vendor/uthash)
