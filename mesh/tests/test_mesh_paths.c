@@ -3762,6 +3762,20 @@ static mesh_service_stream_info_v1_t routed_control_info(mesh_service_stream_con
     mesh_service_stream_info_v1_t info={0};
     check_equal(MESH_OK,mesh_service_stream_control_query_v1(c,initiator,key,&info)); return info;
 }
+static void check_local_ticket_refusal(mesh_service_stream_control_v1_t *control,
+    const uint8_t target[32],const mesh_stream_mgmt_ticket_request_v1_t *request,
+    const mesh_stream_transport_config_v1_t *config,int expected) {
+    mesh_service_stream_key_v1_t key=routed_control_key(request);
+    mesh_transport_endpoint_handle_v1_t endpoint={0};
+    check_equal(mesh_service_stream_control_start_v1(control,target,request,config,
+        monotonic_ms()+request->ttl_ms),expected);
+    mesh_service_stream_info_v1_t info=routed_control_info(control,1,&key);
+    check_equal(info.state,MESH_SERVICE_STREAM_FAILED);
+    check_false(info.native_pending);
+    check_equal(mesh_service_stream_control_take_v1(control,1,&key,&endpoint),expected);
+    check_null(endpoint.registry);
+    check_true(mesh_service_stream_control_idle_v1(control));
+}
 static int routed_service_receiver(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
     routed_service_sinks_t *sinks=context;
@@ -3787,7 +3801,8 @@ static int routed_service_receiver(void *context,const mesh_stream_bind_claims_v
 static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
     mesh_mgmt_association_t *association[2],mesh_service_authority_v1_t authority[2],
     const mesh_service_claim_v1_t *application,const mesh_stream_mgmt_ticket_request_v1_t *message,
-    const uint8_t selected_target[32],uint8_t keys[3][32],const uint8_t principal[2][32],association_events_t events[2],
+    const uint8_t selected_target[32],const uint8_t other_target[32],
+    uint8_t keys[3][32],const uint8_t principal[2][32],association_events_t events[2],
     mesh_mgmt_association_registry_t *registry[2],const mesh_mgmt_association_config_v1_t templates[2],
     const mesh_service_claim_v1_t *management,uint64_t management_grants[2]) {
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
@@ -3831,11 +3846,24 @@ static void qualify_automatic_ticket(mesh_fabric_t *f[3],mesh_network_t *n[3],
     }
     const uint8_t *target=selected_target;
     check_equal(application->responder_node_id,target,32u);
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_start_v1(&control[0],target,&messages[0],&config[0],monotonic_ms()+messages[0].ttl_ms));
-    check_equal(MESH_ERR_UNAUTHORIZED,mesh_service_stream_control_take_v1(&control[0],1,&keys_by_stream[0],&h[0][0]));
-    check_equal(0u,events[1].requests);
+    check_local_ticket_refusal(&control[0],target,&messages[0],&config[0],MESH_ERR_UNAUTHORIZED);
     for(size_t i=0;i<2u;++i) for(size_t j=0;j<2u;++j)
         check_equal(MESH_OK,mesh_service_authority_grant_v1(&authority[i],&claims[j],backend,&grants[i][j]));
+    /* B has a live management association with A. The ticket is scoped to C. */
+    check_local_ticket_refusal(&control[0],other_target,&messages[0],&config[0],MESH_ERR_NOT_FOUND);
+    mesh_stream_mgmt_ticket_request_v1_t other_epoch=messages[0];
+    ++other_epoch.service.policy_epoch;
+    check_local_ticket_refusal(&control[0],target,&other_epoch,&config[0],MESH_ERR_UNAUTHORIZED);
+
+    /* Keep the same A-C association and grant while changing the requested data path. */
+    mesh_service_stream_config_v1_t direct_config=control_cfg[0];
+    direct_config.delivery=mesh_delivery_direct_backend_v1();
+    check_equal(mesh_service_stream_control_stop_v1(&control[0]),MESH_OK);
+    check_equal(mesh_service_stream_control_init_v1(&control[0],&direct_config,2u),MESH_OK);
+    check_local_ticket_refusal(&control[0],target,&messages[0],&config[0],MESH_ERR_UNAUTHORIZED);
+    check_equal(mesh_service_stream_control_stop_v1(&control[0]),MESH_OK);
+    check_equal(mesh_service_stream_control_init_v1(&control[0],&control_cfg[0],2u),MESH_OK);
+    check_equal(events[1].requests,0u);
     /* Both transactions are admitted before progressing either. Only the
      * first management write can be native-pending on this association. */
     for(size_t j=0;j<2u;++j)
@@ -6927,8 +6955,8 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
         side_payload,side_len,&side_frame,&side_frame_len));
     check_equal(MESH_OK,mesh_mgmt_association_send_v1(side[0],side_frame,side_frame_len,NULL,NULL,&side_ticket));
     check_true(association_info(side[0]).pending);
-    qualify_automatic_ticket(f,n,s,authority,&application,&request,selected.owner_node_id,keys,principal,events,
-        registry,templates,&claim,grant);
+    qualify_automatic_ticket(f,n,s,authority,&application,&request,selected.owner_node_id,side_claim.responder_node_id,
+        keys,principal,events,registry,templates,&claim,grant);
     deadline=monotonic_ms()+5000u;
     while((side_events[1].requests!=1u || association_info(side[0]).pending) && monotonic_ms()<deadline)
         routing_poll_three(f);

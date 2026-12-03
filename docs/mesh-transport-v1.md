@@ -1051,3 +1051,15 @@ responses can share a peer, CID and CAS while keeping separate
 application terminals and receipts. The trusted owner arranges
 the management policy directions and reuses the existing Stream
 and Transport contracts.
+
+## T1b.3d.10u — Routed ticket admission
+
+The regression checks ticket admission with two live management associations,
+A–B and A–C. With a routed Stream grant for C, the A–C controller returns
+`MESH_ERR_NOT_FOUND` for B's managed node ID and `MESH_ERR_UNAUTHORIZED`
+for a different policy epoch or a direct data path. The requester reclaims
+each failed slot with no outstanding native write or endpoint. On the same
+association, the original scope and routed path then carry two independently
+ticketed Streams of 1,200 bytes each. The signed ticket exchange also checks
+two requests with identical scope and grant. The reply is accepted only
+for the request message ID it carries.

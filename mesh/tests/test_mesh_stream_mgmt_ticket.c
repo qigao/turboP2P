@@ -109,6 +109,7 @@ static void test_scoped_exchange(void) {
       b.signer.origin_node_id,b.signer.hello.management_key,TEST_NOW_MS,ISSUER_CLOCK,
       response_bytes,sizeof(response_bytes),&response_len,&ticket),MESH_STREAM_MGMT_TICKET_AUTH_FAILED);
   check_equal(store.entries[0].state,MESH_STREAM_BIND_TICKET_FREE);
+  mesh_stream_mgmt_ticket_pending_v1_t first_request=pending;
 
   /* New signed request, not reusing a denied dispatcher event. */
   responder_grant=19u;
@@ -148,6 +149,14 @@ static void test_scoped_exchange(void) {
       a.signer.origin_node_id,response_bytes,response_len,&frame,&frame_len),MESH_MGMT_PEER_SIGNER_OK);
   check_equal(mesh_mgmt_dispatcher_receive_v1(&a.dispatcher,frame,frame_len,b.transport_id,
       TEST_NOW_MS,&event,&stage),MESH_MGMT_DISPATCH_OK);
+  /* Both requests have the same scope and grant. Only the second request
+   * owns this reply, even if the first is still waiting locally. */
+  check_not_equal(first_request.request_message_id,pending.request_message_id,
+      sizeof(pending.request_message_id));
+  check_equal(mesh_stream_mgmt_ticket_accept_from_event_v1(&a.dispatcher,&event,&first_request,&authority,
+      TEST_NOW_MS,REQUEST_CLOCK+100u,&delivery),MESH_STREAM_MGMT_TICKET_AUTH_FAILED);
+  check_equal(delivery.deadline_ms,0u);
+  check_equal(first_request.authorization_generation,initiator_grant);
   check_equal(mesh_stream_mgmt_ticket_accept_from_event_v1(&a.dispatcher,&event,&pending,&authority,
       TEST_NOW_MS,REQUEST_CLOCK+100u,&delivery),MESH_STREAM_MGMT_TICKET_OK);
   check_equal(delivery.deadline_ms,REQUEST_CLOCK+TICKET_TTL);
