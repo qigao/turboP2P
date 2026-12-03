@@ -3,90 +3,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-static size_t chunk_receipt_count(const m3_object_manifest_v2_t *manifest,
-                                  size_t chunk_index) {
-  size_t count = 0u;
-
-  for (size_t i = 0u; i < manifest->placement_count; i++) {
-    if (manifest->placements[i].chunk_index == chunk_index)
-      count++;
-  }
-  return count;
-}
-
-static int chunk_has_healthy_source(const m3_gateway_datapane_v1_t *dp,
-                                    const m3_object_manifest_v2_t *manifest,
-                                    size_t chunk_index) {
-  for (size_t i = 0u; i < manifest->placement_count; i++) {
-    const m3_object_manifest_placement_v1_t *p = &manifest->placements[i];
-
-    if (p->chunk_index == chunk_index) {
-      for (size_t s = 0u; s < dp->store_count; s++) {
-        if (memcmp(dp->stores[s].node_id, p->store_node_id,
-                   M3_CHUNK_CAPABILITY_NODE_ID_SIZE) == 0) {
-          return 1;
-        }
-      }
-    }
-  }
-  return 0;
-}
-
 m3_repair_result_t m3_repair_plan_v1(
     m3_gateway_datapane_v1_t *datapane, const m3_object_manifest_v2_t *manifest,
     size_t target_replicas, m3_repair_action_v1_t *out_actions,
     size_t action_capacity, size_t *out_action_count) {
-  size_t action_count = 0u;
-
+  m3_repair_stores_v1_t stores = {0};
+  _Static_assert(M3_GATEWAY_DATAPANE_MAX_STORES <= M3_REPAIR_MAX_STORES,
+                 "repair must accommodate all registered gateway stores");
   if (out_action_count)
     *out_action_count = 0u;
-  if (!datapane || datapane->store_count == 0u || !manifest ||
-      target_replicas == 0u || !out_action_count ||
-      (action_capacity > 0u && !out_actions)) {
+  if (!datapane || datapane->store_count > M3_GATEWAY_DATAPANE_MAX_STORES)
     return M3_REPAIR_INVALID_ARG;
-  }
-  for (size_t chunk_index = 0u; chunk_index < manifest->chunk_count;
-       chunk_index++) {
-    size_t have = chunk_receipt_count(manifest, chunk_index);
-
-    if (have >= target_replicas)
-      continue;
-    if (!chunk_has_healthy_source(datapane, manifest, chunk_index))
-      return M3_REPAIR_NOT_AVAILABLE;
-    for (size_t missing = 0u; have + missing < target_replicas; missing++) {
-      size_t chosen = SIZE_MAX;
-
-      for (size_t s = 0u; s < datapane->store_count; s++) {
-        int already = 0;
-
-        for (size_t i = 0u; i < manifest->placement_count; i++) {
-          const m3_object_manifest_placement_v1_t *p = &manifest->placements[i];
-
-          if (p->chunk_index == chunk_index &&
-              memcmp(p->store_node_id, datapane->stores[s].node_id,
-                     M3_CHUNK_CAPABILITY_NODE_ID_SIZE) == 0) {
-            already = 1;
-            break;
-          }
-        }
-        if (!already) {
-          chosen = s;
-          break;
-        }
-      }
-      if (chosen == SIZE_MAX)
-        return M3_REPAIR_NOT_AVAILABLE;
-      if (out_actions && action_count < action_capacity) {
-        out_actions[action_count].chunk_index = chunk_index;
-        out_actions[action_count].target_store_index = chosen;
-      }
-      action_count++;
-    }
-  }
-  if (action_count > action_capacity)
-    return M3_REPAIR_RESOURCE_EXHAUSTED;
-  *out_action_count = action_count;
-  return M3_REPAIR_OK;
+  stores.count = datapane->store_count;
+  for (size_t s = 0u; s < stores.count; ++s)
+    stores.node_ids[s] = datapane->stores[s].node_id;
+  return m3_repair_plan_targets_v1(manifest, &stores, target_replicas,
+                                   out_actions, action_capacity, out_action_count);
 }
 
 m3_repair_result_t m3_repair_execute_v1(

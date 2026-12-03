@@ -2,6 +2,7 @@
 #define M3_CHUNK_STREAM_H
 #include "m3_chunk_store.h"
 #include "m3_chunk_receipt.h"
+#include "m3_object_manifest.h"
 #include "mesh_stream_bind.h"
 #include "mesh_stream_transport.h"
 
@@ -136,6 +137,14 @@ int m3_chunk_stream_select_receipt_receiver_v1(void *context,const mesh_stream_b
  * on failure/cancellation. A Record ACK cannot make this API succeed. */
 int m3_chunk_stream_received_receipt_v1(const m3_chunk_stream_receipt_receiver_v1_t *receiver,
     m3_chunk_receipt_v1_t *out);
+/* Build one placement for the owner's pinned, validated manifest and intended
+ * store from the verified return stream for this acquisition. BUSY or CLOSED
+ * propagates from the receipt receiver. A mismatched CID or store returns
+ * CONFLICT. On error out is cleared. The metadata owner commits the result. */
+int m3_chunk_stream_received_placement_v1(const m3_chunk_stream_receipt_receiver_v1_t *receiver,
+    const m3_object_manifest_v2_t *manifest, size_t chunk_index,
+    const uint8_t target_store_id[M3_OBJECT_MANIFEST_STORE_NODE_ID_SIZE],
+    m3_object_manifest_placement_v1_t *out);
 #ifdef __cplusplus
 }
 #endif

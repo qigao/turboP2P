@@ -315,3 +315,27 @@ int m3_chunk_stream_received_receipt_v1(const m3_chunk_stream_receipt_receiver_v
     *out=r->receipt;
     return MESH_OK;
 }
+
+int m3_chunk_stream_received_placement_v1(const m3_chunk_stream_receipt_receiver_v1_t *receiver,
+    const m3_object_manifest_v2_t *manifest, size_t chunk_index,
+    const uint8_t target_store_id[M3_OBJECT_MANIFEST_STORE_NODE_ID_SIZE],
+    m3_object_manifest_placement_v1_t *out) {
+    if (!out) return MESH_ERR_INVALID_ARG;
+    *out = (m3_object_manifest_placement_v1_t){0};
+    if (!manifest || manifest->version != M3_OBJECT_MANIFEST_VERSION_2 || !manifest->chunks ||
+        chunk_index >= manifest->chunk_count || chunk_index > UINT32_MAX || !target_store_id)
+        return MESH_ERR_INVALID_ARG;
+
+    m3_chunk_receipt_v1_t receipt;
+    int result = m3_chunk_stream_received_receipt_v1(receiver, &receipt);
+    if (result != MESH_OK) return result;
+    /* CLOSE already enforced issuance age for this acquisition. */
+    if (m3_chunk_receipt_check_binding_v1(&receipt, target_store_id, &manifest->chunks[chunk_index],
+            receiver->request_id, 0u, 0u) != M3_CHUNK_RECEIPT_OK)
+        return MESH_ERR_CONFLICT;
+    if (m3_chunk_receipt_digest_v1(&receipt, out->receipt_digest) != M3_CHUNK_RECEIPT_OK)
+        return MESH_ERR_NETWORK;
+    out->chunk_index = (uint32_t)chunk_index;
+    memcpy(out->store_node_id, receipt.store_node_id, sizeof(out->store_node_id));
+    return MESH_OK;
+}

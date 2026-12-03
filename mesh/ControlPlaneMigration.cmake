@@ -534,6 +534,7 @@ set_property(TARGET m3_gateway_datapane PROPERTY FOLDER "mesh/internal")
 # replicas from healthy sources and produces an updated manifest for
 # UPDATE_PLACEMENT commit.
 add_library(m3_repair STATIC
+  src/m3_repair_plan.c
   src/m3_repair.c
   src/m3_repair.h)
 target_include_directories(m3_repair PUBLIC

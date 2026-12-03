@@ -150,6 +150,7 @@ endif()
 if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MESH_COMPUTE)
   turbop2p_add_mesh_data_library(mesh_object MeshObject
     src/m3_object_manifest.c
+    src/m3_repair_plan.c
     src/m3_chunk_store.c
     src/m3_namespace_local_store.c
     src/m3_namespace_raft_command.c
@@ -163,7 +164,7 @@ if(TURBOP2P_BUILD_MESH_OBJECT OR TURBOP2P_BUILD_MESH_MEDIA OR TURBOP2P_BUILD_MES
     target_link_libraries(mesh_object PRIVATE TurboP2P::MeshStream)
   endif()
   if(BUILD_TESTS)
-    foreach(test_name IN ITEMS test_m3_namespace_local_store test_m3_object_snapshot test_mesh_release)
+    foreach(test_name IN ITEMS test_m3_namespace_local_store test_m3_object_snapshot test_m3_repair_plan test_mesh_release)
       turbop2p_add_mesh_native_test(${test_name} TurboP2P::MeshObject)
     endforeach()
   endif()

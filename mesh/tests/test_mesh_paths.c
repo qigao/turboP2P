@@ -18,6 +18,7 @@
 #include "mesh_multi_network_internal.h"
 #ifdef MESH_TEST_ROUTED_OBJECT
 #include "m3_chunk_stream.h"
+#include "m3_repair_plan.h"
 #include "m3_namespace_local_store.h"
 #include "m3_object_snapshot.h"
 #include "m3_object_transfer.h"
@@ -4307,6 +4308,64 @@ static void qualify_chunk_rejection(mesh_fabric_t *f[3],mesh_service_access_t *a
         check_equal(MESH_OK,released);
     }
 }
+/* The local metadata owner adds the receipt to the original name and reloads
+ * the committed manifest from disk. The original local CAS was seeded without
+ * a receipt, so it has no placement in the starting manifest. */
+static void commit_received_placement(const m3_object_manifest_v2_t *original,
+    const m3_object_manifest_placement_v1_t *placement, const uint8_t *other_store_id) {
+    char *root = tt_make_temp_dir("mesh-repair-placement");
+    check_not_null(root);
+    const size_t limit = m3_object_manifest_encoded_size_v2(1u, 1u);
+    m3_namespace_local_store_v1_t names = {0};
+    check_equal(m3_namespace_local_store_init_v1(&names, 1u, 1u, 1u, limit,
+        original->object_cid.size, 1u), M3_NAMESPACE_LOCAL_OK);
+    const m3_namespace_lookup_request_v1_t name = {.tenant_id = {1u},
+        .bucket = (const uint8_t *)"b", .bucket_size = 1u, .object_key = (const uint8_t *)"k",
+        .object_key_size = 1u, .require_linearizable = 1u};
+    uint8_t *encoded = NULL;
+    size_t size = 0u;
+    check_equal(m3_object_manifest_encode_v2(original, original->object_cid.size, 1u, 1u,
+        &encoded, &size), M3_OBJECT_MANIFEST_OK);
+    check_equal(m3_namespace_local_store_commit_put_v1(&names, root, name.tenant_id,
+        name.bucket, name.bucket_size, name.object_key, name.object_key_size, encoded, size),
+        M3_NAMESPACE_LOCAL_OK);
+    m3_object_manifest_bytes_free_v2(encoded);
+
+    m3_object_manifest_v2_t updated = *original;
+    updated.placements = placement;
+    updated.placement_count = 1u;
+    const m3_repair_stores_v1_t stores = {.count = 2u,
+        .node_ids = {placement->store_node_id, other_store_id}};
+    m3_repair_action_v1_t action;
+    size_t count = 0;
+    check_equal(m3_repair_plan_targets_v1(&updated, &stores, 2u, &action, 1u, &count), M3_REPAIR_OK);
+    check_equal(count, 1u);
+    check_equal(action.chunk_index, 0u);
+    check_equal(action.target_store_index, 1u);
+    check_equal(m3_object_manifest_encode_v2(&updated, original->object_cid.size, 1u, 1u,
+        &encoded, &size), M3_OBJECT_MANIFEST_OK);
+    m3_namespace_committed_change_v1_t change = {.index = 2u,
+        .change = {.type = M3_NAMESPACE_CHANGE_UPDATE_PLACEMENT,
+            .bucket = name.bucket, .bucket_size = name.bucket_size,
+            .object_key = name.object_key, .object_key_size = name.object_key_size,
+            .manifest_bytes = encoded, .manifest_size = size}};
+    memcpy(change.change.tenant_id, name.tenant_id, sizeof(name.tenant_id));
+    check_equal(m3_namespace_local_store_commit_batch_v1(&names, root, &change, 1u), M3_NAMESPACE_LOCAL_OK);
+    m3_chunk_cid_v1_t expected, loaded = {0};
+    check_equal(m3_chunk_cid_calculate_v1(encoded, size, &expected), M3_CHUNK_STORE_OK);
+    m3_object_manifest_bytes_free_v2(encoded);
+    m3_namespace_local_store_destroy_v1(&names);
+    check_equal(m3_namespace_local_store_init_v1(&names, 1u, 1u, 1u, limit,
+        original->object_cid.size, 1u), M3_NAMESPACE_LOCAL_OK);
+    check_equal(m3_namespace_local_store_load_v1(&names, root, 1u), M3_NAMESPACE_LOCAL_OK);
+    check_equal(m3_namespace_local_store_lookup_at_least_v1(&names, 2u, &name,
+        gateway_pull_capture_manifest, &loaded), M3_NAMESPACE_LOOKUP_OK);
+    check_equal(loaded.digest, expected.digest, sizeof(expected.digest));
+    check_equal(loaded.size, expected.size);
+    m3_namespace_local_store_destroy_v1(&names);
+    check_equal(tt_remove_tree(root), 0);
+    free(root);
+}
 /* One actual reverse delivery, either valid or a wire-authenticated
  * but signature-tampered application receipt. No direct sink injection. */
 static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
@@ -4326,6 +4385,11 @@ static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *ac
     check_equal(MESH_OK,m3_chunk_stream_receipt_receiver_init_v1(receiver,original,cid,
         &sender,msg.admission_generation,60000u));
     mesh_service_stream_key_v1_t key=routed_control_key(&msg);
+    const m3_object_manifest_v2_t manifest = {.version = M3_OBJECT_MANIFEST_VERSION_2,
+        .object_cid = *cid, .chunks = cid, .chunk_count = 1u};
+    m3_object_manifest_placement_v1_t placement;
+    check_equal(m3_chunk_stream_received_placement_v1(receiver, &manifest, 0u,
+        original->responder_node_id, &placement), MESH_ERR_BUSY);
     m3_chunk_receipt_v1_t delivered={0};
     check_equal(MESH_ERR_BUSY,m3_chunk_stream_received_receipt_v1(receiver,&delivered));
     check_equal(MESH_OK,mesh_service_access_start_v1(access[2],&msg,&sender));
@@ -4372,6 +4436,8 @@ static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *ac
           monotonic_ms()<deadline) routing_poll_three(f);
     check_equal(MESH_STREAM_SESSION_END_RECEIVED,routed_stream_info(endpoints[2],h[0]).sender_state);
     check_equal(MESH_ERR_BUSY,m3_chunk_stream_received_receipt_v1(receiver,&delivered));
+    check_equal(m3_chunk_stream_received_placement_v1(receiver, &manifest, 0u,
+        original->responder_node_id, &placement), MESH_ERR_BUSY);
     check_equal(MESH_OK,mesh_transport_endpoint_finish_v1(endpoints[2],h[0],0u));
     deadline=monotonic_ms()+5000u;
     while(receiver->state!=(corrupt?M3_CHUNK_RECEIPT_FAILED:M3_CHUNK_RECEIPT_VERIFIED) &&
@@ -4381,6 +4447,8 @@ static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *ac
         check_equal(M3_CHUNK_RECEIPT_AUTH_FAILED,receiver->result);
         check_equal(MESH_ERR_CLOSED,m3_chunk_stream_received_receipt_v1(receiver,&delivered));
         check_equal(0u,delivered.issued_at_ms);
+        check_equal(m3_chunk_stream_received_placement_v1(receiver, &manifest, 0u,
+            original->responder_node_id, &placement), MESH_ERR_CLOSED);
         check_equal(MESH_OK,mesh_transport_endpoint_close_v1(endpoints[2],h[0]));
     } else {
         check_equal(MESH_OK,m3_chunk_stream_received_receipt_v1(receiver,&delivered));
@@ -4388,6 +4456,23 @@ static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *ac
         check_equal(M3_CHUNK_RECEIPT_OK,m3_chunk_receipt_encode_v1(&delivered,actual,&length));
         check_equal(sizeof(actual),length);
         check_equal(encoded,actual,sizeof(actual));
+        check_equal(m3_chunk_stream_received_placement_v1(receiver, &manifest, 0u,
+            original->initiator_node_id, &placement), MESH_ERR_CONFLICT);
+        m3_chunk_cid_v1_t other = *cid;
+        other.digest[0] ^= 1u;
+        m3_object_manifest_v2_t different = manifest;
+        different.object_cid = other;
+        different.chunks = &other;
+        check_equal(m3_chunk_stream_received_placement_v1(receiver, &different, 0u,
+            original->responder_node_id, &placement), MESH_ERR_CONFLICT);
+        check_equal(m3_chunk_stream_received_placement_v1(receiver, &manifest, 0u,
+            original->responder_node_id, &placement), MESH_OK);
+        m3_chunk_cid_v1_t fingerprint;
+        check_equal(m3_chunk_cid_calculate_v1(encoded, length, &fingerprint), M3_CHUNK_STORE_OK);
+        check_equal(placement.receipt_digest, fingerprint.digest, sizeof(fingerprint.digest));
+        check_equal(placement.store_node_id, original->responder_node_id, sizeof(placement.store_node_id));
+        check_equal(placement.chunk_index, 0u);
+        commit_received_placement(&manifest, &placement, original->initiator_node_id);
         deadline=monotonic_ms()+5000u;
         while((routed_stream_info(endpoints[2],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
                routed_stream_info(endpoints[0],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) &&

@@ -1424,3 +1424,27 @@ The Compute suite runs those guests with the pinned TurboWasm runtime and
 checks that the Windows execution node rejects initialization before opening
 its store or accepting work. Media tests cover single-source and multisource
 pulls alongside the index and playlist.
+
+## T1b.3d.10v — Plan distinct replicas and record a verified remote receipt
+
+MeshObject can plan additions to a committed V2 manifest given an ordered
+list of eligible store IDs. For each chunk below the requested replica
+count, at least one eligible store must have a recorded placement. The
+planner assigns each missing replica to a different eligible store. It
+returns an empty action count on failure. Existing receipt references count
+toward the target even when their stores are outside the list. A plan
+describes recorded replica debt. Checking current availability and granting
+the transfer are separate responsibilities of the repair owner.
+
+After a target publishes the chunk to its CAS, the metadata owner can use
+`m3_chunk_stream_received_placement_v1` with the receipt receiver for
+that transfer, its pinned manifest, chunk index and intended target ID.
+It returns a placement containing the digest of the signed receipt after
+the return stream closes and verifies the evidence. A store or CID
+mismatch returns `MESH_ERR_CONFLICT`.
+
+`test_m3_repair_plan` covers multiple missing replicas on the same chunk.
+`test_mesh_paths` exercises a routed receipt, records its placement through
+the local namespace, reopens the snapshot and verifies the manifest. Automatic
+repair dispatch and replicated placement publication remain open in
+[#88](https://github.com/qigao/turboP2P/issues/88).

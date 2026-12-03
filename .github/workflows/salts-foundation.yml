@@ -1,5 +1,5 @@
-name: T1b.3d.10u
-run-name: T1b.3d.10u
+name: T1b.3d.10v
+run-name: T1b.3d.10v
 on:
   pull_request:
     branches: [master]
@@ -178,7 +178,7 @@ jobs:
           Copy-Item -LiteralPath $env:WINTUN_DLL -Destination build/native-release/bin
           $suite = ctest --preset native-release --show-only=json-v1 | ConvertFrom-Json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $required = @('test_m3_namespace_local_store', 'test_m3_namespace_raft_wal', 'test_m3_raft_cluster', 'test_m3_gateway_chttp', 'test_mesh_paths')
+          $required = @('test_m3_namespace_local_store', 'test_m3_namespace_raft_wal', 'test_m3_raft_cluster', 'test_m3_gateway_chttp', 'test_m3_repair_plan', 'test_mesh_paths')
           if ($env:MEDIA_COMPUTE -eq 'ON') {
             $required += 'test_mesh_stream_media_pull_multisource', 'test_mesh_mgmt_execution_runner', 'test_mesh_mgmt_execution_node_unsupported'
           }
