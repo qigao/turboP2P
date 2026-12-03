@@ -48,6 +48,10 @@ int mesh_mgmt_service_catalog_selection_current_v1(mesh_mgmt_service_catalog_t *
  * Cancel/destroy before destroying Fabric; no retained asynchronous callback. */
 int mesh_mgmt_service_catalog_query_start_v1(mesh_mgmt_service_catalog_t *catalog,
     const mesh_service_scope_v1_t *scope,uint64_t deadline_ms);
+/* Restrict discovery to one independently enrolled managed principal. NULL
+ * retains the normal ordered search. Both paths verify the signed advert. */
+int mesh_mgmt_service_catalog_query_owner_v1(mesh_mgmt_service_catalog_t *catalog,
+    const mesh_service_scope_v1_t *scope, const uint8_t owner[32], uint64_t deadline_ms);
 int mesh_mgmt_service_catalog_query_progress_v1(mesh_mgmt_service_catalog_t *catalog,
     mesh_mgmt_service_record_v1_t *out);
 void mesh_mgmt_service_catalog_query_cancel_v1(mesh_mgmt_service_catalog_t *catalog);

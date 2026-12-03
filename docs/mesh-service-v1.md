@@ -1562,3 +1562,76 @@ deployment of the metadata controller still needs a control path to hand off
 repair assignments and signed evidence. The historical store-node service and
 direct transport executor also remain tracked in
 [#88](https://github.com/qigao/turboP2P/issues/88).
+
+## T1b.3d.11a — Independent repair controller
+
+A metadata controller can assign a missing replica to a target and receive
+its signed evidence over Mesh Object Streams. The controller owns the pinned
+namespace lookup, chosen chunk position and original data acquisition. The
+target owns its local CAS, Pull task and signing key. The source serves the
+chunk under its existing Pull and data grants. This arrangement allows all
+three nodes to run independently without staging object bytes at the controller.
+
+### Wire and authorization
+
+The controller derives the two claims with `m3_repair_control_claim_v1`.
+Each claim retains the Object protocol, Network, generation and policy epoch
+of the data acquisition. The assignment uses capability 8 from controller to
+target. Evidence uses capability 16 from target to controller. Each direction
+has its own certified principal pair, explicit grant and fresh Stream key. Both
+use SHA-256 of the canonical assignment as the scope's resource digest.
+Service Access looks up the signed advertisement of the grant's certified
+recipient. An unrelated enrolled node with no advertisement for that action
+cannot consume the control request's discovery deadline. The original grant,
+Network binding and selected peer are checked through ticket admission.
+
+| Assignment offset | Bytes | Field |
+| --- | ---: | --- |
+| 0 | 8 | ASCII `M3RASN1` followed by a zero byte |
+| 8 | 4 | Chunk index, unsigned big-endian |
+| 12 | 32 | Data source node ID |
+| 44 | 32 | Data source principal public key |
+| 76 | `M3_CHUNK_PULL_WIRE_SIZE` | Canonical `M3PULL1` request with CID and data delivery ticket request |
+
+Both messages use one known-length BLOB with the existing Object content
+type. Evidence carries one canonical signed chunk receipt. The target derives
+its own identity from the authenticated assignment Stream and reconstructs the
+requested data claim. It checks the complete assignment against the locally
+granted scope. A fresh data acquisition per action binds the original chunk
+position to the request retained by the controller. Local grant generations
+and private keys stay with their owners.
+
+### Owner lifecycle and publication
+
+1. The controller prepares the remote repair from its manifest and retains the
+   name and version. It sends the assignment with `m3_repair_control_start_v1`.
+   The target arms `m3_repair_control_listen_v1` for the exact incoming claim
+   and Stream key. It can decode the assignment without a copy of the manifest.
+2. After graceful CLOSE, the target takes the verified assignment once. It
+   starts `m3_repair_remote_start_v1` using its own Pull and data grants. The
+   source independently admits the Pull. The target signs its receipt after
+   its own CAS verifies the received bytes.
+3. The target sends evidence using the separately granted return claim.
+   The controller checks the original assignment, target signature, CID,
+   acquisition ID and maximum receipt age. It takes one verified placement
+   and submits it against its original namespace read. A concurrent namespace
+   change is handled by the existing version check.
+4. Owners drive Fabric, Access and the sender, and release the original
+   endpoints before reusing their receiver storage. Each listener retains a
+   bounded record, the original grant generation and an absolute monotonic
+   deadline. Truncation, a changed assignment, a stale grant, a signature
+   mismatch or cancellation prevents publication.
+
+The existing receipt scope delivers evidence to the original data source.
+Reusing it for a third principal would change the authorization of deployed
+peers. The two additional scopes keep that original protocol compatible and
+permit independent deployment. Older peers can continue to use their existing
+grant sets. Rolling back the controller feature calls for draining outstanding
+control acquisitions and withdrawing the two grants. Existing CAS, manifest,
+Raft records and signed receipt encodings remain readable.
+
+The three-node regression assigns the second chunk from C to B. B pulls its
+bytes from A, then sends its signed receipt to C. The controller commits that
+placement and checks the reopened namespace. The historical store-node
+service and direct transport executor remain under
+[#88](https://github.com/qigao/turboP2P/issues/88).

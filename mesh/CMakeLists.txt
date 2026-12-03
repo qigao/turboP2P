@@ -331,7 +331,7 @@ if(TARGET mesh_stream)
     # Optional application composition; base CAS/Stream/Management owners
     # remain independently usable. No dependency from ServiceControl to Object.
     target_sources(mesh_object PRIVATE
-      src/m3_chunk_stream_sender.c src/m3_repair_batch.c src/m3_repair_remote.c src/m3_object_pull_client.c src/m3_object_named_read.c)
+      src/m3_chunk_stream_sender.c src/m3_repair_batch.c src/m3_repair_remote.c src/m3_repair_control.c src/m3_object_pull_client.c src/m3_object_named_read.c)
     target_link_libraries(mesh_object PRIVATE TurboP2P::MeshServiceControl Salts::CNet CMeta::CSTL)
     target_sources(mesh_gateway_chttp PRIVATE src/m3_gateway_chttp_pull.c)
     target_link_libraries(mesh_gateway_chttp PRIVATE TurboP2P::MeshServiceControl)

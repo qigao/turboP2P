@@ -65,6 +65,11 @@ int mesh_service_access_check_sender_v1(const mesh_service_access_t *access,
  * or moved to a new association; consume them before reclaiming the peer. */
 int mesh_service_access_start_v1(mesh_service_access_t *access,
     const mesh_stream_mgmt_ticket_request_v1_t *request,const mesh_stream_transport_config_v1_t *sender);
+/* A repair control message has one certified, already granted recipient.
+ * Discover only that owner's signed advertisement and retain the exact grant.
+ * Management admission, ticket issuance and endpoint verification still apply. */
+int mesh_service_access_start_bound_v1(mesh_service_access_t *access, const mesh_service_claim_v1_t *claim,
+    uint64_t grant, const mesh_stream_mgmt_ticket_request_v1_t *request,const mesh_stream_transport_config_v1_t *sender);
 /* Install a responder association for an independently trusted policy.
  * Multiple distinct peers can listen on this owner. No unsolicited
  * allocation. A duplicate peer is not a second listener. */

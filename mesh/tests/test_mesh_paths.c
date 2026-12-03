@@ -20,6 +20,7 @@
 #include "m3_chunk_stream.h"
 #include "m3_repair_batch.h"
 #include "m3_repair_remote.h"
+#include "m3_repair_control.h"
 #include "m3_namespace_local_store.h"
 #include "m3_object_snapshot.h"
 #include "m3_object_transfer.h"
@@ -3753,6 +3754,7 @@ typedef struct {
 #ifdef MESH_TEST_ROUTED_OBJECT
     m3_chunk_stream_import_v1_t *chunk;
     m3_object_pull_client_registry_v1_t *pull_clients;
+    m3_repair_control_receiver_v1_t *repair_control;
 #endif
 } routed_service_sinks_t;
 static mesh_service_stream_key_v1_t routed_control_key(const mesh_stream_mgmt_ticket_request_v1_t *request) {
@@ -3782,6 +3784,9 @@ static int routed_service_receiver(void *context,const mesh_stream_bind_claims_v
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
     routed_service_sinks_t *sinks=context;
 #ifdef MESH_TEST_ROUTED_OBJECT
+    if (claims && sinks->repair_control && (claims->service.capabilities==M3_REPAIR_ASSIGN_CAPABILITY ||
+        claims->service.capabilities==M3_REPAIR_EVIDENCE_CAPABILITY))
+        return m3_repair_control_select_v1(sinks->repair_control, claims, config, event, event_context);
     if(claims && sinks->chunk)
         return m3_chunk_stream_select_receiver_v1(sinks->chunk,claims,config,event,event_context);
     if(claims && sinks->pull_clients && claims->service.capabilities==M3_CHUNK_STREAM_IMPORT_CAPABILITY)
@@ -5690,7 +5695,9 @@ typedef enum {
 typedef struct {
     m3_object_manifest_v2_t manifest;
     m3_object_manifest_placement_v1_t recorded[2], added[2];
-    m3_repair_remote_v1_t repairs[2];
+    m3_repair_remote_v1_t repairs[2], at_target;
+    m3_chunk_receipt_v1_t evidence;
+    m3_object_manifest_placement_v1_t at_controller;
 } remote_repair_fixture;
 
 static void prepare_remote_repairs(remote_repair_fixture *fixture, const mesh_service_claim_v1_t data[2],
@@ -5746,6 +5753,7 @@ static void confirm_remote_repair(remote_repair_fixture *fixture, size_t i,
     const m3_repair_remote_v1_t *repair = &fixture->repairs[i];
     m3_chunk_receipt_v1_t receipt = {0};
     check_equal(MESH_OK, m3_object_pull_client_registry_receipt_v1(clients, client, target_key, &receipt));
+    if (i==1u) fixture->evidence = receipt;
     m3_object_manifest_placement_v1_t *placement = &fixture->added[i];
     check_equal(M3_CHUNK_RECEIPT_OK, m3_repair_remote_placement_v1(repair, &receipt, 60000u, placement));
     check_equal(i, placement->chunk_index);
@@ -5767,6 +5775,148 @@ static void confirm_remote_repair(remote_repair_fixture *fixture, size_t i,
     check_equal((uint8_t[32]){0}, rejected.receipt_digest, sizeof(rejected.receipt_digest));
 }
 
+static void reject_changed_repair_record(const m3_repair_control_receiver_v1_t *listener,
+    const mesh_stream_mgmt_ticket_request_v1_t *ticket, const m3_repair_remote_v1_t *repair,
+    const m3_chunk_receipt_v1_t *receipt) {
+    m3_repair_control_receiver_v1_t rejected=*listener;
+    mesh_stream_transport_config_v1_t selected={0};
+    mesh_stream_transport_event_fn consume=NULL;
+    void *context=NULL;
+    mesh_stream_bind_claims_v1_t bind=repair_acquisition(&listener->claim,ticket);
+    ++bind.admission_generation;
+    check_equal(MESH_ERR_UNAUTHORIZED,m3_repair_control_select_v1(&rejected,&bind,&selected,&consume,&context));
+    --bind.admission_generation;
+    check_equal(MESH_OK,m3_repair_control_select_v1(&rejected,&bind,&selected,&consume,&context));
+    uint8_t wire[M3_REPAIR_ASSIGN_SIZE];
+    size_t length=0u;
+    check_equal(MESH_OK,m3_repair_control_encode_v1(&listener->claim,repair,receipt,wire,&length));
+    check_equal(listener->length,length);
+    mesh_stream_receive_event_v1_t open={.frame={.type=MESH_STREAM_FRAME_OPEN},
+        .open={.stream_class=MESH_STREAM_CLASS_BLOB,.total_size_known=1u,.total_size=length,
+            .content_type_len=sizeof(M3_CHUNK_STREAM_CONTENT_TYPE)-1u,.content_type=M3_CHUNK_STREAM_CONTENT_TYPE}};
+    check_equal(MESH_OK,consume(context,&open));
+    m3_repair_control_receiver_v1_t truncated=rejected;
+    mesh_stream_receive_event_v1_t short_record={.frame={.type=MESH_STREAM_FRAME_DATA,.payload=wire,
+        .payload_len=(uint32_t)(length-1u),.flags=MESH_STREAM_FLAG_END_STREAM}};
+    check_equal(MESH_ERR_INVALID_ARG,consume(&truncated,&short_record));
+    check_equal(M3_REPAIR_CONTROL_FAILED,truncated.state);
+    m3_repair_control_receiver_v1_t cancelled=rejected;
+    mesh_stream_receive_event_v1_t cancel={.frame={.type=MESH_STREAM_FRAME_CANCEL}};
+    check_equal(MESH_OK,consume(&cancelled,&cancel));
+    check_equal(MESH_ERR_CLOSED,cancelled.result);
+    wire[receipt ? length-1u : 11u]^=1u; /* signature or assigned chunk index */
+    mesh_stream_receive_event_v1_t data={.frame={.type=MESH_STREAM_FRAME_DATA,.payload=wire,
+        .payload_len=(uint32_t)length,.flags=MESH_STREAM_FLAG_END_STREAM}};
+    check_equal(MESH_OK,consume(context,&data));
+    m3_repair_remote_v1_t assignment;
+    m3_object_manifest_placement_v1_t placement;
+    if (receipt) check_equal(MESH_ERR_BUSY,m3_repair_control_take_placement_v1(&rejected,&placement));
+    else check_equal(MESH_ERR_BUSY,m3_repair_control_take_assignment_v1(&rejected,&assignment));
+    mesh_stream_receive_event_v1_t close={.frame={.type=MESH_STREAM_FRAME_CLOSE}};
+    check_equal(MESH_ERR_UNAUTHORIZED,consume(context,&close));
+    if (receipt) check_equal(MESH_ERR_UNAUTHORIZED,m3_repair_control_take_placement_v1(&rejected,&placement));
+    else check_equal(MESH_ERR_UNAUTHORIZED,m3_repair_control_take_assignment_v1(&rejected,&assignment));
+}
+
+/* C owns the namespace and B owns the destination CAS. Admission grants on
+ * C and B are independent of their data grants with source A. */
+static void transfer_repair_control(mesh_fabric_t *f[3], mesh_service_access_t *access[3],
+    mesh_transport_endpoint_registry_t *endpoints[3], mesh_service_authority_v1_t *auth[3],
+    mesh_mgmt_association_registry_t *registries[3], mesh_mgmt_service_publisher_v1_t *publishers[2],
+    routed_service_sinks_t sinks[2], const mesh_service_scope_v1_t *management_scope,
+    const mesh_stream_mgmt_ticket_request_v1_t *base, const mesh_stream_transport_config_v1_t *base_config,
+    const mesh_service_claim_v1_t *controller_data, remote_repair_fixture *remote, int returning) {
+    size_t from = returning ? 2u : 1u, to = returning ? 1u : 2u;
+    const uint64_t cap = returning ? M3_REPAIR_EVIDENCE_CAPABILITY : M3_REPAIR_ASSIGN_CAPABILITY;
+    const m3_repair_remote_v1_t *outgoing = returning ? &remote->at_target : &remote->repairs[1];
+    mesh_service_claim_v1_t claim;
+    check_equal(MESH_OK, m3_repair_control_claim_v1(outgoing, controller_data->responder_node_id,
+        controller_data->responder_principal_key, cap, &claim));
+    mesh_service_claim_v1_t management = claim;
+    management.service = *management_scope;
+    const mesh_delivery_backend_v1_t *backend = mesh_routing_delivery_backend_v1();
+    uint64_t policies[3]={0}, grants[3]={0};
+    for (size_t owner=1u; owner<=2u; ++owner) {
+        check_equal(MESH_OK, mesh_mgmt_association_policy_install_v1(registries[owner], &management,
+            backend, monotonic_ms()+60000u, &policies[owner]));
+        check_equal(MESH_OK, mesh_service_authority_grant_v1(auth[owner], &claim, backend, &grants[owner]));
+    }
+    mesh_stream_mgmt_ticket_request_v1_t ticket = *base;
+    ticket.service = claim.service;
+    ticket.stream_id[0] ^= returning ? 0x39u : 0x38u;
+    mesh_stream_transport_config_v1_t config = *base_config;
+    memcpy(config.receiver.stream_id, ticket.stream_id, sizeof(ticket.stream_id));
+    config.receiver.max_total_size = returning ? M3_CHUNK_RECEIPT_ENCODED_SIZE : M3_REPAIR_ASSIGN_SIZE;
+    config.receiver.initial_receive_window = config.receiver.max_receive_window = config.receiver.max_total_size/2u;
+    m3_repair_control_receiver_v1_t receiver={0};
+    const uint64_t deadline = monotonic_ms()+20000u;
+    if (!returning) {
+        m3_repair_control_receiver_v1_t stale={0};
+        check_equal(MESH_ERR_TIMEOUT, m3_repair_control_listen_v1(&stale,auth[to],&claim,grants[to],&config,
+            ticket.admission_generation,monotonic_ms(),NULL,0u));
+        check_equal(MESH_OK, m3_repair_control_listen_v1(&stale,auth[to],&claim,grants[to],&config,
+            ticket.admission_generation,deadline,NULL,0u));
+        check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[to],grants[to]));
+        check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[to],&claim,backend,&grants[to]));
+        m3_repair_remote_v1_t none;
+        check_equal(MESH_ERR_UNAUTHORIZED,m3_repair_control_take_assignment_v1(&stale,&none));
+    }
+    check_equal(MESH_OK, m3_repair_control_listen_v1(&receiver,auth[to],&claim,grants[to],&config,
+        ticket.admission_generation,deadline,returning ? &remote->repairs[1] : NULL,returning ? 60000u : 0u));
+    const m3_chunk_receipt_v1_t *receipt = returning ? &remote->evidence : NULL;
+    reject_changed_repair_record(&receiver,&ticket,outgoing,receipt);
+    sinks[to-1u].repair_control = &receiver;
+    uint64_t published=0u;
+    check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK, mesh_mgmt_service_publisher_publish_scoped_cached_v1(
+        publishers[to-1u], &claim.service, &published));
+    check_equal(MESH_OK, mesh_service_access_listen_v1(access[to],claim.initiator_node_id));
+    m3_chunk_stream_sender_v1_t sender={0};
+    check_equal(MESH_OK, m3_repair_control_start_v1(&sender,access[from],endpoints[from],auth[from],&claim,
+        grants[from],outgoing,receipt,&ticket,&config));
+    mesh_service_stream_key_v1_t key = routed_control_key(&ticket);
+    mesh_transport_endpoint_handle_v1_t incoming={0};
+    int sent=MESH_ERR_BUSY, accepted=MESH_ERR_BUSY;
+    while (monotonic_ms()<deadline && (sent==MESH_ERR_BUSY || !incoming.registry ||
+           receiver.state!=M3_REPAIR_CONTROL_READY)) {
+        pump_access(f,access);
+        if (!incoming.registry) {
+            accepted=mesh_service_access_accept_v1(access[to],claim.initiator_node_id,&key,&incoming);
+            check_true(accepted==MESH_OK || accepted==MESH_ERR_BUSY || accepted==MESH_ERR_NOT_FOUND);
+        }
+        sent=m3_chunk_stream_sender_progress_v1(&sender);
+        if (sent!=MESH_ERR_BUSY) check_equal(sent,MESH_OK);
+        if (receiver.state==M3_REPAIR_CONTROL_FAILED) check_equal(receiver.result,MESH_OK);
+    }
+    check_equal(MESH_OK,accepted);
+    check_equal(MESH_OK,sent);
+    check_equal(M3_REPAIR_CONTROL_READY,receiver.state);
+    if (returning) {
+        check_equal(MESH_OK, m3_repair_control_take_placement_v1(&receiver,&remote->at_controller));
+        m3_object_manifest_placement_v1_t replay;
+        check_equal(MESH_ERR_ALREADY_EXISTS,m3_repair_control_take_placement_v1(&receiver,&replay));
+    } else {
+        check_equal(MESH_OK, m3_repair_control_take_assignment_v1(&receiver,&remote->at_target));
+        check_equal(1u,remote->at_target.chunk_index);
+        check_equal(remote->repairs[1].request_id,remote->at_target.request_id,sizeof(uuid_t));
+        m3_repair_remote_v1_t replay;
+        check_equal(MESH_ERR_ALREADY_EXISTS,m3_repair_control_take_assignment_v1(&receiver,&replay));
+    }
+    int released=MESH_ERR_BUSY;
+    while (released==MESH_ERR_BUSY && monotonic_ms()<deadline) {
+        pump_access(f,access);
+        released=mesh_transport_endpoint_release_v1(endpoints[to],incoming);
+    }
+    check_equal(MESH_OK,released);
+    check_equal(MESH_OK,m3_chunk_stream_sender_destroy_v1(&sender));
+    sinks[to-1u].repair_control=NULL;
+    reclaim_access_peer(f,access,from,claim.responder_node_id);
+    reclaim_access_peer(f,access,to,claim.initiator_node_id);
+    for (size_t owner=1u; owner<=2u; ++owner) {
+        check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registries[owner],policies[owner]));
+        check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[owner],grants[owner]));
+    }
+}
+
 /* Two different certified peers, two independent local Object tasks,
  * one source registry. Reuse the real A-B-C Fabric: C is routed over B;
  * B is directly attached. The trusted owner explicitly changes each
@@ -5778,9 +5928,15 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
     m3_object_pull_client_registry_v1_t clients[2],m3_chunk_store_v1_t *source,m3_chunk_store_v1_t *destination,
     const mesh_service_claim_v1_t *base,const mesh_stream_mgmt_ticket_request_v1_t *original,
     const mesh_service_claim_v1_t *management,const mesh_service_claim_v1_t *side,
-    mesh_mgmt_association_config_v1_t templates[2],object_peer_case_t scenario) {
+    mesh_mgmt_association_config_v1_t templates[2],routed_service_sinks_t sinks[2],object_peer_case_t scenario) {
     const mesh_delivery_backend_v1_t *backend=mesh_routing_delivery_backend_v1();
     const int repairing=scenario==OBJECT_PEERS_REMOTE_REPAIR;
+    if (repairing) {
+        check_equal(MESH_OK,mesh_service_authority_enroll_v1(auth[2],templates[1].signer.hello.certificate,
+            MESH_MGMT_CERTIFICATE_V1_SIZE));
+        check_equal(MESH_OK,mesh_service_authority_enroll_v1(auth[1],publishers[1]->signer.hello.certificate,
+            MESH_MGMT_CERTIFICATE_V1_SIZE));
+    }
     const int failed=scenario!=OBJECT_PEERS_SUCCESS && !repairing;
     const int expected=scenario==OBJECT_PEERS_CANCEL?MESH_ERR_CLOSED:
         scenario==OBJECT_PEERS_REVOKE?MESH_ERR_UNAUTHORIZED:
@@ -5876,26 +6032,30 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
         check_equal(MESH_OK,mesh_service_access_listen_v1(access[0],pull[i].initiator_node_id));
     }
     check_true(memcmp(data[0].responder_node_id,data[1].responder_node_id,32u)!=0);
-    if (repairing)
+    if (repairing) {
         prepare_remote_repairs(&remote, data, request, whole, (const uint8_t *)&bytes, sizeof(bytes), templates[0].signer.private_key);
+        transfer_repair_control(f,access,endpoints,auth,registries,publishers,sinks,&management->service,
+            &tickets[1],&request_config[1],&data[0],&remote,0);
+    }
     for (size_t i = 0; i < 2u; ++i) {
         if (repairing) {
+            const m3_repair_remote_v1_t *assigned = i ? &remote.at_target : &remote.repairs[0];
             check_equal(MESH_ERR_UNAUTHORIZED, m3_repair_remote_start_v1(&clients[i], &task[i], stores[i],
-                &remote.repairs[i], data_grants[i][1], data_grants[i][1], &tickets[i], &request_config[i],
+                assigned, data_grants[i][1], data_grants[i][1], &tickets[i], &request_config[i],
                 monotonic_ms()+35000u, &client[i]));
             check_equal(MESH_ERR_UNAUTHORIZED, m3_repair_remote_start_v1(&clients[i], &task[i], stores[i],
-                &remote.repairs[i], pull_grants[i][1], pull_grants[i][1], &tickets[i], &request_config[i],
+                assigned, pull_grants[i][1], pull_grants[i][1], &tickets[i], &request_config[i],
                 monotonic_ms()+35000u, &client[i]));
             check_true(!client[i].registry && task[i].state==M3_OBJECT_TRANSFER_EMPTY);
             check_equal(MESH_ERR_TIMEOUT, m3_repair_remote_start_v1(&clients[i], &task[i], stores[i],
-                &remote.repairs[i], data_grants[i][1], pull_grants[i][1], &tickets[i], &request_config[i],
+                assigned, data_grants[i][1], pull_grants[i][1], &tickets[i], &request_config[i],
                 monotonic_ms(), &client[i]));
             check_true(!client[i].registry && task[i].state==M3_OBJECT_TRANSFER_EMPTY);
             if (i == 0u) {
                 mesh_stream_mgmt_ticket_request_v1_t queued = tickets[i];
                 mesh_stream_transport_config_v1_t config = request_config[i];
                 config.receiver.stream_epoch = ++queued.stream_epoch;
-                check_equal(MESH_OK, m3_repair_remote_start_v1(&clients[i], &task[i], stores[i], &remote.repairs[i],
+                check_equal(MESH_OK, m3_repair_remote_start_v1(&clients[i], &task[i], stores[i], assigned,
                     data_grants[i][1], pull_grants[i][1], &queued, &config, monotonic_ms()+35000u, &client[i]));
                 check_equal(MESH_OK, mesh_service_authority_revoke_v1(auth[i+1u], pull_grants[i][1]));
                 check_equal(MESH_OK, mesh_service_authority_grant_v1(auth[i+1u], &pull[i], backend, &pull_grants[i][1]));
@@ -5914,7 +6074,7 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
                 check_equal(M3_OBJECT_TRANSFER_OK, m3_object_transfer_destroy_v1(&task[i]));
             }
             check_equal(MESH_OK, m3_repair_remote_start_v1(&clients[i], &task[i], stores[i],
-                &remote.repairs[i], data_grants[i][1], pull_grants[i][1], &tickets[i], &request_config[i],
+                assigned, data_grants[i][1], pull_grants[i][1], &tickets[i], &request_config[i],
                 monotonic_ms()+35000u, &client[i]));
         } else {
             check_equal(MESH_OK,m3_object_pull_client_registry_start_v1(&clients[i], &task[i],
@@ -6158,7 +6318,12 @@ static void qualify_multi_peer_objects(mesh_fabric_t *f[3],mesh_service_access_t
     }
     /* The 512-byte Raft command accommodates this two-chunk manifest with
      * three placements. Publish one new receipt and retain both source records. */
-    if (repairing) commit_received_placements(&remote.manifest, &remote.added[1], 1u);
+    if (repairing) {
+        transfer_repair_control(f,access,endpoints,auth,registries,publishers,sinks,&management->service,
+            &tickets[1],&request_config[1],&data[0],&remote,1);
+        check_equal(remote.added[1].receipt_digest,remote.at_controller.receipt_digest,sizeof(remote.at_controller.receipt_digest));
+        commit_received_placements(&remote.manifest, &remote.at_controller, 1u);
+    }
     m3_chunk_store_close_v1(&c_store);
     check_equal(M3_CHUNK_STORE_OK,m3_chunk_store_open_v1(&c_store,root,1200u));
     uint8_t verified[1200]; size_t got=0u;
@@ -6479,11 +6644,11 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     mesh_mgmt_association_registry_t *middle_registry=NULL;
     mesh_service_authority_v1_t *auth[3]={&authority[0],&authority[1],&middle};
     check_equal(MESH_OK,mesh_service_authority_init_v1(&middle,f[1],management->mesh_id_hash,
-        authority[0].trusted_issuer_key,6u,2u));
+        authority[0].trusted_issuer_key,6u,3u));
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&middle,templates[0].signer.hello.certificate,
         sizeof(templates[0].signer.hello.certificate)));
     check_equal(MESH_OK,mesh_service_authority_enroll_v1(&middle,renewed,MESH_MGMT_CERTIFICATE_V1_SIZE));
-    check_equal(MESH_OK,mesh_mgmt_association_registry_create_v1(n[1],&middle,1u,&middle_registry));
+    check_equal(MESH_OK,mesh_mgmt_association_registry_create_v1(n[1],&middle,2u,&middle_registry));
     uint64_t side_policy[2]={0};
     check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registry[0],side_claim,backend,
         monotonic_ms()+60000u,&side_policy[0]));
@@ -6521,7 +6686,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
                 .receiver=k?routed_service_receiver:NULL,.receiver_context=k?&sinks[k-1u]:NULL},
             .signer=k==2u?middle_signer:templates[k].signer,
             .dispatch=k==2u?side_template->dispatch:templates[k].dispatch,
-            .association_capacity=1u,.request_capacity=3u,.control_capacity=2u,
+            .association_capacity=k==1u?2u:1u,.request_capacity=3u,.control_capacity=2u,
             .catalog_capacity=k==1u?16u:40u,.catalog_max_ttl_ms=ROUTED_ACCESS_ADVERTISEMENT_TTL_MS,.association_ttl_ms=120000u};
 #ifdef MESH_TEST_ROUTED_OBJECT
         if(k==0u) {
@@ -7103,15 +7268,16 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     qualify_concurrent_pull_requests(f,access,auth,registries,&middle_publisher,
         &receipt_publisher,&pull_receiver,&pull_clients[1],&source_store,&destination_store,&app[2],&msg[2],side_claim);
     mesh_mgmt_service_publisher_v1_t *object_publishers[2]={publisher,&middle_publisher};
-    const object_peer_case_t peer_cases[]={OBJECT_PEERS_SUCCESS,OBJECT_PEERS_REMOTE_REPAIR,OBJECT_PEERS_CANCEL,OBJECT_PEERS_REVOKE
+    const object_peer_case_t peer_cases[]={OBJECT_PEERS_SUCCESS,OBJECT_PEERS_CANCEL,OBJECT_PEERS_REVOKE
 #if defined(__linux__)
         ,OBJECT_PEERS_STORAGE_IO
 #endif
+        ,OBJECT_PEERS_REMOTE_REPAIR
     };
     for(size_t i=0;i<sizeof(peer_cases)/sizeof(peer_cases[0]);++i)
         qualify_multi_peer_objects(f,access,endpoints,auth,registries,object_publishers,
             &receipt_publisher,&pull_receiver,pull_clients,&source_store,&destination_store,&app[2],&msg[2],
-            management,side_claim,templates,peer_cases[i]);
+            management,side_claim,templates,sinks,peer_cases[i]);
     for(size_t i=0;i<2u;++i) {
         check_equal(MESH_OK,m3_object_pull_client_registry_destroy_v1(&pull_clients[i]));
         sinks[i].pull_clients=NULL;

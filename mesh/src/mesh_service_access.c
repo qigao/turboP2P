@@ -13,7 +13,7 @@ typedef struct {
 } access_peer_t;
 typedef struct {
     mesh_service_access_state_t state;
-    int result,has_transaction;
+    int result,has_transaction,bound;
     uint64_t deadline_ms,grant_generation;
     mesh_mgmt_service_record_v1_t selected;
     mesh_service_claim_v1_t application;
@@ -137,12 +137,15 @@ static int create_peer(mesh_service_access_t *a,const uint8_t remote[32],
 }
 static int select_application(mesh_service_access_t *a,access_request_t *r,
     const mesh_mgmt_association_policy_selection_v1_t *policy) {
-    r->application=policy->claim; r->application.service=r->request.service;
+    mesh_service_claim_v1_t application=policy->claim;
+    application.service=r->request.service;
+    if(r->bound && !mesh_service_claim_equal_v1(&application,&r->application)) return MESH_ERR_UNAUTHORIZED;
+    r->application=application;
     mesh_service_endpoint_binding_v1_t binding;
     int rc=mesh_service_authority_get_binding_v1(a->config.stream.authority,&r->application,&binding);
     if(rc!=MESH_OK) return rc;
     const mesh_mgmt_certificate_v1_t *published=&r->selected.publisher;
-    if(binding.delivery!=a->config.stream.delivery ||
+    if((r->bound && r->grant_generation!=binding.grant_generation) || binding.delivery!=a->config.stream.delivery ||
        memcmp(published->management_key,policy->claim.responder_principal_key,32u) ||
        memcmp(published->transport_peer_id,binding.responder_member,32u) ||
        published->principal_epoch!=binding.responder_epoch || published->serial!=binding.responder_serial)
@@ -171,7 +174,7 @@ int mesh_service_access_check_sender_v1(const mesh_service_access_t *a,
     return MESH_OK;
 }
 
-int mesh_service_access_start_v1(mesh_service_access_t *a,
+static int start_request(mesh_service_access_t *a, const mesh_service_claim_v1_t *bound, uint64_t grant,
     const mesh_stream_mgmt_ticket_request_v1_t *request,const mesh_stream_transport_config_v1_t *sender) {
     if(!a || !request || !sender) return MESH_ERR_INVALID_ARG;
     if(a->stopping) return MESH_ERR_CLOSED;
@@ -188,9 +191,24 @@ int mesh_service_access_start_v1(mesh_service_access_t *a,
     if(!r) return MESH_ERR_RESOURCE_EXHAUSTED;
     uint64_t now=monotonic_ms();
     if(!now || now>UINT64_MAX-request->ttl_ms) return MESH_ERR_NETWORK;
+    if(bound) {
+        if(!mesh_service_scope_equal_v1(&bound->service,&request->service)) return MESH_ERR_UNAUTHORIZED;
+        int rc=mesh_service_access_check_sender_v1(a,a->config.stream.authority,a->config.stream.endpoints,bound,grant);
+        if(rc!=MESH_OK) return rc;
+        r->application=*bound; r->grant_generation=grant; r->bound=1;
+    }
     r->deadline_ms=now+request->ttl_ms;
     r->key=key; r->request=*request; r->sender=*sender; r->state=MESH_SERVICE_ACCESS_QUEUED;
     return MESH_OK;
+}
+int mesh_service_access_start_v1(mesh_service_access_t *a,
+    const mesh_stream_mgmt_ticket_request_v1_t *request,const mesh_stream_transport_config_v1_t *sender) {
+    return start_request(a,NULL,0u,request,sender);
+}
+int mesh_service_access_start_bound_v1(mesh_service_access_t *a, const mesh_service_claim_v1_t *claim,
+    uint64_t grant, const mesh_stream_mgmt_ticket_request_v1_t *request,const mesh_stream_transport_config_v1_t *sender) {
+    if(!claim || !grant) return MESH_ERR_INVALID_ARG;
+    return start_request(a,claim,grant,request,sender);
 }
 int mesh_service_access_listen_v1(mesh_service_access_t *a,const uint8_t initiator[32]) {
     if(!a || !initiator || !a->config.stream.receiver) return MESH_ERR_INVALID_ARG;
@@ -250,15 +268,18 @@ static int progress_request(mesh_service_access_t *a,access_request_t *r,uint64_
         return MESH_OK;
     }
     if(r->state==MESH_SERVICE_ACCESS_EMPTY || r->state==MESH_SERVICE_ACCESS_FAILED) return MESH_OK;
-    if(now>=r->deadline_ms) {
+    const int revoked=r->bound &&
+        mesh_service_authority_authorize_v1(a->config.stream.authority,&r->application)!=r->grant_generation;
+    if(now>=r->deadline_ms || revoked) {
         if(a->query==r) { mesh_mgmt_service_catalog_query_cancel_v1(a->catalog); a->query=NULL; }
-        fail_request(r,MESH_ERR_TIMEOUT); return MESH_OK;
+        fail_request(r,revoked?MESH_ERR_UNAUTHORIZED:MESH_ERR_TIMEOUT); return MESH_OK;
     }
     int rc=MESH_OK;
     switch(r->state) {
     case MESH_SERVICE_ACCESS_QUEUED:
         if(a->query) return MESH_OK;
-        rc=mesh_mgmt_service_catalog_query_start_v1(a->catalog,&r->request.service,r->deadline_ms);
+        rc=mesh_mgmt_service_catalog_query_owner_v1(a->catalog,&r->request.service,
+            r->bound?r->application.responder_node_id:NULL,r->deadline_ms);
         if(rc==MESH_OK) { a->query=r; r->state=MESH_SERVICE_ACCESS_DISCOVERING; return MESH_OK; }
         break;
     case MESH_SERVICE_ACCESS_DISCOVERING:

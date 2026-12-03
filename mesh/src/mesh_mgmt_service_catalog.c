@@ -182,8 +182,8 @@ static int dht_error(int rc) {
     default: return MESH_ERR_NETWORK;
     }
 }
-int mesh_mgmt_service_catalog_query_start_v1(mesh_mgmt_service_catalog_t *c,
-    const mesh_service_scope_v1_t *scope,uint64_t deadline_ms) {
+int mesh_mgmt_service_catalog_query_owner_v1(mesh_mgmt_service_catalog_t *c,
+    const mesh_service_scope_v1_t *scope, const uint8_t owner[32], uint64_t deadline_ms) {
     if(!c || !scope) return MESH_ERR_INVALID_ARG;
     if(c->querying) return MESH_ERR_BUSY;
     if(!network_current(c)) return MESH_ERR_STALE_EPOCH;
@@ -197,7 +197,8 @@ int mesh_mgmt_service_catalog_query_start_v1(mesh_mgmt_service_catalog_t *c,
         int rc=mesh_service_authority_identity_at_v1(c->authority,i,&identity,candidate.wire);
         if(rc==MESH_ERR_NOT_FOUND) continue;
         if(rc!=MESH_OK) return query_finish(c,rc);
-        if(!memcmp(identity.transport_peer_id,c->local_member,32u)) continue;
+        if(!memcmp(identity.transport_peer_id,c->local_member,32u) ||
+           (owner && memcmp(identity.managed_node_id,owner,32u))) continue;
         if(c->candidate_count==MESH_MGMT_SERVICE_CATALOG_LIMIT)
             return query_finish(c,MESH_ERR_RESOURCE_EXHAUSTED);
         memcpy(candidate.owner,identity.managed_node_id,32u);
@@ -207,6 +208,10 @@ int mesh_mgmt_service_catalog_query_start_v1(mesh_mgmt_service_catalog_t *c,
     qsort(c->candidates,c->candidate_count,sizeof(c->candidates[0]),candidate_order);
     c->query_scope=*scope; c->query_deadline=deadline_ms; c->querying=1;
     return MESH_OK;
+}
+int mesh_mgmt_service_catalog_query_start_v1(mesh_mgmt_service_catalog_t *c,
+    const mesh_service_scope_v1_t *scope,uint64_t deadline_ms) {
+    return mesh_mgmt_service_catalog_query_owner_v1(c,scope,NULL,deadline_ms);
 }
 int mesh_mgmt_service_catalog_query_progress_v1(mesh_mgmt_service_catalog_t *c,
     mesh_mgmt_service_record_v1_t *out) {

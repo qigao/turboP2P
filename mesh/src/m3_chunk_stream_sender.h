@@ -92,6 +92,10 @@ typedef struct {
     mesh_stream_mgmt_ticket_request_v1_t delivery;
 } m3_chunk_pull_request_v1_t;
 
+/* Canonical fixed-size M3PULL1 record, also embedded in repair assignments. */
+int m3_chunk_pull_encode_v1(const m3_chunk_pull_request_v1_t *request, uint8_t wire[M3_CHUNK_PULL_WIRE_SIZE]);
+int m3_chunk_pull_decode_v1(const uint8_t wire[M3_CHUNK_PULL_WIRE_SIZE], m3_chunk_pull_request_v1_t *out);
+
 /* Derive the exact reverse request claim from the independently trusted
  * data claim and canonical request bytes. This does not install a grant. */
 int m3_chunk_pull_claim_v1(const mesh_service_claim_v1_t *data_claim,
