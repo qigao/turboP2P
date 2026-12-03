@@ -47,6 +47,12 @@ typedef struct {
 } mesh_service_access_info_v1_t;
 
 int mesh_service_access_create_v1(const mesh_service_access_config_v1_t *config,mesh_service_access_t **out);
+/* Check the exact live sender grant on this pool before the application reads
+ * local payload. The supplied authority and endpoints must be this pool's
+ * owners and the claim's initiator must be its local certified member. */
+int mesh_service_access_check_sender_v1(const mesh_service_access_t *access,
+    mesh_service_authority_v1_t *authority, const mesh_transport_endpoint_registry_t *endpoints,
+    const mesh_service_claim_v1_t *claim, uint64_t grant_generation);
 /* Admit a bounded request keyed by Stream ID/epoch/admission generation.
  * No target/address supplied by the application. Discovery queue time,
  * handshake and ticket acquisition share the original absolute deadline.

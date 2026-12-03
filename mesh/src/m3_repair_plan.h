@@ -41,6 +41,16 @@ m3_repair_result_t m3_repair_plan_targets_v1(
     size_t target_replicas, m3_repair_action_v1_t *actions, size_t capacity,
     size_t *out_count);
 
+/* Plan delivery from an explicit local CAS owner. The borrowed source ID is
+ * excluded from destinations. Only existing receipts count toward the target.
+ * Dispatch verifies authorization and local bytes before starting each action.
+ * Output ordering, capacity and failure semantics match the receipt-based plan. */
+m3_repair_result_t m3_repair_plan_local_v1(
+    const m3_object_manifest_v2_t *manifest, const m3_repair_stores_v1_t *stores,
+    const uint8_t local_source_id[M3_OBJECT_MANIFEST_STORE_NODE_ID_SIZE],
+    size_t target_replicas, m3_repair_action_v1_t *actions, size_t capacity,
+    size_t *out_count);
+
 #ifdef __cplusplus
 }
 #endif

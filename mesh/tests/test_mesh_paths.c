@@ -4180,6 +4180,8 @@ static mesh_mgmt_association_info_v1_t connect_access_without_ticket(mesh_fabric
     check_true(peer.management.grant_generation!=0u);
     return peer.management;
 }
+/* Shared discovery records span several independent ticket lifetimes. */
+#define ROUTED_ACCESS_ADVERTISEMENT_TTL_MS UINT64_C(60000)
 static void publish_access_scope(mesh_fabric_t *f[3],mesh_mgmt_service_publisher_v1_t *publisher,
     const mesh_service_claim_v1_t *claim,int routed) {
     uint64_t published=0u;
@@ -4207,6 +4209,87 @@ static void publish_access_scope(mesh_fabric_t *f[3],mesh_mgmt_service_publisher
     }
 }
 #ifdef MESH_TEST_ROUTED_OBJECT
+/* The gateway's pinned manifest initially has no placement. Dispatch from its
+ * configured local CAS to a distinct authorized store and retain the target's
+ * signed receipt for the independently authorized return stream. */
+static void dispatch_local_repair(mesh_fabric_t *f[3], mesh_service_access_t *access[3],
+    mesh_transport_endpoint_registry_t *endpoints[3], mesh_service_authority_v1_t *auth[3],
+    const mesh_delivery_backend_v1_t *backend, const m3_chunk_store_v1_t *source_store,
+    m3_chunk_store_v1_t *target_store, m3_chunk_stream_import_v1_t *importer,
+    const m3_chunk_cid_v1_t *cid, const mesh_service_claim_v1_t *claim, uint64_t *source_grant,
+    mesh_stream_mgmt_ticket_request_v1_t *ticket, mesh_stream_transport_config_v1_t stream,
+    const uint8_t signer[32], m3_chunk_receipt_v1_t *receipt) {
+    const m3_repair_stores_v1_t stores = {.count = 2u,
+        .node_ids = {claim->initiator_node_id, claim->responder_node_id}};
+    m3_object_manifest_v2_t manifest = {.version = M3_OBJECT_MANIFEST_VERSION_2,
+        .object_cid = *cid, .chunks = cid, .chunk_count = 1u};
+    m3_repair_action_v1_t action;
+    size_t count = 0u;
+    check_equal(m3_repair_plan_local_v1(&manifest, &stores, claim->initiator_node_id, 1u, &action, 1u, &count), M3_REPAIR_OK);
+    check_equal(count, 1u);
+    check_equal(action.target_store_index, 1u);
+    m3_repair_local_source_v1_t source = {.store = target_store, .max_chunk_bytes = (size_t)cid->size,
+        .access = access[0], .endpoints = endpoints[0], .authority = auth[0]};
+    m3_chunk_stream_sender_v1_t sender = {0};
+    stream.receiver.stream_epoch = ticket->stream_epoch;
+    const m3_repair_action_v1_t wrong_target = {.target_store_index = 0u};
+    check_equal(m3_repair_start_local_v1(&sender, &source, &manifest, &stores, wrong_target, claim,
+        *source_grant, ticket, &stream), MESH_ERR_UNAUTHORIZED);
+    check_equal(mesh_service_access_check_sender_v1(access[2], auth[2], endpoints[2], claim,
+        mesh_service_authority_authorize_v1(auth[2], claim)), MESH_ERR_UNAUTHORIZED);
+    m3_chunk_cid_v1_t other = *cid;
+    other.digest[0] ^= 1u;
+    manifest.chunks = &other;
+    check_equal(m3_repair_start_local_v1(&sender, &source, &manifest, &stores, action, claim,
+        *source_grant, ticket, &stream), MESH_ERR_UNAUTHORIZED);
+    manifest.chunks = cid;
+    check_equal(m3_repair_start_local_v1(&sender, &source, &manifest, &stores, action, claim,
+        *source_grant, ticket, &stream), MESH_ERR_NOT_FOUND);
+    check_equal(sender.storage_result, M3_CHUNK_STORE_NOT_FOUND);
+    mesh_service_stream_key_v1_t key = routed_control_key(ticket);
+    mesh_service_access_info_v1_t info;
+    check_equal(mesh_service_access_query_v1(access[0], &key, &info), MESH_ERR_NOT_FOUND);
+    source.store = source_store;
+    check_equal(m3_repair_start_local_v1(&sender, &source, &manifest, &stores, action, claim,
+        *source_grant, ticket, &stream), MESH_OK);
+    check_equal(mesh_service_authority_revoke_v1(auth[0], *source_grant), MESH_OK);
+    check_equal(mesh_service_authority_grant_v1(auth[0], claim, backend, source_grant), MESH_OK);
+    check_equal(m3_chunk_stream_sender_progress_v1(&sender), MESH_ERR_UNAUTHORIZED);
+    check_equal(sender.sent_offset, 0u);
+    check_equal(m3_chunk_stream_sender_destroy_v1(&sender), MESH_OK);
+
+    stream.receiver.stream_epoch = ++ticket->stream_epoch;
+    key = routed_control_key(ticket);
+    m3_chunk_stream_import_destroy_v1(importer);
+    check_equal(m3_chunk_stream_import_init_v1(importer, target_store, auth[2], claim,
+        mesh_service_authority_authorize_v1(auth[2], claim), monotonic_ms()+30000u,
+        cid, source.max_chunk_bytes, &stream, ticket->admission_generation), MESH_OK);
+    check_equal(m3_repair_start_local_v1(&sender, &source, &manifest, &stores, action, claim,
+        *source_grant, ticket, &stream), MESH_OK);
+    mesh_transport_endpoint_handle_v1_t incoming = {0};
+    uint64_t deadline = monotonic_ms()+10000u;
+    while (sender.state != M3_CHUNK_SENDER_DONE || !incoming.registry) {
+        check_true(monotonic_ms() < deadline);
+        pump_access(f, access);
+        if (!incoming.registry) {
+            int rc = mesh_service_access_accept_v1(access[2], claim->initiator_node_id, &key, &incoming);
+            check_true(rc == MESH_OK || rc == MESH_ERR_NOT_FOUND || rc == MESH_ERR_BUSY);
+        }
+        int rc = m3_chunk_stream_sender_progress_v1(&sender);
+        check_true(rc == MESH_OK || rc == MESH_ERR_BUSY);
+    }
+    check_equal(sender.result, MESH_OK);
+    check_equal(sender.sent_offset, cid->size);
+    int released = MESH_ERR_BUSY;
+    while (released == MESH_ERR_BUSY && monotonic_ms() < deadline) {
+        pump_access(f, access);
+        released = mesh_transport_endpoint_release_v1(endpoints[2], incoming);
+    }
+    check_equal(released, MESH_OK);
+    check_equal(importer->created, 1u);
+    check_equal(m3_chunk_stream_import_receipt_v1(importer, signer, receipt), MESH_OK);
+    check_equal(m3_chunk_stream_sender_destroy_v1(&sender), MESH_OK);
+}
 /* Same authorized CID, distinct acquisition keys. Real endpoints are
  * obtained through Service Access and both native owners are drained. */
 static void qualify_chunk_rejection(mesh_fabric_t *f[3],mesh_service_access_t *access[3],
@@ -6164,7 +6247,7 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
             .signer=k==2u?middle_signer:templates[k].signer,
             .dispatch=k==2u?side_template->dispatch:templates[k].dispatch,
             .association_capacity=1u,.request_capacity=3u,.control_capacity=2u,
-            .catalog_capacity=k==1u?16u:40u,.catalog_max_ttl_ms=15000u,.association_ttl_ms=120000u};
+            .catalog_capacity=k==1u?16u:40u,.catalog_max_ttl_ms=ROUTED_ACCESS_ADVERTISEMENT_TTL_MS,.association_ttl_ms=120000u};
 #ifdef MESH_TEST_ROUTED_OBJECT
         if(k==0u) {
             cfg.stream.receiver=routed_object_receiver;
@@ -6429,6 +6512,17 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
         &sender[2],&app[2],side_template->signer.private_key,source_bytes,1);
     qualify_chunk_rejection(f,access,endpoints,&importer,&destination_store,auth[2],&chunk,&msg[2],
         &sender[2],&app[2],side_template->signer.private_key,source_bytes,0);
+    char *repair_root = tt_make_temp_dir("mesh-repair-target");
+    check_not_null(repair_root);
+    m3_chunk_store_v1_t repair_store = {0};
+    check_equal(m3_chunk_store_open_v1(&repair_store, repair_root, sizeof(source_bytes)), M3_CHUNK_STORE_OK);
+    m3_chunk_receipt_v1_t repair_receipt = {0};
+    mesh_stream_mgmt_ticket_request_v1_t repair_ticket = msg[2];
+    repair_ticket.stream_epoch += 3u;
+    dispatch_local_repair(f, access, endpoints, auth, backend, &source_store, &repair_store,
+        &importer, &chunk, &app[2], &grants[0][2], &repair_ticket, sender[2],
+        side_template->signer.private_key, &repair_receipt);
+    m3_chunk_store_close_v1(&repair_store);
     m3_chunk_stream_import_destroy_v1(&importer);
     check_equal(MESH_OK,m3_chunk_stream_import_init_v1(&importer,&destination_store,
         auth[2],&app[2],grants[1][2],monotonic_ms()+30000u,&chunk,sizeof(source_bytes),
@@ -6628,13 +6722,13 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
      * reclaimed. Independently authorize B-to-A receipt delivery and
      * leave C's unrelated management association intact. */
     mesh_stream_bind_claims_v1_t original={.service=app[2].service,
-        .stream_epoch=msg[2].stream_epoch,.admission_generation=msg[2].admission_generation};
+        .stream_epoch=repair_ticket.stream_epoch,.admission_generation=repair_ticket.admission_generation};
     memcpy(original.mesh_id_hash,app[2].mesh_id_hash,32u);
     memcpy(original.initiator_node_id,app[2].initiator_node_id,32u);
     memcpy(original.initiator_principal_key,app[2].initiator_principal_key,32u);
     memcpy(original.responder_node_id,app[2].responder_node_id,32u);
     memcpy(original.responder_principal_key,app[2].responder_principal_key,32u);
-    memcpy(original.stream_id,msg[2].stream_id,MESH_STREAM_ID_SIZE);
+    memcpy(original.stream_id,repair_ticket.stream_id,MESH_STREAM_ID_SIZE);
     mesh_service_claim_v1_t reverse={0},reverse_management={0};
     check_equal(MESH_OK,m3_chunk_stream_receipt_claim_v1(&original,&chunk,&reverse));
     check_equal(original.responder_node_id,reverse.initiator_node_id,32u);
@@ -6668,10 +6762,8 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     }
     check_equal(P2P_OK,cached);
     check_equal(MESH_OK,mesh_service_access_listen_v1(access[0],reverse.initiator_node_id));
-    m3_chunk_receipt_v1_t signed_receipt={0};
     uint8_t encoded_receipt[M3_CHUNK_RECEIPT_ENCODED_SIZE]; size_t encoded_len=0u;
-    check_equal(MESH_OK,m3_chunk_stream_import_receipt_v1(&importer,side_template->signer.private_key,&signed_receipt));
-    check_equal(M3_CHUNK_RECEIPT_OK,m3_chunk_receipt_encode_v1(&signed_receipt,encoded_receipt,&encoded_len));
+    check_equal(M3_CHUNK_RECEIPT_OK,m3_chunk_receipt_encode_v1(&repair_receipt,encoded_receipt,&encoded_len));
     check_equal(sizeof(encoded_receipt),encoded_len);
     transfer_chunk_receipt(f,access,endpoints,&receipt_receiver,&original,&chunk,&reverse,encoded_receipt,1);
     transfer_chunk_receipt(f,access,endpoints,&receipt_receiver,&original,&chunk,&reverse,encoded_receipt,0);
@@ -6826,6 +6918,14 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     check_equal(sizeof(source_bytes),verified_size);
     check_equal(source_bytes,verified_bytes,sizeof(source_bytes));
     m3_chunk_store_close_v1(&destination_store);
+    check_equal(m3_chunk_store_open_v1(&repair_store, repair_root, sizeof(source_bytes)), M3_CHUNK_STORE_OK);
+    check_equal(m3_chunk_store_read_range_v1(&repair_store, &chunk, 0u, sizeof(verified_bytes),
+        verified_bytes, &verified_size), M3_CHUNK_STORE_OK);
+    check_equal(verified_size, sizeof(source_bytes));
+    check_equal(source_bytes, verified_bytes, sizeof(source_bytes));
+    m3_chunk_store_close_v1(&repair_store);
+    check_equal(tt_remove_tree(repair_root), 0);
+    free(repair_root);
     (void)tt_remove_tree(source_root); (void)tt_remove_tree(destination_root);
     free(source_root); free(destination_root);
 #endif
@@ -6932,6 +7032,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
      * replication, then A performs a nonblocking GET on its own Fabric owner. */
     p2p_node_t *publisher_node=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[2]));
     check_not_null(publisher_node);
+    publish_signer.frame_ttl_ms = ROUTED_ACCESS_ADVERTISEMENT_TTL_MS;
     mesh_mgmt_service_publisher_v1_t publisher={0};
     check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_init_v1(&publisher,
         publisher_node,&publish_signer,1u));
@@ -6958,7 +7059,7 @@ static void qualify_routed_management(mesh_fabric_t *f[3],mesh_network_t *n[3],m
     advertisement_len=sizeof(advertisement);
     check_equal(P2P_ERR_NOT_FOUND,p2p_dht_get_cached(requester_node,key,advertisement,&advertisement_len));
     mesh_mgmt_service_catalog_t *catalog=NULL;
-    check_equal(MESH_OK,mesh_mgmt_service_catalog_create_v1(&authority[0],n[0],4u,15000u,&catalog));
+    check_equal(MESH_OK,mesh_mgmt_service_catalog_create_v1(&authority[0],n[0],4u,ROUTED_ACCESS_ADVERTISEMENT_TTL_MS,&catalog));
     mesh_mgmt_service_record_v1_t selected={0};
     check_equal(MESH_ERR_NOT_FOUND,mesh_mgmt_service_catalog_select_v1(catalog,&application.service,&selected));
     mesh_service_scope_v1_t other=application.service; other.resource_digest[0]^=1u;

@@ -65,6 +65,32 @@ spec("Object replica repair planning") {
     check_equal(count, 0u);
   }
 
+  it("plans from an explicit local source without treating it as a stored replica") {
+    m3_object_manifest_v2_t current = manifest;
+    current.placements = &placements[1];
+    current.placement_count = 1u;
+    m3_repair_action_v1_t actions[3];
+    size_t count = 0u;
+    check_equal(m3_repair_plan_local_v1(&current, &stores, nodes[0], 2u, actions, 3u, &count), M3_REPAIR_OK);
+    check_equal(count, 3u);
+    check_equal(actions[0].chunk_index, 0u);
+    check_equal(actions[0].target_store_index, 2u);
+    check_equal(actions[1].chunk_index, 1u);
+    check_equal(actions[1].target_store_index, 1u);
+    check_equal(actions[2].target_store_index, 2u);
+    check_equal(m3_repair_plan_local_v1(&current, &stores, nodes[0], 3u, actions, 3u, &count),
+                M3_REPAIR_NOT_AVAILABLE);
+    check_equal(count, 0u);
+    /* A source can also be outside the destination list. */
+    check_equal(m3_repair_plan_local_v1(&current, &stores, nodes[3], 2u, actions, 3u, &count), M3_REPAIR_OK);
+    check_equal(count, 3u);
+    check_equal(actions[0].target_store_index, 0u);
+    const uint8_t zero[M3_OBJECT_MANIFEST_STORE_NODE_ID_SIZE] = {0};
+    check_equal(m3_repair_plan_local_v1(&current, &stores, zero, 2u, actions, 3u, &count),
+                M3_REPAIR_INVALID_ARG);
+    check_equal(count, 0u);
+  }
+
   it("requires an eligible source and enough distinct destinations") {
     m3_repair_action_v1_t actions[4];
     size_t count = 42;

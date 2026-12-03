@@ -95,6 +95,39 @@ int m3_chunk_stream_sender_start_v1(m3_chunk_stream_sender_v1_t *s,
     const mesh_stream_transport_config_v1_t *stream) {
     return start_cid(s,source,cid,max_bytes,access,endpoints,expected_owner,request,stream,0);
 }
+int m3_repair_start_local_v1(m3_chunk_stream_sender_v1_t *sender,
+    const m3_repair_local_source_v1_t *source, const m3_object_manifest_v2_t *manifest,
+    const m3_repair_stores_v1_t *stores, m3_repair_action_v1_t action,
+    const mesh_service_claim_v1_t *claim, uint64_t grant_generation,
+    const mesh_stream_mgmt_ticket_request_v1_t *ticket, const mesh_stream_transport_config_v1_t *stream) {
+    if (!sender || !source || !stores || stores->count > M3_REPAIR_MAX_STORES ||
+        action.target_store_index >= stores->count || !stores->node_ids[action.target_store_index] ||
+        !claim || !ticket || !stream || !manifest || action.chunk_index >= manifest->chunk_count ||
+        m3_object_manifest_validate_v2(manifest, UINT64_MAX, UINT32_MAX, SIZE_MAX) != M3_OBJECT_MANIFEST_OK)
+        return MESH_ERR_INVALID_ARG;
+    const uint8_t *target = stores->node_ids[action.target_store_index];
+    if (memcmp(target, claim->responder_node_id, sizeof(claim->responder_node_id)) ||
+        !mesh_service_scope_equal_v1(&claim->service, &ticket->service))
+        return MESH_ERR_UNAUTHORIZED;
+    int rc = mesh_service_access_check_sender_v1(source->access, source->authority, source->endpoints,
+        claim, grant_generation);
+    if (rc != MESH_OK) return rc;
+    for (size_t i = 0; i < manifest->placement_count; ++i) {
+        const m3_object_manifest_placement_v1_t *placement = &manifest->placements[i];
+        if (placement->chunk_index == action.chunk_index &&
+            memcmp(placement->store_node_id, target, sizeof(placement->store_node_id)) == 0)
+            return MESH_ERR_ALREADY_EXISTS;
+    }
+    const m3_chunk_cid_v1_t *cid = &manifest->chunks[action.chunk_index];
+    rc = m3_chunk_stream_sender_start_v1(sender, source->store, cid, source->max_chunk_bytes,
+        source->access, source->endpoints, target, ticket, stream);
+    if (rc != MESH_OK) return rc;
+    sender->data_authority = source->authority;
+    sender->data_claim = *claim;
+    sender->data_grant = grant_generation;
+    return MESH_OK;
+}
+
 static int drain(m3_chunk_stream_sender_v1_t *s,int result) {
     s->state=M3_CHUNK_SENDER_DRAINING; s->result=result;
     return MESH_ERR_BUSY;
@@ -105,8 +138,8 @@ static int abort_endpoint(m3_chunk_stream_sender_v1_t *s,int result) {
     return drain(s,result);
 }
 static int acquire(m3_chunk_stream_sender_v1_t *s) {
-    if(s->response_authority &&
-       mesh_service_authority_authorize_v1(s->response_authority,&s->response_claim)!=s->response_grant) {
+    if(s->data_authority &&
+       mesh_service_authority_authorize_v1(s->data_authority,&s->data_claim)!=s->data_grant) {
         s->cancelling=1; s->result=MESH_ERR_UNAUTHORIZED;
     }
     mesh_service_access_info_v1_t info;
@@ -152,8 +185,8 @@ static int stream_progress(m3_chunk_stream_sender_v1_t *s) {
         return drain(s,result);
     }
     if(info.result!=MESH_OK) return abort_endpoint(s,info.result);
-    if(s->response_authority &&
-       mesh_service_authority_authorize_v1(s->response_authority,&s->response_claim)!=s->response_grant)
+    if(s->data_authority &&
+       mesh_service_authority_authorize_v1(s->data_authority,&s->data_claim)!=s->data_grant)
         return abort_endpoint(s,MESH_ERR_UNAUTHORIZED);
     if(info.pending) return MESH_ERR_BUSY;
     if(s->cancelling) {
@@ -500,9 +533,9 @@ static int server_begin_response(m3_chunk_pull_server_v1_t *r,
     int rc=start_cid(&r->sender,r->source,&r->request.cid,r->max_bytes,r->access,r->endpoints,
         r->data_claim.responder_node_id,&r->request.delivery,&response,1);
     if(rc!=MESH_OK) return server_done(r,rc);
-    r->sender.response_authority=r->authority;
-    r->sender.response_claim=r->data_claim;
-    r->sender.response_grant=r->data_grant;
+    r->sender.data_authority=r->authority;
+    r->sender.data_claim=r->data_claim;
+    r->sender.data_grant=r->data_grant;
     r->state=M3_CHUNK_PULL_SERVER_RESPONDING;
     return MESH_OK;
 }

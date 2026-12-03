@@ -1,6 +1,7 @@
 #ifndef M3_CHUNK_STREAM_SENDER_H
 #define M3_CHUNK_STREAM_SENDER_H
 #include "m3_chunk_stream.h"
+#include "m3_repair_plan.h"
 #include "mesh_service_access.h"
 
 #ifdef __cplusplus
@@ -26,9 +27,9 @@ typedef struct {
     mesh_transport_endpoint_registry_t *endpoints;
     mesh_transport_endpoint_handle_v1_t endpoint;
     mesh_service_stream_key_v1_t key;
-    mesh_service_authority_v1_t *response_authority;
-    mesh_service_claim_v1_t response_claim;
-    uint64_t response_grant;
+    mesh_service_authority_v1_t *data_authority;
+    mesh_service_claim_v1_t data_claim;
+    uint64_t data_grant;
     uint64_t payload_size;
     uint8_t expected_owner[32],*bytes;
     size_t frame_limit;
@@ -49,6 +50,26 @@ int m3_chunk_stream_sender_start_v1(m3_chunk_stream_sender_v1_t *sender,
     mesh_service_access_t *access,mesh_transport_endpoint_registry_t *endpoints,
     const uint8_t expected_owner[32],const mesh_stream_mgmt_ticket_request_v1_t *request,
     const mesh_stream_transport_config_v1_t *stream);
+/* Source-side composition for one planned repair. All owners run serialized. */
+typedef struct {
+    const m3_chunk_store_v1_t *store;
+    size_t max_chunk_bytes;
+    mesh_service_access_t *access;
+    mesh_transport_endpoint_registry_t *endpoints;
+    mesh_service_authority_v1_t *authority;
+} m3_repair_local_source_v1_t;
+
+/* Dispatch an action from the pinned manifest and ordered store list used to
+ * plan it. Only a current local-source to planned-target grant for that CID
+ * may admit a child. Manifest, stores, source descriptor, ticket and stream
+ * are borrowed for this call. The authority, Access and endpoints outlive
+ * the sender. Use sender progress/cancel/destroy and the remote signed receipt
+ * for completion. A failed start admits no child. */
+int m3_repair_start_local_v1(m3_chunk_stream_sender_v1_t *sender,
+    const m3_repair_local_source_v1_t *source, const m3_object_manifest_v2_t *manifest,
+    const m3_repair_stores_v1_t *stores, m3_repair_action_v1_t action,
+    const mesh_service_claim_v1_t *claim, uint64_t grant_generation,
+    const mesh_stream_mgmt_ticket_request_v1_t *ticket, const mesh_stream_transport_config_v1_t *stream);
 /* Drive after the existing Fabric and Access progress. BUSY retains the
  * original child; DONE yields its exact terminal after checked release.
  * MESH_OK at DONE is a graceful local Stream terminal, not a remote

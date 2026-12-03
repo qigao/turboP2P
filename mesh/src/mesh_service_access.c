@@ -149,6 +149,28 @@ static int select_application(mesh_service_access_t *a,access_request_t *r,
         return MESH_ERR_UNAUTHORIZED;
     r->grant_generation=binding.grant_generation; return MESH_OK;
 }
+int mesh_service_access_check_sender_v1(const mesh_service_access_t *a,
+    mesh_service_authority_v1_t *authority, const mesh_transport_endpoint_registry_t *endpoints,
+    const mesh_service_claim_v1_t *claim, uint64_t generation) {
+    if (!a || !authority || !endpoints || !claim || !generation) return MESH_ERR_INVALID_ARG;
+    if (a->stopping) return MESH_ERR_CLOSED;
+    if (authority != a->config.stream.authority || endpoints != a->config.stream.endpoints)
+        return MESH_ERR_UNAUTHORIZED;
+    mesh_service_endpoint_binding_v1_t binding;
+    int rc = mesh_service_authority_get_binding_v1(authority, claim, &binding);
+    if (rc != MESH_OK) return rc;
+    mesh_fabric_membership_proof_v1_t local;
+    rc = mesh_network_get_local_proof_v1(a->config.stream.network, &local);
+    if (rc != MESH_OK) return rc;
+    if (binding.grant_generation != generation || binding.delivery != a->config.stream.delivery ||
+        memcmp(binding.initiator_member, local.member.managed_node_id, sizeof(binding.initiator_member)) ||
+        memcmp(claim->service.network_uid, local.member.network_uid.bytes, sizeof(claim->service.network_uid)) ||
+        claim->service.network_generation != local.member.network_generation ||
+        claim->service.policy_epoch != local.member.policy_epoch)
+        return MESH_ERR_UNAUTHORIZED;
+    return MESH_OK;
+}
+
 int mesh_service_access_start_v1(mesh_service_access_t *a,
     const mesh_stream_mgmt_ticket_request_v1_t *request,const mesh_stream_transport_config_v1_t *sender) {
     if(!a || !request || !sender) return MESH_ERR_INVALID_ARG;

@@ -1445,9 +1445,8 @@ mismatch returns `MESH_ERR_CONFLICT`.
 
 `test_m3_repair_plan` covers multiple missing replicas on the same chunk.
 `test_mesh_paths` exercises a routed receipt, records its placement through
-the local namespace, reopens the snapshot and verifies the manifest. Automatic
-repair dispatch and replicated placement publication remain open in
-[#88](https://github.com/qigao/turboP2P/issues/88).
+the local namespace, reopens the snapshot and verifies the manifest. The next
+sections cover replicated publication and repair from an authorized local CAS.
 
 ## T1b.3d.10w — Publish repair receipts through Raft
 
@@ -1472,3 +1471,29 @@ It retains previous placements and appends one receipt reference. Reaffirming
 an identical reference produces a new Raft receipt for the same manifest.
 A conflicting digest for an existing chunk/store pair returns `SALTS_EINVAL`.
 An entry that exceeds the namespace or Raft size limit returns `SALTS_EMSGSIZE`.
+
+## T1b.3d.10x — Dispatch a repair from the source owner's CAS
+
+For an object with missing replicas, the authorized owner can submit its
+pinned manifest, ordered candidate stores, local managed node ID and replica
+target to `m3_repair_plan_local_v1`. This also works when the manifest has
+no placements. The planner excludes the source and already recorded stores
+from the destinations for each chunk. Each existing receipt counts once
+toward the requested replica count. Local CAS presence alone earns no receipt.
+
+For each selected action, `m3_repair_start_local_v1` takes the original
+manifest and candidate list, the local CAS and its byte limit, the Service
+Access owners, the exact import claim and grant generation, and a fresh
+ticket and Stream configuration. The claim must name the local certified
+sender, planned target and exact CID on the current Network. The sender
+reads and verifies the bounded local chunk before queuing the Stream.
+Missing or corrupt bytes fail at the source. Revoking and regranting the
+same claim requires a new acquisition.
+
+Progress and release the sender on its existing owner. The destination
+imports into its CAS and signs the receipt for the original acquisition.
+The metadata owner verifies the return receipt and publishes it against
+the pinned namespace read. The routed regression reopens the destination
+CAS and namespace and verifies both. Scheduling a queue of repair actions
+and coordinating repair from remote-only sources remain in
+[#88](https://github.com/qigao/turboP2P/issues/88).
