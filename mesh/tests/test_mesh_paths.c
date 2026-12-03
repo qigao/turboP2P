@@ -4308,7 +4308,20 @@ static void qualify_chunk_rejection(mesh_fabric_t *f[3],mesh_service_access_t *a
         check_equal(MESH_OK,released);
     }
 }
-/* The local metadata owner adds the receipt to the original name and reloads
+#ifdef M3_GATEWAY_HAS_RAFT
+static void pin_receipt_manifest(m3_namespace_lookup_result_t result,
+    const m3_namespace_lookup_response_v1_t *response, void *context) {
+    m3_namespace_lookup_response_v1_t *pin = context;
+    check_equal(result, M3_NAMESPACE_LOOKUP_OK);
+    check_not_null(response);
+    check_equal(response->manifest_size, pin->manifest_size);
+    check_equal(response->manifest_bytes, pin->manifest_bytes, pin->manifest_size);
+    pin->applied_index = response->applied_index;
+    pin->linearizable = response->linearizable;
+}
+#endif
+
+/* The metadata owner adds the receipt to the original name and reloads
  * the committed manifest from disk. The original local CAS was seeded without
  * a receipt, so it has no placement in the starting manifest. */
 static void commit_received_placement(const m3_object_manifest_v2_t *original,
@@ -4316,8 +4329,8 @@ static void commit_received_placement(const m3_object_manifest_v2_t *original,
     char *root = tt_make_temp_dir("mesh-repair-placement");
     check_not_null(root);
     const size_t limit = m3_object_manifest_encoded_size_v2(1u, 1u);
-    m3_namespace_local_store_v1_t names = {0};
-    check_equal(m3_namespace_local_store_init_v1(&names, 1u, 1u, 1u, limit,
+    gateway_pull_namespace ns = {0};
+    check_equal(m3_namespace_local_store_init_v1(&ns.names, 1u, 1u, 1u, limit,
         original->object_cid.size, 1u), M3_NAMESPACE_LOCAL_OK);
     const m3_namespace_lookup_request_v1_t name = {.tenant_id = {1u},
         .bucket = (const uint8_t *)"b", .bucket_size = 1u, .object_key = (const uint8_t *)"k",
@@ -4326,9 +4339,32 @@ static void commit_received_placement(const m3_object_manifest_v2_t *original,
     size_t size = 0u;
     check_equal(m3_object_manifest_encode_v2(original, original->object_cid.size, 1u, 1u,
         &encoded, &size), M3_OBJECT_MANIFEST_OK);
-    check_equal(m3_namespace_local_store_commit_put_v1(&names, root, name.tenant_id,
+    uint64_t committed_index = 2u;
+#ifdef M3_GATEWAY_HAS_RAFT
+    gateway_pull_open_raft(&ns, root, true);
+    m3_namespace_raft_command_v1_t put = {.type = M3_NAMESPACE_RAFT_COMMAND_PUT,
+        .bucket = name.bucket, .bucket_size = name.bucket_size, .object_key = name.object_key,
+        .object_key_size = name.object_key_size, .manifest_bytes = encoded, .manifest_size = size};
+    memcpy(put.tenant_id, name.tenant_id, sizeof(name.tenant_id));
+    tr_raft_operation_status_t receipt;
+    check_equal(m3_namespace_raft_propose_v1(ns.raft, 1u, &put, &receipt), SALTS_OK);
+    check_equal(receipt.state, TR_RAFT_OPERATION_APPLIED);
+    m3_namespace_lookup_response_v1_t base = {.manifest_bytes = encoded, .manifest_size = size};
+    check_equal(ns.lookup.start(ns.lookup.context, &name, pin_receipt_manifest, &base),
+        M3_NAMESPACE_LOOKUP_OK);
+    size_t completed = 0u;
+    check_equal(m3_namespace_raft_adapter_poll_v1(ns.raft, &completed), SALTS_OK);
+    check_equal(completed, 1u);
+    check_equal(m3_namespace_raft_propose_placement_v1(ns.raft, 2u, &name, &base, placement, &receipt),
+        SALTS_OK);
+    check_equal(receipt.state, TR_RAFT_OPERATION_APPLIED);
+    committed_index = receipt.index;
+    check_equal(m3_namespace_raft_adapter_close_v1(&ns.raft), SALTS_OK);
+#else
+    check_equal(m3_namespace_local_store_commit_put_v1(&ns.names, root, name.tenant_id,
         name.bucket, name.bucket_size, name.object_key, name.object_key_size, encoded, size),
         M3_NAMESPACE_LOCAL_OK);
+#endif
     m3_object_manifest_bytes_free_v2(encoded);
 
     m3_object_manifest_v2_t updated = *original;
@@ -4344,25 +4380,34 @@ static void commit_received_placement(const m3_object_manifest_v2_t *original,
     check_equal(action.target_store_index, 1u);
     check_equal(m3_object_manifest_encode_v2(&updated, original->object_cid.size, 1u, 1u,
         &encoded, &size), M3_OBJECT_MANIFEST_OK);
-    m3_namespace_committed_change_v1_t change = {.index = 2u,
+#ifndef M3_GATEWAY_HAS_RAFT
+    m3_namespace_committed_change_v1_t change = {.index = committed_index,
         .change = {.type = M3_NAMESPACE_CHANGE_UPDATE_PLACEMENT,
             .bucket = name.bucket, .bucket_size = name.bucket_size,
             .object_key = name.object_key, .object_key_size = name.object_key_size,
             .manifest_bytes = encoded, .manifest_size = size}};
     memcpy(change.change.tenant_id, name.tenant_id, sizeof(name.tenant_id));
-    check_equal(m3_namespace_local_store_commit_batch_v1(&names, root, &change, 1u), M3_NAMESPACE_LOCAL_OK);
+    check_equal(m3_namespace_local_store_commit_batch_v1(&ns.names, root, &change, 1u), M3_NAMESPACE_LOCAL_OK);
+#endif
     m3_chunk_cid_v1_t expected, loaded = {0};
     check_equal(m3_chunk_cid_calculate_v1(encoded, size, &expected), M3_CHUNK_STORE_OK);
     m3_object_manifest_bytes_free_v2(encoded);
-    m3_namespace_local_store_destroy_v1(&names);
-    check_equal(m3_namespace_local_store_init_v1(&names, 1u, 1u, 1u, limit,
+    m3_namespace_local_store_destroy_v1(&ns.names);
+    check_equal(m3_namespace_local_store_init_v1(&ns.names, 1u, 1u, 1u, limit,
         original->object_cid.size, 1u), M3_NAMESPACE_LOCAL_OK);
-    check_equal(m3_namespace_local_store_load_v1(&names, root, 1u), M3_NAMESPACE_LOCAL_OK);
-    check_equal(m3_namespace_local_store_lookup_at_least_v1(&names, 2u, &name,
+#ifdef M3_GATEWAY_HAS_RAFT
+    gateway_pull_open_raft(&ns, root, false);
+#else
+    check_equal(m3_namespace_local_store_load_v1(&ns.names, root, 1u), M3_NAMESPACE_LOCAL_OK);
+#endif
+    check_equal(m3_namespace_local_store_lookup_at_least_v1(&ns.names, committed_index, &name,
         gateway_pull_capture_manifest, &loaded), M3_NAMESPACE_LOOKUP_OK);
     check_equal(loaded.digest, expected.digest, sizeof(expected.digest));
     check_equal(loaded.size, expected.size);
-    m3_namespace_local_store_destroy_v1(&names);
+#ifdef M3_GATEWAY_HAS_RAFT
+    check_equal(m3_namespace_raft_adapter_close_v1(&ns.raft), SALTS_OK);
+#endif
+    m3_namespace_local_store_destroy_v1(&ns.names);
     check_equal(tt_remove_tree(root), 0);
     free(root);
 }

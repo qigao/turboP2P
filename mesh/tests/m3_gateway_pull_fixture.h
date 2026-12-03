@@ -24,6 +24,22 @@ static int single_member_enqueue(void *context,const tr_raft_message_t *message)
     (void)message;
     return SALTS_OK;
 }
+
+static void gateway_pull_open_raft(gateway_pull_namespace *ns, const char *root, bool create) {
+    static const tr_raft_node_id_t voter=1u;
+    char prefix[SALTS_FS_MAX_PATH];
+    check_equal(SALTS_OK,fs_path_join(prefix,sizeof(prefix),root,"namespace-raft"));
+    const tr_raft_tick_t election={.elapsed_ticks=3u,.next_election_timeout_ticks=3u};
+    const m3_namespace_raft_wal_config_v1_t config={
+        .wal={.path_prefix=prefix,.create_if_missing=create,.segment_bytes=TR_RAFT_WAL_MIN_SEGMENT_BYTES,
+            .max_transaction_bytes=8192u,.max_live_segments=2u,.max_log_entries=16u,.max_snapshot_bytes=4096u},
+        .core={.self_id=voter,.voters=&voter,.voter_count=1u,.heartbeat_ticks=1u,.election_min_ticks=3u,
+            .election_max_ticks=5u,.initial_election_timeout_ticks=3u,.max_log_entries=16u},
+        .transport={.enqueue=single_member_enqueue},.max_pending_reads=4u};
+    check_equal(SALTS_OK,m3_namespace_raft_adapter_open_wal_v1(&config,&ns->names,&ns->raft));
+    if (create) check_equal(SALTS_OK,tr_raft_service_tick(m3_namespace_raft_adapter_service_v1(ns->raft),&election));
+    ns->lookup=m3_namespace_raft_lookup_adapter_v1(ns->raft);
+}
 #endif
 
 static void gateway_pull_capture_manifest(m3_namespace_lookup_result_t result,
@@ -45,20 +61,8 @@ static void gateway_pull_publish(gateway_pull_namespace *ns,m3_chunk_store_v1_t 
     check_equal(SALTS_CRYPTO_OK,salts_crypto_random(credential.secret_key,sizeof(credential.secret_key)));
     writer.write_credential=&credential;
 #ifdef M3_GATEWAY_HAS_RAFT
-    static const tr_raft_node_id_t voter=1u;
-    char prefix[SALTS_FS_MAX_PATH];
-    check_equal(SALTS_OK,fs_path_join(prefix,sizeof(prefix),source->root,"namespace-raft"));
-    const tr_raft_tick_t election={.elapsed_ticks=3u,.next_election_timeout_ticks=3u};
-    const m3_namespace_raft_wal_config_v1_t config={
-        .wal={.path_prefix=prefix,.create_if_missing=true,.segment_bytes=TR_RAFT_WAL_MIN_SEGMENT_BYTES,
-            .max_transaction_bytes=8192u,.max_live_segments=2u,.max_log_entries=16u,.max_snapshot_bytes=4096u},
-        .core={.self_id=voter,.voters=&voter,.voter_count=1u,.heartbeat_ticks=1u,.election_min_ticks=3u,
-            .election_max_ticks=5u,.initial_election_timeout_ticks=3u,.max_log_entries=16u},
-        .transport={.enqueue=single_member_enqueue},.max_pending_reads=4u};
-    check_equal(SALTS_OK,m3_namespace_raft_adapter_open_wal_v1(&config,&ns->names,&ns->raft));
-    check_equal(SALTS_OK,tr_raft_service_tick(m3_namespace_raft_adapter_service_v1(ns->raft),&election));
+    gateway_pull_open_raft(ns, source->root, true);
     writer.raft_writer=ns->raft;
-    ns->lookup=m3_namespace_raft_lookup_adapter_v1(ns->raft);
 #else
     writer.mesh_read_owner_generation=0u;
     writer.namespace_store=&ns->names;

@@ -582,9 +582,22 @@ int m3_namespace_raft_adapter_poll_v1(
   return confirmations_fit ? retire_reads(adapter, retire_through, out_completed) : SALTS_OK;
 }
 
+static int validate_proposal_batch(m3_namespace_local_store_v1_t *store,
+    const m3_namespace_committed_change_v1_t *changes, size_t count,
+    const m3_namespace_lookup_response_v1_t *base) {
+  if (!base)
+    return map_store_result(m3_namespace_local_store_validate_batch_v1(store, changes, count));
+  const m3_namespace_local_result_t result =
+      m3_namespace_local_store_validate_repair_v1(store, changes, count, base);
+  if (result == M3_NAMESPACE_LOCAL_CONFLICT || result == M3_NAMESPACE_LOCAL_NOT_FOUND)
+    return SALTS_EBUSY;
+  return map_store_result(result);
+}
+
 static int validate_after_pending(m3_namespace_local_store_v1_t *store,
     const tr_raft_status_t *core, const tr_raft_wal_recovery_t *wal,
-    const m3_namespace_committed_change_v1_t *candidate) {
+    const m3_namespace_committed_change_v1_t *candidate,
+    const m3_namespace_lookup_response_v1_t *base) {
   if (wal->snapshot_index > core->applied_index || wal->commit_index != core->commit_index ||
       core->last_log_index - wal->snapshot_index != wal->entry_count || !wal->entries)
     return SALTS_EPROTO;
@@ -609,24 +622,29 @@ static int validate_after_pending(m3_namespace_local_store_v1_t *store,
   }
   if (result == SALTS_OK) {
     changes[count++] = *candidate;
-    result = map_store_result(m3_namespace_local_store_validate_batch_v1(store, changes, count));
+    result = validate_proposal_batch(store, changes, count, base);
   }
   free(changes);
   return result;
 }
 
 static int validate_wal_proposal(m3_namespace_raft_adapter_v1_t *adapter,
-    const m3_namespace_raft_command_v1_t *command) {
+    const m3_namespace_raft_command_v1_t *command, const m3_namespace_lookup_response_v1_t *base) {
   tr_raft_service_status_t status;
   int result = tr_raft_service_status(adapter->service, &status);
   if (result != SALTS_OK) return result;
-  /* Leave leadership, fault and backup rejections to the service's normal admission path. */
+  /* Ordinary writes delegate these rejections to the service. A conditional
+   * repair can only reach submission after its base has been checked. */
   if (status.core.role != TR_RAFT_LEADER || status.faulted || status.backup_prepared ||
-      status.core.leadership_transfer_target)
-    return SALTS_OK;
+      status.core.leadership_transfer_target) {
+    if (!base) return SALTS_OK;
+    return status.faulted ? SALTS_EPROTO : SALTS_EBUSY;
+  }
   if (status.core.applied_index > status.core.last_log_index ||
       adapter->reads.store->applied_index > status.core.applied_index)
     return SALTS_EPROTO;
+  if (base && base->applied_index > status.core.applied_index)
+    return SALTS_EBUSY;
   if (status.core.last_log_index == UINT64_MAX)
     return SALTS_ENOSPC;
   /* Give the current-term batch a chance to commit at its snapshot boundary.
@@ -638,19 +656,19 @@ static int validate_wal_proposal(m3_namespace_raft_adapter_v1_t *adapter,
   const m3_namespace_committed_change_v1_t next = {
       .index = status.core.last_log_index + 1u, .change = *command};
   if (status.core.applied_index == status.core.last_log_index)
-    return map_store_result(m3_namespace_local_store_validate_batch_v1(adapter->reads.store, &next, 1u));
+    return validate_proposal_batch(adapter->reads.store, &next, 1u, base);
 
   tr_raft_wal_recovery_t wal = {0};
   result = tr_raft_wal_storage_load(adapter->wal, &wal);
   if (result == SALTS_OK)
-    result = validate_after_pending(adapter->reads.store, &status.core, &wal, &next);
+    result = validate_after_pending(adapter->reads.store, &status.core, &wal, &next, base);
   tr_raft_wal_recovery_destroy(&wal);
   return result;
 }
 
-int m3_namespace_raft_propose_v1(
+static int propose_namespace_change(
     m3_namespace_raft_adapter_v1_t *adapter, uint64_t command_id,
-    const m3_namespace_raft_command_v1_t *command,
+    const m3_namespace_raft_command_v1_t *command, const m3_namespace_lookup_response_v1_t *base,
     tr_raft_operation_status_t *out_receipt) {
   uint8_t bytes[TR_RAFT_MAX_ENTRY_BYTES];
   size_t size = 0u;
@@ -667,7 +685,7 @@ int m3_namespace_raft_propose_v1(
     return SALTS_EINVAL;
   }
   if (adapter->wal) {
-    result = validate_wal_proposal(adapter, command);
+    result = validate_wal_proposal(adapter, command, base);
     if (result != SALTS_OK) return result;
   }
   proposal.command_id = command_id;
@@ -675,4 +693,87 @@ int m3_namespace_raft_propose_v1(
   proposal.data_length = size;
   return tr_raft_service_propose_with_receipt(adapter->service, &proposal,
                                               out_receipt);
+}
+
+int m3_namespace_raft_propose_v1(m3_namespace_raft_adapter_v1_t *adapter, uint64_t command_id,
+    const m3_namespace_raft_command_v1_t *command, tr_raft_operation_status_t *out_receipt) {
+  return propose_namespace_change(adapter, command_id, command, NULL, out_receipt);
+}
+
+static int append_placement(m3_object_manifest_v2_t *manifest,
+    const m3_object_manifest_placement_v1_t *placement, m3_object_manifest_placement_v1_t **added) {
+  if (placement->chunk_index >= manifest->chunk_count)
+    return SALTS_EINVAL;
+  for (size_t i = 0u; i < manifest->placement_count; ++i) {
+    const m3_object_manifest_placement_v1_t *existing = &manifest->placements[i];
+    if (existing->chunk_index == placement->chunk_index &&
+        memcmp(existing->store_node_id, placement->store_node_id, sizeof(existing->store_node_id)) == 0)
+      return memcmp(existing->receipt_digest, placement->receipt_digest,
+          sizeof(existing->receipt_digest)) == 0 ? SALTS_OK : SALTS_EINVAL;
+  }
+  /* The decoded input fits in one bounded Raft entry. */
+  const size_t count = manifest->placement_count + 1u;
+  m3_object_manifest_placement_v1_t *records = malloc(count * sizeof(*records));
+  if (!records) return SALTS_ENOMEM;
+  if (manifest->placement_count)
+    memcpy(records, manifest->placements, manifest->placement_count * sizeof(*records));
+  records[manifest->placement_count] = *placement;
+  *added = records;
+  manifest->placements = records;
+  manifest->placement_count = count;
+  return SALTS_OK;
+}
+
+int m3_namespace_raft_propose_placement_v1(m3_namespace_raft_adapter_v1_t *adapter,
+    uint64_t command_id, const m3_namespace_lookup_request_v1_t *name,
+    const m3_namespace_lookup_response_v1_t *base,
+    const m3_object_manifest_placement_v1_t *placement, tr_raft_operation_status_t *out_receipt) {
+  if (!out_receipt) return SALTS_EINVAL;
+  *out_receipt = (tr_raft_operation_status_t){0};
+  const m3_namespace_local_store_v1_t *store = m3_namespace_raft_wal_store_v1(adapter);
+  if (!store || !command_id || !name || !name->bucket || !name->bucket_size ||
+      !name->object_key || !name->object_key_size || !base || !base->linearizable ||
+      !base->applied_index || !base->manifest_bytes || !base->manifest_size || !placement)
+    return SALTS_EINVAL;
+  if (base->manifest_size > M3_NAMESPACE_RAFT_COMMAND_MAX_BYTES ||
+      base->manifest_size > store->max_manifest_bytes)
+    return SALTS_EMSGSIZE;
+  m3_object_manifest_owned_v2_t decoded = {0};
+  m3_object_manifest_result_t codec = m3_object_manifest_decode_v2(base->manifest_bytes,
+      base->manifest_size, store->max_object_bytes, store->max_chunks, SIZE_MAX, &decoded);
+  if (codec == M3_OBJECT_MANIFEST_CRYPTO_FAILED) return SALTS_EIO;
+  if (codec != M3_OBJECT_MANIFEST_OK)
+    return codec == M3_OBJECT_MANIFEST_RESOURCE_EXHAUSTED ? SALTS_ENOMEM : SALTS_EPROTO;
+
+  m3_object_manifest_v2_t updated = decoded.manifest;
+  m3_object_manifest_placement_v1_t *records = NULL;
+  int result = append_placement(&updated, placement, &records);
+  uint8_t *encoded = NULL;
+  size_t size = 0u;
+  if (result != SALTS_OK) goto done;
+  const size_t manifest_size = m3_object_manifest_encoded_size_v2(updated.chunk_count, updated.placement_count);
+  size_t frame_size = 0u;
+  if (!manifest_size || manifest_size > store->max_manifest_bytes ||
+      m3_namespace_raft_frame_size_v1(name->bucket_size, name->object_key_size, manifest_size,
+          &frame_size) != SALTS_OK) {
+    result = SALTS_EMSGSIZE;
+    goto done;
+  }
+  codec = m3_object_manifest_encode_v2(&updated, store->max_object_bytes, store->max_chunks,
+      SIZE_MAX, &encoded, &size);
+  if (codec != M3_OBJECT_MANIFEST_OK) {
+    result = codec == M3_OBJECT_MANIFEST_RESOURCE_EXHAUSTED ? SALTS_ENOMEM : SALTS_EINVAL;
+    if (codec == M3_OBJECT_MANIFEST_CRYPTO_FAILED) result = SALTS_EIO;
+    goto done;
+  }
+  m3_namespace_raft_command_v1_t command = {.type = M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT,
+      .bucket = name->bucket, .bucket_size = name->bucket_size, .object_key = name->object_key,
+      .object_key_size = name->object_key_size, .manifest_bytes = encoded, .manifest_size = size};
+  memcpy(command.tenant_id, name->tenant_id, sizeof(command.tenant_id));
+  result = propose_namespace_change(adapter, command_id, &command, base, out_receipt);
+done:
+  m3_object_manifest_bytes_free_v2(encoded);
+  free(records);
+  m3_object_manifest_owned_destroy_v2(&decoded);
+  return result;
 }

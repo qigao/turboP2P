@@ -89,6 +89,13 @@ m3_namespace_local_result_t m3_namespace_local_store_validate_batch_v1(
     m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
     size_t entry_count);
 
+/** Validate a pending prefix followed by a placement update. The name must
+ * still contain the borrowed base bytes and predate or match its read index. CONFLICT or
+ * NOT_FOUND requires a fresh lookup. All staged changes are rolled back. */
+m3_namespace_local_result_t m3_namespace_local_store_validate_repair_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
+    size_t entry_count, const m3_namespace_lookup_response_v1_t *base);
+
 /**
  * Commit a batch to the existing namespace snapshot under root. The exclusive
  * owner must have provisioned or loaded the namespace at root. A successful

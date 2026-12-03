@@ -357,6 +357,22 @@ static void check_read_poll(cluster_node_t *node, size_t expected) {
   check_equal(completed, expected);
 }
 
+static m3_namespace_lookup_response_v1_t read_repair_base(cluster_t *cluster, lookup_capture_t *capture) {
+  cluster_node_t *leader = &cluster->nodes[FIRST_VOTER - 1u];
+  const m3_namespace_lookup_adapter_v1_t lookup = m3_namespace_raft_lookup_adapter_v1(leader->adapter);
+  *capture = (lookup_capture_t){0};
+  check_equal(lookup.start(lookup.context, &lookup_request, capture_lookup, capture), M3_NAMESPACE_LOOKUP_OK);
+  drain_messages(cluster);
+  check_read_poll(leader, 1u);
+  check_equal(capture->result, M3_NAMESPACE_LOOKUP_OK);
+  check_equal(capture->calls, 1u);
+  check_true(capture->has_response && capture->linearizable);
+  check_true(capture->manifest_size <= sizeof(capture->manifest_bytes));
+  return (m3_namespace_lookup_response_v1_t){.manifest_bytes = capture->manifest_bytes,
+      .manifest_size = capture->manifest_size, .linearizable = capture->linearizable,
+      .applied_index = capture->applied_index};
+}
+
 static void wait_for_deadline(uint64_t deadline) {
   for (uint64_t now = monotonic_ms(); now < deadline; now = monotonic_ms()) {
     check_true(now != 0u);
@@ -491,6 +507,141 @@ spec("M3 namespace across three TurboRaft WAL voters") {
     check_equal(node_close(leader), SALTS_OK);
     node_open(&cluster, FIRST_VOTER, false);
     check_committed(leader, overwrite.index, &cluster.updated);
+  }
+
+  it("preserves both repairs across a stale writer, quorum application and WAL replay") {
+    const uint64_t initial = elect_and_commit(&cluster);
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    lookup_capture_t capture;
+    m3_namespace_lookup_response_v1_t base = read_repair_base(&cluster, &capture);
+    check_equal(base.applied_index, initial);
+    const m3_object_manifest_placement_v1_t placements[] = {
+        {.chunk_index = 0u, .store_node_id = {2u}, .receipt_digest = {22u}},
+        {.chunk_index = 0u, .store_node_id = {1u}, .receipt_digest = {11u}}};
+    tr_raft_operation_status_t first = {0}, second = {0};
+    /* A pending PUT for a different name must allow this repair. */
+    const m3_namespace_raft_command_v1_t other = {.type = M3_NAMESPACE_CHANGE_PUT, .tenant_id = {8u},
+        .bucket = bucket, .bucket_size = sizeof(bucket) - 1u, .object_key = key,
+        .object_key_size = sizeof(key) - 1u, .manifest_bytes = cluster.original.bytes,
+        .manifest_size = cluster.original.size};
+    check_equal(m3_namespace_raft_propose_v1(leader->adapter, 2u, &other, &second), SALTS_OK);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 3u, &lookup_request,
+        &base, &placements[0], &first), SALTS_OK);
+    check_equal(first.state, TR_RAFT_OPERATION_PENDING);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 4u, &lookup_request,
+        &base, &placements[1], &second), SALTS_EBUSY);
+    check_equal(second.index, 0u);
+    check_equal(node_status(leader).last_log_index, first.index);
+    check_committed(leader, initial, &cluster.original);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 4u, &lookup_request,
+        &base, &placements[1], &second), SALTS_EBUSY);
+    base = read_repair_base(&cluster, &capture);
+    check_equal(base.applied_index, first.index);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 4u, &lookup_request,
+        &base, &placements[1], &second), SALTS_OK);
+    check_equal(second.index, first.index + 1u);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    tr_raft_operation_status_t status;
+    check_equal(tr_raft_service_operation_status(node_service(leader), second.term, second.index,
+        &status), SALTS_OK);
+    check_equal(status.state, TR_RAFT_OPERATION_APPLIED);
+
+    /* Encode the expected two placements independently from the proposal. */
+    m3_object_manifest_owned_v2_t expected = {0};
+    check_equal(m3_object_manifest_decode_v2(cluster.original.bytes, cluster.original.size,
+        1024u, 4u, 2u, &expected), M3_OBJECT_MANIFEST_OK);
+    expected.manifest.placements = placements;
+    expected.manifest.placement_count = 2u;
+    check_equal(m3_object_manifest_encode_v2(&expected.manifest, 1024u, 4u, 2u,
+        &cluster.replacement.bytes, &cluster.replacement.size), M3_OBJECT_MANIFEST_OK);
+    m3_object_manifest_owned_destroy_v2(&expected);
+    for (size_t i = 0u; i < VOTER_COUNT; ++i)
+      check_committed(&cluster.nodes[i], second.index, &cluster.replacement);
+    cluster_node_t *follower = &cluster.nodes[THIRD_VOTER - 1u];
+    check_equal(node_close(follower), SALTS_OK);
+    node_open(&cluster, THIRD_VOTER, false);
+    check_committed(follower, second.index, &cluster.replacement);
+
+    base = read_repair_base(&cluster, &capture);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 5u, &lookup_request,
+        &base, &placements[0], &first), SALTS_OK);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(leader, first.index, &cluster.replacement);
+    m3_object_manifest_placement_v1_t collision = placements[0];
+    collision.receipt_digest[0]++;
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 6u, &lookup_request,
+        &base, &collision, &second), SALTS_EINVAL);
+    const tr_raft_operation_status_t overwrite = propose_put(leader, 6u, &cluster.updated);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 7u, &lookup_request,
+        &base, &placements[0], &second), SALTS_EBUSY);
+    check_equal(node_status(leader).last_log_index, overwrite.index);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_committed(leader, overwrite.index, &cluster.updated);
+  }
+
+  it("requires a fresh read when a name is deleted and recreated with identical content") {
+    elect_and_commit(&cluster);
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    lookup_capture_t capture;
+    m3_namespace_lookup_response_v1_t base = read_repair_base(&cluster, &capture);
+    const m3_object_manifest_placement_v1_t placement = {.store_node_id = {1u}, .receipt_digest = {11u}};
+    const m3_namespace_raft_command_v1_t remove = {.type = M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE,
+        .tenant_id = {9u}, .bucket = bucket, .bucket_size = sizeof(bucket) - 1u,
+        .object_key = key, .object_key_size = sizeof(key) - 1u};
+    tr_raft_operation_status_t receipt;
+    check_equal(m3_namespace_raft_propose_v1(leader->adapter, 2u, &remove, &receipt), SALTS_OK);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 3u, &lookup_request,
+        &base, &placement, &receipt), SALTS_EBUSY);
+    const tr_raft_operation_status_t recreated = propose_put(leader, 3u, &cluster.original);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 4u, &lookup_request,
+        &base, &placement, &receipt), SALTS_EBUSY);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 4u, &lookup_request,
+        &base, &placement, &receipt), SALTS_EBUSY);
+    check_equal(node_status(leader).last_log_index, recreated.index);
+    base = read_repair_base(&cluster, &capture);
+    check_equal(base.applied_index, recreated.index);
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 4u, &lookup_request,
+        &base, &placement, &receipt), SALTS_OK);
+    drain_messages(&cluster);
+    tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    check_equal(node_status(leader).applied_index, receipt.index);
+  }
+
+  it("rejects a repair that would exceed the Raft entry bound before appending") {
+    const uint64_t initial = elect_and_commit(&cluster);
+    cluster_node_t *leader = &cluster.nodes[FIRST_VOTER - 1u];
+    lookup_capture_t capture;
+    m3_namespace_lookup_response_v1_t base = read_repair_base(&cluster, &capture);
+    m3_object_manifest_placement_v1_t placement = {.store_node_id = {1u}, .receipt_digest = {11u}};
+    tr_raft_operation_status_t receipt;
+    base.linearizable = 0u;
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 2u, &lookup_request,
+        &base, &placement, &receipt), SALTS_EINVAL);
+    check_equal(node_status(leader).last_log_index, initial);
+    /* A one-chunk manifest and these key lengths fit three store records. */
+    for (uint8_t store = 1u; store <= 3u; ++store) {
+      placement.store_node_id[0] = store;
+      placement.receipt_digest[0] = store;
+      base = read_repair_base(&cluster, &capture);
+      check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 1u + store, &lookup_request,
+          &base, &placement, &receipt), SALTS_OK);
+      drain_messages(&cluster);
+      tick(&cluster, FIRST_VOTER, HEARTBEAT_TICKS);
+    }
+    const uint64_t last = receipt.index;
+    base = read_repair_base(&cluster, &capture);
+    placement.store_node_id[0] = 4u;
+    check_equal(m3_namespace_raft_propose_placement_v1(leader->adapter, 5u, &lookup_request,
+        &base, &placement, &receipt), SALTS_EMSGSIZE);
+    check_equal(receipt.index, 0u);
+    check_equal(node_status(leader).last_log_index, last);
   }
 
   it("preserves a recoverable WAL when a replacement checkpoint would keep a suffix") {

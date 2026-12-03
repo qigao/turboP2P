@@ -1448,3 +1448,27 @@ mismatch returns `MESH_ERR_CONFLICT`.
 the local namespace, reopens the snapshot and verifies the manifest. Automatic
 repair dispatch and replicated placement publication remain open in
 [#88](https://github.com/qigao/turboP2P/issues/88).
+
+## T1b.3d.10w — Publish repair receipts through Raft
+
+The authorized repair owner retains the bytes and applied index from a
+linearizable lookup of the target name. It verifies the remote receipt for
+the intended store and the chunk in that manifest, then supplies the resulting
+placement and lookup to `m3_namespace_raft_propose_placement_v1` on the WAL
+leader. Retain a copy of the lookup bytes when work continues after the
+lookup callback. A successful proposal returns a term and log index. Wait
+for `TR_RAFT_OPERATION_APPLIED` at that pair before reporting publication.
+
+The leader checks the name after staging its pending log entries. Both the
+manifest bytes and the name's last change must agree with the pinned read.
+A pending write to another name can proceed independently. If the same name
+is updated, deleted or recreated, the repair returns `SALTS_EBUSY`. Read
+the name again after Raft progresses and verify the receipt against that
+version before retrying. A restored snapshot uses its applied index as the
+last change for each restored name, so an older pin may also need refreshing.
+
+The proposal uses the existing V2 manifest and `UPDATE_PLACEMENT` command.
+It retains previous placements and appends one receipt reference. Reaffirming
+an identical reference produces a new Raft receipt for the same manifest.
+A conflicting digest for an existing chunk/store pair returns `SALTS_EINVAL`.
+An entry that exceeds the namespace or Raft size limit returns `SALTS_EMSGSIZE`.

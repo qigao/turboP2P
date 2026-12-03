@@ -537,7 +537,8 @@ static m3_namespace_local_result_t apply_change(m3_namespace_local_store_v1_t *s
 
 static m3_namespace_local_result_t namespace_apply_batch(
     m3_namespace_local_store_v1_t *store, const char *root,
-    const m3_namespace_committed_change_v1_t *entries, size_t entry_count, bool validate_only) {
+    const m3_namespace_committed_change_v1_t *entries, size_t entry_count, bool validate_only,
+    const m3_namespace_lookup_response_v1_t *base) {
   if (!store || !store->open || !entries || !entry_count)
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
   if (!validate_only && !root && entry_count == 1u)
@@ -545,6 +546,9 @@ static m3_namespace_local_result_t namespace_apply_batch(
   if (entry_count > SIZE_MAX / sizeof(*entries) ||
       entry_count > SIZE_MAX / sizeof(m3_namespace_entry_undo_t))
     return M3_NAMESPACE_LOCAL_RESOURCE_EXHAUSTED;
+  if (base && (!base->manifest_bytes || !base->manifest_size || !base->linearizable || !base->applied_index ||
+      entries[entry_count - 1u].change.type != M3_NAMESPACE_CHANGE_UPDATE_PLACEMENT))
+    return M3_NAMESPACE_LOCAL_INVALID_ARG;
 
   m3_namespace_entry_undo_t single = {0};
   m3_namespace_entry_undo_t *undo = entry_count == 1u
@@ -560,6 +564,14 @@ static m3_namespace_local_result_t namespace_apply_batch(
     result = apply_change(store, &entries[applied], &undo[applied]);
     if (result != M3_NAMESPACE_LOCAL_OK)
       break;
+  }
+  if (result == M3_NAMESPACE_LOCAL_OK && base) {
+    /* The final undo record holds this name's exact value after the pending
+     * prefix, including earlier writes to the same name within the batch. */
+    const m3_namespace_local_entry_t *prior = &undo[entry_count - 1u].before;
+    if (prior->committed_index > base->applied_index || prior->manifest_size != base->manifest_size ||
+        memcmp(prior->manifest_bytes, base->manifest_bytes, prior->manifest_size) != 0)
+      result = M3_NAMESPACE_LOCAL_CONFLICT;
   }
   /* The exclusive owner can serialize the staged state before publishing it. */
   if (result == M3_NAMESPACE_LOCAL_OK && root)
@@ -585,13 +597,20 @@ static m3_namespace_local_result_t namespace_apply_batch(
 m3_namespace_local_result_t m3_namespace_local_store_apply_batch_v1(
     m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
     size_t entry_count) {
-  return namespace_apply_batch(store, NULL, entries, entry_count, false);
+  return namespace_apply_batch(store, NULL, entries, entry_count, false, NULL);
 }
 
 m3_namespace_local_result_t m3_namespace_local_store_validate_batch_v1(
     m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
     size_t entry_count) {
-  return namespace_apply_batch(store, NULL, entries, entry_count, true);
+  return namespace_apply_batch(store, NULL, entries, entry_count, true, NULL);
+}
+
+m3_namespace_local_result_t m3_namespace_local_store_validate_repair_v1(
+    m3_namespace_local_store_v1_t *store, const m3_namespace_committed_change_v1_t *entries,
+    size_t entry_count, const m3_namespace_lookup_response_v1_t *base) {
+  if (!base) return M3_NAMESPACE_LOCAL_INVALID_ARG;
+  return namespace_apply_batch(store, NULL, entries, entry_count, true, base);
 }
 
 m3_namespace_local_result_t m3_namespace_local_store_commit_batch_v1(
@@ -599,7 +618,7 @@ m3_namespace_local_result_t m3_namespace_local_store_commit_batch_v1(
     const m3_namespace_committed_change_v1_t *entries, size_t entry_count) {
   if (!root || !root[0])
     return M3_NAMESPACE_LOCAL_INVALID_ARG;
-  return namespace_apply_batch(store, root, entries, entry_count, false);
+  return namespace_apply_batch(store, root, entries, entry_count, false, NULL);
 }
 
 static m3_namespace_lookup_result_t

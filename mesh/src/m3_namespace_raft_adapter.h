@@ -3,6 +3,7 @@
 
 #include "m3_namespace_raft_command.h"
 #include "m3_namespace_read_index.h"
+#include "m3_object_manifest.h"
 
 #include <turboraft/raft_service.h>
 #include <turboraft/raft_wal_storage.h>
@@ -133,6 +134,19 @@ int m3_namespace_raft_propose_v1(
     m3_namespace_raft_adapter_v1_t *adapter, uint64_t command_id,
     const m3_namespace_raft_command_v1_t *command,
     tr_raft_operation_status_t *out_receipt);
+
+/** Append one verified placement to the pinned manifest on the WAL leader.
+ * The authorized repair owner supplies a linearizable lookup for name and
+ * a placement verified for its exact chunk and intended store. Inputs are
+ * borrowed during the call. EBUSY requires fresh lookup and revalidation
+ * after Raft progress. EMSGSIZE means the updated entry exceeds the bound.
+ * An identical placement can be reaffirmed with a new Raft receipt. A
+ * different digest for an existing chunk/store pair returns EINVAL.
+ * Only APPLIED at the returned term and index confirms publication. */
+int m3_namespace_raft_propose_placement_v1(m3_namespace_raft_adapter_v1_t *adapter,
+    uint64_t command_id, const m3_namespace_lookup_request_v1_t *name,
+    const m3_namespace_lookup_response_v1_t *base,
+    const m3_object_manifest_placement_v1_t *placement, tr_raft_operation_status_t *out_receipt);
 
 #ifdef __cplusplus
 }
