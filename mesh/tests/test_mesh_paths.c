@@ -18,7 +18,7 @@
 #include "mesh_multi_network_internal.h"
 #ifdef MESH_TEST_ROUTED_OBJECT
 #include "m3_chunk_stream.h"
-#include "m3_repair_plan.h"
+#include "m3_repair_batch.h"
 #include "m3_namespace_local_store.h"
 #include "m3_object_snapshot.h"
 #include "m3_object_transfer.h"
@@ -4209,6 +4209,17 @@ static void publish_access_scope(mesh_fabric_t *f[3],mesh_mgmt_service_publisher
     }
 }
 #ifdef MESH_TEST_ROUTED_OBJECT
+typedef struct {
+    m3_repair_batch_v1_t batch;
+    m3_repair_action_v1_t actions[2];
+    m3_repair_stores_v1_t stores;
+    m3_object_manifest_v2_t manifest;
+    m3_chunk_cid_v1_t chunks[2];
+    mesh_stream_bind_claims_v1_t acquisitions[2];
+    m3_chunk_receipt_v1_t issued[2];
+    m3_object_manifest_placement_v1_t placements[2];
+} routed_repair_batch;
+
 /* The gateway's pinned manifest initially has no placement. Dispatch from its
  * configured local CAS to a distinct authorized store and retain the target's
  * signed receipt for the independently authorized return stream. */
@@ -4218,7 +4229,7 @@ static void dispatch_local_repair(mesh_fabric_t *f[3], mesh_service_access_t *ac
     m3_chunk_store_v1_t *target_store, m3_chunk_stream_import_v1_t *importer,
     const m3_chunk_cid_v1_t *cid, const mesh_service_claim_v1_t *claim, uint64_t *source_grant,
     mesh_stream_mgmt_ticket_request_v1_t *ticket, mesh_stream_transport_config_v1_t stream,
-    const uint8_t signer[32], m3_chunk_receipt_v1_t *receipt) {
+    const uint8_t signer[32], const uint8_t source_bytes[1200], routed_repair_batch *repair) {
     const m3_repair_stores_v1_t stores = {.count = 2u,
         .node_ids = {claim->initiator_node_id, claim->responder_node_id}};
     m3_object_manifest_v2_t manifest = {.version = M3_OBJECT_MANIFEST_VERSION_2,
@@ -4250,45 +4261,98 @@ static void dispatch_local_repair(mesh_fabric_t *f[3], mesh_service_access_t *ac
     mesh_service_access_info_v1_t info;
     check_equal(mesh_service_access_query_v1(access[0], &key, &info), MESH_ERR_NOT_FOUND);
     source.store = source_store;
-    check_equal(m3_repair_start_local_v1(&sender, &source, &manifest, &stores, action, claim,
-        *source_grant, ticket, &stream), MESH_OK);
-    check_equal(mesh_service_authority_revoke_v1(auth[0], *source_grant), MESH_OK);
-    check_equal(mesh_service_authority_grant_v1(auth[0], claim, backend, source_grant), MESH_OK);
-    check_equal(m3_chunk_stream_sender_progress_v1(&sender), MESH_ERR_UNAUTHORIZED);
-    check_equal(sender.sent_offset, 0u);
-    check_equal(m3_chunk_stream_sender_destroy_v1(&sender), MESH_OK);
-
-    stream.receiver.stream_epoch = ++ticket->stream_epoch;
-    key = routed_control_key(ticket);
-    m3_chunk_stream_import_destroy_v1(importer);
-    check_equal(m3_chunk_stream_import_init_v1(importer, target_store, auth[2], claim,
-        mesh_service_authority_authorize_v1(auth[2], claim), monotonic_ms()+30000u,
-        cid, source.max_chunk_bytes, &stream, ticket->admission_generation), MESH_OK);
-    check_equal(m3_repair_start_local_v1(&sender, &source, &manifest, &stores, action, claim,
-        *source_grant, ticket, &stream), MESH_OK);
-    mesh_transport_endpoint_handle_v1_t incoming = {0};
-    uint64_t deadline = monotonic_ms()+10000u;
-    while (sender.state != M3_CHUNK_SENDER_DONE || !incoming.registry) {
-        check_true(monotonic_ms() < deadline);
-        pump_access(f, access);
-        if (!incoming.registry) {
-            int rc = mesh_service_access_accept_v1(access[2], claim->initiator_node_id, &key, &incoming);
-            check_true(rc == MESH_OK || rc == MESH_ERR_NOT_FOUND || rc == MESH_ERR_BUSY);
+    repair->stores = stores;
+    repair->chunks[0] = repair->chunks[1] = *cid;
+    /* The same bytes occur twice in the object. Only the acquisition ID
+     * distinguishes the two receipts for this store and CID. */
+    uint8_t object[2400];
+    memcpy(object, source_bytes, 1200u);
+    memcpy(object + 1200u, source_bytes, 1200u);
+    repair->manifest = manifest;
+    repair->manifest.chunks = repair->chunks;
+    repair->manifest.chunk_count = 2u;
+    check_equal(m3_chunk_cid_calculate_v1(object, sizeof(object), &repair->manifest.object_cid),
+        M3_CHUNK_STORE_OK);
+    mesh_stream_bind_claims_v1_t acquisition = {.service = claim->service,
+        .stream_epoch = ticket->stream_epoch, .admission_generation = ticket->admission_generation};
+    memcpy(acquisition.mesh_id_hash, claim->mesh_id_hash, sizeof(acquisition.mesh_id_hash));
+    memcpy(acquisition.initiator_node_id, claim->initiator_node_id, sizeof(acquisition.initiator_node_id));
+    memcpy(acquisition.initiator_principal_key, claim->initiator_principal_key, sizeof(acquisition.initiator_principal_key));
+    memcpy(acquisition.responder_node_id, claim->responder_node_id, sizeof(acquisition.responder_node_id));
+    memcpy(acquisition.responder_principal_key, claim->responder_principal_key, sizeof(acquisition.responder_principal_key));
+    memcpy(acquisition.stream_id, ticket->stream_id, sizeof(acquisition.stream_id));
+    m3_repair_batch_v1_t *batch = &repair->batch;
+    check_equal(m3_repair_batch_init_v1(batch, &source, &repair->manifest, &repair->stores,
+        claim->initiator_node_id, 1u, repair->actions, 1u), M3_REPAIR_RESOURCE_EXHAUSTED);
+    check_null(batch->manifest);
+    for (size_t stop = 0; stop < 2u; ++stop) {
+        check_equal(m3_repair_batch_init_v1(batch, &source, &repair->manifest, &repair->stores,
+            claim->initiator_node_id, 1u, repair->actions, 2u), M3_REPAIR_OK);
+        stream.receiver.stream_epoch = ++acquisition.stream_epoch;
+        check_equal(m3_repair_batch_start_next_v1(batch, &acquisition, *source_grant, ticket->ttl_ms, &stream), MESH_OK);
+        check_equal(m3_repair_batch_destroy_v1(batch), MESH_ERR_BUSY);
+        int terminal = MESH_ERR_CLOSED;
+        if (stop == 0u) {
+            check_equal(m3_repair_batch_cancel_v1(batch, 1u), MESH_ERR_BUSY);
+        } else {
+            check_equal(mesh_service_authority_revoke_v1(auth[0], *source_grant), MESH_OK);
+            check_equal(mesh_service_authority_grant_v1(auth[0], claim, backend, source_grant), MESH_OK);
+            terminal = MESH_ERR_UNAUTHORIZED;
         }
-        int rc = m3_chunk_stream_sender_progress_v1(&sender);
-        check_true(rc == MESH_OK || rc == MESH_ERR_BUSY);
+        check_equal(m3_repair_batch_progress_v1(batch), terminal);
+        check_equal(m3_repair_batch_start_next_v1(batch, &acquisition, *source_grant, ticket->ttl_ms, &stream), terminal);
+        check_equal(batch->sent, 0u);
+        check_equal(batch->confirmed, 0u);
+        check_equal(m3_repair_batch_destroy_v1(batch), MESH_OK);
     }
-    check_equal(sender.result, MESH_OK);
-    check_equal(sender.sent_offset, cid->size);
-    int released = MESH_ERR_BUSY;
-    while (released == MESH_ERR_BUSY && monotonic_ms() < deadline) {
-        pump_access(f, access);
-        released = mesh_transport_endpoint_release_v1(endpoints[2], incoming);
+    check_equal(m3_repair_batch_init_v1(batch, &source, &repair->manifest, &repair->stores,
+        claim->initiator_node_id, 1u, repair->actions, 2u), M3_REPAIR_OK);
+    check_equal(batch->count, 2u);
+    for (size_t i = 0; i < batch->count; ++i) {
+        ticket->stream_epoch = stream.receiver.stream_epoch = ++acquisition.stream_epoch;
+        repair->acquisitions[i] = acquisition;
+        if (i == 1u) {
+            check_equal(m3_repair_batch_start_next_v1(batch, &acquisition, *source_grant - 1u, ticket->ttl_ms,
+                &stream), MESH_ERR_UNAUTHORIZED);
+            check_equal(batch->sent, 1u);
+            check_equal(batch->sender.state, M3_CHUNK_SENDER_EMPTY);
+            mesh_stream_bind_claims_v1_t reused = repair->acquisitions[0];
+            reused.service.service_id[0] ^= 1u;
+            check_equal(m3_repair_batch_start_next_v1(batch, &reused, *source_grant, ticket->ttl_ms,
+                &stream), MESH_ERR_ALREADY_EXISTS);
+        }
+        key = routed_control_key(ticket);
+        m3_chunk_stream_import_destroy_v1(importer);
+        check_equal(m3_chunk_stream_import_init_v1(importer, target_store, auth[2], claim,
+            mesh_service_authority_authorize_v1(auth[2], claim), monotonic_ms()+30000u,
+            cid, source.max_chunk_bytes, &stream, ticket->admission_generation), MESH_OK);
+        check_equal(m3_repair_batch_start_next_v1(batch, &acquisition, *source_grant, ticket->ttl_ms, &stream), MESH_OK);
+        check_equal(m3_repair_batch_start_next_v1(batch, &acquisition, *source_grant, ticket->ttl_ms, &stream), MESH_ERR_BUSY);
+        mesh_transport_endpoint_handle_v1_t incoming = {0};
+        uint64_t deadline = monotonic_ms()+10000u;
+        while (batch->sent == i || !incoming.registry) {
+            check_true(monotonic_ms() < deadline);
+            pump_access(f, access);
+            if (!incoming.registry) {
+                int rc = mesh_service_access_accept_v1(access[2], claim->initiator_node_id, &key, &incoming);
+                check_true(rc == MESH_OK || rc == MESH_ERR_NOT_FOUND || rc == MESH_ERR_BUSY);
+            }
+            check_equal(m3_repair_batch_progress_v1(batch), MESH_ERR_BUSY);
+        }
+        int released = MESH_ERR_BUSY;
+        while (released == MESH_ERR_BUSY && monotonic_ms() < deadline) {
+            pump_access(f, access);
+            released = mesh_transport_endpoint_release_v1(endpoints[2], incoming);
+        }
+        check_equal(released, MESH_OK);
+        check_equal(batch->sent, i + 1u);
+        check_equal(batch->confirmed, 0u);
+        check_equal(importer->created, i == 0u);
+        check_equal(m3_chunk_stream_import_receipt_v1(importer, signer, &repair->issued[i]), MESH_OK);
+        check_equal(m3_repair_batch_start_next_v1(batch, &acquisition, *source_grant, ticket->ttl_ms, &stream),
+            i == 0u ? MESH_ERR_ALREADY_EXISTS : MESH_ERR_NOT_FOUND);
     }
-    check_equal(released, MESH_OK);
-    check_equal(importer->created, 1u);
-    check_equal(m3_chunk_stream_import_receipt_v1(importer, signer, receipt), MESH_OK);
-    check_equal(m3_chunk_stream_sender_destroy_v1(&sender), MESH_OK);
+    check_equal(m3_repair_batch_destroy_v1(batch), MESH_ERR_BUSY);
 }
 /* Same authorized CID, distinct acquisition keys. Real endpoints are
  * obtained through Service Access and both native owners are drained. */
@@ -4407,22 +4471,23 @@ static void pin_receipt_manifest(m3_namespace_lookup_result_t result,
 /* The metadata owner adds the receipt to the original name and reloads
  * the committed manifest from disk. The original local CAS was seeded without
  * a receipt, so it has no placement in the starting manifest. */
-static void commit_received_placement(const m3_object_manifest_v2_t *original,
-    const m3_object_manifest_placement_v1_t *placement, const uint8_t *other_store_id) {
+static void commit_received_placements(const m3_object_manifest_v2_t *original,
+    const m3_object_manifest_placement_v1_t *placements, size_t count, const uint8_t *other_store_id) {
     char *root = tt_make_temp_dir("mesh-repair-placement");
     check_not_null(root);
-    const size_t limit = m3_object_manifest_encoded_size_v2(1u, 1u);
+    const size_t chunks = original->chunk_count;
+    const size_t limit = m3_object_manifest_encoded_size_v2(chunks, count);
     gateway_pull_namespace ns = {0};
     check_equal(m3_namespace_local_store_init_v1(&ns.names, 1u, 1u, 1u, limit,
-        original->object_cid.size, 1u), M3_NAMESPACE_LOCAL_OK);
+        original->object_cid.size, chunks), M3_NAMESPACE_LOCAL_OK);
     const m3_namespace_lookup_request_v1_t name = {.tenant_id = {1u},
         .bucket = (const uint8_t *)"b", .bucket_size = 1u, .object_key = (const uint8_t *)"k",
         .object_key_size = 1u, .require_linearizable = 1u};
     uint8_t *encoded = NULL;
     size_t size = 0u;
-    check_equal(m3_object_manifest_encode_v2(original, original->object_cid.size, 1u, 1u,
+    check_equal(m3_object_manifest_encode_v2(original, original->object_cid.size, chunks, count,
         &encoded, &size), M3_OBJECT_MANIFEST_OK);
-    uint64_t committed_index = 2u;
+    uint64_t committed_index = 1u;
 #ifdef M3_GATEWAY_HAS_RAFT
     gateway_pull_open_raft(&ns, root, true);
     m3_namespace_raft_command_v1_t put = {.type = M3_NAMESPACE_RAFT_COMMAND_PUT,
@@ -4432,52 +4497,57 @@ static void commit_received_placement(const m3_object_manifest_v2_t *original,
     tr_raft_operation_status_t receipt;
     check_equal(m3_namespace_raft_propose_v1(ns.raft, 1u, &put, &receipt), SALTS_OK);
     check_equal(receipt.state, TR_RAFT_OPERATION_APPLIED);
-    m3_namespace_lookup_response_v1_t base = {.manifest_bytes = encoded, .manifest_size = size};
-    check_equal(ns.lookup.start(ns.lookup.context, &name, pin_receipt_manifest, &base),
-        M3_NAMESPACE_LOOKUP_OK);
-    size_t completed = 0u;
-    check_equal(m3_namespace_raft_adapter_poll_v1(ns.raft, &completed), SALTS_OK);
-    check_equal(completed, 1u);
-    check_equal(m3_namespace_raft_propose_placement_v1(ns.raft, 2u, &name, &base, placement, &receipt),
-        SALTS_OK);
-    check_equal(receipt.state, TR_RAFT_OPERATION_APPLIED);
-    committed_index = receipt.index;
-    check_equal(m3_namespace_raft_adapter_close_v1(&ns.raft), SALTS_OK);
 #else
     check_equal(m3_namespace_local_store_commit_put_v1(&ns.names, root, name.tenant_id,
         name.bucket, name.bucket_size, name.object_key, name.object_key_size, encoded, size),
         M3_NAMESPACE_LOCAL_OK);
 #endif
-    m3_object_manifest_bytes_free_v2(encoded);
-
     m3_object_manifest_v2_t updated = *original;
-    updated.placements = placement;
-    updated.placement_count = 1u;
-    const m3_repair_stores_v1_t stores = {.count = 2u,
-        .node_ids = {placement->store_node_id, other_store_id}};
-    m3_repair_action_v1_t action;
-    size_t count = 0;
-    check_equal(m3_repair_plan_targets_v1(&updated, &stores, 2u, &action, 1u, &count), M3_REPAIR_OK);
-    check_equal(count, 1u);
-    check_equal(action.chunk_index, 0u);
-    check_equal(action.target_store_index, 1u);
-    check_equal(m3_object_manifest_encode_v2(&updated, original->object_cid.size, 1u, 1u,
-        &encoded, &size), M3_OBJECT_MANIFEST_OK);
-#ifndef M3_GATEWAY_HAS_RAFT
-    m3_namespace_committed_change_v1_t change = {.index = committed_index,
-        .change = {.type = M3_NAMESPACE_CHANGE_UPDATE_PLACEMENT,
-            .bucket = name.bucket, .bucket_size = name.bucket_size,
-            .object_key = name.object_key, .object_key_size = name.object_key_size,
-            .manifest_bytes = encoded, .manifest_size = size}};
-    memcpy(change.change.tenant_id, name.tenant_id, sizeof(name.tenant_id));
-    check_equal(m3_namespace_local_store_commit_batch_v1(&ns.names, root, &change, 1u), M3_NAMESPACE_LOCAL_OK);
+    updated.placements = placements;
+    for (size_t i = 0; i < count; ++i) {
+#ifdef M3_GATEWAY_HAS_RAFT
+        m3_namespace_lookup_response_v1_t base = {.manifest_bytes = encoded, .manifest_size = size};
+        check_equal(ns.lookup.start(ns.lookup.context, &name, pin_receipt_manifest, &base),
+            M3_NAMESPACE_LOOKUP_OK);
+        size_t completed = 0u;
+        check_equal(m3_namespace_raft_adapter_poll_v1(ns.raft, &completed), SALTS_OK);
+        check_equal(completed, 1u);
+        check_equal(m3_namespace_raft_propose_placement_v1(ns.raft, i+2u, &name, &base, &placements[i],
+            &receipt), SALTS_OK);
+        check_equal(receipt.state, TR_RAFT_OPERATION_APPLIED);
+        committed_index = receipt.index;
 #endif
+        m3_object_manifest_bytes_free_v2(encoded);
+        updated.placement_count = i + 1u;
+        check_equal(m3_object_manifest_encode_v2(&updated, original->object_cid.size, chunks, count,
+            &encoded, &size), M3_OBJECT_MANIFEST_OK);
+#ifndef M3_GATEWAY_HAS_RAFT
+        m3_namespace_committed_change_v1_t change = {.index = ++committed_index,
+            .change = {.type = M3_NAMESPACE_CHANGE_UPDATE_PLACEMENT,
+                .bucket = name.bucket, .bucket_size = name.bucket_size, .object_key = name.object_key,
+                .object_key_size = name.object_key_size, .manifest_bytes = encoded, .manifest_size = size}};
+        memcpy(change.change.tenant_id, name.tenant_id, sizeof(name.tenant_id));
+        check_equal(m3_namespace_local_store_commit_batch_v1(&ns.names, root, &change, 1u), M3_NAMESPACE_LOCAL_OK);
+#endif
+    }
+#ifdef M3_GATEWAY_HAS_RAFT
+    check_equal(m3_namespace_raft_adapter_close_v1(&ns.raft), SALTS_OK);
+#endif
+    const m3_repair_stores_v1_t stores = {.count = 2u, .node_ids = {placements[0].store_node_id, other_store_id}};
+    m3_repair_action_v1_t actions[2];
+    size_t missing = 0u;
+    check_equal(m3_repair_plan_targets_v1(&updated, &stores, 2u, actions, 2u, &missing), M3_REPAIR_OK);
+    check_equal(missing, chunks);
+    for (size_t i = 0; i < missing; ++i) {
+        check_equal(actions[i].chunk_index, i);
+        check_equal(actions[i].target_store_index, 1u);
+    }
     m3_chunk_cid_v1_t expected, loaded = {0};
     check_equal(m3_chunk_cid_calculate_v1(encoded, size, &expected), M3_CHUNK_STORE_OK);
     m3_object_manifest_bytes_free_v2(encoded);
     m3_namespace_local_store_destroy_v1(&ns.names);
     check_equal(m3_namespace_local_store_init_v1(&ns.names, 1u, 1u, 1u, limit,
-        original->object_cid.size, 1u), M3_NAMESPACE_LOCAL_OK);
+        original->object_cid.size, chunks), M3_NAMESPACE_LOCAL_OK);
 #ifdef M3_GATEWAY_HAS_RAFT
     gateway_pull_open_raft(&ns, root, false);
 #else
@@ -4501,7 +4571,7 @@ static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *ac
     const mesh_stream_bind_claims_v1_t *original,const m3_chunk_cid_v1_t *cid,
     const mesh_service_claim_v1_t *reverse,const uint8_t encoded[M3_CHUNK_RECEIPT_ENCODED_SIZE],int corrupt) {
     mesh_stream_mgmt_ticket_request_v1_t msg={.service=reverse->service,
-        .stream_epoch=corrupt?1u:2u,.admission_generation=1u,.ttl_ms=15000u};
+        .stream_epoch=2u*original->stream_epoch+(corrupt?0u:1u),.admission_generation=1u,.ttl_ms=15000u};
     memcpy(msg.stream_id,original->stream_id,MESH_STREAM_ID_SIZE); msg.stream_id[0]^=0x80u;
     mesh_stream_transport_config_v1_t sender={0};
     memcpy(sender.receiver.stream_id,msg.stream_id,MESH_STREAM_ID_SIZE); sender.receiver.stream_epoch=msg.stream_epoch;
@@ -4600,7 +4670,6 @@ static void transfer_chunk_receipt(mesh_fabric_t *f[3],mesh_service_access_t *ac
         check_equal(placement.receipt_digest, fingerprint.digest, sizeof(fingerprint.digest));
         check_equal(placement.store_node_id, original->responder_node_id, sizeof(placement.store_node_id));
         check_equal(placement.chunk_index, 0u);
-        commit_received_placement(&manifest, &placement, original->initiator_node_id);
         deadline=monotonic_ms()+5000u;
         while((routed_stream_info(endpoints[2],h[0]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED ||
                routed_stream_info(endpoints[0],h[1]).secure_state!=MESH_TRANSPORT_SECURE_CLOSED) &&
@@ -4621,6 +4690,66 @@ typedef struct {
     m3_chunk_stream_receipt_receiver_v1_t *receipt;
     m3_chunk_pull_registry_v1_t *pull;
 } routed_object_receivers_t;
+static void return_repair_receipt(mesh_fabric_t *f[3], mesh_service_access_t *access[3],
+    mesh_transport_endpoint_registry_t *endpoints[3], mesh_service_authority_v1_t *auth[3],
+    mesh_mgmt_association_registry_t *registries[3], const mesh_delivery_backend_v1_t *backend,
+    const mesh_service_claim_v1_t *management, mesh_mgmt_service_publisher_v1_t *receipt_publisher,
+    p2p_node_t *middle_node, m3_chunk_stream_receipt_receiver_v1_t *receiver,
+    routed_repair_batch *repair, size_t index) {
+    const mesh_stream_bind_claims_v1_t original = repair->acquisitions[index];
+    const m3_chunk_cid_v1_t *cid = &repair->chunks[index];
+    mesh_service_claim_v1_t reverse={0},reverse_management={0};
+    check_equal(MESH_OK,m3_chunk_stream_receipt_claim_v1(&original,cid,&reverse));
+    check_equal(original.responder_node_id,reverse.initiator_node_id,32u);
+    check_equal(original.initiator_node_id,reverse.responder_node_id,32u);
+    check_equal(M3_CHUNK_STREAM_RECEIPT_CAPABILITY,reverse.service.capabilities);
+    check_true(memcmp(reverse.service.resource_digest,original.service.resource_digest,32u)!=0);
+    reverse_management=reverse; reverse_management.service=management->service;
+    uint64_t receipt_grants[2]={0},receipt_policies[2]={0};
+    for(size_t i=0;i<2u;++i) {
+        size_t owner=i?2u:0u;
+        check_equal(0u,mesh_service_authority_authorize_v1(auth[owner],&reverse));
+        check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registries[owner],&reverse_management,
+            backend,monotonic_ms()+60000u,&receipt_policies[i]));
+        check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[owner],&reverse,backend,&receipt_grants[i]));
+    }
+    uint64_t published=0u;
+    check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_publish_scoped_cached_v1(
+        receipt_publisher,&reverse.service,&published));
+    char receipt_key[MESH_MGMT_SCOPED_SERVICE_DHT_KEY_SIZE]; size_t receipt_key_len=0u;
+    check_equal(MESH_MGMT_SERVICE_RECORD_OK,mesh_mgmt_scoped_service_dht_key_build_v1(
+        reverse.mesh_id_hash,reverse.responder_node_id,&reverse.service,receipt_key,sizeof(receipt_key),&receipt_key_len));
+    uint8_t advertisement[MESH_MGMT_SERVICE_FRAME_V1_MAX]; size_t advertisement_len=sizeof(advertisement);
+    int cached=P2P_ERR_NOT_FOUND; uint64_t deadline=monotonic_ms()+5000u;
+    while(cached==P2P_ERR_NOT_FOUND && monotonic_ms()<deadline) {
+        pump_access(f,access); advertisement_len=sizeof(advertisement);
+        cached=p2p_dht_get_cached(middle_node,receipt_key,advertisement,&advertisement_len);
+    }
+    check_equal(P2P_OK,cached);
+    check_equal(MESH_OK,mesh_service_access_listen_v1(access[0],reverse.initiator_node_id));
+    uint8_t encoded_receipt[M3_CHUNK_RECEIPT_ENCODED_SIZE]; size_t encoded_len=0u;
+    check_equal(M3_CHUNK_RECEIPT_OK,m3_chunk_receipt_encode_v1(&repair->issued[index],encoded_receipt,&encoded_len));
+    check_equal(sizeof(encoded_receipt),encoded_len);
+    m3_object_manifest_placement_v1_t rejected;
+    if (index == 1u) {
+        transfer_chunk_receipt(f,access,endpoints,receiver,&original,cid,&reverse,encoded_receipt,1);
+        check_equal(m3_repair_batch_confirm_v1(&repair->batch, index, receiver, &rejected), MESH_ERR_CLOSED);
+        check_equal(repair->batch.confirmed, 0u);
+    }
+    transfer_chunk_receipt(f,access,endpoints,receiver,&original,cid,&reverse,encoded_receipt,0);
+    check_equal(m3_repair_batch_confirm_v1(&repair->batch, 1u-index, receiver, &rejected), MESH_ERR_CONFLICT);
+    check_equal(m3_repair_batch_confirm_v1(&repair->batch, index, receiver, &repair->placements[index]), MESH_OK);
+    check_equal(repair->placements[index].chunk_index, index);
+    check_equal(m3_repair_batch_confirm_v1(&repair->batch, index, receiver, &rejected), MESH_ERR_ALREADY_EXISTS);
+    check_equal(repair->batch.confirmed, 2u-index);
+    reclaim_access_peer(f,access,0u,reverse.initiator_node_id);
+    reclaim_access_peer(f,access,2u,reverse.responder_node_id);
+    for(size_t i=0;i<2u;++i) {
+        size_t owner=i?2u:0u;
+        check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registries[owner],receipt_policies[i]));
+        check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[owner],receipt_grants[i]));
+    }
+}
 static int routed_object_receiver(void *context,const mesh_stream_bind_claims_v1_t *claims,
     mesh_stream_transport_config_v1_t *config,mesh_stream_transport_event_fn *event,void **event_context) {
     routed_object_receivers_t *r=context;
@@ -6516,12 +6645,12 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     check_not_null(repair_root);
     m3_chunk_store_v1_t repair_store = {0};
     check_equal(m3_chunk_store_open_v1(&repair_store, repair_root, sizeof(source_bytes)), M3_CHUNK_STORE_OK);
-    m3_chunk_receipt_v1_t repair_receipt = {0};
+    routed_repair_batch repair = {0};
     mesh_stream_mgmt_ticket_request_v1_t repair_ticket = msg[2];
     repair_ticket.stream_epoch += 3u;
     dispatch_local_repair(f, access, endpoints, auth, backend, &source_store, &repair_store,
         &importer, &chunk, &app[2], &grants[0][2], &repair_ticket, sender[2],
-        side_template->signer.private_key, &repair_receipt);
+        side_template->signer.private_key, source_bytes, &repair);
     m3_chunk_store_close_v1(&repair_store);
     m3_chunk_stream_import_destroy_v1(&importer);
     check_equal(MESH_OK,m3_chunk_stream_import_init_v1(&importer,&destination_store,
@@ -6721,59 +6850,25 @@ static void qualify_unified_access(mesh_fabric_t *f[3],mesh_network_t *n[3],
     /* Original A-to-B management lifetime has already been revoked and
      * reclaimed. Independently authorize B-to-A receipt delivery and
      * leave C's unrelated management association intact. */
-    mesh_stream_bind_claims_v1_t original={.service=app[2].service,
-        .stream_epoch=repair_ticket.stream_epoch,.admission_generation=repair_ticket.admission_generation};
-    memcpy(original.mesh_id_hash,app[2].mesh_id_hash,32u);
-    memcpy(original.initiator_node_id,app[2].initiator_node_id,32u);
-    memcpy(original.initiator_principal_key,app[2].initiator_principal_key,32u);
-    memcpy(original.responder_node_id,app[2].responder_node_id,32u);
-    memcpy(original.responder_principal_key,app[2].responder_principal_key,32u);
-    memcpy(original.stream_id,repair_ticket.stream_id,MESH_STREAM_ID_SIZE);
-    mesh_service_claim_v1_t reverse={0},reverse_management={0};
-    check_equal(MESH_OK,m3_chunk_stream_receipt_claim_v1(&original,&chunk,&reverse));
-    check_equal(original.responder_node_id,reverse.initiator_node_id,32u);
-    check_equal(original.initiator_node_id,reverse.responder_node_id,32u);
-    check_equal(M3_CHUNK_STREAM_RECEIPT_CAPABILITY,reverse.service.capabilities);
-    check_true(memcmp(reverse.service.resource_digest,original.service.resource_digest,32u)!=0);
-    reverse_management=reverse; reverse_management.service=side_claim->service;
-    uint64_t receipt_grants[2]={0},receipt_policies[2]={0};
-    for(size_t i=0;i<2u;++i) {
-        size_t owner=i?2u:0u;
-        check_equal(0u,mesh_service_authority_authorize_v1(auth[owner],&reverse));
-        check_equal(MESH_OK,mesh_mgmt_association_policy_install_v1(registries[owner],&reverse_management,
-            backend,monotonic_ms()+60000u,&receipt_policies[i]));
-        check_equal(MESH_OK,mesh_service_authority_grant_v1(auth[owner],&reverse,backend,&receipt_grants[i]));
-    }
     p2p_node_t *requester_node=mesh_protocol_borrow_p2p_node_v1(mesh_internal_fabric_underlay_v2(f[0]));
     mesh_mgmt_service_publisher_v1_t receipt_publisher={0};
     check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_init_v1(
         &receipt_publisher,requester_node,&templates[0].signer,1u));
-    uint64_t published=0u;
-    check_equal(MESH_MGMT_SERVICE_PUBLISHER_OK,mesh_mgmt_service_publisher_publish_scoped_cached_v1(
-        &receipt_publisher,&reverse.service,&published));
-    char receipt_key[MESH_MGMT_SCOPED_SERVICE_DHT_KEY_SIZE]; size_t receipt_key_len=0u;
-    check_equal(MESH_MGMT_SERVICE_RECORD_OK,mesh_mgmt_scoped_service_dht_key_build_v1(
-        reverse.mesh_id_hash,reverse.responder_node_id,&reverse.service,receipt_key,sizeof(receipt_key),&receipt_key_len));
-    uint8_t advertisement[MESH_MGMT_SERVICE_FRAME_V1_MAX]; size_t advertisement_len=sizeof(advertisement);
-    int cached=P2P_ERR_NOT_FOUND; deadline=monotonic_ms()+5000u;
-    while(cached==P2P_ERR_NOT_FOUND && monotonic_ms()<deadline) {
-        pump_access(f,access); advertisement_len=sizeof(advertisement);
-        cached=p2p_dht_get_cached(middle_node,receipt_key,advertisement,&advertisement_len);
-    }
-    check_equal(P2P_OK,cached);
-    check_equal(MESH_OK,mesh_service_access_listen_v1(access[0],reverse.initiator_node_id));
-    uint8_t encoded_receipt[M3_CHUNK_RECEIPT_ENCODED_SIZE]; size_t encoded_len=0u;
-    check_equal(M3_CHUNK_RECEIPT_OK,m3_chunk_receipt_encode_v1(&repair_receipt,encoded_receipt,&encoded_len));
-    check_equal(sizeof(encoded_receipt),encoded_len);
-    transfer_chunk_receipt(f,access,endpoints,&receipt_receiver,&original,&chunk,&reverse,encoded_receipt,1);
-    transfer_chunk_receipt(f,access,endpoints,&receipt_receiver,&original,&chunk,&reverse,encoded_receipt,0);
-    reclaim_access_peer(f,access,0u,reverse.initiator_node_id);
-    reclaim_access_peer(f,access,2u,reverse.responder_node_id);
-    for(size_t i=0;i<2u;++i) {
-        size_t owner=i?2u:0u;
-        check_equal(MESH_OK,mesh_mgmt_association_policy_revoke_v1(registries[owner],receipt_policies[i]));
-        check_equal(MESH_OK,mesh_service_authority_revoke_v1(auth[owner],receipt_grants[i]));
-    }
+    for (size_t i = repair.batch.count; i > 0u; --i)
+        return_repair_receipt(f, access, endpoints, auth, registries, backend, side_claim,
+            &receipt_publisher, middle_node, &receipt_receiver, &repair, i-1u);
+    check_equal(m3_repair_batch_progress_v1(&repair.batch), MESH_OK);
+    commit_received_placements(&repair.manifest, repair.placements, repair.batch.count,
+        repair.batch.source_id);
+    m3_repair_local_source_v1_t source = repair.batch.source;
+    check_equal(m3_repair_batch_destroy_v1(&repair.batch), MESH_OK);
+    repair.manifest.placements = repair.placements;
+    repair.manifest.placement_count = 2u;
+    check_equal(m3_repair_batch_init_v1(&repair.batch, &source, &repair.manifest, &repair.stores,
+        app[2].initiator_node_id, 1u, NULL, 0u), M3_REPAIR_OK);
+    check_equal(repair.batch.count, 0u);
+    check_equal(m3_repair_batch_progress_v1(&repair.batch), MESH_OK);
+    check_equal(m3_repair_batch_destroy_v1(&repair.batch), MESH_OK);
 #endif
     check_equal(first.peer.management.grant_generation,
         access_peer_info(access[0],management->responder_node_id).management.grant_generation);

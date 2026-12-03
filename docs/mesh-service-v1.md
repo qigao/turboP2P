@@ -1494,6 +1494,36 @@ Progress and release the sender on its existing owner. The destination
 imports into its CAS and signs the receipt for the original acquisition.
 The metadata owner verifies the return receipt and publishes it against
 the pinned namespace read. The routed regression reopens the destination
-CAS and namespace and verifies both. Scheduling a queue of repair actions
-and coordinating repair from remote-only sources remain in
+CAS and namespace and verifies both.
+
+## T1b.3d.10y — Batch local-source repairs and match returned receipts
+
+The local Object owner initializes `m3_repair_batch_v1_t` with the pinned
+manifest, the source's managed identity, ordered stores, the requested replica
+count and caller-provided action storage. The planner must fit the whole plan
+before any transfer starts. The batch borrows those inputs until destruction.
+It allocates one confirmation record per planned action and owns at most one
+sender buffer, bounded by the source's configured maximum chunk size.
+
+The owner supplies a fresh authorized acquisition for the next action using
+`m3_repair_batch_start_next_v1`. After advancing Fabric and Access it calls
+`m3_repair_batch_progress_v1`. A gracefully drained sender increments `sent`
+and frees the sender for another action. A rejected admission leaves that
+action available for an explicit retry. A terminal sender failure stops new
+admissions. Cancellation seals the batch and requires further progress while
+the original native child drains.
+
+A destination can return its signed receipt before or after other destinations.
+Once the corresponding sender drains, pass the verified return Stream and
+action index to `m3_repair_batch_confirm_v1`. It matches the request ID,
+store and CID, returns the placement once and increments `confirmed`.
+The owner retains each returned placement through namespace publication.
+Progress reports success when all actions are confirmed. A stopped batch can
+still confirm earlier successful sends until the owner destroys it.
+Restart recovery uses durable namespace and CAS state to construct a fresh plan.
+
+The routed test sends two positions of one object containing the same CID
+to the same store, confirms them in reverse order and reopens the namespace
+with both receipt digests. Coordination when only a remote source holds the
+bytes and migration of the historical storage path remain in
 [#88](https://github.com/qigao/turboP2P/issues/88).
