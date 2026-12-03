@@ -1,4 +1,5 @@
 #include "m3_object_pull_client.h"
+#include "m3_repair_remote.h"
 #include <core/clock.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,6 +133,38 @@ int m3_object_pull_client_registry_start_v1(m3_object_pull_client_registry_v1_t 
     r->slots[free_slot]=next;
     *out=(m3_object_pull_client_handle_v1_t){.registry=r,.slot=free_slot,
         .owner_generation=r->owner_generation,.generation=next.generation};
+    return MESH_OK;
+}
+int m3_repair_remote_start_v1(m3_object_pull_client_registry_v1_t *r,
+    m3_object_transfer_v1_t *task, m3_chunk_store_v1_t *destination, const m3_repair_remote_v1_t *repair,
+    uint64_t data_grant, uint64_t pull_grant, const mesh_stream_mgmt_ticket_request_v1_t *ticket,
+    const mesh_stream_transport_config_v1_t *stream, uint64_t deadline_ms,
+    m3_object_pull_client_handle_v1_t *out) {
+    if (!out) return MESH_ERR_INVALID_ARG;
+    *out = (m3_object_pull_client_handle_v1_t){0};
+    if (!r || !r->slots || !task || task->state != M3_OBJECT_TRANSFER_EMPTY || !destination ||
+        !repair || !ticket || !stream || !data_grant || !pull_grant) return MESH_ERR_INVALID_ARG;
+    mesh_service_claim_v1_t pull;
+    int rc = m3_chunk_pull_claim_v1(&repair->data_claim, &repair->request, &pull);
+    if (rc != MESH_OK) return rc;
+    rc = mesh_service_access_check_sender_v1(r->access, r->authority, r->endpoints, &pull, pull_grant);
+    if (rc != MESH_OK) return rc;
+    if (mesh_service_authority_authorize_v1(r->authority, &repair->data_claim) != data_grant)
+        return MESH_ERR_UNAUTHORIZED;
+    if (m3_object_transfer_init_chunk_v1(task, destination, &repair->request.cid, deadline_ms) !=
+        M3_OBJECT_TRANSFER_OK) return MESH_ERR_INVALID_ARG;
+    rc = m3_object_pull_client_registry_start_v1(r, task, destination, &repair->data_claim,
+        &repair->request, ticket, stream, deadline_ms, out);
+    if (rc != MESH_OK) {
+        m3_object_transfer_destroy_v1(task);
+        return rc;
+    }
+    /* Access only queued the request. Pin its local grant before the first
+     * progress turn, including a revoke/regrant while discovery is pending. */
+    m3_chunk_stream_sender_v1_t *sender = &r->slots[out->slot].request_sender;
+    sender->data_authority = r->authority;
+    sender->data_claim = pull;
+    sender->data_grant = pull_grant;
     return MESH_OK;
 }
 int m3_object_pull_client_registry_begin_response_v1(m3_object_pull_client_registry_v1_t *r,

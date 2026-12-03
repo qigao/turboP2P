@@ -1527,3 +1527,38 @@ to the same store, confirms them in reverse order and reopens the namespace
 with both receipt digests. Coordination when only a remote source holds the
 bytes and migration of the historical storage path remain in
 [#88](https://github.com/qigao/turboP2P/issues/88).
+
+## T1b.3d.10z — Pull a repair chunk from its recorded remote source
+
+When the repair owner has a committed V2 manifest and no local copy of the
+bytes, it can select a recorded source and an eligible destination for one
+action from `m3_repair_plan_targets_v1`. The owner calls
+`m3_repair_remote_prepare_v1` with that manifest, source, action and a fresh
+response acquisition for that action, including repeated CIDs. It retains the chunk index, expected CID, certified
+destination and receipt request ID until publication. The recorded source
+must still authorize the Pull request and serve the verified bytes.
+
+The target calls `m3_repair_remote_start_v1` with its CAS, empty transfer task,
+original data and request grant generations, request ticket, Stream configuration
+and absolute deadline. The owner advances its ordinary Object Pull registry,
+including the transition to the separately authorized data response. On success
+the task reaches `M3_OBJECT_TRANSFER_CHUNK_STORED` after verifying the CID in
+the destination CAS. This operation requests exactly one chunk, including when
+the target already has the bytes and needs a fresh receipt. The caller retains
+the task and store until the Pull handle drains and is released.
+
+Before releasing the handle, the destination obtains its signed receipt through
+`m3_object_pull_client_registry_receipt_v1`. The metadata owner supplies this
+evidence, its original repair and a positive maximum age to
+`m3_repair_remote_placement_v1`. The check binds the signature, destination,
+CID and acquisition ID. The returned placement can then be proposed against
+the original namespace name and version.
+
+The three-node regression starts with both chunks on A. C pulls its chunk
+over B, while B pulls the other directly. Each target verifies only its own
+chunk. The metadata test adds a signed placement, reopens the namespace and
+checks both original source placements and the new receipt digest. Independent
+deployment of the metadata controller still needs a control path to hand off
+repair assignments and signed evidence. The historical store-node service and
+direct transport executor also remain tracked in
+[#88](https://github.com/qigao/turboP2P/issues/88).

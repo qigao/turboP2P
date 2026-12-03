@@ -21,6 +21,16 @@ m3_object_transfer_result_t m3_object_transfer_init_v1(m3_object_transfer_v1_t *
         .max_bytes=max_bytes,.state=M3_OBJECT_TRANSFER_SCANNING};
     return M3_OBJECT_TRANSFER_OK;
 }
+m3_object_transfer_result_t m3_object_transfer_init_chunk_v1(m3_object_transfer_v1_t *task,
+    const m3_chunk_store_v1_t *store, const m3_chunk_cid_v1_t *cid, uint64_t deadline_ms) {
+    static const uint8_t zero[M3_CHUNK_CID_DIGEST_SIZE] = {0};
+    if (!task || task->state != M3_OBJECT_TRANSFER_EMPTY || !store || !store->open || !deadline_ms ||
+        !cid || cid->hash_algorithm != M3_CHUNK_STORE_HASH_ALGORITHM_SHA256 || !cid->size ||
+        !memcmp(cid->digest, zero, sizeof(zero))) return M3_OBJECT_TRANSFER_INVALID_ARG;
+    *task = (m3_object_transfer_v1_t){.store = store, .chunk_only = 1u, .pending_cid = *cid,
+        .deadline_ms = deadline_ms, .state = M3_OBJECT_TRANSFER_NEED_REQUEST};
+    return M3_OBJECT_TRANSFER_OK;
+}
 m3_namespace_lookup_result_t m3_object_transfer_init_resolved_v1(m3_object_transfer_v1_t *t,
     const m3_chunk_store_v1_t *store,m3_namespace_lookup_result_t lookup_result,
     const m3_namespace_lookup_response_v1_t *response,size_t max_bytes) {
@@ -175,6 +185,7 @@ m3_object_transfer_result_t m3_object_transfer_progress_v1(m3_object_transfer_v1
     case M3_OBJECT_TRANSFER_CANCELLING: return M3_OBJECT_TRANSFER_BUSY;
     case M3_OBJECT_TRANSFER_FAILED:
     case M3_OBJECT_TRANSFER_STOPPED: return t->result;
+    case M3_OBJECT_TRANSFER_CHUNK_STORED: return M3_OBJECT_TRANSFER_OK;
     case M3_OBJECT_TRANSFER_NEED_REQUEST:
     case M3_OBJECT_TRANSFER_READY:
     case M3_OBJECT_TRANSFER_SCANNING: break;
@@ -222,7 +233,7 @@ m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1
     if(deadline!=M3_OBJECT_TRANSFER_OK) return deadline;
     if(delivery_result!=0) return fail(t,M3_OBJECT_TRANSFER_DELIVERY_FAILED);
     const int had_manifest=t->manifest.manifest.version!=0u;
-    if(!had_manifest) t->storage_result=load_manifest(t);
+    if(!had_manifest && !t->chunk_only) t->storage_result=load_manifest(t);
     else {
         size_t verified=0u;
         t->storage_result=m3_chunk_store_read_range_v1(t->store,cid,0u,0u,NULL,&verified);
@@ -231,7 +242,7 @@ m3_object_transfer_result_t m3_object_transfer_complete_v1(m3_object_transfer_v1
     deadline=enforce_read_deadline(t);
     if(deadline!=M3_OBJECT_TRANSFER_OK) return deadline;
     if(had_manifest) ++t->cursor;
-    t->state=M3_OBJECT_TRANSFER_SCANNING;
+    t->state=t->chunk_only?M3_OBJECT_TRANSFER_CHUNK_STORED:M3_OBJECT_TRANSFER_SCANNING;
     return M3_OBJECT_TRANSFER_OK;
 }
 m3_object_transfer_result_t m3_object_transfer_cancel_v1(m3_object_transfer_v1_t *t) {

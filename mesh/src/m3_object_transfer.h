@@ -32,7 +32,8 @@ typedef enum {
     M3_OBJECT_TRANSFER_STOPPED,
     M3_OBJECT_TRANSFER_TAKEN,
     M3_OBJECT_TRANSFER_LOOKUP_PENDING,
-    M3_OBJECT_TRANSFER_LOOKUP_DRAINING
+    M3_OBJECT_TRANSFER_LOOKUP_DRAINING,
+    M3_OBJECT_TRANSFER_CHUNK_STORED
 } m3_object_transfer_state_t;
 
 /* One bounded, serialized application task. The store is borrowed.
@@ -54,7 +55,8 @@ typedef struct {
     m3_object_snapshot_result_t snapshot_result;
     int delivery_result;
     m3_namespace_lookup_result_t lookup_result;
-    uint64_t deadline_ms; /* Named read deadline. Zero for CID-based init. */
+    uint64_t deadline_ms; /* Named read or repair deadline. Zero for CID-based reads. */
+    uint8_t chunk_only;
 } m3_object_transfer_v1_t;
 
 /* Zero-initialize before init. The expected CIDs and byte budget are
@@ -62,6 +64,11 @@ typedef struct {
 m3_object_transfer_result_t m3_object_transfer_init_v1(m3_object_transfer_v1_t *task,
     const m3_chunk_store_v1_t *store,const m3_chunk_cid_v1_t *manifest,
     const m3_chunk_cid_v1_t *object,size_t max_bytes);
+/* Start one receipt-bearing import of an exact nonempty CID. A successful
+ * child must verify the local chunk before CHUNK_STORED. This mode fetches
+ * no manifest and has no snapshot to take. The CAS and task outlive the child. */
+m3_object_transfer_result_t m3_object_transfer_init_chunk_v1(m3_object_transfer_v1_t *task,
+    const m3_chunk_store_v1_t *store, const m3_chunk_cid_v1_t *cid, uint64_t deadline_ms);
 /* Initialize from the trusted adapter's completion after the application
  * authorizes a named read. Call inside the callback while the response
  * bytes are valid. A current committed result transfers an owned decoded
