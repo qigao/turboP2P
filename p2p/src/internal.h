@@ -6,7 +6,7 @@
 #ifndef P2P_INTERNAL_H
 #define P2P_INTERNAL_H
 
-#include <platform.h>
+#include <core/platform.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -37,8 +37,7 @@
 #include "uthash.h"
 #include "crypto/p2p_crypto.h"
 #include "dht/kademlia.h"
-#include <turbo_thread.h>
-typedef struct turbo_stream_listener_s turbo_stream_listener_t;
+#include <threads/threads.h>
 typedef struct p2p_private_key_executor_s p2p_private_key_executor_t;
 typedef struct p2p_private_key_operation_s p2p_private_key_operation_t;
 
@@ -52,6 +51,7 @@ typedef struct p2p_private_key_operation_s p2p_private_key_operation_t;
 #define P2P_CONNECT_RETRY_MS 3000
 #define P2P_MANUAL_DISCONNECT_SUPPRESS_MS 5000
 #define P2P_DHT_GET_TIMEOUT_MS 1000
+#define P2P_DHT_POLL_INTERVAL_MS 10
 #ifndef P2P_PENDING_PEER_LIMIT
 #define P2P_PENDING_PEER_LIMIT 128
 #endif
@@ -286,25 +286,6 @@ typedef struct {
   uint8_t used;
 } p2p_source_admission_bucket_t;
 
-typedef enum {
-  P2P_COOKIE_GATE_FREE = 0,
-  P2P_COOKIE_GATE_WAIT_PREFACE = 1,
-  P2P_COOKIE_GATE_WAIT_RESPONSE = 2,
-} p2p_cookie_gate_state_t;
-
-typedef struct {
-  struct p2p_node_s *node;
-  void *stream;
-  char source_ip[P2P_MAX_IP];
-  int source_port;
-  uint64_t deadline_ms;
-  uint64_t stage_started_ms;
-  uint8_t state;
-  uint8_t recv_buffer[48];
-  size_t recv_len;
-  uint8_t initiator_preface[44];
-} p2p_cookie_gate_t;
-
 /* Professional Core Modules */
 #include "crypto/p2p_crypto.h"
 #include "protocol/message.h"
@@ -351,6 +332,10 @@ struct p2p_peer_s {
   p2p_noise_handshake_t *handshake;
   p2p_private_key_operation_t *private_key_operation;
   uint64_t handshake_generation;
+  uint64_t security_send_generation;
+  size_t security_send_bytes;
+  int security_send_action;
+  int processing_input;
   uint8_t remote_public_key[P2P_KEY_SIZE];
   int remote_public_key_ready;
   uint8_t remote_credential[P2P_SECURITY_CREDENTIAL_MAX];
@@ -422,12 +407,21 @@ typedef struct p2p_download_s {
   struct p2p_download_s *next;
 } p2p_download_t;
 
+typedef struct p2p_node_network_ops_s p2p_node_network_ops_t;
+typedef struct {
+  size_t active;
+  uint64_t challenges_issued;
+  uint64_t verifications_succeeded;
+} p2p_node_cookie_status_t;
+
 struct p2p_node_s {
   char ip[P2P_MAX_IP];
   int port;
   uint8_t id[P2P_DHT_KEY_SIZE];
-  coro_context_t *ctx;
-  turbo_stream_listener_t *server;
+  const p2p_node_network_ops_t *network_ops;
+  void *network_context;
+  struct p2p_runtime_v2_s *runtime_v2;
+  void (*file_message_handler)(p2p_node_t *, p2p_peer_t *, const p2p_message_t *);
   p2p_peer_entry_t *peers_table;
   int peer_count;
 
@@ -436,6 +430,11 @@ struct p2p_node_s {
     p2p_identity_t identity;
   } crypto;
   p2p_private_key_executor_t *private_key_executor;
+  /* Constructor-selected factory and status source; no backend inference.
+   * The status binding and its source are protected by node->mutex. */
+  p2p_private_key_executor_t *(*create_private_key_executor)(p2p_node_t *,
+      const p2p_blocking_private_key_provider_v4_t *);
+  void (*query_cookie_status_locked)(const p2p_node_t *, p2p_node_cookie_status_t *);
   p2p_security_config_v2_t security_config;
   p2p_authenticated_identity_v2_t local_authenticated_identity;
   uint8_t local_credential[P2P_SECURITY_CREDENTIAL_MAX];
@@ -449,7 +448,6 @@ struct p2p_node_s {
   p2p_source_admission_bucket_t
       source_admission_buckets[P2P_SECURITY_SOURCE_ADMISSION_BUCKET_LIMIT];
   uint8_t cookie_master_secret[32];
-  p2p_cookie_gate_t cookie_gates[P2P_SECURITY_COOKIE_GATE_LIMIT_MAX];
   size_t active_cookie_gates;
   uint64_t cookie_challenges_issued;
   uint64_t cookie_verifications_succeeded;
@@ -469,12 +467,11 @@ struct p2p_node_s {
   p2p_topic_t *topics;
   p2p_download_t *downloads;
   p2p_transfer_manager_t *transfers;
-  turbo_timer_t *gossip_timer;
   kademlia_dht_t *kad_dht;
   p2p_dht_lookup_t *dht_lookups;
   p2p_connect_suppression_t *connect_suppressions;
   vivaldi_coord_t coord;
-  turbo_mutex_t mutex;
+  sync_mutex_t mutex;
 };
 
 /* =============================================================================
@@ -493,6 +490,9 @@ int p2p_dht_lookup_on_response(p2p_node_t *node, p2p_peer_t *peer, const p2p_mes
 void p2p_dht_lookup_try_progress(p2p_node_t *node);
 int p2p_connect_candidate(p2p_node_t *node, const char *ip, int port);
 void p2p_dht_lookup_finish(p2p_node_t *node, p2p_dht_lookup_t *lookup);
+/* Owner-thread cancellation by id. Detach under mutex; run cleanup once
+ * outside it, without delivering a completion callback. Missing id is a no-op. */
+void p2p_dht_lookup_cancel(p2p_node_t *node, uint32_t request_id);
 p2p_dht_lookup_t *p2p_dht_lookup_find(p2p_node_t *node, uint32_t request_id);
 
 /* Lifecycle */
@@ -523,7 +523,6 @@ int p2p_peer_record_rtt_sample_locked(p2p_peer_t *peer,
 int p2p_peer_start_inbound_handshake_after_cookie(
     p2p_peer_t *peer, const uint8_t initiator_preface[44],
     const uint8_t cookie_binding[40]);
-void p2p_node_cleanup_cookie_gates(p2p_node_t *node);
 
 /* Messaging */
 int p2p_send_message(p2p_node_t *node, p2p_peer_t *peer, p2p_msg_type_t type, const void *payload, size_t len);
@@ -539,10 +538,7 @@ int p2p_node_remove_topic(p2p_node_t *node, const char *name);
 p2p_topic_t *p2p_node_detach_topics(p2p_node_t *node);
 
 /* Infrastructure */
-CXX_C_API int p2p_node_start_server(p2p_node_t *node);
-void p2p_node_stop_server(p2p_node_t *node);
 void p2p_gossip_start(p2p_node_t *node);
-void node_maintenance_cb(turbo_timer_t *timer);
 
 /* Lifecycle and Events */
 void p2p_node_on_peer_connected(p2p_node_t *node, p2p_peer_t *peer);
@@ -550,8 +546,7 @@ void p2p_node_on_peer_disconnected(p2p_node_t *node, p2p_peer_t *peer);
 void p2p_node_on_peer_authenticated(p2p_node_t *node, p2p_peer_t *peer);
 void p2p_node_dispatch_message(p2p_node_t *node, p2p_peer_t *peer, p2p_message_t *msg);
 
-void p2p_destroy_clean(p2p_node_t *node);
-void p2p_peer_set_id(p2p_peer_t *peer, const uint8_t *id);
+void p2p_peer_set_id(p2p_peer_t *peer, const p2p_id_t id);
 p2p_file_t* p2p_file_find_by_id(p2p_file_t *list, const uint8_t *id);
 p2p_file_t* p2p_node_find_local_file_by_id(p2p_node_t *node, const uint8_t *id);
 p2p_file_t* p2p_node_find_local_file_by_id_locked(p2p_node_t *node, const uint8_t *id);

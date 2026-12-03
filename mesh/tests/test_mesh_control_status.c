@@ -49,22 +49,22 @@ static void test_status_page_round_trips(void) {
   size_t output_size = 0u;
 
   make_page(&info, &resource, &operation);
-  check_int_eq(mesh_control_status_page_encode_v1(&info, &resource, &operation, output,
+  check_equal(mesh_control_status_page_encode_v1(&info, &resource, &operation, output,
                                                   sizeof(output), &output_size),
                MESH_CONTROL_OK);
-  check_int_eq(output_size, MESH_CONTROL_STATUS_HEADER_SIZE_V1 +
+  check_equal(output_size, MESH_CONTROL_STATUS_HEADER_SIZE_V1 +
                                 MESH_CONTROL_STATUS_RESOURCE_RECORD_SIZE_V1 +
                                 MESH_CONTROL_STATUS_OPERATION_RECORD_SIZE_V1);
-  check_int_eq(mesh_control_status_page_decode_v1(output, output_size, &page), MESH_CONTROL_OK);
-  check_int_eq(page.generation, info.generation);
-  check_int_eq(page.event_cursor, info.event_cursor);
-  check_int_eq(page.resource_offset, 1u);
+  check_equal(mesh_control_status_page_decode_v1(output, output_size, &page), MESH_CONTROL_OK);
+  check_equal(page.generation, info.generation);
+  check_equal(page.event_cursor, info.event_cursor);
+  check_equal(page.resource_offset, 1u);
   check_bits(page.flags, MESH_CONTROL_STATUS_FLAG_RESOURCES_COMPLETE);
   check_bits(page.flags, MESH_CONTROL_STATUS_FLAG_OPERATIONS_COMPLETE);
-  check_int_eq(mesh_control_status_resource_at_v1(&page, 0u, &decoded_resource), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_status_operation_at_v1(&page, 0u, &decoded_operation), MESH_CONTROL_OK);
-  check_mem_eq(&decoded_resource, &resource, sizeof(resource));
-  check_mem_eq(&decoded_operation, &operation, sizeof(operation));
+  check_equal(mesh_control_status_resource_at_v1(&page, 0u, &decoded_resource), MESH_CONTROL_OK);
+  check_equal(mesh_control_status_operation_at_v1(&page, 0u, &decoded_operation), MESH_CONTROL_OK);
+  check_equal(&decoded_resource, &resource, sizeof(resource));
+  check_equal(&decoded_operation, &operation, sizeof(operation));
 }
 
 static void test_status_page_rejects_capacity_and_tamper(void) {
@@ -76,18 +76,18 @@ static void test_status_page_rejects_capacity_and_tamper(void) {
   size_t output_size = 0u;
 
   make_page(&info, &resource, &operation);
-  check_int_eq(
+  check_equal(
       mesh_control_status_page_encode_v1(&info, &resource, &operation, output, 1u, &output_size),
       MESH_CONTROL_RESOURCE_EXHAUSTED);
   check_true(output_size > 1u);
-  check_int_eq(mesh_control_status_page_encode_v1(&info, &resource, &operation, output,
+  check_equal(mesh_control_status_page_encode_v1(&info, &resource, &operation, output,
                                                   sizeof(output), &output_size),
                MESH_CONTROL_OK);
   output[6] = 0u;
   output[7] = 0u;
-  check_int_eq(mesh_control_status_page_decode_v1(output, output_size, &page),
+  check_equal(mesh_control_status_page_decode_v1(output, output_size, &page),
                MESH_CONTROL_INVALID_ARG);
-  check_int_eq(mesh_control_status_page_decode_v1(output, output_size - 1u, &page),
+  check_equal(mesh_control_status_page_decode_v1(output, output_size - 1u, &page),
                MESH_CONTROL_INVALID_ARG);
 }
 
@@ -109,23 +109,23 @@ static void test_event_page_round_trips(void) {
   events[1].cursor = 9u;
   events[1].operation_state = MESH_CONTROL_OPERATION_RUNNING;
   events[1].recorded_at_ms = 110u;
-  check_int_eq(
+  check_equal(
       mesh_control_event_page_encode_v1(7u, 9u, events, 2u, output, sizeof(output), &output_size),
       MESH_CONTROL_OK);
-  check_int_eq(mesh_control_event_page_decode_v1(output, output_size, &page), MESH_CONTROL_OK);
-  check_int_eq(page.requested_cursor, 7u);
-  check_int_eq(page.next_cursor, 9u);
-  check_int_eq(page.event_count, 2u);
-  check_int_eq(mesh_control_event_at_v1(&page, 1u, &decoded), MESH_CONTROL_OK);
-  check_mem_eq(&decoded, &events[1], sizeof(decoded));
-  check_int_eq(
+  check_equal(mesh_control_event_page_decode_v1(output, output_size, &page), MESH_CONTROL_OK);
+  check_equal(page.requested_cursor, 7u);
+  check_equal(page.next_cursor, 9u);
+  check_equal(page.event_count, 2u);
+  check_equal(mesh_control_event_at_v1(&page, 1u, &decoded), MESH_CONTROL_OK);
+  check_equal(&decoded, &events[1], sizeof(decoded));
+  check_equal(
       mesh_control_event_page_encode_v1(7u, 8u, NULL, 0u, output, sizeof(output), &output_size),
       MESH_CONTROL_INVALID_ARG);
-  check_int_eq(
+  check_equal(
       mesh_control_event_page_encode_v1(7u, 10u, events, 2u, output, sizeof(output), &output_size),
       MESH_CONTROL_INVALID_ARG);
   events[1].cursor = 8u;
-  check_int_eq(
+  check_equal(
       mesh_control_event_page_encode_v1(7u, 8u, events, 2u, output, sizeof(output), &output_size),
       MESH_CONTROL_INVALID_ARG);
 }
@@ -149,20 +149,20 @@ static void test_durable_receipt_round_trips_and_rejects_tamper(void) {
   receipt.durable_through_index = 9u;
   receipt.state_generation = 10u;
   receipt.checkpoint_base_index = 7u;
-  check_int_eq(mesh_control_receipt_encode_v1(&receipt, output, sizeof(output), &output_size),
+  check_equal(mesh_control_receipt_encode_v1(&receipt, output, sizeof(output), &output_size),
                MESH_CONTROL_OK);
-  check_size_eq(output_size, MESH_CONTROL_RECEIPT_SIZE_V1);
-  check_int_eq(mesh_control_receipt_decode_v1(output, output_size, &decoded), MESH_CONTROL_OK);
-  check_int_eq(decoded.flags, receipt.flags);
-  check_mem_eq(decoded.operation.operation_id, receipt.operation.operation_id,
+  check_equal(output_size, MESH_CONTROL_RECEIPT_SIZE_V1);
+  check_equal(mesh_control_receipt_decode_v1(output, output_size, &decoded), MESH_CONTROL_OK);
+  check_equal(decoded.flags, receipt.flags);
+  check_equal(decoded.operation.operation_id, receipt.operation.operation_id,
                sizeof(receipt.operation.operation_id));
-  check_mem_eq(decoded.operation.request_id, receipt.operation.request_id,
+  check_equal(decoded.operation.request_id, receipt.operation.request_id,
                sizeof(receipt.operation.request_id));
-  check_uint_eq(decoded.durable_through_index, 9u);
-  check_uint_eq(decoded.state_generation, 10u);
-  check_uint_eq(decoded.checkpoint_base_index, 7u);
+  check_equal(decoded.durable_through_index, 9u);
+  check_equal(decoded.state_generation, 10u);
+  check_equal(decoded.checkpoint_base_index, 7u);
   output[14] = 1u;
-  check_int_eq(mesh_control_receipt_decode_v1(output, output_size, &decoded),
+  check_equal(mesh_control_receipt_decode_v1(output, output_size, &decoded),
                MESH_CONTROL_INVALID_ARG);
 }
 

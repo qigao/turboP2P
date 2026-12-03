@@ -15,6 +15,8 @@ static int admission_is_valid(const mesh_stream_channel_admission_v1_t *admissio
                               const mesh_stream_transport_config_v1_t *config) {
   return admission && config && admission->generation != 0u && admission->stream_epoch != 0u &&
          !bytes_are_zero(admission->remote_peer_id, sizeof(admission->remote_peer_id)) &&
+         !bytes_are_zero(admission->mesh_id_hash,sizeof(admission->mesh_id_hash)) &&
+         mesh_service_scope_valid_v1(&admission->service) &&
          memcmp(admission->stream_id, config->receiver.stream_id, sizeof(admission->stream_id)) ==
              0 &&
          admission->stream_epoch == config->receiver.stream_epoch;

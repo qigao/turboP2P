@@ -1,6 +1,7 @@
 #include "mesh_control_durable_outbox_worker.h"
 #include "tinytest.h"
-#include "turbo_thread.h"
+#include <threads/threads.h>
+#include <threads/thread_pool.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,14 +59,14 @@ static mesh_control_durable_outbox_worker_result_t wait_take(
         worker, completion, payload, payload_capacity, out_payload_size);
     if (result != MESH_CONTROL_DURABLE_OUTBOX_WORKER_EMPTY)
       return result;
-    turbo_sleep_ms(1u);
+    sleep_ms(1u);
   }
   return result;
 }
 
 spec("Controller durable outbox persistence worker") {
   it("keeps file I/O off the caller and preserves bounded fenced delivery") {
-    mesh_control_durable_outbox_worker_v1_t worker;
+    mesh_control_durable_outbox_worker_v1_t worker = {0};
     mesh_control_durable_outbox_worker_completion_v1_t completion;
     mesh_control_durable_outbox_worker_stats_v1_t stats;
     mesh_control_durable_outbox_config_v1_t config;
@@ -97,65 +98,65 @@ spec("Controller durable outbox persistence worker") {
     message.payload_size = sizeof(payload);
     message.created_at_ms = 100u;
 
-    check_int_eq(mesh_control_durable_outbox_worker_init_v1(
+    check_equal(mesh_control_durable_outbox_worker_init_v1(
                      &worker, &config, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_int_eq(mesh_control_durable_outbox_worker_try_submit_message_v1(
+    check_equal(mesh_control_durable_outbox_worker_try_submit_message_v1(
                      &worker, 1u, &message),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_int_eq(mesh_control_durable_outbox_worker_try_submit_message_v1(
+    check_equal(mesh_control_durable_outbox_worker_try_submit_message_v1(
                      &worker, 2u, &message),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_FULL);
-    check_int_eq(wait_take(&worker, &completion, output, sizeof(output),
+    check_equal(wait_take(&worker, &completion, output, sizeof(output),
                            &output_size),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_uint_eq(completion.request_token, 1u);
-    check_int_eq(completion.store_result, MESH_CONTROL_DURABLE_OUTBOX_OK);
+    check_equal(completion.request_token, 1u);
+    check_equal(completion.store_result, MESH_CONTROL_DURABLE_OUTBOX_OK);
 
-    check_int_eq(mesh_control_durable_outbox_worker_try_activate_session_v1(
+    check_equal(mesh_control_durable_outbox_worker_try_activate_session_v1(
                      &worker, 3u, target, session, 110u),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_int_eq(wait_take(&worker, &completion, output, sizeof(output),
+    check_equal(wait_take(&worker, &completion, output, sizeof(output),
                            &output_size),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_uint_eq(completion.request_token, 3u);
-    check_int_eq(completion.store_result, MESH_CONTROL_DURABLE_OUTBOX_OK);
+    check_equal(completion.request_token, 3u);
+    check_equal(completion.store_result, MESH_CONTROL_DURABLE_OUTBOX_OK);
     session_generation = completion.session_generation;
     check_true(session_generation > 0u);
 
-    check_int_eq(mesh_control_durable_outbox_worker_try_claim_v1(
+    check_equal(mesh_control_durable_outbox_worker_try_claim_v1(
                      &worker, 4u, target, session, session_generation, 120u,
                      500u),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_int_eq(wait_take(&worker, &completion, output, 1u, &output_size),
+    check_equal(wait_take(&worker, &completion, output, 1u, &output_size),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_RESOURCE_EXHAUSTED);
-    check_size_eq(output_size, sizeof(payload));
-    check_int_eq(wait_take(&worker, &completion, output, sizeof(output),
+    check_equal(output_size, sizeof(payload));
+    check_equal(wait_take(&worker, &completion, output, sizeof(output),
                            &output_size),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_uint_eq(completion.request_token, 4u);
-    check_mem_eq(output, payload, sizeof(payload));
+    check_equal(completion.request_token, 4u);
+    check_equal(output, payload, sizeof(payload));
     lease_generation = completion.view.lease_generation;
 
-    check_int_eq(mesh_control_durable_outbox_worker_try_ack_v1(
+    check_equal(mesh_control_durable_outbox_worker_try_ack_v1(
                      &worker, 5u, target, message_id, session,
                      session_generation, lease_generation, 130u),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_int_eq(wait_take(&worker, &completion, output, sizeof(output),
+    check_equal(wait_take(&worker, &completion, output, sizeof(output),
                            &output_size),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_int_eq(completion.store_result, MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_worker_get_stats_v1(&worker,
+    check_equal(completion.store_result, MESH_CONTROL_DURABLE_OUTBOX_OK);
+    check_equal(mesh_control_durable_outbox_worker_get_stats_v1(&worker,
                                                                   &stats),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_uint_eq(stats.submitted, 4u);
-    check_uint_eq(stats.completed, 4u);
-    check_uint_eq(stats.rejected_full, 1u);
-    check_size_eq(stats.outbox.acked, 1u);
+    check_equal(stats.submitted, 4u);
+    check_equal(stats.completed, 4u);
+    check_equal(stats.rejected_full, 1u);
+    check_equal(stats.outbox.acked, 1u);
 
-    check_int_eq(mesh_control_durable_outbox_worker_shutdown_v1(&worker),
+    check_equal(mesh_control_durable_outbox_worker_shutdown_v1(&worker),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_OK);
-    check_int_eq(mesh_control_durable_outbox_worker_try_compact_v1(
+    check_equal(mesh_control_durable_outbox_worker_try_compact_v1(
                      &worker, 6u, 2000u),
                  MESH_CONTROL_DURABLE_OUTBOX_WORKER_INVALID_STATE);
     mesh_control_durable_outbox_worker_destroy_v1(&worker);

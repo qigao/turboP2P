@@ -2,6 +2,7 @@
 #define TURBO_P2P_MESH_MGMT_SERVICE_RECORD_H
 
 #include "mesh_mgmt_identity.h"
+#include "mesh_service_scope.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -18,6 +19,9 @@ extern "C" {
 #define MESH_MGMT_SERVICE_RECORD_MAX_TTL_MS 86400000u
 #define MESH_MGMT_SERVICE_DHT_KEY_V1_LENGTH 151u
 #define MESH_MGMT_SERVICE_DHT_KEY_V1_SIZE 152u
+#define MESH_MGMT_SCOPED_SERVICE_RECORD_SIZE 186u
+#define MESH_MGMT_SCOPED_SERVICE_DHT_KEY_LENGTH 218u
+#define MESH_MGMT_SCOPED_SERVICE_DHT_KEY_SIZE 219u
 
 typedef enum {
   MESH_MGMT_SERVICE_RECORD_OK = 0,
@@ -32,6 +36,7 @@ typedef enum {
 
 typedef enum {
   MESH_MGMT_SERVICE_RPC = 1,
+  MESH_MGMT_SERVICE_SCOPED = 2,
 } mesh_mgmt_service_type_t;
 
 typedef enum {
@@ -48,6 +53,7 @@ typedef struct {
   uint16_t port;
   uint64_t record_epoch;
   uint64_t expires_at_ms;
+  mesh_service_scope_v1_t scope; /* SCOPED only; no virtual address */
 } mesh_mgmt_service_announcement_v1_t;
 
 typedef struct {
@@ -59,6 +65,8 @@ typedef struct {
   uint16_t port;
   uint64_t record_epoch;
   uint64_t expires_at_ms;
+  mesh_service_scope_v1_t scope;
+  mesh_mgmt_certificate_v1_t publisher; /* verified identity, never a grant */
 } mesh_mgmt_service_record_v1_t;
 
 typedef struct {
@@ -79,26 +87,32 @@ mesh_mgmt_service_dht_key_build_v1(const uint8_t mesh_id_hash[32],
                                    const uint8_t owner_node_id[32], char *output,
                                    size_t output_capacity, size_t *out_len);
 
+/* Owner-specific scoped key, derived from the full canonical scope digest.
+ * Distinct from the RPC virtual-address record and endpoint namespace. */
+mesh_mgmt_service_record_result_t mesh_mgmt_scoped_service_dht_key_build_v1(
+    const uint8_t mesh_id_hash[32],const uint8_t owner_node_id[32],
+    const mesh_service_scope_v1_t *scope,char *output,size_t capacity,size_t *out_len);
+
 /** Parse one exact lowercase canonical RPC service DHT key. */
 mesh_mgmt_service_record_result_t
 mesh_mgmt_service_dht_key_parse_v1(const char *key, size_t key_len,
                                    uint8_t out_mesh_id_hash[32],
                                    uint8_t out_owner_node_id[32]);
 
-/** Encode the canonical RPC virtual-service payload. */
+/** Encode the canonical RPC or member-addressed scoped service payload. */
 mesh_mgmt_service_record_result_t
 mesh_mgmt_service_record_encode_v1(const mesh_mgmt_service_announcement_v1_t *announcement,
                                    uint8_t *output, size_t output_capacity,
                                    size_t *out_len);
 
-/** Decode one exact canonical RPC virtual-service payload. */
+/** Decode one exact canonical service payload; types are disjoint. */
 mesh_mgmt_service_record_result_t
 mesh_mgmt_service_record_decode_v1(const uint8_t *payload, size_t payload_len,
                                    mesh_mgmt_service_announcement_v1_t *out_announcement);
 
 /**
  * Verify an untrusted signed service frame against direct enrollment trust.
- * The returned virtual service record is query data only and must never be
+ * The returned service record is query data only and must never be
  * inserted into the physical transport endpoint pool.
  */
 mesh_mgmt_service_record_result_t

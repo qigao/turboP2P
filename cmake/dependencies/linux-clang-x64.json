@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "profile": "linux-clang-x64",
+  "triplet": "x64-linux",
+  "infrastructure": "ec58174a83d92c8423feeb9d4aac05219bb03424",
+  "inputs": [
+    {
+      "repository": "qigao/vcpkg-cache",
+      "version": "0.1.9",
+      "asset": "installed-x64-linux.tar.xz",
+      "sha256": "3a39261ee4785f64ebc13319d1fa011bd8ccc62e1a6c4cb07e7e65e94ee3e402",
+      "size": 24313592,
+      "environment": "VCPKG_INSTALLED_DIR",
+      "payload": "vcpkg_installed"
+    },
+    {
+      "repository": "qigao/salts-base",
+      "version": "0.1.11",
+      "asset": "salts-base-0.1.11-linux-clang-x64.tar",
+      "sha256": "84d657b96d8cab347ee36c89e80deb203913ec8bf381b48de684d0f61a8a4c6f",
+      "size": 9107968,
+      "environment": "SALTS_BASE_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/cmeta",
+      "version": "0.1.12",
+      "asset": "cmeta-0.1.12-linux-clang-x64.tar",
+      "sha256": "79b3956af05a7f739e59f8ebc3992a58ed1f69142d230cc4e338e0087dfd61d7",
+      "size": 2600960,
+      "environment": "CMETA_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/salts-cnet",
+      "version": "0.1.22",
+      "asset": "salts-cnet-0.1.22-linux-x64.tar",
+      "sha256": "ad258f9c1ab32cdf5c6a4bef7df420aab4a3fac7705bec8824560e5567e92572",
+      "size": 3604480,
+      "environment": "SALTS_CNET_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/salts-utils",
+      "version": "0.1.11",
+      "asset": "salts-utils-0.1.11-linux-clang-x64.tar",
+      "sha256": "d09c4298fc0bb67c3ff929642d4817daa5c22932bc44b5384d98f38c3271d927",
+      "size": 7761920,
+      "environment": "SALTS_UTILS_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/chttp",
+      "version": "0.1.8",
+      "asset": "chttp-0.1.8-linux-clang-x64.tar",
+      "sha256": "1da46d328b93f6e16fa46707d4933af2a64597643088e0207d40c94fbfda2e2a",
+      "size": 2764800,
+      "environment": "CHTTP_ROOT",
+      "payload": "."
+    },
+    {
+      "repository": "qigao/turbowasm",
+      "version": "0.4.0",
+      "asset": "TurboWasm-0.4.0-linux-clang-x64.zip",
+      "sha256": "9a253cf3ccb3fb4835e4a9d802987154a2accbd3efbd2c433a1f6bfa23ea02c5",
+      "size": 892183,
+      "environment": "TURBOWASM_ROOT",
+      "payload": "."
+    }
+  ]
+}

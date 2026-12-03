@@ -64,8 +64,8 @@ static int receipt_is_well_formed(const m3_chunk_receipt_v1_t *receipt) {
          bytes_are_nonzero(receipt->store_node_id,
                            sizeof(receipt->store_node_id)) &&
          cid_is_valid(&receipt->cid) &&
-         bytes_are_nonzero(receipt->request_id.bytes,
-                           sizeof(receipt->request_id.bytes)) &&
+         bytes_are_nonzero(receipt->request_id,
+                           sizeof(receipt->request_id)) &&
          receipt->issued_at_ms != 0u;
 }
 
@@ -79,8 +79,8 @@ static m3_chunk_receipt_result_t encode_body(
   write_u64(output + RECEIPT_SIZE_OFFSET, receipt->cid.size);
   memcpy(output + RECEIPT_DIGEST_OFFSET, receipt->cid.digest,
          sizeof(receipt->cid.digest));
-  memcpy(output + RECEIPT_REQUEST_ID_OFFSET, receipt->request_id.bytes,
-         sizeof(receipt->request_id.bytes));
+  memcpy(output + RECEIPT_REQUEST_ID_OFFSET, receipt->request_id,
+         sizeof(receipt->request_id));
   write_u64(output + RECEIPT_ISSUED_AT_OFFSET, receipt->issued_at_ms);
   return M3_CHUNK_RECEIPT_OK;
 }
@@ -97,8 +97,8 @@ static m3_chunk_receipt_result_t decode_body(
   receipt.cid.size = read_u64(input + RECEIPT_SIZE_OFFSET);
   memcpy(receipt.cid.digest, input + RECEIPT_DIGEST_OFFSET,
          sizeof(receipt.cid.digest));
-  memcpy(receipt.request_id.bytes, input + RECEIPT_REQUEST_ID_OFFSET,
-         sizeof(receipt.request_id.bytes));
+  memcpy(receipt.request_id, input + RECEIPT_REQUEST_ID_OFFSET,
+         sizeof(receipt.request_id));
   receipt.issued_at_ms = read_u64(input + RECEIPT_ISSUED_AT_OFFSET);
   if (!receipt_is_well_formed(&receipt))
     return M3_CHUNK_RECEIPT_CORRUPT;
@@ -236,7 +236,7 @@ m3_chunk_receipt_result_t m3_chunk_receipt_digest_v1(
 m3_chunk_receipt_result_t m3_chunk_receipt_check_binding_v1(
     const m3_chunk_receipt_v1_t *receipt,
     const uint8_t store_node_id[M3_CHUNK_RECEIPT_STORE_NODE_ID_SIZE],
-    const m3_chunk_cid_v1_t *cid, const turbo_uuid_t *request_id,
+    const m3_chunk_cid_v1_t *cid, const uuid_t request_id,
     uint64_t now_ms, uint64_t max_age_ms) {
   m3_chunk_receipt_result_t result;
 
@@ -254,7 +254,7 @@ m3_chunk_receipt_result_t m3_chunk_receipt_check_binding_v1(
       memcmp(receipt->cid.digest, cid->digest, sizeof(cid->digest)) != 0) {
     return M3_CHUNK_RECEIPT_CID_MISMATCH;
   }
-  if (!turbo_uuid_equal(&receipt->request_id, request_id))
+  if (memcmp(receipt->request_id, request_id, sizeof(receipt->request_id)) != 0)
     return M3_CHUNK_RECEIPT_REQUEST_MISMATCH;
   if (max_age_ms != 0u &&
       (now_ms < receipt->issued_at_ms ||

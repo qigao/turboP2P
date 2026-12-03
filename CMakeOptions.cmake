@@ -32,7 +32,17 @@ endif()
 option(ENABLE_ZLIB "Use zlib" ON)
 
 option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
-option(BUILD_EXAMPLES "Build example programs" ON)
+option(BUILD_EXAMPLES "Build migrated Tunnel example programs" OFF)
+option(TURBOP2P_BUILD_MESH "Build the authenticated Mesh data plane" ON)
+option(TURBOP2P_BUILD_MESH_ROUTING "Build optional authenticated member routing over Fabric" OFF)
+option(TURBOP2P_BUILD_MESH_VPN "Build the optional VPN profile over Fabric" OFF)
+option(TURBOP2P_BUILD_MESH_STREAM "Build Mesh stream/channel and transfer primitives" OFF)
+option(TURBOP2P_BUILD_MESH_OBJECT "Build local immutable object storage and release manifests" OFF)
+option(TURBOP2P_BUILD_MESH_MEDIA "Build media range services (requires Stream and Object)" OFF)
+option(TURBOP2P_BUILD_MESH_MANAGEMENT
+       "Build MMP identity, discovery, policy and management runtime" OFF)
+option(TURBOP2P_BUILD_MESH_COMPUTE
+       "Build optional Wasm compute runtime (requires Management and Object)" OFF)
 option(BUILD_TESTS "Build test suite" ON)
 option(TURBOP2P_BUILD_TURBORAFT_M3
        "Build the TurboRaft-backed M3 namespace adapter" OFF)

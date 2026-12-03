@@ -40,6 +40,9 @@ typedef struct {
  */
 typedef const char *(*m3_sigv4_header_lookup_fn)(void *context, const char *name);
 
+/** Decode one 64-character SHA-256 value. Returns 0 on success. */
+int m3_sigv4_sha256_decode_v1(const char *hex, uint8_t digest[32]);
+
 /**
  * Verify an AWS Signature Version 4 Authorization header (server side).
  *

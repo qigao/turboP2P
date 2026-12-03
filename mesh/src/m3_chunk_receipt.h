@@ -1,7 +1,8 @@
 #ifndef M3_CHUNK_RECEIPT_H
 #define M3_CHUNK_RECEIPT_H
 
-#include "m3_chunk_capability.h"
+#include "m3_chunk_cid.h"
+#include <core/uuid.h>
 #include "mesh_mgmt_crypto.h"
 
 #include <stddef.h>
@@ -13,7 +14,7 @@ extern "C" {
 
 #define M3_CHUNK_RECEIPT_ENCODED_SIZE 176u
 #define M3_CHUNK_RECEIPT_DIGEST_SIZE M3_CHUNK_CID_DIGEST_SIZE
-#define M3_CHUNK_RECEIPT_STORE_NODE_ID_SIZE M3_CHUNK_CAPABILITY_NODE_ID_SIZE
+#define M3_CHUNK_RECEIPT_STORE_NODE_ID_SIZE 32u
 #define M3_CHUNK_RECEIPT_SIGNATURE_SIZE MESH_MGMT_ED25519_SIGNATURE_SIZE
 
 typedef enum {
@@ -39,7 +40,7 @@ typedef enum {
 typedef struct {
   uint8_t store_node_id[M3_CHUNK_RECEIPT_STORE_NODE_ID_SIZE];
   m3_chunk_cid_v1_t cid;
-  turbo_uuid_t request_id;
+  uuid_t request_id;
   uint64_t issued_at_ms;
   uint8_t signature[M3_CHUNK_RECEIPT_SIGNATURE_SIZE];
 } m3_chunk_receipt_v1_t;
@@ -92,7 +93,7 @@ m3_chunk_receipt_result_t m3_chunk_receipt_digest_v1(
 m3_chunk_receipt_result_t m3_chunk_receipt_check_binding_v1(
     const m3_chunk_receipt_v1_t *receipt,
     const uint8_t store_node_id[M3_CHUNK_RECEIPT_STORE_NODE_ID_SIZE],
-    const m3_chunk_cid_v1_t *cid, const turbo_uuid_t *request_id,
+    const m3_chunk_cid_v1_t *cid, const uuid_t request_id,
     uint64_t now_ms, uint64_t max_age_ms);
 
 #ifdef __cplusplus

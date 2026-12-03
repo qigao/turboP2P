@@ -2,8 +2,12 @@
 #include "core/cnet_transport.h"
 #include "crypto/p2p_crypto.h"
 #include "security/p2p_cookie.h"
-#include <salts/clock.h>
-#include <salts/thread.h>
+#include "security/p2p_cnet_admission.h"
+#include "security/p2p_key_worker.h"
+#include "p2p_security_fixture.h"
+#include <stdatomic.h>
+#include <core/clock.h>
+#include <threads/threads.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -142,13 +146,13 @@ static int setup_pair(pair_t *pair, const p2p_cnet_config_t *policy) {
 static void pump(pair_t *pair) {
     check_equal(P2P_OK, p2p_cnet_owner_poll(pair->client.owner));
     check_equal(P2P_OK, p2p_cnet_owner_poll(pair->server.owner));
-    salts_sleep_ms(1);
+    sleep_ms(1);
 }
 
 static void wait_connected(pair_t *pair) {
-    uint64_t deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
+    uint64_t deadline = monotonic_ms() + TEST_DEADLINE_MS;
     while ((!pair->client.connected || !pair->server.connected) &&
-           salts_monotonic_ms() < deadline) pump(pair);
+           monotonic_ms() < deadline) pump(pair);
     check_equal(1U, pair->client.connected);
     check_equal(1U, pair->server.connected);
 }
@@ -156,6 +160,165 @@ static void wait_connected(pair_t *pair) {
 static void destroy_pair(pair_t *pair) {
     check_equal(P2P_OK, p2p_cnet_owner_destroy(pair->client.owner));
     check_equal(P2P_OK, p2p_cnet_owner_destroy(pair->server.owner));
+}
+
+typedef struct {
+    unsigned terminals;
+    int last_status;
+} durable_probe;
+
+static void terminal_done(void *context, int status) {
+    durable_probe *probe = context;
+    ++probe->terminals;
+    probe->last_status = status;
+}
+
+static void test_durable_cnet_wire_terminal(void) {
+    pair_t pair = {0};
+    p2p_cnet_config_t policy = config(4096);
+    durable_probe probe = {0};
+    uint64_t deadline;
+    check_equal(P2P_OK, setup_pair(&pair, &policy));
+    wait_connected(&pair);
+    check_equal(P2P_ERR_INVALID_ARG, p2p_connection_send_terminal(
+        pair.client.connection, "x", 1, NULL, &probe));
+    check_equal(P2P_OK, p2p_connection_send_terminal(
+        pair.client.connection, "complete", 8, terminal_done, &probe));
+    check_equal(0U, probe.terminals); /* enqueue is not wire terminal */
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while ((!probe.terminals || pair.server.received_bytes < 8) &&
+           monotonic_ms() < deadline) pump(&pair);
+    check_equal(1U, probe.terminals);
+    check_equal(P2P_OK, probe.last_status);
+    check_equal((size_t)8, pair.server.received_bytes);
+    for (unsigned pass = 0u; pass < 4u; ++pass) pump(&pair);
+    check_equal(1U, probe.terminals);
+    destroy_pair(&pair);
+}
+
+static void test_durable_terminal_after_logical_detach(void) {
+    pair_t pair = {0};
+    p2p_cnet_config_t policy = config(4096);
+    durable_probe probe = {0};
+    uint8_t payload[TEST_BUFFER_SIZE] = {1};
+    uint64_t deadline;
+    check_equal(P2P_OK, setup_pair(&pair, &policy));
+    wait_connected(&pair);
+    check_equal(P2P_OK, p2p_connection_send_terminal(
+        pair.client.connection, payload, sizeof(payload),
+        terminal_done, &probe));
+    check_equal(0U, probe.terminals);
+    p2p_connection_destroy(pair.client.connection); /* detach before CNet terminal */
+    pair.client.connection = NULL;
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while ((!probe.terminals || p2p_cnet_owner_connection_count(pair.client.owner)) &&
+           monotonic_ms() < deadline) pump(&pair);
+    check_equal(1U, probe.terminals);
+    check_true(probe.last_status == P2P_ERR_NETWORK ||
+               probe.last_status == P2P_OK); /* close races full write */
+    check_equal((size_t)0, p2p_cnet_owner_connection_count(pair.client.owner));
+    check_equal(0U, pair.client.closed); /* detached protocol callbacks stay suppressed */
+    destroy_pair(&pair);
+}
+
+/* Genuine, per-connection CNet HWM (NOT a mocked runtime). A rejected
+ * terminal send must never create an application completion ticket, and an
+ * unrelated future write cannot inherit its callback. */
+static void test_terminal_hwm_rejection_has_no_callback(void) {
+    pair_t pair = {0};
+    p2p_cnet_config_t policy = config(4096);
+    durable_probe rejected = {0}, accepted = {0};
+    uint64_t deadline;
+    check_equal(P2P_OK, setup_pair(&pair, &policy));
+    wait_connected(&pair);
+    check_equal(P2P_OK,
+        p2p_cnet_connection_set_send_hwm(pair.client.connection, 4u));
+    check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
+        p2p_connection_send_terminal(pair.client.connection,
+            "too large", 9u, terminal_done, &rejected));
+    check_equal((size_t)0,
+        p2p_cnet_connection_pending_bytes(pair.client.connection));
+    for (unsigned n = 0u; n < 4u; ++n) pump(&pair);
+    check_equal(0u, rejected.terminals);
+    check_equal(0u, pair.client.sends);
+    check_equal((size_t)0u, pair.server.received_bytes);
+
+    /* A NEW write, not a replay of the rejected payload/Noise nonce. */
+    check_equal(P2P_OK,
+        p2p_cnet_connection_set_send_hwm(pair.client.connection, 64u));
+    check_equal(P2P_OK,
+        p2p_connection_send_terminal(pair.client.connection,
+            "fresh", 5u, terminal_done, &accepted));
+    check_equal(0u, accepted.terminals);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while ((!accepted.terminals || pair.server.received_bytes < 5u) &&
+           monotonic_ms() < deadline) pump(&pair);
+    check_equal(1u, accepted.terminals);
+    check_equal(P2P_OK, accepted.last_status);
+    check_equal(0u, rejected.terminals);
+    check_equal((size_t)5u, pair.server.received_bytes);
+    for (unsigned n = 0u; n < 4u; ++n) pump(&pair);
+    check_equal(1u, accepted.terminals);
+    check_equal(0u, rejected.terminals);
+    destroy_pair(&pair);
+}
+
+/* Real transport A is logically detached before its queued native write
+ * completes. NativeIO/CNet may report either complete full-write or physical
+ * failure, but exactly one terminal belongs to A. A later independent TCP
+ * connection B on the SAME CNet Owner must never replay/reuse A's callback.
+ * This is a physical-generation test, not remote business acknowledgement. */
+static void test_native_terminal_isolated_across_reconnect_generation(void) {
+    pair_t pair = {0};
+    p2p_cnet_config_t policy = config(4096);
+    p2p_cnet_callbacks_t callbacks_b;
+    durable_probe old = {0}, fresh = {0};
+    uint64_t deadline;
+    check_equal(P2P_OK, setup_pair(&pair, &policy));
+    wait_connected(&pair);
+    check_equal(P2P_OK,
+        p2p_connection_send_terminal(pair.client.connection,
+            "old generation", 14u, terminal_done, &old));
+    check_equal(0u, old.terminals);
+    p2p_connection_destroy(pair.client.connection);
+    pair.client.connection = NULL;
+
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while ((!old.terminals ||
+            p2p_cnet_owner_connection_count(pair.client.owner) != 0u ||
+            pair.server.closed == 0u) &&
+           monotonic_ms() < deadline) pump(&pair);
+    check_equal(1u, old.terminals);
+    check_true(old.last_status == P2P_OK ||
+               old.last_status == P2P_ERR_NETWORK);
+    check_equal((size_t)0u,
+        p2p_cnet_owner_connection_count(pair.client.owner));
+    check_true(pair.server.closed != 0u);
+
+    callbacks_b = callbacks(&pair.client);
+    check_equal(P2P_OK,
+        p2p_cnet_owner_connect(pair.client.owner, &pair.remote,
+                               &callbacks_b, &pair.client.connection));
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while ((pair.client.connected != 2u || pair.server.connected != 2u) &&
+           monotonic_ms() < deadline) pump(&pair);
+    check_equal(2u, pair.client.connected);
+    check_equal(2u, pair.server.connected);
+    check_equal(1u, old.terminals);
+
+    check_equal(P2P_OK,
+        p2p_connection_send_terminal(pair.client.connection,
+            "new", 3u, terminal_done, &fresh));
+    check_equal(0u, fresh.terminals);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (!fresh.terminals && monotonic_ms() < deadline) pump(&pair);
+    check_equal(1u, fresh.terminals);
+    check_equal(P2P_OK, fresh.last_status);
+    check_equal(1u, old.terminals);
+    for (unsigned n = 0u; n < 4u; ++n) pump(&pair);
+    check_equal(1u, old.terminals);
+    check_equal(1u, fresh.terminals);
+    destroy_pair(&pair);
 }
 
 static void test_fifo_copy_and_hwm(void) {
@@ -177,9 +340,9 @@ static void test_fifo_copy_and_hwm(void) {
     check_equal(P2P_ERR_RESOURCE_EXHAUSTED, p2p_connection_send(pair.client.connection, bytes, 1));
     check_equal(P2P_ERR_INVALID_STATE, p2p_cnet_connection_set_send_hwm(pair.client.connection, 59));
     check_equal(0U, pair.client.sends);
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
     while ((pair.server.received_bytes < sizeof(expected) || pair.client.sends != 3) &&
-           salts_monotonic_ms() < deadline) pump(&pair);
+           monotonic_ms() < deadline) pump(&pair);
     check_equal(sizeof(expected), pair.server.received_bytes);
     check_equal(expected, pair.server.bytes, sizeof(expected));
     check_equal(3U, pair.client.sends);
@@ -197,15 +360,15 @@ static void test_pause_preserves_tail(void) {
     pair.server.pause_on_receive = 1;
     pair.server.consume_limit = 3;
     check_equal(P2P_OK, p2p_connection_send(pair.client.connection, payload, sizeof(payload)));
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (!pair.server.receives && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (!pair.server.receives && monotonic_ms() < deadline) pump(&pair);
     for (unsigned index = 0; index < 5; ++index) pump(&pair);
     check_equal((size_t)3, pair.server.received_bytes);
     pair.server.consume_limit = 0;
     check_equal(P2P_OK, p2p_cnet_connection_pause(pair.server.connection, 0));
     check_equal((size_t)3, pair.server.received_bytes);
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (pair.server.received_bytes < sizeof(payload) && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (pair.server.received_bytes < sizeof(payload) && monotonic_ms() < deadline) pump(&pair);
     check_equal(sizeof(payload), pair.server.received_bytes);
     check_equal(payload, pair.server.bytes, sizeof(payload));
     destroy_pair(&pair);
@@ -223,8 +386,8 @@ static void test_pause_with_admitted_receive(void) {
     for (unsigned index = 0; index < 10; ++index) pump(&pair);
     check_equal(0U, pair.server.receives);
     check_equal(P2P_OK, p2p_cnet_connection_pause(pair.server.connection, 0));
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (pair.server.received_bytes < sizeof(payload) && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (pair.server.received_bytes < sizeof(payload) && monotonic_ms() < deadline) pump(&pair);
     check_equal(sizeof(payload), pair.server.received_bytes);
     check_equal(payload, pair.server.bytes, sizeof(payload));
     destroy_pair(&pair);
@@ -239,8 +402,8 @@ static void test_destroy_during_receive(void) {
     wait_connected(&pair);
     pair.server.destroy_on_receive = 1;
     check_equal(P2P_OK, p2p_connection_send(pair.client.connection, payload, sizeof(payload)));
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (p2p_cnet_owner_connection_count(pair.server.owner) && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (p2p_cnet_owner_connection_count(pair.server.owner) && monotonic_ms() < deadline) pump(&pair);
     check_equal(1U, pair.server.receives);
     check_equal(0U, pair.server.closed);
     check_true(pair.server.connection == NULL);
@@ -256,8 +419,8 @@ static void test_stop_during_receive(void) {
     wait_connected(&pair);
     pair.server.stop_on_receive = 1;
     check_equal(P2P_OK, p2p_connection_send(pair.client.connection, "stop", 4));
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (!pair.server.receives && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (!pair.server.receives && monotonic_ms() < deadline) pump(&pair);
     check_equal(1U, pair.server.receives);
     check_equal(1U, pair.server.closed);
     check_equal(P2P_ERR_INVALID_STATE, pair.server.recursive_poll);
@@ -275,8 +438,8 @@ static void test_rejected_receive(int zero_consume) {
     pair.server.zero_consume = zero_consume;
     pair.server.reject_receive = !zero_consume;
     check_equal(P2P_OK, p2p_connection_send(pair.client.connection, "reject", 6));
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (!pair.server.closed && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (!pair.server.closed && monotonic_ms() < deadline) pump(&pair);
     check_equal(1U, pair.server.closed);
     check_equal(zero_consume ? P2P_ERR_PROTOCOL : P2P_ERR_CRYPTO, pair.server.close_status);
     check_equal(P2P_ERR_NETWORK, p2p_connection_send(pair.server.connection, "x", 1));
@@ -299,15 +462,15 @@ static void test_close_pending_and_reuse(void) {
     p2p_connection_destroy(pair.client.connection);
     pair.client.connection = NULL;
     check_equal((size_t)1, p2p_cnet_owner_connection_count(pair.client.owner));
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (p2p_cnet_owner_connection_count(pair.client.owner) && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (p2p_cnet_owner_connection_count(pair.client.owner) && monotonic_ms() < deadline) pump(&pair);
     check_equal((size_t)0, p2p_cnet_owner_connection_count(pair.client.owner));
     check_equal(0U, pair.client.sends);
     check_equal(0U, pair.client.closed);
     events = callbacks(&pair.client);
     check_equal(P2P_OK, p2p_cnet_owner_connect(pair.client.owner, &pair.remote, &events, &pair.client.connection));
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (pair.client.connected < 2 && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (pair.client.connected < 2 && monotonic_ms() < deadline) pump(&pair);
     check_equal(2U, pair.client.connected);
     check_equal((size_t)1, p2p_cnet_owner_connection_count(pair.client.owner));
     destroy_pair(&pair);
@@ -321,8 +484,8 @@ static void test_cancel_connect_and_reject_accept(void) {
     pair.server.reject_accept = 1;
     p2p_connection_destroy(pair.client.connection);
     pair.client.connection = NULL;
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (p2p_cnet_owner_connection_count(pair.client.owner) && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (p2p_cnet_owner_connection_count(pair.client.owner) && monotonic_ms() < deadline) pump(&pair);
     check_equal(0U, pair.client.connected);
     check_equal(0U, pair.client.closed);
     check_equal((size_t)0, p2p_cnet_owner_connection_count(pair.client.owner));
@@ -354,6 +517,7 @@ typedef struct {
     p2p_identity_t identity;
     p2p_noise_handshake_t handshake;
     p2p_crypto_session_t session;
+    p2p_key_work_t *work;
     uint8_t frame[4096];
     size_t used;
     size_t pending_handshake_bytes;
@@ -361,17 +525,13 @@ typedef struct {
     int delivered;
 } secure_endpoint_t;
 
-typedef struct {
-    secure_pair_t *pair;
-    uint8_t preface[P2P_SECURE_PREFACE_SIZE];
-    uint8_t packet[P2P_COOKIE_PACKET_SIZE];
-    size_t used;
-    int phase;
-} gate_t;
-
 struct secure_pair_s {
     secure_endpoint_t client, server;
-    gate_t *gate;
+    p2p_cnet_admission_t *admission;
+    p2p_key_worker_t *worker;
+    p2p_identity_t provider_identity;
+    atomic_int provider_calls;
+    unsigned waiting_polls;
     uint8_t cookie_secret[32];
     uint8_t network[32];
     unsigned peer_creations;
@@ -416,10 +576,55 @@ static void secure_sent(p2p_connection_t *connection, size_t length, void *conte
     check_equal(P2P_OK, p2p_cnet_connection_pause(connection, 0));
 }
 
+static int blocking_public(void *context, uint8_t output[32]) {
+    secure_pair_t *pair = context;
+    memcpy(output, pair->provider_identity.public_key, 32);
+    return P2P_OK;
+}
+
+static int blocking_calculate(void *context, const uint8_t remote[32], uint64_t deadline,
+    const p2p_private_key_cancel_v4_t *cancel, uint8_t output[32]) {
+    secure_pair_t *pair = context;
+    uint64_t until_ms = monotonic_ms() + 20;
+    atomic_fetch_add(&pair->provider_calls, 1);
+    while (monotonic_ms() < until_ms) {
+        if (cancel->is_cancelled(cancel->context)) return P2P_ERR_INVALID_STATE;
+        if (monotonic_ms() >= deadline) return P2P_ERR_TIMEOUT;
+        sleep_ms(1);
+    }
+    return p2p_test_x25519(output, pair->provider_identity.secret_key, remote);
+}
+
+static void noise_work_complete(p2p_key_work_t *work, const p2p_key_result_t *result,
+    void *context) {
+    secure_endpoint_t *endpoint = context;
+    uint8_t frame[P2P_SECURITY_HANDSHAKE_FRAME_MAX + 2];
+    check_true(work == endpoint->work);
+    endpoint->work = NULL;
+    if (!endpoint->transport.connection || !endpoint->transport.connection->is_connected) return;
+    check_equal(P2P_OK, result->status);
+    check_equal(UINT64_C(1), result->generation);
+    frame[0] = (uint8_t)(result->output_len >> 8);
+    frame[1] = (uint8_t)result->output_len;
+    memcpy(frame + 2, result->output, result->output_len);
+    check_equal(P2P_OK, p2p_connection_send(endpoint->transport.connection,
+        frame, result->output_len + 2));
+    endpoint->pending_handshake_bytes = result->output_len + 2;
+    memset(frame, 0xa5, sizeof(frame));
+    /* Receive stays paused until secure_sent observes the write terminal. */
+}
+
 static int send_noise(secure_endpoint_t *endpoint) {
     uint8_t frame[4096];
     size_t length = 0;
-    int result = p2p_noise_write_message(&endpoint->handshake, frame + 2, &length, sizeof(frame) - 2);
+    int result;
+    if (!endpoint->initiator && endpoint->pair->worker) {
+        result = p2p_cnet_connection_pause(endpoint->transport.connection, 1);
+        if (result != P2P_OK) return result;
+        return p2p_key_worker_submit(endpoint->pair->worker, &endpoint->handshake, 1,
+            NULL, 0, noise_work_complete, endpoint, &endpoint->work);
+    }
+    result = p2p_noise_write_message(&endpoint->handshake, frame + 2, &length, sizeof(frame) - 2);
     if (result != P2P_OK) return result;
     frame[0] = (uint8_t)(length >> 8);
     frame[1] = (uint8_t)length;
@@ -516,84 +721,54 @@ static int client_cookie_connected(p2p_connection_t *connection, void *context) 
     return p2p_connection_send(connection, preface, sizeof(preface));
 }
 
-static int gate_connected(p2p_connection_t *connection, void *context) {
-    gate_t *gate = context;
-    return connected(connection, &gate->pair->server.transport);
+static int secure_admit(const cnet_stream_peer *source, void *context) {
+    (void)source;
+    (void)context;
+    return P2P_OK; /* This fixture has no node-wide admission table. */
 }
 
-static void gate_closed(p2p_connection_t *connection, int status, void *context) {
-    gate_t *gate = context;
-    closed(connection, status, &gate->pair->server.transport);
-    gate->pair->gate = NULL;
-    free(gate);
-}
-
-static int gate_receive(p2p_connection_t *connection, const uint8_t *bytes,
-                         size_t length, size_t *consumed, void *context) {
-    gate_t *gate = context;
-    secure_pair_t *pair = gate->pair;
-    size_t required = gate->phase ? P2P_COOKIE_PACKET_SIZE : P2P_SECURE_PREFACE_SIZE;
-    uint8_t *buffer = gate->phase ? gate->packet : gate->preface;
-    size_t take = required - gate->used;
-    uint8_t packet[P2P_COOKIE_PACKET_SIZE], binding[P2P_COOKIE_BINDING_SIZE];
-    p2p_cnet_callbacks_t events;
-    int result;
-    if (take > length) take = length;
-    memcpy(buffer + gate->used, bytes, take);
-    gate->used += take;
-    *consumed = take;
-    if (gate->used != required) return P2P_OK;
-    if (!gate->phase) {
-        result = p2p_secure_preface_validate(pair->network, gate->preface);
-        if (result != P2P_OK) return result;
-        result = p2p_cookie_build_challenge(pair->cookie_secret, "127.0.0.1", gate->preface,
-            salts_monotonic_ms(), 10000, 300000, packet);
-        if (result != P2P_OK) return result;
-        gate->used = 0;
-        gate->phase = 1;
-        return p2p_connection_send(connection, packet, sizeof(packet));
-    }
-    result = p2p_cookie_verify_response(pair->cookie_secret, "127.0.0.1", gate->preface,
-        salts_monotonic_ms(), 10000, 300000, gate->packet, binding);
-    if (result != P2P_OK) return result;
-    result = p2p_noise_init_responder(&pair->server.handshake, &pair->server.identity);
-    if (result != P2P_OK) return result;
-    pair->peer_creations++;
-    events = secure_callbacks(&pair->server);
-    result = p2p_cnet_connection_handoff(connection, &events);
-    if (result != P2P_OK) return result;
-    check_equal(P2P_OK, p2p_cnet_connection_set_send_hwm(connection, TEST_BUFFER_SIZE));
-    if (pair->pause_handoff) check_equal(P2P_OK, p2p_cnet_connection_pause(connection, 1));
-    pair->gate = NULL;
-    free(gate);
+static int secure_promoted_connected(p2p_connection_t *connection, void *context) {
+    secure_endpoint_t *endpoint = context;
+    connected(connection, &endpoint->transport);
+    if (endpoint->pair->pause_handoff)
+        return p2p_cnet_connection_pause(connection, 1);
     return P2P_OK;
 }
 
-static int secure_accept(p2p_cnet_owner_t *owner, p2p_connection_t *connection,
-                           const cnet_stream_peer *peer, void *context) {
+static int secure_promote(const cnet_stream_peer *source,
+    const uint8_t preface[P2P_SECURE_PREFACE_SIZE],
+    const uint8_t binding[P2P_COOKIE_BINDING_SIZE],
+    p2p_cnet_callbacks_t *output, void *context) {
     secure_pair_t *pair = context;
-    p2p_cnet_callbacks_t events = {0};
     const uint8_t loopback[4] = {127, 0, 0, 1};
-    (void)owner;
-    check_equal(loopback, peer->address, sizeof(loopback));
-    pair->gate = calloc(1, sizeof(*pair->gate));
-    if (!pair->gate) return P2P_ERR_NO_MEM;
-    pair->gate->pair = pair;
-    pair->server.transport.connection = connection;
-    events.connected = gate_connected;
-    events.receive = gate_receive;
-    events.closed = gate_closed;
-    events.context = pair->gate;
-    check_equal(P2P_OK, p2p_cnet_connection_set_send_hwm(connection, P2P_COOKIE_PACKET_SIZE));
-    return p2p_cnet_connection_handoff(connection, &events);
+    int result;
+    (void)binding;
+    check_equal(loopback, source->address, sizeof(loopback));
+    check_equal(P2P_OK, p2p_secure_preface_validate(pair->network, preface));
+    result = p2p_noise_init_responder(&pair->server.handshake, &pair->server.identity);
+    if (result != P2P_OK) return result;
+    pair->peer_creations++;
+    *output = secure_callbacks(&pair->server);
+    output->connected = secure_promoted_connected;
+    return P2P_OK;
 }
 
-static void test_cookie_noise_handoff(size_t receive_size, int pause, int corrupt) {
+static void secure_rejected(const cnet_stream_peer *source, int status,
+    p2p_cnet_rejection_origin_t origin, void *context) {
+    secure_pair_t *pair = context;
+    (void)source;
+    (void)origin;
+    closed(NULL, status, &pair->server.transport);
+}
+
+static void test_cookie_noise_handoff(size_t receive_size, int pause, int corrupt, int blocking) {
     secure_pair_t pair = {0};
     p2p_cnet_config_t policy = config(receive_size);
     p2p_cnet_callbacks_t events;
     cnet_stream_peer remote;
     uint64_t deadline;
+    int cancelled = 0;
+    atomic_init(&pair.provider_calls, 0);
     pair.client.pair = pair.server.pair = &pair;
     pair.client.initiator = 1;
     pair.cookie_secret[0] = 7;
@@ -601,20 +776,59 @@ static void test_cookie_noise_handoff(size_t receive_size, int pause, int corrup
     pair.pause_handoff = pause;
     pair.corrupt_cookie = corrupt;
     check_equal(P2P_OK, p2p_crypto_generate_identity(&pair.client.identity));
-    check_equal(P2P_OK, p2p_crypto_generate_identity(&pair.server.identity));
+    if (blocking) {
+        p2p_blocking_private_key_provider_v4_t provider = {0};
+        provider.struct_size = sizeof(provider);
+        provider.context = &pair;
+        provider.get_public_key = blocking_public;
+        provider.calculate_x25519 = blocking_calculate;
+        provider.executor_workers = 1;
+        provider.executor_capacity = 2;
+        provider.operation_timeout_ms = TEST_DEADLINE_MS;
+        check_equal(P2P_OK, p2p_crypto_generate_identity(&pair.provider_identity));
+        check_equal(P2P_OK, p2p_crypto_identity_from_blocking_provider(&pair.server.identity,
+            &provider, pair.provider_identity.public_key));
+        check_equal(P2P_OK, p2p_key_worker_create(&provider, NULL, NULL, &pair.worker));
+    } else check_equal(P2P_OK, p2p_crypto_generate_identity(&pair.server.identity));
     check_equal(P2P_OK, p2p_cnet_owner_create(&policy, &pair.client.transport.owner));
     check_equal(P2P_OK, p2p_cnet_owner_create(&policy, &pair.server.transport.owner));
+    {
+        p2p_cnet_admission_config_t gate_policy = {0};
+        p2p_cnet_admission_callbacks_t gate_events = {
+            secure_admit, secure_promote, secure_rejected, &pair, NULL};
+        gate_policy.gate_limit = gate_policy.source_limit = 4;
+        gate_policy.peer_send_hwm_bytes = TEST_BUFFER_SIZE;
+        gate_policy.handshake_timeout_ms = TEST_DEADLINE_MS;
+        gate_policy.cookie_lifetime_ms = 10000;
+        gate_policy.cookie_key_rotation_ms = 300000;
+        memcpy(gate_policy.network_id_hash, pair.network, sizeof(pair.network));
+        memcpy(gate_policy.cookie_master_secret, pair.cookie_secret, sizeof(pair.cookie_secret));
+        check_equal(P2P_OK, p2p_cnet_admission_create(pair.server.transport.owner,
+            &gate_policy, &gate_events, &pair.admission));
+    }
     check_equal(P2P_OK, p2p_cnet_owner_listen(pair.server.transport.owner, "127.0.0.1", 0, 8,
-        secure_accept, &pair, &remote));
+        p2p_cnet_admission_accept, pair.admission, &remote));
     events = secure_callbacks(&pair.client);
     events.connected = client_cookie_connected;
     events.receive = client_cookie_receive;
     check_equal(P2P_OK, p2p_cnet_owner_connect(pair.client.transport.owner, &remote, &events,
         &pair.client.transport.connection));
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (!pair.client.delivered && !pair.server.transport.closed && salts_monotonic_ms() < deadline) {
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (!pair.client.delivered && !pair.server.transport.closed && monotonic_ms() < deadline) {
         check_equal(P2P_OK, p2p_cnet_owner_poll(pair.client.transport.owner));
         check_equal(P2P_OK, p2p_cnet_owner_poll(pair.server.transport.owner));
+        if (pair.server.work) {
+            pair.waiting_polls++;
+            check_equal(0, pair.server.session.ready);
+            if (blocking == 2 && !cancelled && atomic_load(&pair.provider_calls)) {
+                p2p_connection_destroy(pair.server.transport.connection);
+                pair.server.transport.connection = NULL;
+                check_equal(1, p2p_key_work_cancel(pair.server.work));
+                cancelled = 1;
+            }
+        }
+        if (pair.worker) check_equal(P2P_OK, p2p_key_worker_poll(pair.worker));
+        if (cancelled && !pair.server.work) break;
         if (pair.peer_creations && pair.pause_handoff) {
             check_true(pair.server.handshake.state != NULL);
             check_equal((size_t)0, pair.server.used);
@@ -622,9 +836,15 @@ static void test_cookie_noise_handoff(size_t receive_size, int pause, int corrup
             check_equal(P2P_OK, p2p_cnet_connection_pause(pair.server.transport.connection, 0));
             pair.pause_handoff = 0;
         }
-        salts_sleep_ms(1);
+        sleep_ms(1);
     }
-    if (corrupt) {
+    if (blocking == 2) {
+        check_equal(1, cancelled);
+        check_true(pair.server.work == NULL);
+        check_equal(0, pair.client.delivered);
+        check_equal(0, pair.server.delivered);
+        check_equal((size_t)0, pair.server.pending_handshake_bytes);
+    } else if (corrupt) {
         check_equal(0U, pair.peer_creations);
         check_equal(P2P_ERR_CRYPTO, pair.server.transport.close_status);
         check_equal(1U, pair.server.transport.closed);
@@ -635,9 +855,12 @@ static void test_cookie_noise_handoff(size_t receive_size, int pause, int corrup
         check_equal(1, pair.server.delivered);
         check_equal(pair.client.handshake.handshake_hash, pair.server.handshake.handshake_hash, 32);
     }
+    if (blocking == 1) check_true(pair.waiting_polls > 1);
+    check_equal(P2P_OK, p2p_key_worker_destroy(pair.worker));
+    check_equal(P2P_OK, p2p_cnet_admission_stop(pair.admission));
     check_equal(P2P_OK, p2p_cnet_owner_destroy(pair.client.transport.owner));
     check_equal(P2P_OK, p2p_cnet_owner_destroy(pair.server.transport.owner));
-    free(pair.gate);
+    check_equal(P2P_OK, p2p_cnet_admission_destroy(pair.admission));
     p2p_crypto_session_destroy(&pair.client.session);
     p2p_crypto_session_destroy(&pair.server.session);
     p2p_noise_handshake_destroy(&pair.client.handshake);
@@ -651,9 +874,9 @@ static void test_rejected_accept(void) {
     uint64_t deadline;
     check_equal(P2P_OK, setup_pair(&pair, &policy));
     pair.server.reject_accept = 1;
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
     while ((!pair.server.accepted || p2p_cnet_owner_connection_count(pair.server.owner)) &&
-           salts_monotonic_ms() < deadline) pump(&pair);
+           monotonic_ms() < deadline) pump(&pair);
     check_equal(1, pair.server.accepted);
     check_equal(0U, pair.server.connected);
     check_equal(0U, pair.server.closed);
@@ -718,8 +941,8 @@ static void test_close_admission_retry(void) {
     pair.client.connection = NULL;
     check_equal((size_t)1, p2p_cnet_owner_connection_count(pair.client.owner));
     check_equal(1U, rejected_closes);
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (p2p_cnet_owner_connection_count(pair.client.owner) && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (p2p_cnet_owner_connection_count(pair.client.owner) && monotonic_ms() < deadline) pump(&pair);
     check_equal(4U, rejected_closes);
     check_equal((size_t)0, p2p_cnet_owner_connection_count(pair.client.owner));
     check_equal(0U, pair.client.closed);
@@ -738,6 +961,43 @@ static void test_close_error_stops_owner(void) {
     check_equal(P2P_ERR_INVALID_STATE, p2p_cnet_owner_poll(pair.client.owner));
     check_equal(1U, pair.client.closed);
     check_equal(P2P_ERR_INVALID_ARG, pair.client.close_status);
+    destroy_pair(&pair);
+}
+
+/* Inject the actual SALTS_ENOBUFS return at the native CNet send_buffer
+ * boundary; unlike callback-only Sender tests this exercises the concrete
+ * P2P CNet admission path. Rejected admission MUST produce no wire terminal,
+ * including after more real polls and an independent successful write. */
+static void test_native_terminal_enobufs_rejects_without_callback(void) {
+    pair_t pair = {0};
+    p2p_cnet_config_t policy = config(4096);
+    durable_probe rejected = {0}, accepted = {0};
+    uint64_t deadline;
+    check_equal(P2P_OK, setup_pair(&pair, &policy));
+    wait_connected(&pair);
+    reject_send = 1;
+    check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
+        p2p_connection_send_terminal(pair.client.connection,
+            "fail", 4u, terminal_done, &rejected));
+    check_equal(0u, rejected.terminals);
+    check_equal((size_t)0,
+        p2p_cnet_connection_pending_bytes(pair.client.connection));
+    for (unsigned n = 0u; n < 4u; ++n) pump(&pair);
+    check_equal(0u, rejected.terminals);
+    check_equal(0u, pair.client.sends);
+    check_equal((size_t)0u, pair.server.received_bytes);
+    /* This is a separate fresh raw CNet write. Higher-level signed
+     * Noise/MMP MUST NOT retry the failed encrypted application frame. */
+    check_equal(P2P_OK,
+        p2p_connection_send_terminal(pair.client.connection,
+            "next", 4u, terminal_done, &accepted));
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while ((!accepted.terminals || pair.server.received_bytes < 4u) &&
+           monotonic_ms() < deadline) pump(&pair);
+    check_equal(1u, accepted.terminals);
+    check_equal(P2P_OK, accepted.last_status);
+    check_equal(0u, rejected.terminals);
+    check_equal((size_t)4u, pair.server.received_bytes);
     destroy_pair(&pair);
 }
 
@@ -775,8 +1035,8 @@ static void test_stale_events_and_bad_completion(void) {
     check_equal(P2P_OK, p2p_connection_send(pair.client.connection, "12345678", 8));
     captured_observer.on_send(captured_observer.user, captured_handle, 7);
     check_false(pair.client.connection->is_connected);
-    deadline = salts_monotonic_ms() + TEST_DEADLINE_MS;
-    while (!pair.client.closed && salts_monotonic_ms() < deadline) pump(&pair);
+    deadline = monotonic_ms() + TEST_DEADLINE_MS;
+    while (!pair.client.closed && monotonic_ms() < deadline) pump(&pair);
     check_equal(P2P_ERR_PROTOCOL, pair.client.close_status);
     check_equal(1U, pair.client.closed);
     check_equal(0U, pair.client.sends);
@@ -805,9 +1065,14 @@ spec("P2P CNet connection ownership") {
     it("stops the owner on a non-capacity close error") { test_close_error_stops_owner(); }
     it("retains observers when close admission must be retried") { test_close_admission_retry(); }
     it("does not advance pending state after rejected send admission") { test_send_admission_rejection(); }
+    it("does not call an app terminal when real CNet send_buffer returns ENOBUFS") { test_native_terminal_enobufs_rejects_without_callback(); }
     it("ignores stale generations and closes a short logical completion") { test_stale_events_and_bad_completion(); }
     it("retains a timed-out owner until a later completed stop") { test_stop_timeout_retains_owner(); }
 #endif
+    it("reports a durable full CNet wire-write only after progress") { test_durable_cnet_wire_terminal(); }
+    it("settles a durable admitted write exactly once after logical detach") { test_durable_terminal_after_logical_detach(); }
+    it("denies an HWM-exhausted terminal send with zero native callbacks") { test_terminal_hwm_rejection_has_no_callback(); }
+    it("isolates an old queued terminal from a reconnect's new physical write") { test_native_terminal_isolated_across_reconnect_generation(); }
     it("retains builder bytes and completes bounded writes in FIFO order") { test_fifo_copy_and_hwm(); }
     it("preserves the unconsumed tail across receive pause") { test_pause_preserves_tail(); }
     it("retains one already-admitted receive while paused") { test_pause_with_admitted_receive(); }
@@ -818,8 +1083,10 @@ spec("P2P CNet connection ownership") {
     it("closes pending sends and reuses CNet slots without old callbacks") { test_close_pending_and_reuse(); }
     it("cancels an admitted connect before progress") { test_cancel_connect_and_reject_accept(); }
     it("bounds outstanding write count and retained connections") { test_write_count_and_connection_bounds(); }
-    it("hands a cookie gate to Noise with a coalesced first frame") { test_cookie_noise_handoff(4096, 0, 0); }
-    it("preserves a paused gate-to-Noise tail") { test_cookie_noise_handoff(4096, 1, 0); }
-    it("handles seven-byte cookie and Noise receive fragments") { test_cookie_noise_handoff(7, 0, 0); }
-    it("rejects a corrupted cookie before creating a Noise peer") { test_cookie_noise_handoff(4096, 0, 1); }
+    it("keeps CNet progress live while a blocking provider computes Noise") { test_cookie_noise_handoff(7, 0, 0, 1); }
+    it("discards private-key completion after a CNet disconnect") { test_cookie_noise_handoff(4096, 0, 0, 2); }
+    it("hands a cookie gate to Noise with a coalesced first frame") { test_cookie_noise_handoff(4096, 0, 0, 0); }
+    it("preserves a paused gate-to-Noise tail") { test_cookie_noise_handoff(4096, 1, 0, 0); }
+    it("handles seven-byte cookie and Noise receive fragments") { test_cookie_noise_handoff(7, 0, 0, 0); }
+    it("rejects a corrupted cookie before creating a Noise peer") { test_cookie_noise_handoff(4096, 0, 1, 0); }
 }

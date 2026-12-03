@@ -24,7 +24,8 @@ typedef enum mesh_mgmt_execution_service_result {
   MESH_MGMT_EXECUTION_SERVICE_STORE_FAILED = -9,
   MESH_MGMT_EXECUTION_SERVICE_SIGN_FAILED = -10,
   MESH_MGMT_EXECUTION_SERVICE_CLOCK_FAILED = -11,
-  MESH_MGMT_EXECUTION_SERVICE_ENCODE_FAILED = -12
+  MESH_MGMT_EXECUTION_SERVICE_ENCODE_FAILED = -12,
+  MESH_MGMT_EXECUTION_SERVICE_RETIRED = -13
 } mesh_mgmt_execution_service_result_t;
 
 typedef struct mesh_mgmt_execution_service_config_v1 {

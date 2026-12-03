@@ -1,0 +1,27 @@
+name: Configure TurboP2P ccache
+description: Restore compiler objects using the shared native ccache installed by setup-salts-sdk.
+inputs:
+  profile:
+    description: Exact native build profile
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Configure compiler cache
+      shell: bash
+      run: |
+        set -euo pipefail
+        {
+          echo "CCACHE_DIR=$RUNNER_TEMP/turbop2p-ccache"
+          echo "CCACHE_COMPILERCHECK=content"
+          echo "CCACHE_MAXSIZE=512M"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"
+    - uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/turbop2p-ccache
+        key: turbop2p-split-ccache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ hashFiles('cmake/dependencies/linux-clang-x64.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          turbop2p-split-ccache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ hashFiles('cmake/dependencies/linux-clang-x64.json') }}-

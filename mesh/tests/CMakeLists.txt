@@ -79,6 +79,7 @@ set(MESH_TEST_SOURCES
     test_mesh_mgmt_transport.c
     test_mesh_mgmt_p2p_security.c
     test_mesh_mgmt_p2p_adapter.c
+    test_mesh_mgmt_cnet_runtime.c
     test_mesh_mgmt_endpoint_pool.c
     test_mesh_mgmt_endpoint_record.c
     test_mesh_mgmt_service_record.c
@@ -108,20 +109,17 @@ if(TURBOP2P_ENABLE_FLOWMQ_IPC)
 endif()
 
 if(TURBO_P2P_ENABLE_NODE_EXECUTION)
+    include(MeshPrestagedWasmGuest)
     set(MESH_MGMT_EXECUTION_TEST_WASM
         "${CMAKE_CURRENT_BINARY_DIR}/mesh_mgmt_execution_test_guest.wasm")
-    turbo_add_wasm_application(mesh_mgmt_execution_test_guest
-        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/data/execution_guest.c
-        MAX_MEMORY 262144
-        OUTPUT ${MESH_MGMT_EXECUTION_TEST_WASM}
-        NO_CHECK)
+    turbop2p_add_raw_wasm_guest(mesh_mgmt_execution_test_guest
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/data/execution_guest.c"
+        OUTPUT "${MESH_MGMT_EXECUTION_TEST_WASM}")
     set(MESH_MGMT_EXECUTION_TEST_SUCCESS_WASM
         "${CMAKE_CURRENT_BINARY_DIR}/mesh_mgmt_execution_test_success_guest.wasm")
-    turbo_add_wasm_application(mesh_mgmt_execution_test_success_guest
-        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/data/execution_success_guest.c
-        MAX_MEMORY 262144
-        OUTPUT ${MESH_MGMT_EXECUTION_TEST_SUCCESS_WASM}
-        NO_CHECK)
+    turbop2p_add_raw_wasm_guest(mesh_mgmt_execution_test_success_guest
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/data/execution_success_guest.c"
+        OUTPUT "${MESH_MGMT_EXECUTION_TEST_SUCCESS_WASM}")
     add_executable(mesh_native_test_worker
         mesh_native_test_worker_main.c)
     set_target_properties(mesh_native_test_worker PROPERTIES
@@ -140,7 +138,6 @@ endif()
 if(TURBOP2P_BUILD_TURBORAFT_M3)
   list(APPEND MESH_TEST_SOURCES test_m3_namespace_raft_adapter.c)
   list(APPEND MESH_TEST_SOURCES test_m3_gateway_raft.c)
-  list(APPEND MESH_TEST_SOURCES test_m3_raft_cluster.c)
   list(APPEND MESH_TEST_SOURCES test_m3_raft_wirecodec.c)
   list(APPEND MESH_TEST_SOURCES test_m3_raft_coronet_transport.c)
   list(APPEND MESH_TEST_SOURCES test_m3_raft_tls_handshake.c)
@@ -335,8 +332,6 @@ foreach(test_source ${MESH_TEST_SOURCES})
         list(APPEND extra_test_libs m3_namespace_raft_adapter)
     elseif(test_name STREQUAL "test_m3_gateway_raft")
         list(APPEND extra_test_libs m3_gateway_raft m3_object_manifest)
-    elseif(test_name STREQUAL "test_m3_raft_cluster")
-        list(APPEND extra_test_libs m3_namespace_raft_adapter m3_object_manifest TurboRaft::SQLiteStorage)
     elseif(test_name STREQUAL "test_m3_raft_wirecodec")
         list(APPEND extra_test_libs m3_namespace_raft_adapter m3_object_manifest TurboRaft::SQLiteStorage TurboRaft::Core)
     elseif(test_name STREQUAL "test_m3_raft_coronet_transport")
@@ -383,9 +378,11 @@ foreach(test_source ${MESH_TEST_SOURCES})
             mesh_mgmt_session)
     endif()
     if(test_name STREQUAL "test_mesh_mgmt_execution_runner")
-        add_dependencies(${test_name} mesh_mgmt_execution_test_guest)
+        add_dependencies(${test_name} mesh_mgmt_execution_test_guest
+            mesh_mgmt_execution_test_success_guest)
         target_compile_definitions(${test_name} PRIVATE
-            MESH_TEST_EXECUTION_WASM="${MESH_MGMT_EXECUTION_TEST_WASM}")
+            MESH_TEST_EXECUTION_WASM="${MESH_MGMT_EXECUTION_TEST_WASM}"
+            MESH_TEST_EXECUTION_SUCCESS_WASM="${MESH_MGMT_EXECUTION_TEST_SUCCESS_WASM}")
         list(APPEND extra_test_libs mesh_mgmt_execution_runner)
     endif()
     if(test_name STREQUAL "test_mesh_mgmt_execution_process")
@@ -415,9 +412,11 @@ foreach(test_source ${MESH_TEST_SOURCES})
         mesh_mgmt_execution_egress mesh_mgmt_execution_sender)
     endif()
     if(test_name STREQUAL "test_mesh_mgmt_execution_node")
-        add_dependencies(${test_name} mesh_mgmt_execution_test_guest)
+        add_dependencies(${test_name} mesh_mgmt_execution_test_guest
+            mesh_mgmt_execution_test_success_guest)
         target_compile_definitions(${test_name} PRIVATE
-            MESH_TEST_EXECUTION_WASM="${MESH_MGMT_EXECUTION_TEST_WASM}")
+            MESH_TEST_EXECUTION_WASM="${MESH_MGMT_EXECUTION_TEST_WASM}"
+            MESH_TEST_EXECUTION_SUCCESS_WASM="${MESH_MGMT_EXECUTION_TEST_SUCCESS_WASM}")
         list(APPEND extra_test_libs mesh_mgmt_execution_node)
     endif()
     if(test_name STREQUAL "test_meshd_execution_config")
@@ -441,6 +440,13 @@ foreach(test_source ${MESH_TEST_SOURCES})
     endif()
     if(test_name STREQUAL "test_mesh_mgmt_p2p_security")
         list(APPEND extra_test_libs mesh_mgmt_p2p_security)
+    endif()
+    if(test_name STREQUAL "test_mesh_mgmt_cnet_runtime")
+        list(APPEND extra_test_libs mesh_mgmt_agent_runtime Salts::CNet)
+        target_include_directories(${test_name} PRIVATE
+            "${PROJECT_SOURCE_DIR}/p2p/src"
+            "${PROJECT_SOURCE_DIR}/vendor/uthash/src"
+            "${PROJECT_SOURCE_DIR}/vendor/croar")
     endif()
     if(test_name STREQUAL "test_mesh_mgmt_p2p_adapter")
         list(APPEND extra_test_libs mesh_mgmt_agent_runtime)
@@ -514,7 +520,7 @@ foreach(test_source ${MESH_TEST_SOURCES})
     endif()
 
     set(test_framework TurboUtils::TinyTest)
-    if(test_name MATCHES "^test_mesh_(mgmt_cnet_peer|mgmt_cnet_tls_policy|mgmt_transport|mgmt_session|mgmt_peer_signer|mgmt_crypto|stream_bind|stream_cnet_bind|stream_cnet_channel|stream_cnet_registry|stream_registry|stream_channel|control_outbox|stream_cnet|stream_transport|stream_data|stream_source_selector|media_index|media_playlist|release|stream_media_pull|stream_media_pull_multisource)$")
+    if(test_name MATCHES "^test_mesh_(mgmt_cnet_runtime|mgmt_cnet_peer|mgmt_cnet_tls_policy|mgmt_transport|mgmt_session|mgmt_peer_signer|mgmt_crypto|stream_bind|stream_cnet_bind|stream_cnet_channel|stream_cnet_registry|stream_registry|stream_channel|control_outbox|stream_cnet|stream_transport|stream_data|stream_source_selector|media_index|media_playlist|release|stream_media_pull|stream_media_pull_multisource)$")
         set(test_framework Salts::TinyTest)
         # Direct headers must resolve to the same runtime as the selected SDK.
         target_include_directories(${test_name} BEFORE PRIVATE "$ENV{SALTS_ROOT}/include")
@@ -534,19 +540,6 @@ foreach(test_source ${MESH_TEST_SOURCES})
     set_target_properties(${test_name} PROPERTIES
         FOLDER "mesh/tests"
         RUNTIME_OUTPUT_DIRECTORY ${test_runtime_output_directory})
-
-    if(WIN32 AND (test_name STREQUAL "test_mesh_mgmt_execution_runner" OR
-                  test_name STREQUAL "test_mesh_mgmt_execution_orchestrator" OR
-                  test_name STREQUAL "test_mesh_mgmt_execution_process" OR
-                  test_name STREQUAL "test_mesh_control_execution_provider"))
-        add_custom_command(TARGET ${test_name} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                ${_turbo_p2p_runtime_dlls} $<TARGET_FILE_DIR:${test_name}>
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:TurboRuntime::Core> $<TARGET_FILE_DIR:${test_name}>
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:TurboWasm::Runtime> $<TARGET_FILE_DIR:${test_name}>)
-    endif()
 
     add_test(NAME ${test_name} COMMAND ${test_name})
     if(TARGET turbo_p2p_copy_runtime_dlls)

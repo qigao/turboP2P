@@ -2,6 +2,7 @@
 #define TURBO_P2P_MESH_STREAM_CHANNEL_H
 
 #include "mesh_stream_transport.h"
+#include "mesh_service_scope.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -33,12 +34,16 @@ typedef enum {
 /**
  * Immutable proof supplied by the authenticated mesh peer owner. generation
  * changes whenever that owner's authenticated lifecycle is replaced.
+ * Service scope is an exact authorized contract; it is not inferred from
+ * a stream ID, transport feature or application payload.
  */
 typedef struct {
   uint8_t remote_peer_id[MESH_STREAM_CHANNEL_PEER_ID_SIZE];
   uint64_t generation;
   uint8_t stream_id[MESH_STREAM_ID_SIZE];
   uint64_t stream_epoch;
+  uint8_t mesh_id_hash[32];
+  mesh_service_scope_v1_t service;
 } mesh_stream_channel_admission_v1_t;
 
 /**

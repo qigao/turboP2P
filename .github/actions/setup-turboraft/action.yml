@@ -1,0 +1,44 @@
+name: Build the pinned TurboRaft provider
+description: Restore the host parser tools and install TurboRaft against the product SDKs.
+runs:
+  using: composite
+  steps:
+    - name: Check out TurboRaft 0.3.2
+      uses: actions/checkout@v4
+      with:
+        repository: qigao/turboraft
+        ref: 3e311ba3e23585a75c16cea1a5d462edcf332c09
+        path: build/ci-infrastructure/turboraft
+        persist-credentials: false
+    - name: Restore TurboRaft's locked parser generators
+      shell: bash
+      run: |
+        set -euo pipefail
+        platform=linux-x64
+        exe_suffix=''
+        if [[ "$RUNNER_OS" == Windows ]]; then platform=windows-x64; exe_suffix=.exe; fi
+        for tool in re2c lemon; do
+          lock="build/ci-infrastructure/turboraft/cmake/$tool.lock.json"
+          asset=$(jq -er '.source | .id + "." + .version + ".nupkg"' "$lock")
+          archive="$RUNNER_TEMP/$asset"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/qigao/vcpkg-cache/releases/download/v0.1.9/$asset"
+          required=(--executable "bin/$tool$exe_suffix")
+          if [[ "$tool" == lemon ]]; then required+=(--require share/lemon/lempar.c); fi
+          python build/ci-infrastructure/vcpkg-cache/scripts/restore-native-dependency.py \
+            locked "$lock" --archive "$archive" --destination "$RUNNER_TEMP/raft-$tool" \
+            --payload "tools/$platform" --env-prefix "${tool^^}" "${required[@]}"
+        done
+    - name: Install the TurboRaft SDK
+      shell: bash
+      run: |
+        set -euo pipefail
+        TURBORAFT_ROOT="${RUNNER_TEMP//\\//}/turboraft-sdk"
+        cmake -S build/ci-infrastructure/turboraft -B build/turboraft -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$QIGAO_COMPILER_TOOLCHAIN_FILE" \
+          -DCMAKE_PREFIX_PATH="$VCPKG_INSTALLED_DIR/$VCPKG_TARGET_TRIPLET" \
+          -DCMAKE_INSTALL_PREFIX="$TURBORAFT_ROOT" \
+          -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_BENCHMARKS=OFF
+        cmake --build build/turboraft --parallel 2
+        cmake --install build/turboraft
+        echo "TURBORAFT_ROOT=$TURBORAFT_ROOT" >> "$GITHUB_ENV"

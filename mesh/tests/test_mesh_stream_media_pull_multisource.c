@@ -4,7 +4,7 @@
 #include "mesh_stream_media_pull_multisource.h"
 #include "mesh_stream_multisource.h"
 
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 #include <stdlib.h>
 #include <string.h>

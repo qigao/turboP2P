@@ -5,8 +5,6 @@
 _Static_assert(P2P_SECURITY_ID_SIZE == 32,
                "MMP requires the 32-byte Noise handshake hash");
 
-static const uint8_t MESH_MGMT_P2P_MAGIC[4] = {'T', 'M', 'G', 'M'};
-
 static int bytes_are_zero(const uint8_t *bytes, size_t length) {
   size_t index;
 
@@ -77,8 +75,8 @@ static int p2p_adapter_send(void *context, const uint8_t *bytes, size_t length) 
 }
 
 int mesh_mgmt_p2p_message_is_mmp_v1(const void *bytes, size_t length) {
-  return bytes && length >= sizeof(MESH_MGMT_P2P_MAGIC) &&
-         memcmp(bytes, MESH_MGMT_P2P_MAGIC, sizeof(MESH_MGMT_P2P_MAGIC)) == 0;
+  return bytes && length >= (sizeof(MESH_MGMT_P2P_MAGIC)-1u) &&
+         memcmp(bytes, MESH_MGMT_P2P_MAGIC, (sizeof(MESH_MGMT_P2P_MAGIC)-1u)) == 0;
 }
 
 mesh_mgmt_p2p_adapter_result_t

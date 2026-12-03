@@ -735,7 +735,7 @@ mesh_mgmt_execution_command_result_decode_v1(
 
 static int execution_status_code_valid(uint16_t code) {
   return code >= MESH_MGMT_EXECUTION_STATUS_DISABLED &&
-         code <= MESH_MGMT_EXECUTION_STATUS_INTERNAL;
+         code <= MESH_MGMT_EXECUTION_STATUS_RETIRED;
 }
 
 int mesh_mgmt_execution_status_is_retryable_v1(uint16_t code) {

@@ -273,12 +273,11 @@ mesh_mgmt_connection_send_hello_ack_v1(mesh_mgmt_connection_v1_t *connection, co
 }
 
 static mesh_mgmt_connection_result_t
-send_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
+preflight_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
                          const uint8_t *frame,
-                         size_t frame_len) {
+                         size_t frame_len, uint8_t *out_kind) {
   mesh_mgmt_connection_result_t result;
   mesh_mgmt_dispatch_result_t dispatch_result;
-  mesh_mgmt_transport_result_t transport_result;
   uint8_t kind = 0u;
 
   result = decode_outbound_kind(connection, frame, frame_len, &kind);
@@ -292,7 +291,10 @@ send_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
     if (!connection->dispatcher.enable_node_execution_shadow ||
         (kind != MESH_MGMT_KIND_COMMAND_REQUEST &&
          kind != MESH_MGMT_KIND_COMMAND_RESULT &&
-         kind != MESH_MGMT_KIND_COMMAND_STATUS)) {
+         kind != MESH_MGMT_KIND_COMMAND_STATUS &&
+         kind != MESH_MGMT_KIND_COMMAND_RESULT_ACK &&
+         kind != MESH_MGMT_KIND_ARTIFACT_REQUEST &&
+         kind != MESH_MGMT_KIND_ARTIFACT_RESPONSE)) {
       connection->last_dispatch_result = MESH_MGMT_DISPATCH_SIDE_EFFECT_DISABLED;
       connection->last_dispatch_stage = MESH_MGMT_DISPATCH_STAGE_SESSION;
       return MESH_MGMT_CONNECTION_INVALID_FRAME;
@@ -306,9 +308,17 @@ send_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
       dispatch_result =
           mesh_mgmt_dispatcher_validate_node_execution_result_outbound_shadow_v1(
               &connection->dispatcher, frame, frame_len);
-    else
+    else if (kind == MESH_MGMT_KIND_COMMAND_STATUS)
       dispatch_result =
           mesh_mgmt_dispatcher_validate_node_execution_status_outbound_shadow_v1(
+              &connection->dispatcher, frame, frame_len);
+    else if (kind==MESH_MGMT_KIND_ARTIFACT_REQUEST ||
+             kind==MESH_MGMT_KIND_ARTIFACT_RESPONSE)
+      dispatch_result=mesh_mgmt_dispatcher_validate_artifact_outbound_v1(
+          &connection->dispatcher,frame,frame_len);
+    else
+      dispatch_result =
+          mesh_mgmt_dispatcher_validate_node_execution_ack_outbound_v1(
               &connection->dispatcher, frame, frame_len);
     connection->last_dispatch_result = dispatch_result;
     if (dispatch_result != MESH_MGMT_DISPATCH_OK) {
@@ -324,6 +334,28 @@ send_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
     connection->last_dispatch_stage = MESH_MGMT_DISPATCH_STAGE_SESSION;
     return MESH_MGMT_CONNECTION_INVALID_STATE;
   }
+
+  *out_kind = kind;
+  return MESH_MGMT_CONNECTION_OK;
+}
+
+mesh_mgmt_connection_result_t mesh_mgmt_connection_preflight_send_v4(
+    mesh_mgmt_connection_v1_t *connection,
+    const uint8_t *frame, size_t frame_len) {
+  uint8_t kind = 0u;
+  mesh_mgmt_connection_result_t ready = require_ready(connection);
+  if (ready != MESH_MGMT_CONNECTION_OK) return ready;
+  return preflight_non_handshake_frame(connection, frame, frame_len, &kind);
+}
+
+static mesh_mgmt_connection_result_t
+send_non_handshake_frame(mesh_mgmt_connection_v1_t *connection,
+                         const uint8_t *frame, size_t frame_len) {
+  uint8_t kind = 0u;
+  mesh_mgmt_connection_result_t result =
+      preflight_non_handshake_frame(connection, frame, frame_len, &kind);
+  mesh_mgmt_transport_result_t transport_result;
+  if (result != MESH_MGMT_CONNECTION_OK) return result;
 
   transport_result = mesh_mgmt_transport_send_v1(&connection->transport, frame, frame_len);
   connection->last_transport_result = transport_result;

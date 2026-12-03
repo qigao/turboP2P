@@ -374,7 +374,6 @@ static int g_execution_rpc_configured = 0;
 #ifdef TURBO_P2P_ENABLE_NODE_EXECUTION
 static meshd_execution_config_t g_execution_local_config;
 static mesh_mgmt_execution_node_v1_t g_execution_node;
-static mesh_mgmt_execution_process_v1_t g_execution_process;
 static int g_execution_node_configured = 0;
 #endif
 
@@ -708,10 +707,13 @@ static int meshd_management_epoch_allocate(void *context,
 static void meshd_management_reset(void) {
 #ifdef TURBO_P2P_ENABLE_NODE_EXECUTION
     if (g_execution_node_configured || g_execution_node.initialized) {
-        mesh_mgmt_execution_node_destroy_v1(&g_execution_node);
+        if (mesh_mgmt_execution_node_destroy_v2(&g_execution_node) !=
+            MESH_MGMT_EXECUTION_NODE_OK) {
+            fprintf(stderr, "Execution Node still owns a native RESULT terminal; retaining context\n");
+            return;
+        }
     }
     memset(&g_execution_node, 0, sizeof(g_execution_node));
-    mesh_mgmt_execution_process_destroy_v1(&g_execution_process);
     g_execution_node_configured = 0;
 #endif
     meshd_management_epoch_close(&g_management_epoch_state);
@@ -728,6 +730,34 @@ static void meshd_management_reset(void) {
 static uint64_t meshd_execution_clock_now_ms(void *context) {
     (void)context;
     return turbo_realtime_ms();
+}
+
+/* The meshd execution profile signs RESULTS with the management node's
+ * configured private key (see meshd_execution_config_build_node). Resolve
+ * its counterpart from the LIVE issuer-verified target certificate, not
+ * from COMMAND_RESULT or a stale cached session after SG reconnect. */
+static int meshd_execution_resolve_result_signer(
+    void *context, const uint8_t target_node_id[32],
+    uint8_t out_signer_public_key[32]) {
+    mesh_mgmt_agent_router_identity_snapshot_v1_t snapshot = {0};
+    mesh_mgmt_certificate_v1_t certificate = {0};
+
+    (void)context;
+    if (!target_node_id || !out_signer_public_key) return -1;
+    memset(out_signer_public_key, 0, 32u);
+    if (mesh_mgmt_agent_router_identity_snapshot_v1(
+            &g_management_runtime.router, target_node_id, &snapshot) !=
+            MESH_MGMT_AGENT_ROUTER_OK ||
+        mesh_mgmt_certificate_verify_v1(
+            snapshot.certificate, snapshot.certificate_len,
+            g_management_dispatch.session.trusted_issuer_key,
+            g_management_signer.expected_mesh_id_hash,
+            turbo_realtime_ms(), &certificate) != MESH_MGMT_IDENTITY_OK ||
+        !mesh_mgmt_crypto_equal_32(certificate.managed_node_id,
+                                    target_node_id))
+        return -1;
+    memcpy(out_signer_public_key, certificate.management_key, 32u);
+    return 0;
 }
 
 static mesh_mgmt_execution_rpc_transport_result_t
@@ -846,6 +876,12 @@ static int meshd_execution_drain(void) {
         if (result == MESH_MGMT_EXECUTION_NODE_EMPTY) {
             return 0;
         }
+        if (result == MESH_MGMT_EXECUTION_NODE_BUSY) {
+            /* Native encrypted RESULT admission is not a write terminal.
+             * P2P continues progressing on the authoritative event loop;
+             * revisit Egress only on its next ordinary owner turn. */
+            return 0;
+        }
         if (result != MESH_MGMT_EXECUTION_NODE_OK) {
             return -1;
         }
@@ -860,29 +896,42 @@ static void meshd_management_stop(void) {
     if (g_execution_node_configured) {
         mesh_mgmt_execution_node_result_t send_result;
 
-        (void)mesh_mgmt_execution_node_shutdown_v1(&g_execution_node);
+        send_result = mesh_mgmt_execution_node_shutdown_v1(&g_execution_node);
+        if (send_result != MESH_MGMT_EXECUTION_NODE_OK &&
+            send_result != MESH_MGMT_EXECUTION_NODE_BUSY) {
+            fprintf(stderr, "Execution Worker shutdown failed; retaining context\n");
+            return;
+        }
         for (;;) {
             send_result = mesh_mgmt_execution_node_send_next_v1(
                 &g_execution_node, &g_management_runtime);
-            if (send_result == MESH_MGMT_EXECUTION_NODE_EMPTY) {
+            if (send_result == MESH_MGMT_EXECUTION_NODE_EMPTY)
                 break;
+            if (send_result == MESH_MGMT_EXECUTION_NODE_BUSY) {
+                /* Do not advance a second NativeIO observer or free callback
+                 * memory. Checked Stop can be retried after normal P2P poll. */
+                fprintf(stderr, "Execution RESULT pending native terminal; retaining context\n");
+                return;
             }
             if (send_result != MESH_MGMT_EXECUTION_NODE_OK) {
-                break;
+                fprintf(stderr, "Execution RESULT unresolved; retaining Egress and Store\n");
+                return;
             }
         }
-        mesh_mgmt_execution_node_destroy_v1(&g_execution_node);
+        if (mesh_mgmt_execution_node_destroy_v2(&g_execution_node) !=
+                MESH_MGMT_EXECUTION_NODE_OK) {
+            fprintf(stderr, "Execution RESULT callback still active; retaining context\n");
+            return;
+        }
         memset(&g_execution_node, 0, sizeof(g_execution_node));
         g_execution_node_configured = 0;
     }
 #endif
-    if (g_management_runtime.state == MESH_MGMT_AGENT_RUNTIME_RUNNING) {
-        if (mesh_mgmt_agent_runtime_stop_v1(&g_management_runtime) !=
-            MESH_MGMT_AGENT_RUNTIME_OK) {
-            fprintf(stderr, "Failed to stop shared management runtime\n");
-        }
+    if (mesh_mgmt_agent_runtime_destroy_v2(&g_management_runtime) !=
+        MESH_MGMT_AGENT_RUNTIME_OK) {
+        fprintf(stderr, "Failed to destroy shared management runtime; retaining contexts\n");
+        return;
     }
-    mesh_mgmt_agent_runtime_destroy_v1(&g_management_runtime);
     meshd_management_reset();
 }
 
@@ -902,6 +951,11 @@ static int meshd_management_start(mesh_network_t *mesh,
     mesh_mgmt_execution_node_config_v1_t node_execution_config;
 #endif
 
+    if (g_management_runtime.state != MESH_MGMT_AGENT_RUNTIME_UNINITIALIZED ||
+        g_management_runtime.node) {
+        fprintf(stderr, "Previous management runtime still owns borrowed contexts\n");
+        return -1;
+    }
     meshd_management_reset();
     if (!mesh_node_config_management_enabled(config)) {
         return 0;
@@ -1067,6 +1121,8 @@ static int meshd_management_start(mesh_network_t *mesh,
         memcpy(execution_config.expected_grant_issuer_key,
                execution_grant_issuer_key,
                sizeof(execution_config.expected_grant_issuer_key));
+        execution_config.resolve_result_signer =
+            meshd_execution_resolve_result_signer;
         execution_config.clock_now_ms = meshd_execution_clock_now_ms;
         execution_config.send = meshd_execution_send;
         if (mesh_mgmt_execution_rpc_control_init_v1(
@@ -1089,7 +1145,6 @@ static int meshd_management_start(mesh_network_t *mesh,
                 execution_grant_issuer_key,
                 meshd_execution_clock_now_ms,
                 NULL,
-                &g_execution_process,
                 &node_execution_config) != 0 ||
             mesh_mgmt_execution_node_init_v1(
                 &g_execution_node,
@@ -1139,14 +1194,18 @@ static int meshd_management_start(mesh_network_t *mesh,
     return 0;
 
 failed:
-    mesh_mgmt_agent_runtime_destroy_v1(&g_management_runtime);
+    if (mesh_mgmt_agent_runtime_destroy_v2(&g_management_runtime) !=
+        MESH_MGMT_AGENT_RUNTIME_OK) {
+        fprintf(stderr, "Failed to clean management initialization; retaining contexts\n");
+    }
     mesh_mgmt_crypto_wipe(&certificate, sizeof(certificate));
     mesh_mgmt_crypto_wipe(transport_peer_id, sizeof(transport_peer_id));
     mesh_mgmt_crypto_wipe(management_public_key, sizeof(management_public_key));
     mesh_mgmt_crypto_wipe(issuer_hash, sizeof(issuer_hash));
     mesh_mgmt_crypto_wipe(execution_grant_issuer_key,
                           sizeof(execution_grant_issuer_key));
-    meshd_management_reset();
+    if (g_management_runtime.state == MESH_MGMT_AGENT_RUNTIME_UNINITIALIZED)
+        meshd_management_reset();
     return -1;
 }
 
@@ -4300,7 +4359,9 @@ static int meshd_run(const char *config_path,
     mesh_mgmt_crypto_wipe(transport_private_key,
                           sizeof(transport_private_key));
     if (ret != 0 || !g_mesh) {
-        fprintf(stderr, "Failed to create mesh\n");
+        fprintf(stderr, "%s\n", g_config.ice_enabled
+                ? "ICE selected-pair transport is unsupported; set ice_enabled: false"
+                : "Failed to create mesh");
         tunnel_destroy(g_tunnel);
         g_tunnel = NULL;
         meshd_free_tunnel_config(&tun_cfg);

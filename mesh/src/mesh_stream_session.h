@@ -11,6 +11,8 @@ extern "C" {
 #endif
 
 #define MESH_STREAM_CONTENT_TYPE_MAX 64u
+#define MESH_STREAM_OPEN_METADATA_MAX (17u + MESH_STREAM_TLV_PREFIX_SIZE + MESH_STREAM_CONTENT_TYPE_MAX)
+#define MESH_STREAM_REASON_METADATA_SIZE 6u
 
 typedef enum {
   MESH_STREAM_SESSION_OK = 0,
@@ -67,6 +69,14 @@ typedef struct {
   size_t content_type_len;
   char content_type[MESH_STREAM_CONTENT_TYPE_MAX + 1u];
 } mesh_stream_open_v1_t;
+
+/* Encode the same canonical OPEN/reason schema consumed by the session.
+ * The caller supplies fixed-capacity metadata storage. */
+mesh_stream_session_result_t mesh_stream_open_metadata_encode_v1(
+    const mesh_stream_open_v1_t *open, uint8_t metadata[MESH_STREAM_OPEN_METADATA_MAX],
+    size_t *out_length);
+void mesh_stream_reason_metadata_encode_v1(
+    uint16_t reason, uint8_t metadata[MESH_STREAM_REASON_METADATA_SIZE]);
 
 typedef struct {
   mesh_stream_frame_view_t frame;

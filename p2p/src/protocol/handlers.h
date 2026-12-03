@@ -5,10 +5,12 @@
 #ifndef P2P_HANDLERS_H
 #define P2P_HANDLERS_H
 
-#include "../src/internal.h"
+#include "../internal.h"
 
 /* Dispatch incoming messages */
 void p2p_handlers_dispatch(p2p_node_t *node, p2p_peer_t *peer, const p2p_message_t *msg);
+
+void p2p_handlers_dispatch_transfer(p2p_node_t *node, p2p_peer_t *peer, const p2p_message_t *msg);
 
 /* Core Handlers */
 int p2p_handle_ping(p2p_node_t *node, p2p_peer_t *peer, const p2p_message_t *msg);

@@ -36,36 +36,36 @@ static void test_desired_observed_reconciliation_is_idempotent(void) {
   mesh_control_resource_status_v1_t status;
 
   make_intent(&intent, 10u, 1u, 0u);
-  check_int_eq(mesh_control_state_init_v1(&state, &TEST_CONFIG),
+  check_equal(mesh_control_state_init_v1(&state, &TEST_CONFIG),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &intent, MESH_CONTROL_DESIRED_APPLY, 1100u,
                    &operation),
                MESH_CONTROL_OK);
-  check_int_eq(operation.state, MESH_CONTROL_OPERATION_ACCEPTED);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(operation.state, MESH_CONTROL_OPERATION_ACCEPTED);
+  check_equal(mesh_control_state_submit_v1(
                    &state, &intent, MESH_CONTROL_DESIRED_APPLY, 1101u,
                    &replay),
                MESH_CONTROL_OK);
-  check_mem_eq(replay.operation_id, operation.operation_id,
+  check_equal(replay.operation_id, operation.operation_id,
                sizeof(operation.operation_id));
 
-  check_int_eq(mesh_control_state_observe_v1(
+  check_equal(mesh_control_state_observe_v1(
                    &state, intent.resource_kind, intent.resource_id, 1u,
                    MESH_CONTROL_PRESENCE_PRESENT, intent.payload_digest,
                    1200u),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_get_operation_v1(
+  check_equal(mesh_control_state_get_operation_v1(
                    &state, operation.operation_id, &operation),
                MESH_CONTROL_OK);
-  check_int_eq(operation.state, MESH_CONTROL_OPERATION_SUCCEEDED);
-  check_int_eq(mesh_control_state_get_resource_v1(
+  check_equal(operation.state, MESH_CONTROL_OPERATION_SUCCEEDED);
+  check_equal(mesh_control_state_get_resource_v1(
                    &state, intent.resource_kind, intent.resource_id, &status),
                MESH_CONTROL_OK);
-  check_int_eq(status.desired_epoch, 1u);
-  check_int_eq(status.observed_epoch, 1u);
-  check_int_eq(status.desired_presence, MESH_CONTROL_PRESENCE_PRESENT);
-  check_int_eq(status.observed_presence, MESH_CONTROL_PRESENCE_PRESENT);
+  check_equal(status.desired_epoch, 1u);
+  check_equal(status.observed_epoch, 1u);
+  check_equal(status.desired_presence, MESH_CONTROL_PRESENCE_PRESENT);
+  check_equal(status.observed_presence, MESH_CONTROL_PRESENCE_PRESENT);
   mesh_control_state_destroy_v1(&state);
 }
 
@@ -76,29 +76,29 @@ static void test_preconditions_and_request_bindings_conflict(void) {
   mesh_control_operation_v1_t operation;
 
   make_intent(&first, 20u, 1u, 0u);
-  check_int_eq(mesh_control_state_init_v1(&state, &TEST_CONFIG),
+  check_equal(mesh_control_state_init_v1(&state, &TEST_CONFIG),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &first, MESH_CONTROL_DESIRED_APPLY, 1100u,
                    &operation),
                MESH_CONTROL_OK);
   first.payload_digest[0] ^= 1u;
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &first, MESH_CONTROL_DESIRED_APPLY, 1101u,
                    &operation),
                MESH_CONTROL_CONFLICT);
 
   make_intent(&next, 30u, 2u, 0u);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &next, MESH_CONTROL_DESIRED_APPLY, 1102u,
                    &operation),
                MESH_CONTROL_CONFLICT);
   next.precondition_epoch = 1u;
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &next, MESH_CONTROL_DESIRED_APPLY, 1103u,
                    &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_observe_v1(
+  check_equal(mesh_control_state_observe_v1(
                    &state, next.resource_kind, next.resource_id, 3u,
                    MESH_CONTROL_PRESENCE_PRESENT, next.payload_digest,
                    1200u),
@@ -118,44 +118,44 @@ static void test_delete_is_an_observed_tombstone(void) {
   size_t stored_document_size = 0u;
 
   make_intent(&apply, 40u, 1u, 0u);
-  check_int_eq(mesh_control_state_init_v1(&state, &TEST_CONFIG),
+  check_equal(mesh_control_state_init_v1(&state, &TEST_CONFIG),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_document_v1(
+  check_equal(mesh_control_state_submit_document_v1(
                    &state, &apply, MESH_CONTROL_DESIRED_APPLY,
                    reconciliation_document,
                    sizeof(reconciliation_document), 1100u, &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_observe_v1(
+  check_equal(mesh_control_state_observe_v1(
                    &state, apply.resource_kind, apply.resource_id, 1u,
                    MESH_CONTROL_PRESENCE_PRESENT, apply.payload_digest,
                    1110u),
                MESH_CONTROL_OK);
 
   make_intent(&remove, 50u, 2u, 1u);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &remove, MESH_CONTROL_DESIRED_DELETE, 1200u,
                    &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_get_resource_v1(
+  check_equal(mesh_control_state_get_resource_v1(
                    &state, remove.resource_kind, remove.resource_id, &status),
                MESH_CONTROL_OK);
-  check_int_eq(status.desired_presence, MESH_CONTROL_PRESENCE_ABSENT);
-  check_mem_eq(status.desired_digest, zero_digest, sizeof(zero_digest));
-  check_int_eq(mesh_control_state_get_desired_document_v1(
+  check_equal(status.desired_presence, MESH_CONTROL_PRESENCE_ABSENT);
+  check_equal(status.desired_digest, zero_digest, sizeof(zero_digest));
+  check_equal(mesh_control_state_get_desired_document_v1(
                    &state, remove.resource_kind, remove.resource_id,
                    &stored_document, &stored_document_size),
                MESH_CONTROL_OK);
-  check_int_eq(stored_document_size, sizeof(reconciliation_document));
-  check_mem_eq(stored_document, reconciliation_document,
+  check_equal(stored_document_size, sizeof(reconciliation_document));
+  check_equal(stored_document, reconciliation_document,
                sizeof(reconciliation_document));
-  check_int_eq(mesh_control_state_observe_v1(
+  check_equal(mesh_control_state_observe_v1(
                    &state, remove.resource_kind, remove.resource_id, 2u,
                    MESH_CONTROL_PRESENCE_ABSENT, zero_digest, 1250u),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_get_operation_v1(
+  check_equal(mesh_control_state_get_operation_v1(
                    &state, operation.operation_id, &operation),
                MESH_CONTROL_OK);
-  check_int_eq(operation.state, MESH_CONTROL_OPERATION_SUCCEEDED);
+  check_equal(operation.state, MESH_CONTROL_OPERATION_SUCCEEDED);
   mesh_control_state_destroy_v1(&state);
 }
 
@@ -175,48 +175,48 @@ static void test_event_cursor_replays_or_requires_snapshot(void) {
   uint64_t cursor = 0u;
 
   make_intent(&intent, 60u, 1u, 0u);
-  check_int_eq(mesh_control_state_init_v1(&state, &config), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_init_v1(&state, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_state_submit_v1(
                    &state, &intent, MESH_CONTROL_DESIRED_APPLY, 1100u,
                    &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_transition_operation_v1(
+  check_equal(mesh_control_state_transition_operation_v1(
                    &state, operation.operation_id,
                    MESH_CONTROL_OPERATION_RUNNING, 1110u),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_observe_v1(
+  check_equal(mesh_control_state_observe_v1(
                    &state, intent.resource_kind, intent.resource_id, 1u,
                    MESH_CONTROL_PRESENCE_PRESENT, intent.payload_digest,
                    1120u),
                MESH_CONTROL_OK);
   make_intent(&second, 70u, 1u, 0u);
   second.resource_id[0] = 5u;
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &second, MESH_CONTROL_DESIRED_APPLY, 1130u,
                    &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_events_after_v1(
+  check_equal(mesh_control_state_events_after_v1(
                    &state, 0u, events, 2u, &count, &cursor),
                MESH_CONTROL_OK);
-  check_int_eq(count, 2u);
-  check_int_eq(events[0].operation_state, MESH_CONTROL_OPERATION_SUCCEEDED);
-  check_int_eq(events[1].operation_state, MESH_CONTROL_OPERATION_ACCEPTED);
-  check_int_eq(mesh_control_state_events_after_v1(
+  check_equal(count, 2u);
+  check_equal(events[0].operation_state, MESH_CONTROL_OPERATION_SUCCEEDED);
+  check_equal(events[1].operation_state, MESH_CONTROL_OPERATION_ACCEPTED);
+  check_equal(mesh_control_state_events_after_v1(
                    &state, 1u, events, 2u, &count, &cursor),
                MESH_CONTROL_CONFLICT);
-  check_int_eq(mesh_control_state_snapshot_v1(
+  check_equal(mesh_control_state_snapshot_v1(
                    &state, resources, 1u, &resource_count, operations, 2u,
                    &operation_count, &cursor),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
-  check_int_eq(resource_count, 2u);
-  check_int_eq(operation_count, 2u);
-  check_int_eq(cursor, 4u);
-  check_int_eq(mesh_control_state_snapshot_v1(
+  check_equal(resource_count, 2u);
+  check_equal(operation_count, 2u);
+  check_equal(cursor, 4u);
+  check_equal(mesh_control_state_snapshot_v1(
                    &state, resources, 2u, &resource_count, operations, 2u,
                    &operation_count, &cursor),
                MESH_CONTROL_OK);
-  check_int_eq(resources[0].desired_epoch, 1u);
-  check_int_eq(operations[0].state, MESH_CONTROL_OPERATION_SUCCEEDED);
+  check_equal(resources[0].desired_epoch, 1u);
+  check_equal(operations[0].state, MESH_CONTROL_OPERATION_SUCCEEDED);
   mesh_control_state_destroy_v1(&state);
 }
 
@@ -233,40 +233,40 @@ static void test_snapshot_pages_require_one_generation(void) {
   make_intent(&first, 80u, 1u, 0u);
   make_intent(&second, 90u, 1u, 0u);
   second.resource_id[0] = 5u;
-  check_int_eq(mesh_control_state_init_v1(&state, &TEST_CONFIG),
+  check_equal(mesh_control_state_init_v1(&state, &TEST_CONFIG),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &first, MESH_CONTROL_DESIRED_APPLY, 1100u,
                    &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &state, &second, MESH_CONTROL_DESIRED_APPLY, 1101u,
                    &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_snapshot_page_v1(
+  check_equal(mesh_control_state_snapshot_page_v1(
                    &state, 0u, 0u, resources, 1u, 0u, operations, 1u,
                    &first_page),
                MESH_CONTROL_OK);
-  check_int_eq(first_page.resource_total, 2u);
-  check_int_eq(first_page.operation_total, 2u);
-  check_int_eq(first_page.resource_count, 1u);
-  check_int_eq(first_page.operation_count, 1u);
+  check_equal(first_page.resource_total, 2u);
+  check_equal(first_page.operation_total, 2u);
+  check_equal(first_page.resource_count, 1u);
+  check_equal(first_page.operation_count, 1u);
 
-  check_int_eq(mesh_control_state_transition_operation_v1(
+  check_equal(mesh_control_state_transition_operation_v1(
                    &state, operation.operation_id,
                    MESH_CONTROL_OPERATION_RUNNING, 1110u),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_snapshot_page_v1(
+  check_equal(mesh_control_state_snapshot_page_v1(
                    &state, first_page.generation, 1u, resources, 1u, 1u,
                    operations, 1u, &next_page),
                MESH_CONTROL_CONFLICT);
   check_true(next_page.generation > first_page.generation);
-  check_int_eq(mesh_control_state_snapshot_page_v1(
+  check_equal(mesh_control_state_snapshot_page_v1(
                    &state, next_page.generation, 1u, resources, 1u, 1u,
                    operations, 1u, &next_page),
                MESH_CONTROL_OK);
-  check_int_eq(next_page.resource_count, 1u);
-  check_int_eq(next_page.operation_count, 1u);
+  check_equal(next_page.resource_count, 1u);
+  check_equal(next_page.operation_count, 1u);
   mesh_control_state_destroy_v1(&state);
 }
 
@@ -286,34 +286,34 @@ static void test_desired_documents_are_owned_and_byte_bounded(void) {
   make_intent(&first, 100u, 1u, 0u);
   make_intent(&second, 110u, 1u, 0u);
   second.resource_id[0] = 5u;
-  check_int_eq(mesh_control_state_init_v1(&state, &config),
+  check_equal(mesh_control_state_init_v1(&state, &config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_document_v1(
+  check_equal(mesh_control_state_submit_document_v1(
                    &state, &first, MESH_CONTROL_DESIRED_APPLY, document,
                    sizeof(document), 1100u, &operation),
                MESH_CONTROL_OK);
   memset(document, 0xff, sizeof(document));
-  check_int_eq(mesh_control_state_get_desired_document_v1(
+  check_equal(mesh_control_state_get_desired_document_v1(
                    &state, first.resource_kind, first.resource_id, &stored,
                    &stored_size),
                MESH_CONTROL_OK);
-  check_int_eq(stored_size, 4u);
-  check_int_eq(stored[0], 1u);
-  check_int_eq(stored[3], 4u);
+  check_equal(stored_size, 4u);
+  check_equal(stored[0], 1u);
+  check_equal(stored[3], 4u);
 
-  check_int_eq(mesh_control_state_submit_document_v1(
+  check_equal(mesh_control_state_submit_document_v1(
                    &state, &second, MESH_CONTROL_DESIRED_APPLY, document, 2u,
                    1101u, &operation),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
-  check_int_eq(mesh_control_state_get_resource_v1(
+  check_equal(mesh_control_state_get_resource_v1(
                    &state, second.resource_kind, second.resource_id, &status),
                MESH_CONTROL_EMPTY);
-  check_int_eq(mesh_control_state_get_usage_v1(&state, &usage),
+  check_equal(mesh_control_state_get_usage_v1(&state, &usage),
                MESH_CONTROL_OK);
-  check_int_eq(usage.resource_count, 1u);
-  check_int_eq(usage.operation_count, 1u);
-  check_int_eq(usage.retained_document_bytes, 4u);
-  check_int_eq(usage.retained_document_capacity, 5u);
+  check_equal(usage.resource_count, 1u);
+  check_equal(usage.operation_count, 1u);
+  check_equal(usage.retained_document_bytes, 4u);
+  check_equal(usage.retained_document_capacity, 5u);
   mesh_control_state_destroy_v1(&state);
 }
 
@@ -339,59 +339,59 @@ static void test_checkpoint_round_trip_preserves_owned_state(void) {
   memset(operations, 0, sizeof(operations));
   memset(events, 0, sizeof(events));
   make_intent(&intent, 120u, 1u, 0u);
-  check_int_eq(mesh_control_state_init_v1(&source, &TEST_CONFIG),
+  check_equal(mesh_control_state_init_v1(&source, &TEST_CONFIG),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_document_v1(
+  check_equal(mesh_control_state_submit_document_v1(
                    &source, &intent, MESH_CONTROL_DESIRED_APPLY, document,
                    sizeof(document), 1100u, &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_transition_operation_v1(
+  check_equal(mesh_control_state_transition_operation_v1(
                    &source, operation.operation_id,
                    MESH_CONTROL_OPERATION_RUNNING, 1110u),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_observe_v1(
+  check_equal(mesh_control_state_observe_v1(
                    &source, intent.resource_kind, intent.resource_id, 1u,
                    MESH_CONTROL_PRESENCE_PRESENT, intent.payload_digest,
                    1120u),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_export_v1(
+  check_equal(mesh_control_state_export_v1(
                    &source, resources, 2u, operations, 2u, events, 4u,
                    &info),
                MESH_CONTROL_OK);
-  check_size_eq(info.resource_count, 1u);
-  check_size_eq(info.operation_count, 1u);
-  check_size_eq(info.event_count, 3u);
+  check_equal(info.resource_count, 1u);
+  check_equal(info.operation_count, 1u);
+  check_equal(info.event_count, 3u);
   check_true(operations[0].terminal_expires_at_ms > 1120u);
 
-  check_int_eq(mesh_control_state_init_v1(&restored, &TEST_CONFIG),
+  check_equal(mesh_control_state_init_v1(&restored, &TEST_CONFIG),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_import_v1(
+  check_equal(mesh_control_state_import_v1(
                    &restored, &info, resources, operations, events),
                MESH_CONTROL_OK);
   mesh_control_state_destroy_v1(&source);
-  check_int_eq(mesh_control_state_get_resource_v1(
+  check_equal(mesh_control_state_get_resource_v1(
                    &restored, intent.resource_kind, intent.resource_id,
                    &status),
                MESH_CONTROL_OK);
-  check_int_eq(status.observed_epoch, 1u);
-  check_int_eq(mesh_control_state_get_operation_v1(
+  check_equal(status.observed_epoch, 1u);
+  check_equal(mesh_control_state_get_operation_v1(
                    &restored, operation.operation_id,
                    &restored_operation),
                MESH_CONTROL_OK);
-  check_int_eq(restored_operation.state,
+  check_equal(restored_operation.state,
                MESH_CONTROL_OPERATION_SUCCEEDED);
-  check_int_eq(mesh_control_state_get_desired_document_v1(
+  check_equal(mesh_control_state_get_desired_document_v1(
                    &restored, intent.resource_kind, intent.resource_id,
                    &restored_document, &restored_document_size),
                MESH_CONTROL_OK);
-  check_size_eq(restored_document_size, sizeof(document));
-  check_mem_eq(restored_document, document, sizeof(document));
-  check_int_eq(mesh_control_state_events_after_v1(
+  check_equal(restored_document_size, sizeof(document));
+  check_equal(restored_document, document, sizeof(document));
+  check_equal(mesh_control_state_events_after_v1(
                    &restored, 0u, restored_events, 4u,
                    &restored_event_count, &restored_cursor),
                MESH_CONTROL_OK);
-  check_size_eq(restored_event_count, 3u);
-  check_uint_eq(restored_cursor, info.next_event_cursor - 1u);
+  check_equal(restored_event_count, 3u);
+  check_equal(restored_cursor, info.next_event_cursor - 1u);
   mesh_control_state_destroy_v1(&restored);
 }
 
@@ -407,35 +407,35 @@ static void test_checkpoint_import_is_atomic_on_corruption(void) {
   mesh_control_state_usage_v1_t usage;
 
   make_intent(&intent, 130u, 1u, 0u);
-  check_int_eq(mesh_control_state_init_v1(&source, &TEST_CONFIG),
+  check_equal(mesh_control_state_init_v1(&source, &TEST_CONFIG),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_v1(
+  check_equal(mesh_control_state_submit_v1(
                    &source, &intent, MESH_CONTROL_DESIRED_APPLY, 1100u,
                    &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_export_v1(
+  check_equal(mesh_control_state_export_v1(
                    &source, resources, 2u, operations, 2u, events, 4u,
                    &info),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_init_v1(&restored, &TEST_CONFIG),
+  check_equal(mesh_control_state_init_v1(&restored, &TEST_CONFIG),
                MESH_CONTROL_OK);
   events[0].cursor++;
-  check_int_eq(mesh_control_state_import_v1(
+  check_equal(mesh_control_state_import_v1(
                    &restored, &info, resources, operations, events),
                MESH_CONTROL_INVALID_ARG);
-  check_int_eq(mesh_control_state_get_usage_v1(&restored, &usage),
+  check_equal(mesh_control_state_get_usage_v1(&restored, &usage),
                MESH_CONTROL_OK);
-  check_size_eq(usage.resource_count, 0u);
-  check_size_eq(usage.operation_count, 0u);
-  check_size_eq(usage.event_count, 0u);
+  check_equal(usage.resource_count, 0u);
+  check_equal(usage.operation_count, 0u);
+  check_equal(usage.event_count, 0u);
   events[0].cursor--;
   info.snapshot_generation = UINT64_MAX;
-  check_int_eq(mesh_control_state_import_v1(
+  check_equal(mesh_control_state_import_v1(
                    &restored, &info, resources, operations, events),
                MESH_CONTROL_INVALID_ARG);
   info.snapshot_generation = 1u;
   info.next_event_cursor = UINT64_MAX;
-  check_int_eq(mesh_control_state_import_v1(
+  check_equal(mesh_control_state_import_v1(
                    &restored, &info, resources, operations, events),
                MESH_CONTROL_INVALID_ARG);
   mesh_control_state_destroy_v1(&restored);

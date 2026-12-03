@@ -2,7 +2,7 @@
 
 #include "mesh_media_index.h"
 
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 #include <stdlib.h>
 #include <string.h>

@@ -2,7 +2,7 @@
 
 #include "mesh_mgmt_wire.h"
 
-#include <salts/random.h>
+#include <core/platform.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +12,7 @@
 #define BIND_FRAME_VERSION_OFFSET 5u
 #define BIND_FRAME_RESERVED_OFFSET 6u
 
-#define BIND_FRAME_VERSION_V1 1u
+#define BIND_FRAME_VERSION_V2 2u
 #define BIND_FRAME_INIT 1u
 #define BIND_FRAME_ACCEPT 2u
 #define BIND_FRAME_CONFIRM 3u
@@ -30,7 +30,8 @@
 #define INIT_NONCE_OFFSET 208u
 #define INIT_INITIATOR_KEY_OFFSET 240u
 #define INIT_RESPONDER_KEY_OFFSET 272u
-#define INIT_SIGNATURE_OFFSET 304u
+#define INIT_SERVICE_OFFSET 304u
+#define INIT_SIGNATURE_OFFSET (INIT_SERVICE_OFFSET + MESH_SERVICE_SCOPE_WIRE_SIZE)
 
 #define ACCEPT_TICKET_OFFSET 8u
 #define ACCEPT_INIT_HASH_OFFSET 40u
@@ -45,9 +46,9 @@
 #define CONFIRM_INITIATOR_KEY_OFFSET 104u
 #define CONFIRM_SIGNATURE_OFFSET 136u
 
-static const uint8_t INIT_DOMAIN[] = "TurboNet-Mesh-Stream-Bind-v1/init";
-static const uint8_t ACCEPT_DOMAIN[] = "TurboNet-Mesh-Stream-Bind-v1/accept";
-static const uint8_t CONFIRM_DOMAIN[] = "TurboNet-Mesh-Stream-Bind-v1/confirm";
+static const uint8_t INIT_DOMAIN[] = "TurboP2P-Mesh-Service-Bind-v2/init";
+static const uint8_t ACCEPT_DOMAIN[] = "TurboP2P-Mesh-Service-Bind-v2/accept";
+static const uint8_t CONFIRM_DOMAIN[] = "TurboP2P-Mesh-Service-Bind-v2/confirm";
 
 #define BIND_SIGNING_INPUT_MAX (sizeof(INIT_DOMAIN) - 1u + INIT_SIGNATURE_OFFSET)
 
@@ -71,7 +72,9 @@ static int bytes_are_nonzero(const uint8_t *bytes, size_t length) {
 }
 
 static int claims_are_valid(const mesh_stream_bind_claims_v1_t *claims) {
-  if (!claims || claims->stream_epoch == 0 || claims->admission_generation == 0) {
+  if (!claims || claims->stream_epoch == 0 || claims->admission_generation == 0 ||
+      !mesh_service_scope_valid_v1(&claims->service) ||
+      claims->service.protocol_id==MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID) {
     return 0;
   }
   if (!bytes_are_nonzero(claims->mesh_id_hash, sizeof(claims->mesh_id_hash)) ||
@@ -96,7 +99,7 @@ static void frame_prefix(uint8_t *output, size_t total_size, uint8_t type) {
   mesh_mgmt_wire_write_u32(output + BIND_FRAME_LENGTH_OFFSET,
                            (uint32_t)(total_size - sizeof(uint32_t)));
   output[BIND_FRAME_TYPE_OFFSET] = type;
-  output[BIND_FRAME_VERSION_OFFSET] = BIND_FRAME_VERSION_V1;
+  output[BIND_FRAME_VERSION_OFFSET] = BIND_FRAME_VERSION_V2;
 }
 
 static int frame_prefix_is_valid(const uint8_t *input, size_t input_len, size_t expected_size,
@@ -105,7 +108,7 @@ static int frame_prefix_is_valid(const uint8_t *input, size_t input_len, size_t 
          mesh_mgmt_wire_read_u32(input + BIND_FRAME_LENGTH_OFFSET) ==
              expected_size - sizeof(uint32_t) &&
          input[BIND_FRAME_TYPE_OFFSET] == expected_type &&
-         input[BIND_FRAME_VERSION_OFFSET] == BIND_FRAME_VERSION_V1 &&
+         input[BIND_FRAME_VERSION_OFFSET] == BIND_FRAME_VERSION_V2 &&
          input[BIND_FRAME_RESERVED_OFFSET] == 0 && input[BIND_FRAME_RESERVED_OFFSET + 1u] == 0;
 }
 
@@ -170,17 +173,106 @@ static mesh_stream_bind_result_t validate_live_entry(mesh_stream_bind_store_entr
                                                      uint64_t now_ms) {
   if (!entry)
     return MESH_STREAM_BIND_NOT_FOUND;
-  if (now_ms >= entry->ticket.expires_at_ms)
+  if (now_ms < entry->ticket.issued_at_ms || now_ms >= entry->ticket.expires_at_ms)
     return MESH_STREAM_BIND_EXPIRED;
   if (entry->state == MESH_STREAM_BIND_TICKET_CONSUMED)
     return MESH_STREAM_BIND_REPLAY;
   return MESH_STREAM_BIND_OK;
 }
 
+int mesh_stream_bind_service_claim_v1(const mesh_stream_bind_claims_v1_t *claims,
+    mesh_service_claim_v1_t *out) {
+  if(!out) return 0;
+  memset(out,0,sizeof(*out));
+  if(!claims_are_valid(claims)) return 0;
+  memcpy(out->mesh_id_hash,claims->mesh_id_hash,32u);
+  memcpy(out->initiator_node_id,claims->initiator_node_id,32u);
+  memcpy(out->initiator_principal_key,claims->initiator_principal_key,32u);
+  memcpy(out->responder_node_id,claims->responder_node_id,32u);
+  memcpy(out->responder_principal_key,claims->responder_principal_key,32u);
+  out->service=claims->service;
+  return 1;
+}
+uint64_t mesh_stream_bind_authorization_v1(
+    const mesh_service_authorizer_v1_t *authority,const mesh_stream_bind_claims_v1_t *claims) {
+  mesh_service_claim_v1_t claim;
+  if(!authority || !authority->authorize || !mesh_stream_bind_service_claim_v1(claims,&claim)) return 0u;
+  return authority->authorize(authority->context,&claim);
+}
+mesh_stream_bind_result_t mesh_stream_bind_requester_ticket_accept_v1(
+    const mesh_stream_bind_ticket_v1_t *ticket,
+    const mesh_service_authorizer_v1_t *authority,uint64_t original_authorization_generation,
+    uint64_t request_started_ms,uint64_t now_ms,
+    mesh_stream_bind_requester_ticket_v1_t *out) {
+  if(!out) return MESH_STREAM_BIND_INVALID_ARG;
+  memset(out,0,sizeof(*out));
+  if(!ticket || !authority || !authority->authorize || !original_authorization_generation ||
+     !claims_are_valid(&ticket->claims) || !bytes_are_nonzero(ticket->ticket_id,sizeof(ticket->ticket_id)) ||
+     ticket->issued_at_ms>=ticket->expires_at_ms || !request_started_ms)
+    return MESH_STREAM_BIND_INVALID_ARG;
+  const uint64_t ttl=ticket->expires_at_ms-ticket->issued_at_ms;
+  if(ttl>MESH_STREAM_BIND_MAX_TTL_MS || UINT64_MAX-request_started_ms<ttl)
+    return MESH_STREAM_BIND_INVALID_ARG;
+  const uint64_t deadline=request_started_ms+ttl;
+  if(now_ms<request_started_ms || now_ms>=deadline) return MESH_STREAM_BIND_EXPIRED;
+  if(mesh_stream_bind_authorization_v1(authority,&ticket->claims)!=original_authorization_generation)
+    return MESH_STREAM_BIND_AUTH_FAILED;
+  out->ticket=*ticket;
+  out->request_started_ms=request_started_ms;
+  out->deadline_ms=deadline;
+  out->authorization_generation=original_authorization_generation;
+  return MESH_STREAM_BIND_OK;
+}
+
+static int entry_authorized(const mesh_stream_bind_store_v1_t *store,
+                            const mesh_stream_bind_store_entry_v1_t *entry) {
+  return entry->authorization_generation &&
+      mesh_stream_bind_authorization_v1(&store->authority,&entry->ticket.claims)==
+          entry->authorization_generation;
+}
+static int same_ticket(const mesh_stream_bind_ticket_v1_t *a,const mesh_stream_bind_ticket_v1_t *b) {
+  const mesh_stream_bind_claims_v1_t *x=&a->claims,*y=&b->claims;
+  return mesh_mgmt_crypto_equal_32(a->ticket_id,b->ticket_id) &&
+      a->issued_at_ms==b->issued_at_ms && a->expires_at_ms==b->expires_at_ms &&
+      mesh_mgmt_crypto_equal_32(x->mesh_id_hash,y->mesh_id_hash) &&
+      mesh_mgmt_crypto_equal_32(x->initiator_node_id,y->initiator_node_id) &&
+      mesh_mgmt_crypto_equal_32(x->initiator_principal_key,y->initiator_principal_key) &&
+      mesh_mgmt_crypto_equal_32(x->responder_node_id,y->responder_node_id) &&
+      mesh_mgmt_crypto_equal_32(x->responder_principal_key,y->responder_principal_key) &&
+      !memcmp(x->stream_id,y->stream_id,sizeof(x->stream_id)) &&
+      x->stream_epoch==y->stream_epoch && x->admission_generation==y->admission_generation &&
+      mesh_service_scope_equal_v1(&x->service,&y->service);
+}
+static int ticket_at_state(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,mesh_stream_bind_ticket_state_t state,
+    const uint8_t *binding,uint64_t now_ms) {
+  if(!ticket) return 0;
+  mesh_stream_bind_store_entry_v1_t *entry=find_ticket(store,ticket->ticket_id);
+  return entry && entry->state==state && same_ticket(&entry->ticket,ticket) &&
+      now_ms>=entry->ticket.issued_at_ms && now_ms<entry->ticket.expires_at_ms &&
+      (!binding || mesh_mgmt_crypto_equal_32(binding,entry->channel_binding)) &&
+      entry_authorized(store,entry);
+}
+int mesh_stream_bind_ticket_issued_v1(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
+  return ticket_at_state(store,ticket,MESH_STREAM_BIND_TICKET_ISSUED,NULL,now_ms);
+}
+int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms) {
+  return ticket_at_state(store,ticket,MESH_STREAM_BIND_TICKET_CONSUMED,NULL,now_ms);
+}
+int mesh_stream_bind_ticket_challenge_current_v1(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,const uint8_t binding[32],uint64_t now_ms) {
+  return binding && ticket_at_state(store,ticket,MESH_STREAM_BIND_TICKET_CHALLENGE,binding,now_ms);
+}
+
 static int ticket_matches_init(const mesh_stream_bind_ticket_v1_t *ticket, const uint8_t *input) {
   const mesh_stream_bind_claims_v1_t *claims = &ticket->claims;
+  mesh_service_scope_v1_t requested;
 
-  return mesh_mgmt_crypto_equal_32(ticket->ticket_id, input + INIT_TICKET_OFFSET) &&
+  return mesh_service_scope_decode_v1(input + INIT_SERVICE_OFFSET,
+              MESH_SERVICE_SCOPE_WIRE_SIZE,&requested) &&
+         mesh_service_scope_equal_v1(&claims->service,&requested) && mesh_mgmt_crypto_equal_32(ticket->ticket_id, input + INIT_TICKET_OFFSET) &&
          mesh_mgmt_crypto_equal_32(claims->mesh_id_hash, input + INIT_MESH_OFFSET) &&
          mesh_mgmt_crypto_equal_32(claims->initiator_node_id, input + INIT_INITIATOR_NODE_OFFSET) &&
          mesh_mgmt_crypto_equal_32(claims->responder_node_id, input + INIT_RESPONDER_NODE_OFFSET) &&
@@ -201,7 +293,7 @@ mesh_stream_bind_store_init_v1(mesh_stream_bind_store_v1_t *store,
 
   if (!store || !config || store->entries || store->capacity != 0 || config->capacity == 0 ||
       config->capacity > MESH_STREAM_BIND_MAX_TICKETS || config->max_ttl_ms == 0 ||
-      config->max_ttl_ms > MESH_STREAM_BIND_MAX_TTL_MS) {
+      config->max_ttl_ms > MESH_STREAM_BIND_MAX_TTL_MS || !config->authority.authorize) {
     return MESH_STREAM_BIND_INVALID_ARG;
   }
   entries = (mesh_stream_bind_store_entry_v1_t *)calloc(config->capacity, sizeof(*entries));
@@ -210,6 +302,7 @@ mesh_stream_bind_store_init_v1(mesh_stream_bind_store_v1_t *store,
   store->entries = entries;
   store->capacity = config->capacity;
   store->max_ttl_ms = config->max_ttl_ms;
+  store->authority=config->authority;
   return MESH_STREAM_BIND_OK;
 }
 
@@ -251,6 +344,8 @@ mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
       ttl_ms > store->max_ttl_ms || UINT64_MAX - now_ms < ttl_ms) {
     return MESH_STREAM_BIND_INVALID_ARG;
   }
+  const uint64_t authorization=mesh_stream_bind_authorization_v1(&store->authority,claims);
+  if(!authorization) return MESH_STREAM_BIND_AUTH_FAILED;
   mesh_stream_bind_ticket_sweep_v1(store, now_ms);
   for (index = 0; index < store->capacity; index++) {
     if (store->entries[index].state == MESH_STREAM_BIND_TICKET_FREE) {
@@ -266,7 +361,7 @@ mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
   ticket.issued_at_ms = now_ms;
   ticket.expires_at_ms = now_ms + ttl_ms;
   for (attempt = 0; attempt < BIND_RANDOM_ATTEMPTS; attempt++) {
-    if (salts_platform_secure_random(ticket.ticket_id, sizeof(ticket.ticket_id)) != 0) {
+    if (secure_random(ticket.ticket_id, sizeof(ticket.ticket_id)) != 0) {
       memset(&ticket, 0, sizeof(ticket));
       return MESH_STREAM_BIND_RANDOM_FAILURE;
     }
@@ -278,6 +373,7 @@ mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
     return MESH_STREAM_BIND_RANDOM_FAILURE;
   }
   free_entry->ticket = ticket;
+  free_entry->authorization_generation=authorization;
   free_entry->state = MESH_STREAM_BIND_TICKET_ISSUED;
   *out_ticket = ticket;
   return MESH_STREAM_BIND_OK;
@@ -294,9 +390,13 @@ mesh_stream_bind_ticket_invalidate_v1(mesh_stream_bind_store_v1_t *store,
     return MESH_STREAM_BIND_INVALID_ARG;
   entry = find_ticket(store, ticket_id);
   result = validate_live_entry(entry, now_ms);
-  if (result != MESH_STREAM_BIND_OK)
+  /* A local delivery failure may occur after the peer used a ticket. Revoke
+   * its consumed authorization as well, without removing the replay tombstone. */
+  if (result != MESH_STREAM_BIND_OK &&
+      !(result==MESH_STREAM_BIND_REPLAY && entry->authorization_generation))
     return result;
   entry->state = MESH_STREAM_BIND_TICKET_CONSUMED;
+  entry->authorization_generation=0u;
   memset(entry->init_hash, 0, sizeof(entry->init_hash));
   memset(entry->accept_hash, 0, sizeof(entry->accept_hash));
   memset(entry->channel_binding, 0, sizeof(entry->channel_binding));
@@ -348,12 +448,16 @@ mesh_stream_bind_result_t mesh_stream_bind_initiator_start_v1(
   mesh_mgmt_wire_write_u64(output + INIT_GENERATION_OFFSET, ticket->claims.admission_generation);
   mesh_mgmt_wire_write_u64(output + INIT_EXPIRES_OFFSET, ticket->expires_at_ms);
   memcpy(output + INIT_CHANNEL_OFFSET, channel_binding, 32);
-  if (salts_platform_secure_random(output + INIT_NONCE_OFFSET, MESH_STREAM_BIND_NONCE_SIZE) != 0) {
+  if (secure_random(output + INIT_NONCE_OFFSET, MESH_STREAM_BIND_NONCE_SIZE) != 0) {
     memset(output, 0, MESH_STREAM_BIND_INIT_SIZE);
     return MESH_STREAM_BIND_RANDOM_FAILURE;
   }
   memcpy(output + INIT_INITIATOR_KEY_OFFSET, ticket->claims.initiator_principal_key, 32);
   memcpy(output + INIT_RESPONDER_KEY_OFFSET, ticket->claims.responder_principal_key, 32);
+  if (!mesh_service_scope_encode_v1(&ticket->claims.service,output + INIT_SERVICE_OFFSET)) {
+    memset(output,0,MESH_STREAM_BIND_INIT_SIZE);
+    return MESH_STREAM_BIND_INVALID_ARG;
+  }
   result = sign_frame(INIT_DOMAIN, sizeof(INIT_DOMAIN) - 1u, private_key, output,
                       INIT_SIGNATURE_OFFSET, output + INIT_SIGNATURE_OFFSET);
   if (result != MESH_STREAM_BIND_OK) {
@@ -399,7 +503,7 @@ mesh_stream_bind_result_t mesh_stream_bind_responder_accept_v1(
     return result;
   if (entry->state != MESH_STREAM_BIND_TICKET_ISSUED)
     return MESH_STREAM_BIND_REPLAY;
-  if (!ticket_matches_init(&entry->ticket, input))
+  if (!ticket_matches_init(&entry->ticket, input) || !entry_authorized(store,entry))
     return MESH_STREAM_BIND_AUTH_FAILED;
   if (!mesh_mgmt_crypto_equal_32(channel_binding, input + INIT_CHANNEL_OFFSET)) {
     return MESH_STREAM_BIND_CHANNEL_MISMATCH;
@@ -423,7 +527,7 @@ mesh_stream_bind_result_t mesh_stream_bind_responder_accept_v1(
   memcpy(output + ACCEPT_TICKET_OFFSET, entry->ticket.ticket_id, 32);
   memcpy(output + ACCEPT_INIT_HASH_OFFSET, init_hash, 32);
   memcpy(output + ACCEPT_CHANNEL_OFFSET, channel_binding, 32);
-  if (salts_platform_secure_random(output + ACCEPT_NONCE_OFFSET, MESH_STREAM_BIND_NONCE_SIZE) != 0) {
+  if (secure_random(output + ACCEPT_NONCE_OFFSET, MESH_STREAM_BIND_NONCE_SIZE) != 0) {
     memset(output, 0, MESH_STREAM_BIND_ACCEPT_SIZE);
     return MESH_STREAM_BIND_RANDOM_FAILURE;
   }
@@ -549,6 +653,7 @@ mesh_stream_bind_responder_finish_v1(mesh_stream_bind_store_v1_t *store, const u
                         CONFIRM_SIGNATURE_OFFSET, input + CONFIRM_SIGNATURE_OFFSET);
   if (result != MESH_STREAM_BIND_OK)
     return result;
+  if(!entry_authorized(store,entry)) return MESH_STREAM_BIND_AUTH_FAILED;
   *out_ticket = entry->ticket;
   entry->state = MESH_STREAM_BIND_TICKET_CONSUMED;
   memset(entry->init_hash, 0, sizeof(entry->init_hash));

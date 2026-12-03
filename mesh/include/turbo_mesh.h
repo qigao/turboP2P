@@ -29,7 +29,7 @@
  * ┌──────────────────────▼──────────────────────────────────────┐
  * │                  P2P Network Layer                          │
  * │  - Peer discovery (p2p + DHT)                               │
- * │  - Stream transport (TurboNet::CoroNet)                        │
+ * │  - Authenticated CNet/Noise transport                        │
  * └─────────────────────────────────────────────────────────────┘
  */
 
@@ -38,8 +38,17 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <platform.h>
 #include <p2p.h>
+
+#if defined(_WIN32)
+# if defined(MESH_BUILDING_LIBRARY)
+#  define MESH_API __declspec(dllexport)
+# else
+#  define MESH_API __declspec(dllimport)
+# endif
+#else
+# define MESH_API
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -56,13 +65,12 @@ extern "C" {
 #define MESH_PROTOCOL_MAJOR         1
 #define MESH_PROTOCOL_MINOR         0
 #define MESH_CAP_ROUTED_CONTROL     (1u << 0) /* Reserved until routed origin auth exists */
-#define MESH_CAP_SELECTED_PAIR_IP   (1u << 1)
+#define MESH_CAP_SELECTED_PAIR_IP   (1u << 1) /* Retired unprotected wire capability; do not advertise */
 #define MESH_CAP_SIGNED_ROUTES      (1u << 2) /* Reserved */
 #define MESH_CAP_POLICY_EPOCH       (1u << 3) /* Reserved */
 #define MESH_CAP_STREAM_V1          (1u << 4)
-#define MESH_CAP_MULTI_NETWORK_V2   (1u << 5)
-#define MESH_CAP_NETWORK_FRAME_V2   (1u << 6)
-#define MESH_CAP_NETWORK_MEMBERSHIP_V1 (1u << 7)
+/* Bits 5, 6, 7, 11, 12 are retired from the virtual-IP HELLO.
+ * Fabric negotiates no IP HELLO capabilities: TMF1/MFM1 validate on receipt. */
 #define MESH_CAP_NETWORK_OVERLAP_OS (1u << 8)
 #define MESH_CAP_NETWORK_IPV6       (1u << 9) /* Reserved until IPv6 gate passes */
 #define MESH_CAP_SECURE_RELAY_ENVELOPE (1u << 10) /* Reserved */
@@ -141,6 +149,7 @@ typedef struct {
  *
  * Every array/count pair requires a non-negative count. A positive count
  * requires a non-NULL array; invalid pairs make mesh_create() fail.
+ * enable_ice must be zero until the protected selected-pair transport exists.
  */
 typedef struct {
     const char *virtual_ip;         /* Our virtual IP (e.g., "10.42.0.5") */
@@ -165,7 +174,7 @@ typedef struct {
     const char *identity_secret_hex;
 
     /* Direct-path discovery */
-    int enable_ice;                 /* Enable ICE candidate signaling */
+    int enable_ice;                 /* Reserved: nonzero makes mesh_create fail */
     const char **ice_stun_servers;  /* Array of stun:host:port strings */
     int ice_stun_count;
     int ice_allow_loopback;         /* Useful for local validation */
@@ -202,7 +211,7 @@ typedef struct {
 /**
  * Runtime ICE configuration.
  *
- * The server strings are copied by mesh_ice_setup(); the caller retains
+ * No server strings are retained by mesh_ice_setup(); the caller retains
  * ownership of the array and strings.
  */
 typedef struct {
@@ -404,13 +413,14 @@ typedef struct {
  * @param config Network configuration
  * @return Mesh handle or NULL on error
  */
-CXX_C_API mesh_network_t *mesh_create(const mesh_config_t *config);
+MESH_API mesh_network_t *mesh_create(const mesh_config_t *config);
 
 /**
  * Destroy mesh network
  * @param mesh Mesh handle
  */
-CXX_C_API void mesh_destroy(mesh_network_t *mesh);
+/* Checked destruction: BUSY in callbacks; on error retain the handle and retry. */
+MESH_API int mesh_destroy(mesh_network_t *mesh);
 
 /**
  * Start mesh network
@@ -418,53 +428,46 @@ CXX_C_API void mesh_destroy(mesh_network_t *mesh);
  * @param mesh Mesh handle
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_start(mesh_network_t *mesh);
+MESH_API int mesh_start(mesh_network_t *mesh);
 
 /**
  * Stop mesh network
  * Disconnects all peers.
  * @param mesh Mesh handle
  */
-CXX_C_API void mesh_stop(mesh_network_t *mesh);
+/* Terminal stop. Retry on failure; do not restart this handle. */
+MESH_API int mesh_stop(mesh_network_t *mesh);
 
 /* =============================================================================
  * ICE Runtime API
  * ============================================================================= */
 
 /**
- * Replace the ICE configuration while ICE is disabled.
+ * Validate the absence of an ICE provider configuration.
  *
  * Call this from the mesh event-loop thread, not concurrently with mesh_poll().
- * Existing configuration is preserved if validation or allocation fails.
+ * Nonempty STUN configuration returns MESH_ERR_UNSUPPORTED.
  *
- * Example:
- * @code
- * const char *servers[] = {"stun:stun.cloudflare.com:3478"};
- * mesh_ice_config_t ice = {servers, 1, 0};
- * if (mesh_ice_setup(mesh, &ice) == MESH_OK) {
- *     mesh_ice_enable(mesh);
- * }
- * @endcode
+ * No ICE configuration is retained while selected-pair transport is unsupported.
  *
  * @param mesh Mesh handle
- * @param config ICE configuration copied by this call
- * @return MESH_OK, MESH_ERR_INVALID_ARG, MESH_ERR_NO_MEMORY, or MESH_ERR_BUSY
+ * @param config ICE configuration inspected by this call
+ * @return MESH_OK, MESH_ERR_INVALID_ARG, or MESH_ERR_UNSUPPORTED
  */
-CXX_C_API int mesh_ice_setup(mesh_network_t *mesh, const mesh_ice_config_t *config);
+MESH_API int mesh_ice_setup(mesh_network_t *mesh, const mesh_ice_config_t *config);
 
 /**
- * Enable ICE and create its runtime resources.
- *
- * The operation is idempotent. Existing connected peers are initialized for
- * ICE immediately. Call from the mesh event-loop thread.
+ * Request ICE activation. The unprotected selected-pair IP transport is retired.
+ * No ICE owner is created and no capability is advertised until a protected
+ * transport is implemented. Existing P2P peers are unaffected.
  *
  * @param mesh Mesh handle
- * @return MESH_OK, MESH_ERR_INVALID_ARG, MESH_ERR_NO_MEMORY, or MESH_ERR_BUSY
+ * @return MESH_ERR_UNSUPPORTED for a valid handle; MESH_ERR_INVALID_ARG for NULL
  */
-CXX_C_API int mesh_ice_enable(mesh_network_t *mesh);
+MESH_API int mesh_ice_enable(mesh_network_t *mesh);
 
 /**
- * Disable ICE and release all ICE agents and coroutine resources.
+ * Confirm the unavailable ICE transport remains disabled.
  *
  * The operation is idempotent and does not disconnect the underlying P2P
  * peers. Call from the mesh event-loop thread.
@@ -472,7 +475,7 @@ CXX_C_API int mesh_ice_enable(mesh_network_t *mesh);
  * @param mesh Mesh handle
  * @return MESH_OK or MESH_ERR_INVALID_ARG
  */
-CXX_C_API int mesh_ice_disable(mesh_network_t *mesh);
+MESH_API int mesh_ice_disable(mesh_network_t *mesh);
 
 /**
  * Enable authenticated Stream V1 admission and advertise its capability.
@@ -484,7 +487,7 @@ CXX_C_API int mesh_ice_disable(mesh_network_t *mesh);
  * @param mesh Mesh handle
  * @return MESH_OK or MESH_ERR_INVALID_ARG
  */
-CXX_C_API int mesh_stream_admission_enable(mesh_network_t *mesh);
+MESH_API int mesh_stream_admission_enable(mesh_network_t *mesh);
 
 /**
  * Disable Stream V1 admission and revoke it from every current peer.
@@ -495,7 +498,7 @@ CXX_C_API int mesh_stream_admission_enable(mesh_network_t *mesh);
  * @param mesh Mesh handle
  * @return MESH_OK or MESH_ERR_INVALID_ARG
  */
-CXX_C_API int mesh_stream_admission_disable(mesh_network_t *mesh);
+MESH_API int mesh_stream_admission_disable(mesh_network_t *mesh);
 
 /* =============================================================================
  * Packet Routing API
@@ -509,15 +512,16 @@ CXX_C_API int mesh_stream_admission_disable(mesh_network_t *mesh);
  * @param len Packet length
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len);
+MESH_API int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len);
 
 /**
  * Process events (non-blocking)
  * @param mesh Mesh handle
- * @param timeout_ms Timeout in milliseconds
- * @return Number of events processed
+ * @param timeout_ms Reserved; polling does not wait for events
+ * @return MESH_OK on success, MESH_ERR_NETWORK if P2P polling fails,
+ * or MESH_ERR_INVALID_ARG for a NULL handle
  */
-CXX_C_API int mesh_poll(mesh_network_t *mesh, int timeout_ms);
+MESH_API int mesh_poll(mesh_network_t *mesh, int timeout_ms);
 
 /* =============================================================================
  * Peer Management API
@@ -528,7 +532,7 @@ CXX_C_API int mesh_poll(mesh_network_t *mesh, int timeout_ms);
  * @param mesh Mesh handle
  * @return Peer count
  */
-CXX_C_API int mesh_get_peer_count(mesh_network_t *mesh);
+MESH_API int mesh_get_peer_count(mesh_network_t *mesh);
 
 /**
  * Get peer information by index
@@ -537,14 +541,14 @@ CXX_C_API int mesh_get_peer_count(mesh_network_t *mesh);
  * @param info Output peer info
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_peer_info(mesh_network_t *mesh, int index, mesh_peer_info_t *info);
+MESH_API int mesh_get_peer_info(mesh_network_t *mesh, int index, mesh_peer_info_t *info);
 
 /**
  * Get number of learned routes
  * @param mesh Mesh handle
  * @return Route count
  */
-CXX_C_API int mesh_get_route_count(mesh_network_t *mesh);
+MESH_API int mesh_get_route_count(mesh_network_t *mesh);
 
 /**
  * Get route information by index
@@ -553,14 +557,14 @@ CXX_C_API int mesh_get_route_count(mesh_network_t *mesh);
  * @param info Output route info
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_route_info(mesh_network_t *mesh, int index, mesh_route_info_t *info);
+MESH_API int mesh_get_route_info(mesh_network_t *mesh, int index, mesh_route_info_t *info);
 
 /**
  * Get number of configured route rules
  * @param mesh Mesh handle
  * @return Route rule count
  */
-CXX_C_API int mesh_get_route_rule_count(mesh_network_t *mesh);
+MESH_API int mesh_get_route_rule_count(mesh_network_t *mesh);
 
 /**
  * Get configured route rule information by index
@@ -569,27 +573,27 @@ CXX_C_API int mesh_get_route_rule_count(mesh_network_t *mesh);
  * @param info Output route rule info
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_route_rule_info(mesh_network_t *mesh, int index, mesh_route_rule_info_t *info);
+MESH_API int mesh_get_route_rule_info(mesh_network_t *mesh, int index, mesh_route_rule_info_t *info);
 
 /**
  * Get number of configured local egress CIDRs
  */
-CXX_C_API int mesh_get_local_egress_count(mesh_network_t *mesh);
+MESH_API int mesh_get_local_egress_count(mesh_network_t *mesh);
 
 /**
  * Get configured local egress CIDR information by index
  */
-CXX_C_API int mesh_get_local_egress_info(mesh_network_t *mesh, int index, mesh_local_egress_info_t *info);
+MESH_API int mesh_get_local_egress_info(mesh_network_t *mesh, int index, mesh_local_egress_info_t *info);
 
 /**
  * Get number of source virtual CIDRs allowed to use local egress
  */
-CXX_C_API int mesh_get_local_egress_allow_count(mesh_network_t *mesh);
+MESH_API int mesh_get_local_egress_allow_count(mesh_network_t *mesh);
 
 /**
  * Get configured local egress source allowlist entry by index
  */
-CXX_C_API int mesh_get_local_egress_allow_info(mesh_network_t *mesh, int index,
+MESH_API int mesh_get_local_egress_allow_info(mesh_network_t *mesh, int index,
                                                mesh_local_egress_allow_info_t *info);
 
 /**
@@ -597,7 +601,7 @@ CXX_C_API int mesh_get_local_egress_allow_info(mesh_network_t *mesh, int index,
  * @param mesh Mesh handle
  * @return Number of allowlist entries
  */
-CXX_C_API int mesh_get_peer_allow_count(mesh_network_t *mesh);
+MESH_API int mesh_get_peer_allow_count(mesh_network_t *mesh);
 
 /**
  * Get peer admission allowlist entry by index
@@ -606,14 +610,14 @@ CXX_C_API int mesh_get_peer_allow_count(mesh_network_t *mesh);
  * @param info Output allowlist information
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_peer_allow_info(mesh_network_t *mesh, int index, mesh_peer_allow_info_t *info);
+MESH_API int mesh_get_peer_allow_info(mesh_network_t *mesh, int index, mesh_peer_allow_info_t *info);
 
 /**
  * Get configured peer admission node-id allowlist size
  * @param mesh Mesh handle
  * @return Number of configured node-id allowlist entries
  */
-CXX_C_API int mesh_get_peer_allow_node_id_count(mesh_network_t *mesh);
+MESH_API int mesh_get_peer_allow_node_id_count(mesh_network_t *mesh);
 
 /**
  * Get peer admission node-id allowlist entry by index
@@ -622,7 +626,7 @@ CXX_C_API int mesh_get_peer_allow_node_id_count(mesh_network_t *mesh);
  * @param info Output allowlist information
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_peer_allow_node_info(mesh_network_t *mesh, int index,
+MESH_API int mesh_get_peer_allow_node_info(mesh_network_t *mesh, int index,
                                             mesh_peer_allow_node_info_t *info);
 
 /**
@@ -630,35 +634,35 @@ CXX_C_API int mesh_get_peer_allow_node_info(mesh_network_t *mesh, int index,
  * @param mesh Mesh handle
  * @return Required peer protocol major, or 0 when disabled
  */
-CXX_C_API unsigned int mesh_get_peer_protocol_major(mesh_network_t *mesh);
+MESH_API unsigned int mesh_get_peer_protocol_major(mesh_network_t *mesh);
 
 /**
  * Get configured packet policy rule count
  */
-CXX_C_API int mesh_get_packet_policy_count(mesh_network_t *mesh);
+MESH_API int mesh_get_packet_policy_count(mesh_network_t *mesh);
 
 /**
  * Get configured packet policy rule by index
  */
-CXX_C_API int mesh_get_packet_policy_info(mesh_network_t *mesh, int index,
+MESH_API int mesh_get_packet_policy_info(mesh_network_t *mesh, int index,
                                           mesh_packet_policy_info_t *info);
 
 /**
  * Get number of configured local MagicDNS static records
  */
-CXX_C_API int mesh_get_magic_dns_count(mesh_network_t *mesh);
+MESH_API int mesh_get_magic_dns_count(mesh_network_t *mesh);
 
 /**
  * Get configured MagicDNS static record by index
  */
-CXX_C_API int mesh_get_magic_dns_info(mesh_network_t *mesh, int index,
+MESH_API int mesh_get_magic_dns_info(mesh_network_t *mesh, int index,
                                       mesh_magic_dns_info_t *info);
 
 /**
  * Resolve a local MagicDNS name into a mesh virtual IP.
  * Accepts short names and names under magic_dns_domain.
  */
-CXX_C_API int mesh_resolve_magic_dns(mesh_network_t *mesh,
+MESH_API int mesh_resolve_magic_dns(mesh_network_t *mesh,
                                      const char *name,
                                      char *virtual_ip,
                                      size_t virtual_ip_len);
@@ -666,7 +670,7 @@ CXX_C_API int mesh_resolve_magic_dns(mesh_network_t *mesh,
 /**
  * Reverse resolve a mesh virtual IP into a MagicDNS FQDN when configured.
  */
-CXX_C_API int mesh_reverse_magic_dns(mesh_network_t *mesh,
+MESH_API int mesh_reverse_magic_dns(mesh_network_t *mesh,
                                      const char *virtual_ip,
                                      char *name,
                                      size_t name_len);
@@ -678,7 +682,7 @@ CXX_C_API int mesh_reverse_magic_dns(mesh_network_t *mesh,
  * @param buf_len Output buffer length; must be at least 65
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_node_id(mesh_network_t *mesh, char *buf, size_t buf_len);
+MESH_API int mesh_get_node_id(mesh_network_t *mesh, char *buf, size_t buf_len);
 
 /**
  * Get peer information from a peer handle
@@ -686,7 +690,7 @@ CXX_C_API int mesh_get_node_id(mesh_network_t *mesh, char *buf, size_t buf_len);
  * @param info Output peer info
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_peer_handle_info(mesh_peer_t *peer, mesh_peer_info_t *info);
+MESH_API int mesh_get_peer_handle_info(mesh_peer_t *peer, mesh_peer_info_t *info);
 
 /**
  * Check whether a direct peer passed authenticated Stream V1 admission.
@@ -696,7 +700,7 @@ CXX_C_API int mesh_get_peer_handle_info(mesh_peer_t *peer, mesh_peer_info_t *inf
  * @param peer Direct peer handle
  * @return Non-zero when a stream transport may be attached
  */
-CXX_C_API int mesh_peer_stream_ready(const mesh_peer_t *peer);
+MESH_API int mesh_peer_stream_ready(const mesh_peer_t *peer);
 
 /**
  * Find peer by virtual IP
@@ -704,7 +708,7 @@ CXX_C_API int mesh_peer_stream_ready(const mesh_peer_t *peer);
  * @param virtual_ip Virtual IP address
  * @return Peer handle or NULL if not found
  */
-CXX_C_API mesh_peer_t *mesh_find_peer(mesh_network_t *mesh, const char *virtual_ip);
+MESH_API mesh_peer_t *mesh_find_peer(mesh_network_t *mesh, const char *virtual_ip);
 
 /**
  * Connect to peer by virtual IP
@@ -713,14 +717,14 @@ CXX_C_API mesh_peer_t *mesh_find_peer(mesh_network_t *mesh, const char *virtual_
  * @param virtual_ip Target virtual IP
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_connect_peer(mesh_network_t *mesh, const char *virtual_ip);
+MESH_API int mesh_connect_peer(mesh_network_t *mesh, const char *virtual_ip);
 
 /**
  * Disconnect peer
  * @param mesh Mesh handle
  * @param peer Peer handle
  */
-CXX_C_API void mesh_disconnect_peer(mesh_network_t *mesh, mesh_peer_t *peer);
+MESH_API void mesh_disconnect_peer(mesh_network_t *mesh, mesh_peer_t *peer);
 
 /* =============================================================================
  * Statistics API
@@ -732,7 +736,7 @@ CXX_C_API void mesh_disconnect_peer(mesh_network_t *mesh, mesh_peer_t *peer);
  * @param stats Output statistics
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_stats(mesh_network_t *mesh, mesh_stats_t *stats);
+MESH_API int mesh_get_stats(mesh_network_t *mesh, mesh_stats_t *stats);
 
 /**
  * Get mesh diagnostics and reconnect/path-state counters
@@ -740,7 +744,7 @@ CXX_C_API int mesh_get_stats(mesh_network_t *mesh, mesh_stats_t *stats);
  * @param info Output diagnostics
  * @return MESH_OK on success
  */
-CXX_C_API int mesh_get_diag_info(mesh_network_t *mesh, mesh_diag_info_t *info);
+MESH_API int mesh_get_diag_info(mesh_network_t *mesh, mesh_diag_info_t *info);
 
 /**
  * Copy the underlying P2P node's atomic, bounded security status snapshot.
@@ -751,7 +755,7 @@ CXX_C_API int mesh_get_diag_info(mesh_network_t *mesh, mesh_diag_info_t *info);
  * @return MESH_OK, MESH_ERR_INVALID_ARG, MESH_ERR_BUSY if the security policy
  *         is not ready, or MESH_ERR_NETWORK for another P2P-layer failure.
  */
-CXX_C_API int mesh_get_security_status_v3(
+MESH_API int mesh_get_security_status_v3(
     mesh_network_t *mesh, p2p_node_security_status_v3_t *status);
 
 /**
@@ -760,7 +764,7 @@ CXX_C_API int mesh_get_security_status_v3(
  * from oldest to newest and contain no packet payload or key material.
  * Call from the mesh event-loop thread or while the runtime is stopped.
  */
-CXX_C_API int mesh_get_path_trace_v1(mesh_network_t *mesh,
+MESH_API int mesh_get_path_trace_v1(mesh_network_t *mesh,
                                     uint64_t after_sequence,
                                     mesh_path_trace_record_v1_t *records,
                                     size_t record_capacity,
@@ -770,7 +774,7 @@ CXX_C_API int mesh_get_path_trace_v1(mesh_network_t *mesh,
  * Read a value already present in the local mesh DHT cache.
  * This is a non-blocking cached read intended for diagnostics.
  */
-CXX_C_API int mesh_get_cached_dht_value(mesh_network_t *mesh,
+MESH_API int mesh_get_cached_dht_value(mesh_network_t *mesh,
                                         const char *key,
                                         void *buf,
                                         size_t *buf_len);
@@ -779,7 +783,7 @@ CXX_C_API int mesh_get_cached_dht_value(mesh_network_t *mesh,
  * Reset statistics
  * @param mesh Mesh handle
  */
-CXX_C_API void mesh_reset_stats(mesh_network_t *mesh);
+MESH_API void mesh_reset_stats(mesh_network_t *mesh);
 
 /* =============================================================================
  * Utility API
@@ -790,26 +794,26 @@ CXX_C_API void mesh_reset_stats(mesh_network_t *mesh);
  * @param error Error code
  * @return Human-readable error string
  */
-CXX_C_API const char *mesh_error_string(mesh_error_t error);
+MESH_API const char *mesh_error_string(mesh_error_t error);
 
 /**
  * Get mesh version
  * @return Version string
  */
-CXX_C_API const char *mesh_version(void);
+MESH_API const char *mesh_version(void);
 
 /**
  * Convert path mode to a stable string
  * @param mode Path mode value
  * @return Stable string representation
  */
-CXX_C_API const char *mesh_path_mode_string(mesh_path_mode_t mode);
+MESH_API const char *mesh_path_mode_string(mesh_path_mode_t mode);
 
 /**
  * Initialize default configuration
  * @param config Configuration to initialize
  */
-CXX_C_API void mesh_config_init(mesh_config_t *config);
+MESH_API void mesh_config_init(mesh_config_t *config);
 
 #ifdef __cplusplus
 }

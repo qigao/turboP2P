@@ -68,13 +68,7 @@ int meshd_execution_config_build_node(
     const uint8_t grant_issuer_key[MESH_MGMT_EXECUTION_DIGEST_SIZE],
     mesh_mgmt_execution_clock_v1_fn clock_now_ms,
     void *clock_context,
-    mesh_mgmt_execution_process_v1_t *execution_process,
     mesh_mgmt_execution_node_config_v1_t *out_config);
-
-/** Initializes only the verified child-process boundary for other owners. */
-int meshd_execution_config_build_process(
-    const meshd_execution_config_t *config,
-    mesh_mgmt_execution_process_v1_t *execution_process);
 
 #ifdef __cplusplus
 }

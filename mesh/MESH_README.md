@@ -2,6 +2,8 @@
 
 > Current implementation status moved to [MESH_STATUS.md](C:/projects/cpp/turbonet/turbo-p2p/mesh/MESH_STATUS.md).
 > This README still contains older design intent and historical wording.
+>
+> **Current security restriction:** the legacy ICE selected-pair IP data path is disabled; it did not provide equivalent peer authentication and packet protection. `mesh_ice_enable()` returns `MESH_ERR_UNSUPPORTED`; `mesh_create()` rejects `enable_ice=1`. Set `ice_enabled: false` in daemon configurations. Existing P2P paths remain available. ICE/STUN/TURN and DTLS below are design goals, not claims of a qualified protected data path.
 
 A lightweight, decentralized alternative to ZeroTier built on TurboNet.
 
@@ -22,7 +24,7 @@ A **zero-config P2P mesh VPN** that creates encrypted tunnels between nodes with
 ## 📦 Features
 
 - ✅ **Zero Config** - No central controller needed
-- ✅ **NAT Traversal** - Works behind firewalls (ICE/STUN/TURN)
+- **NAT Traversal** - Protected ICE/STUN/TURN data transport pending
 - ✅ **Encrypted** - WebRTC DTLS encryption
 - ✅ **Decentralized** - DHT-based peer discovery
 - ✅ **Cross-Platform** - Windows/Linux/macOS
@@ -34,7 +36,7 @@ A **zero-config P2P mesh VPN** that creates encrypted tunnels between nodes with
 |---------|----------|----------|
 | Architecture | Central controller | Fully decentralized |
 | Peer Discovery | Controller API | DHT |
-| NAT Traversal | Built-in | ICE (STUN/TURN) |
+| NAT Traversal | Built-in | Protected ICE path pending |
 | Encryption | Custom | WebRTC DTLS (standard) |
 | Dependencies | ZeroTier servers | Public STUN/TURN |
 | Privacy | Controller sees all | Zero metadata collection |

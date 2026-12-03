@@ -665,11 +665,24 @@ mesh_mgmt_session_result_t mesh_mgmt_session_authorize_kind_v1(
         case MESH_MGMT_KIND_COMMAND_STATUS:
             required_feature = MESH_MGMT_FEATURE_TARGETED_RPC;
             break;
+        case MESH_MGMT_KIND_COMMAND_RESULT_ACK:
+            required_feature = MESH_MGMT_FEATURE_TARGETED_RPC |
+                               MESH_MGMT_FEATURE_NODE_EXECUTION |
+                               MESH_MGMT_FEATURE_EXECUTION_ACK;
+            break;
+        case MESH_MGMT_KIND_ARTIFACT_REQUEST:
+        case MESH_MGMT_KIND_ARTIFACT_RESPONSE:
+            required_feature = MESH_MGMT_FEATURE_TARGETED_RPC |
+                               MESH_MGMT_FEATURE_NODE_EXECUTION |
+                               MESH_MGMT_FEATURE_EXECUTION_ARTIFACT;
+            break;
         case MESH_MGMT_KIND_AUDIT_ANCHOR:
             required_feature = MESH_MGMT_FEATURE_AUDIT_ANCHOR;
             break;
         case MESH_MGMT_KIND_STREAM_TICKET_REQUEST:
         case MESH_MGMT_KIND_STREAM_TICKET_ISSUED:
+        case MESH_MGMT_KIND_STREAM_TICKET_CANCEL:
+        case MESH_MGMT_KIND_STREAM_TICKET_TERMINAL:
             required_feature = MESH_MGMT_FEATURE_STREAM_TICKET;
             break;
         case MESH_MGMT_KIND_ERROR:

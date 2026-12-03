@@ -4,10 +4,14 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
 
 #define DURABLE_OUTBOX_FILE_MODE 0600
 #define DURABLE_OUTBOX_HEADER_SIZE 64u
@@ -96,8 +100,8 @@ static int calculate_hmac(
 }
 
 static int config_valid(const mesh_control_durable_outbox_config_v1_t *config) {
-  return config && config->path && turbo_fs_path_is_absolute(config->path) &&
-         strlen(config->path) < TURBO_FS_MAX_PATH - 6u &&
+  return config && config->path && fs_path_is_absolute(config->path) &&
+         strlen(config->path) < SALTS_FS_MAX_PATH - 6u &&
          config->entry_capacity > 0u &&
          config->entry_capacity <= MESH_CONTROL_DURABLE_OUTBOX_MAX_ENTRIES_V1 &&
          config->session_capacity > 0u &&
@@ -178,12 +182,12 @@ static int session_matches(
          memcmp(session->session_id, session_id, MESH_CONTROL_ID_SIZE) == 0;
 }
 
-static mesh_control_durable_outbox_result_t write_all(turbo_file_t file,
+static mesh_control_durable_outbox_result_t write_all(file_t file,
                                                        const uint8_t *bytes,
                                                        size_t size) {
   size_t offset = 0u;
   while (offset < size) {
-    int written = turbo_fs_write(file, (const char *)bytes + offset, size - offset);
+    int written = fs_write(file, (const char *)bytes + offset, size - offset);
     if (written <= 0)
       return MESH_CONTROL_DURABLE_OUTBOX_IO;
     offset += (size_t)written;
@@ -196,7 +200,7 @@ static mesh_control_durable_outbox_result_t persist_snapshot(
   uint8_t authenticator[DURABLE_OUTBOX_AUTH_SIZE];
   uint8_t *bytes = NULL;
   uint8_t *cursor;
-  turbo_file_t file = TURBO_INVALID_FILE;
+  file_t file = SALTS_INVALID_FILE;
   size_t payload_bytes = 0u;
   size_t record_count = 0u;
   size_t session_count = 0u;
@@ -292,21 +296,25 @@ static mesh_control_durable_outbox_result_t persist_snapshot(
   }
   memcpy(bytes + size - DURABLE_OUTBOX_AUTH_SIZE, authenticator,
          DURABLE_OUTBOX_AUTH_SIZE);
-  file = turbo_fs_open(outbox->temp_path,
-                       TURBO_FS_O_WRONLY | TURBO_FS_O_CREAT | TURBO_FS_O_TRUNC,
+  file = fs_open(outbox->temp_path,
+                       SALTS_FS_O_WRONLY | SALTS_FS_O_CREAT | SALTS_FS_O_TRUNC,
                        DURABLE_OUTBOX_FILE_MODE);
-  if (file == TURBO_INVALID_FILE)
+  if (file == SALTS_INVALID_FILE)
     goto cleanup;
   result = write_all(file, bytes, size);
   if (result != MESH_CONTROL_DURABLE_OUTBOX_OK)
     goto cleanup;
-  if (turbo_fs_fsync(file) != 0 || turbo_fs_close(file) != 0) {
-    file = TURBO_INVALID_FILE;
+  if (fs_close(file) != 0) {
+    file = SALTS_INVALID_FILE;
     result = MESH_CONTROL_DURABLE_OUTBOX_IO;
     goto cleanup;
   }
-  file = TURBO_INVALID_FILE;
-  if (turbo_fs_rename(outbox->temp_path, outbox->path) != 0) {
+  file = SALTS_INVALID_FILE;
+  /* Durably publish the staging file. Fence on all errors, including a
+   * namespace replacement whose durability is unknown. No blind replay. */
+  fs_replace_state_t publication;
+  if (fs_replace_durable(outbox->temp_path, outbox->path, &publication) != 0 ||
+      publication != SALTS_FS_REPLACE_PUBLISHED_DURABLE) {
     result = MESH_CONTROL_DURABLE_OUTBOX_IO;
     goto cleanup;
   }
@@ -314,10 +322,10 @@ static mesh_control_durable_outbox_result_t persist_snapshot(
 
 cleanup:
   OPENSSL_cleanse(authenticator, sizeof(authenticator));
-  if (file != TURBO_INVALID_FILE)
-    (void)turbo_fs_close(file);
+  if (file != SALTS_INVALID_FILE)
+    (void)fs_close(file);
   if (result != MESH_CONTROL_DURABLE_OUTBOX_OK) {
-    (void)turbo_fs_unlink(outbox->temp_path);
+    (void)fs_unlink(outbox->temp_path);
     outbox->faulted = 1u;
   }
   if (bytes) {
@@ -331,36 +339,36 @@ static mesh_control_durable_outbox_result_t read_file(const char *path,
                                                        size_t max_size,
                                                        uint8_t **out_bytes,
                                                        size_t *out_size) {
-  turbo_fs_stat_t stat;
-  turbo_file_t file = TURBO_INVALID_FILE;
+  fs_stat_t stat;
+  file_t file = SALTS_INVALID_FILE;
   uint8_t *bytes = NULL;
   size_t offset = 0u;
-  if (turbo_fs_stat(path, &stat) != 0 || !stat.is_file ||
+  if (fs_stat(path, &stat) != 0 || !stat.is_file ||
       stat.size < DURABLE_OUTBOX_HEADER_SIZE + DURABLE_OUTBOX_AUTH_SIZE ||
       stat.size > max_size || stat.size > SIZE_MAX)
     return MESH_CONTROL_DURABLE_OUTBOX_CORRUPT;
   bytes = (uint8_t *)malloc((size_t)stat.size);
   if (!bytes)
     return MESH_CONTROL_DURABLE_OUTBOX_RESOURCE_EXHAUSTED;
-  file = turbo_fs_open(path, TURBO_FS_O_RDONLY, 0);
-  if (file == TURBO_INVALID_FILE)
+  file = fs_open(path, SALTS_FS_O_RDONLY, 0);
+  if (file == SALTS_INVALID_FILE)
     goto io_failed;
   while (offset < (size_t)stat.size) {
-    int amount = turbo_fs_read(file, (char *)bytes + offset,
+    int amount = fs_read(file, (char *)bytes + offset,
                                (size_t)stat.size - offset);
     if (amount <= 0)
       goto io_failed;
     offset += (size_t)amount;
   }
-  if (turbo_fs_close(file) != 0)
+  if (fs_close(file) != 0)
     goto io_failed_closed;
   *out_bytes = bytes;
   *out_size = offset;
   return MESH_CONTROL_DURABLE_OUTBOX_OK;
 
 io_failed:
-  if (file != TURBO_INVALID_FILE)
-    (void)turbo_fs_close(file);
+  if (file != SALTS_INVALID_FILE)
+    (void)fs_close(file);
 io_failed_closed:
   free(bytes);
   return MESH_CONTROL_DURABLE_OUTBOX_IO;
@@ -569,7 +577,7 @@ mesh_control_durable_outbox_result_t mesh_control_durable_outbox_open_v1(
   if (!outbox || !config_valid(config))
     return result;
   memset(outbox, 0, sizeof(*outbox));
-  outbox->lock_file = TURBO_INVALID_FILE;
+  outbox->lock_file = SALTS_INVALID_FILE;
   outbox->config = *config;
   memcpy(outbox->path, config->path, strlen(config->path) + 1u);
   outbox->config.path = outbox->path;
@@ -587,21 +595,43 @@ mesh_control_durable_outbox_result_t mesh_control_durable_outbox_open_v1(
     result = MESH_CONTROL_DURABLE_OUTBOX_RESOURCE_EXHAUSTED;
     goto failed;
   }
-  outbox->lock_file = turbo_fs_open(outbox->lock_path,
-                                    TURBO_FS_O_RDWR | TURBO_FS_O_CREAT,
-                                    DURABLE_OUTBOX_FILE_MODE);
-  if (outbox->lock_file == TURBO_INVALID_FILE) {
+  fs_stat_t file_stat;
+  int stat_result = fs_lstat(outbox->lock_path, &file_stat);
+  if (stat_result == 0 && (!file_stat.is_file || file_stat.is_symlink)) {
+    result = MESH_CONTROL_DURABLE_OUTBOX_CORRUPT;
+    goto failed;
+  }
+  if (stat_result != 0 && stat_result != -ENOENT) {
     result = MESH_CONTROL_DURABLE_OUTBOX_IO;
     goto failed;
   }
-  if (turbo_fs_lock(outbox->lock_file,
-                    TURBO_FS_LOCK_EXCLUSIVE | TURBO_FS_LOCK_NONBLOCK,
-                    0u, 1u) != 0) {
+  outbox->lock_file = fs_open(outbox->lock_path,
+                                    SALTS_FS_O_RDWR | SALTS_FS_O_CREAT,
+                                    DURABLE_OUTBOX_FILE_MODE);
+  if (outbox->lock_file == SALTS_INVALID_FILE) {
+    result = MESH_CONTROL_DURABLE_OUTBOX_IO;
+    goto failed;
+  }
+  /* A writer lease must belong to the open file description, not merely
+   * the process. POSIX fcntl locks would allow a second writer in this
+   * process and closing its fd could release the first writer's lock.
+   * Windows already uses LockFileEx on the individual handle. */
+#ifdef _WIN32
+  if (fs_lock(outbox->lock_file, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK,
+              0u, 1u) != 0) {
+#else
+  if (flock(outbox->lock_file, LOCK_EX | LOCK_NB) != 0) {
+#endif
     result = MESH_CONTROL_DURABLE_OUTBOX_LOCKED;
     goto failed;
   }
   outbox->open = 1u;
-  if (turbo_fs_access(outbox->path, TURBO_FS_ACCESS_EXISTS) == 0) {
+  stat_result = fs_lstat(outbox->path, &file_stat);
+  if (stat_result == 0) {
+    if (!file_stat.is_file || file_stat.is_symlink) {
+      result = MESH_CONTROL_DURABLE_OUTBOX_CORRUPT;
+      goto failed;
+    }
     result = load_snapshot(outbox);
     if (result != MESH_CONTROL_DURABLE_OUTBOX_OK)
       goto failed;
@@ -629,11 +659,14 @@ mesh_control_durable_outbox_result_t mesh_control_durable_outbox_open_v1(
       outbox->counters.reclaimed = recovered;
       outbox->counters.recovered_sessions = recovered_sessions;
     }
-  } else {
+  } else if (stat_result == -ENOENT) {
     outbox->generation = 1u;
     result = persist_snapshot(outbox);
     if (result != MESH_CONTROL_DURABLE_OUTBOX_OK)
       goto failed;
+  } else {
+    result = MESH_CONTROL_DURABLE_OUTBOX_IO;
+    goto failed;
   }
   if (out_recovered_claims)
     *out_recovered_claims = recovered;
@@ -647,14 +680,17 @@ failed:
 void mesh_control_durable_outbox_close_v1(mesh_control_durable_outbox_v1_t *outbox) {
   if (!outbox)
     return;
-  if (outbox->lock_file != TURBO_INVALID_FILE) {
+  if (outbox->lock_file != SALTS_INVALID_FILE) {
+#ifdef _WIN32
     if (outbox->open)
-      (void)turbo_fs_unlock(outbox->lock_file, 0u, 1u);
-    (void)turbo_fs_close(outbox->lock_file);
+      (void)fs_unlock(outbox->lock_file, 0u, 1u);
+#endif
+    /* POSIX flock ownership ends when this open file description closes. */
+    (void)fs_close(outbox->lock_file);
   }
   free_entries(outbox);
   OPENSSL_cleanse(outbox, sizeof(*outbox));
-  outbox->lock_file = TURBO_INVALID_FILE;
+  outbox->lock_file = SALTS_INVALID_FILE;
 }
 
 static int message_equal(const mesh_control_durable_outbox_entry_v1_t *entry,

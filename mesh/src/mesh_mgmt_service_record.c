@@ -24,6 +24,7 @@ enum {
   SERVICE_FIELD_PORT = 7,
   SERVICE_FIELD_RECORD_EPOCH = 8,
   SERVICE_FIELD_EXPIRES_AT_MS = 9,
+  SERVICE_FIELD_SCOPE = 10,
 };
 
 enum { SERVICE_RECORD_KIND_V1 = 1 };
@@ -152,18 +153,25 @@ static int announcement_is_valid(const mesh_mgmt_service_announcement_v1_t *anno
                                  size_t *out_dns_length) {
   size_t dns_length;
 
-  if (!announcement || !out_dns_length)
+  if (!announcement || !out_dns_length || bytes_are_zero(announcement->owner_node_id,32u) ||
+      !announcement->record_epoch || !announcement->expires_at_ms)
     return 0;
+  if (announcement->service_type==MESH_MGMT_SERVICE_SCOPED) {
+    *out_dns_length=0u;
+    return !announcement->address_family && !announcement->port &&
+           bytes_are_zero(announcement->virtual_address,sizeof(announcement->virtual_address)) &&
+           bytes_are_zero((const uint8_t *)announcement->dns_name,sizeof(announcement->dns_name)) &&
+           mesh_service_scope_valid_v1(&announcement->scope) &&
+           announcement->scope.protocol_id!=MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID;
+  }
   dns_length =
       bounded_string_length(announcement->dns_name, sizeof(announcement->dns_name));
   if (dns_length == sizeof(announcement->dns_name) ||
       !dns_name_is_canonical(announcement->dns_name, dns_length))
     return 0;
   *out_dns_length = dns_length;
-  return !bytes_are_zero(announcement->owner_node_id, 32u) &&
-         announcement->service_type == MESH_MGMT_SERVICE_RPC && address_is_valid(announcement) &&
-         announcement->port != 0u && announcement->record_epoch != 0u &&
-         announcement->expires_at_ms != 0u;
+  return announcement->service_type == MESH_MGMT_SERVICE_RPC && address_is_valid(announcement) &&
+         announcement->port != 0u;
 }
 
 static size_t write_u64_field(uint8_t *output, uint16_t field_id, uint64_t value) {
@@ -256,6 +264,36 @@ mesh_mgmt_service_dht_key_build_v1(const uint8_t mesh_id_hash[32],
   return MESH_MGMT_SERVICE_RECORD_OK;
 }
 
+mesh_mgmt_service_record_result_t mesh_mgmt_scoped_service_dht_key_build_v1(
+    const uint8_t mesh[32],const uint8_t owner[32],const mesh_service_scope_v1_t *scope,
+    char *output,size_t capacity,size_t *out_len) {
+  if(!out_len) return MESH_MGMT_SERVICE_RECORD_INVALID_ARG;
+  *out_len=0u;
+  if(!mesh || !owner || !scope) return MESH_MGMT_SERVICE_RECORD_INVALID_ARG;
+  uint8_t canonical[MESH_SERVICE_SCOPE_WIRE_SIZE],digest[32];
+  if(bytes_are_zero(mesh,32u) || bytes_are_zero(owner,32u) ||
+     scope->protocol_id==MESH_MANAGEMENT_ASSOCIATION_PROTOCOL_ID ||
+     !mesh_service_scope_encode_v1(scope,canonical)) return MESH_MGMT_SERVICE_RECORD_INVALID_SCHEMA;
+  if(!output || capacity<MESH_MGMT_SCOPED_SERVICE_DHT_KEY_SIZE) {
+    *out_len=MESH_MGMT_SCOPED_SERVICE_DHT_KEY_LENGTH;
+    return MESH_MGMT_SERVICE_RECORD_RESOURCE_EXHAUSTED;
+  }
+  if(mesh_mgmt_blake2b_256(canonical,sizeof(canonical),digest)!=MESH_MGMT_CRYPTO_OK)
+    return MESH_MGMT_SERVICE_RECORD_CRYPTO_FAILURE;
+  size_t offset=0u;
+  static const char suffix[]=":service:scope:";
+  memcpy(output+offset,SERVICE_DHT_PREFIX,sizeof(SERVICE_DHT_PREFIX)-1u);
+  offset+=sizeof(SERVICE_DHT_PREFIX)-1u;
+  bytes_to_lower_hex(mesh,32u,output+offset); offset+=64u;
+  memcpy(output+offset,SERVICE_DHT_NODE_SEPARATOR,sizeof(SERVICE_DHT_NODE_SEPARATOR)-1u);
+  offset+=sizeof(SERVICE_DHT_NODE_SEPARATOR)-1u;
+  bytes_to_lower_hex(owner,32u,output+offset); offset+=64u;
+  memcpy(output+offset,suffix,sizeof(suffix)-1u); offset+=sizeof(suffix)-1u;
+  bytes_to_lower_hex(digest,32u,output+offset); offset+=64u;
+  output[offset]='\0'; *out_len=offset;
+  return MESH_MGMT_SERVICE_RECORD_OK;
+}
+
 mesh_mgmt_service_record_result_t
 mesh_mgmt_service_dht_key_parse_v1(const char *key, size_t key_len,
                                    uint8_t out_mesh_id_hash[32],
@@ -318,7 +356,9 @@ mesh_mgmt_service_record_encode_v1(const mesh_mgmt_service_announcement_v1_t *an
   if (!announcement_is_valid(announcement, &dns_length))
     return MESH_MGMT_SERVICE_RECORD_INVALID_SCHEMA;
   address_size = address_length(announcement->address_family);
-  required_size = (announcement->address_family == MESH_MGMT_SERVICE_ADDRESS_IPV4
+  required_size = announcement->service_type==MESH_MGMT_SERVICE_SCOPED ?
+      MESH_MGMT_SCOPED_SERVICE_RECORD_SIZE :
+      (announcement->address_family == MESH_MGMT_SERVICE_ADDRESS_IPV4
                        ? MESH_MGMT_SERVICE_RECORD_IPV4_V1_MIN_SIZE
                        : MESH_MGMT_SERVICE_RECORD_IPV6_V1_MIN_SIZE) +
                   dns_length;
@@ -335,16 +375,23 @@ mesh_mgmt_service_record_encode_v1(const mesh_mgmt_service_announcement_v1_t *an
                                      sizeof(announcement->owner_node_id));
   offset +=
       mesh_mgmt_wire_write_tlv(output + offset, SERVICE_FIELD_SERVICE_TYPE, &service_type, 1u);
-  offset += mesh_mgmt_wire_write_tlv(output + offset, SERVICE_FIELD_ADDRESS_FAMILY, &family, 1u);
-  offset += mesh_mgmt_wire_write_tlv(output + offset, SERVICE_FIELD_VIRTUAL_ADDRESS,
-                                     announcement->virtual_address, address_size);
-  offset += mesh_mgmt_wire_write_tlv(output + offset, SERVICE_FIELD_DNS_NAME,
-                                     (const uint8_t *)announcement->dns_name, dns_length);
-  offset += write_u16_field(output + offset, SERVICE_FIELD_PORT, announcement->port);
+  if(announcement->service_type==MESH_MGMT_SERVICE_RPC) {
+    offset += mesh_mgmt_wire_write_tlv(output + offset, SERVICE_FIELD_ADDRESS_FAMILY, &family, 1u);
+    offset += mesh_mgmt_wire_write_tlv(output + offset, SERVICE_FIELD_VIRTUAL_ADDRESS,
+                                       announcement->virtual_address, address_size);
+    offset += mesh_mgmt_wire_write_tlv(output + offset, SERVICE_FIELD_DNS_NAME,
+                                       (const uint8_t *)announcement->dns_name, dns_length);
+    offset += write_u16_field(output + offset, SERVICE_FIELD_PORT, announcement->port);
+  }
   offset +=
       write_u64_field(output + offset, SERVICE_FIELD_RECORD_EPOCH, announcement->record_epoch);
   offset +=
       write_u64_field(output + offset, SERVICE_FIELD_EXPIRES_AT_MS, announcement->expires_at_ms);
+  if(announcement->service_type==MESH_MGMT_SERVICE_SCOPED) {
+    uint8_t scope[MESH_SERVICE_SCOPE_WIRE_SIZE];
+    if(!mesh_service_scope_encode_v1(&announcement->scope,scope)) return MESH_MGMT_SERVICE_RECORD_INVALID_SCHEMA;
+    offset+=mesh_mgmt_wire_write_tlv(output+offset,SERVICE_FIELD_SCOPE,scope,sizeof(scope));
+  }
   if (offset != required_size) {
     memset(output, 0, required_size);
     return MESH_MGMT_SERVICE_RECORD_INVALID_SCHEMA;
@@ -378,6 +425,7 @@ mesh_mgmt_service_record_decode_v1(const uint8_t *payload, size_t payload_len,
   if (!mesh_mgmt_wire_read_field(&reader, SERVICE_FIELD_SERVICE_TYPE, 1u, &field))
     goto invalid_schema;
   out_announcement->service_type = (mesh_mgmt_service_type_t)field.value[0];
+  if(out_announcement->service_type==MESH_MGMT_SERVICE_RPC) {
   if (!mesh_mgmt_wire_read_field(&reader, SERVICE_FIELD_ADDRESS_FAMILY, 1u, &field))
     goto invalid_schema;
   out_announcement->address_family = (mesh_mgmt_service_address_family_t)field.value[0];
@@ -399,15 +447,22 @@ mesh_mgmt_service_record_decode_v1(const uint8_t *payload, size_t payload_len,
   if (!mesh_mgmt_wire_read_field(&reader, SERVICE_FIELD_PORT, sizeof(uint16_t), &field))
     goto invalid_schema;
   out_announcement->port = mesh_mgmt_wire_read_u16(field.value);
+  } else if(out_announcement->service_type!=MESH_MGMT_SERVICE_SCOPED) goto invalid_schema;
   if (!mesh_mgmt_wire_read_field(&reader, SERVICE_FIELD_RECORD_EPOCH, sizeof(uint64_t), &field))
     goto invalid_schema;
   out_announcement->record_epoch = mesh_mgmt_wire_read_u64(field.value);
   if (!mesh_mgmt_wire_read_field(&reader, SERVICE_FIELD_EXPIRES_AT_MS, sizeof(uint64_t), &field))
     goto invalid_schema;
   out_announcement->expires_at_ms = mesh_mgmt_wire_read_u64(field.value);
-  minimum_size = out_announcement->address_family == MESH_MGMT_SERVICE_ADDRESS_IPV4
+  if(out_announcement->service_type==MESH_MGMT_SERVICE_SCOPED) {
+    if(!mesh_mgmt_wire_read_field(&reader,SERVICE_FIELD_SCOPE,MESH_SERVICE_SCOPE_WIRE_SIZE,&field) ||
+       !mesh_service_scope_decode_v1(field.value,field.value_len,&out_announcement->scope)) goto invalid_schema;
+    minimum_size=MESH_MGMT_SCOPED_SERVICE_RECORD_SIZE;
+  } else {
+    minimum_size = out_announcement->address_family == MESH_MGMT_SERVICE_ADDRESS_IPV4
                      ? MESH_MGMT_SERVICE_RECORD_IPV4_V1_MIN_SIZE
                      : MESH_MGMT_SERVICE_RECORD_IPV6_V1_MIN_SIZE;
+  }
   if (payload_len != minimum_size + dns_length ||
       mesh_mgmt_tlv_reader_next(&reader, &field) != 0 ||
       !announcement_is_valid(out_announcement, &dns_length))
@@ -429,7 +484,7 @@ static int address_to_host(const mesh_mgmt_service_announcement_v1_t *announceme
                 MESH_MGMT_SERVICE_VIRTUAL_IP_MAX) == NULL) {
     return 0;
   }
-  return output[0] != '\\0';
+  return output[0] != '\0';
 }
 
 mesh_mgmt_service_record_result_t
@@ -487,6 +542,7 @@ mesh_mgmt_service_record_verify_v1(const mesh_mgmt_service_record_verify_input_v
   memcpy(out_record->owner_node_id, announcement.owner_node_id,
          sizeof(out_record->owner_node_id));
   out_record->service_type = announcement.service_type;
+  if(announcement.service_type==MESH_MGMT_SERVICE_RPC) {
   if (!address_to_host(&announcement, out_record->virtual_ip)) {
     memset(out_record, 0, sizeof(*out_record));
     return MESH_MGMT_SERVICE_RECORD_ADDRESS_FAILURE;
@@ -497,6 +553,8 @@ mesh_mgmt_service_record_verify_v1(const mesh_mgmt_service_record_verify_input_v
   else
     memcpy(out_record->virtual_host, out_record->virtual_ip, strlen(out_record->virtual_ip) + 1u);
   out_record->port = announcement.port;
+  } else out_record->scope=announcement.scope;
+  out_record->publisher=certificate;
   out_record->record_epoch = announcement.record_epoch;
   out_record->expires_at_ms = announcement.expires_at_ms;
   return MESH_MGMT_SERVICE_RECORD_OK;

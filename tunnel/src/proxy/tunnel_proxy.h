@@ -104,6 +104,7 @@ struct tunnel_proxy_conn_s {
     int close_admitted;
     int destroy_requested;
     int receive_pending;
+    uint64_t receive_deadline_ms;
     size_t handshake_write_bytes;
     proxy_handshake_state_t next_handshake_state;
 

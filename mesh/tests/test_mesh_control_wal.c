@@ -28,12 +28,12 @@ typedef struct {
 } mixed_replay_capture_v1_t;
 
 static void cleanup_wal_files(const char *path) {
-  char lock_path[TURBO_FS_MAX_PATH];
+  char lock_path[SALTS_FS_MAX_PATH];
   (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
-  if (turbo_fs_access(path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(path);
-  if (turbo_fs_access(lock_path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(lock_path);
+  if (fs_access(path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(path);
+  if (fs_access(lock_path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(lock_path);
 }
 
 static void make_config(mesh_control_wal_config_v1_t *config, const char *path) {
@@ -52,7 +52,7 @@ static void make_config(mesh_control_wal_config_v1_t *config, const char *path) 
     config->node_id[index] = (uint8_t)(0x40u + index);
     config->controller_node_id[index] = (uint8_t)(0x40u + index);
   }
-  check_int_eq(
+  check_equal(
       mesh_mgmt_ed25519_public_from_private(TEST_PRIVATE_KEY, config->controller_principal),
       MESH_MGMT_CRYPTO_OK);
 }
@@ -87,9 +87,9 @@ static size_t make_signed_frame(uint64_t sequence, uint8_t message_seed,
     envelope.origin_principal[index] = (uint8_t)(0x60u + index);
     envelope.resource_id[index] = (uint8_t)(0x50u + index);
   }
-  check_int_eq(mesh_control_mmp_body_digest_v1(body, sizeof(body), envelope.payload_digest),
+  check_equal(mesh_control_mmp_body_digest_v1(body, sizeof(body), envelope.payload_digest),
                MESH_CONTROL_MMP_OK);
-  check_int_eq(mesh_control_mmp_payload_encode_v1(&envelope, body, sizeof(body), payload,
+  check_equal(mesh_control_mmp_payload_encode_v1(&envelope, body, sizeof(body), payload,
                                                   sizeof(payload), &payload_size),
                MESH_CONTROL_MMP_OK);
 
@@ -112,7 +112,7 @@ static size_t make_signed_frame(uint64_t sequence, uint8_t message_seed,
   sign_input.header.issued_at_ms = envelope.issued_at_ms;
   sign_input.header.expires_at_ms = envelope.expires_at_ms;
   sign_input.header.certificate_serial = 1u;
-  check_int_eq(mesh_mgmt_envelope_sign_v1(&sign_input, frame, MESH_MGMT_FRAME_MAX, &frame_size),
+  check_equal(mesh_mgmt_envelope_sign_v1(&sign_input, frame, MESH_MGMT_FRAME_MAX, &frame_size),
                MESH_MGMT_ENVELOPE_OK);
   return frame_size;
 }
@@ -173,58 +173,58 @@ static void test_wal_appends_reopens_and_replays_signed_frames(void) {
   second_size = make_signed_frame(2u, 0x20u, second_frame);
   different_size = make_signed_frame(3u, 0x30u, different);
 
-  check_int_eq(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 1u, 1100u, first, first_size, &log_index),
+  check_equal(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
+  check_equal(mesh_control_wal_append_v1(&wal, 1u, 1100u, first, first_size, &log_index),
                MESH_CONTROL_WAL_OK);
-  check_uint_eq(log_index, 1u);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 1u, 1100u, first, first_size, &log_index),
+  check_equal(log_index, 1u);
+  check_equal(mesh_control_wal_append_v1(&wal, 1u, 1100u, first, first_size, &log_index),
                MESH_CONTROL_WAL_OK);
-  check_size_eq(wal.record_count, 1u);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 1u, 1100u, different, different_size, &log_index),
+  check_equal(wal.record_count, 1u);
+  check_equal(mesh_control_wal_append_v1(&wal, 1u, 1100u, different, different_size, &log_index),
                MESH_CONTROL_WAL_CONFLICT);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 2u, 1200u, second_frame, second_size, &log_index),
+  check_equal(mesh_control_wal_append_v1(&wal, 2u, 1200u, second_frame, second_size, &log_index),
                MESH_CONTROL_WAL_OK);
-  check_uint_eq(log_index, 2u);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 3u, 1300u, different, different_size, &log_index),
+  check_equal(log_index, 2u);
+  check_equal(mesh_control_wal_append_v1(&wal, 3u, 1300u, different, different_size, &log_index),
                MESH_CONTROL_WAL_RESOURCE_EXHAUSTED);
-  check_int_eq(mesh_control_wal_open_v1(&second, &config), MESH_CONTROL_WAL_LOCKED);
+  check_equal(mesh_control_wal_open_v1(&second, &config), MESH_CONTROL_WAL_LOCKED);
   mesh_control_wal_close_v1(&wal);
 
-  check_int_eq(mesh_control_wal_open_v1(&second, &config), MESH_CONTROL_WAL_OK);
-  check_uint_eq(second.tail_index, 2u);
-  check_size_eq(second.record_count, 2u);
-  check_int_eq(
+  check_equal(mesh_control_wal_open_v1(&second, &config), MESH_CONTROL_WAL_OK);
+  check_equal(second.tail_index, 2u);
+  check_equal(second.record_count, 2u);
+  check_equal(
       mesh_control_wal_append_v1(&second, 2u, 1200u, second_frame, second_size, &log_index),
       MESH_CONTROL_WAL_OK);
-  check_size_eq(second.record_count, 2u);
-  check_int_eq(mesh_control_wal_get_stats_v1(&second, &stats), MESH_CONTROL_WAL_OK);
-  check_uint_eq(stats.base_index, 0u);
-  check_uint_eq(stats.tail_index, 2u);
-  check_size_eq(stats.record_count, 2u);
-  check_size_eq(stats.record_capacity, 2u);
-  check_size_eq(stats.byte_capacity, config.byte_capacity);
+  check_equal(second.record_count, 2u);
+  check_equal(mesh_control_wal_get_stats_v1(&second, &stats), MESH_CONTROL_WAL_OK);
+  check_equal(stats.base_index, 0u);
+  check_equal(stats.tail_index, 2u);
+  check_equal(stats.record_count, 2u);
+  check_equal(stats.record_capacity, 2u);
+  check_equal(stats.byte_capacity, config.byte_capacity);
   check_true(stats.file_size > TEST_WAL_HEADER_SIZE);
   check_true(stats.open);
   check_false(stats.faulted);
-  check_int_eq(mesh_control_wal_replay_v1(&second, 0u, capture_record, &capture, &replayed),
+  check_equal(mesh_control_wal_replay_v1(&second, 0u, capture_record, &capture, &replayed),
                MESH_CONTROL_WAL_OK);
-  check_size_eq(replayed, 2u);
-  check_size_eq(capture.count, 2u);
-  check_uint_eq(capture.indexes[0], 1u);
-  check_uint_eq(capture.indexes[1], 2u);
-  check_uint_eq(capture.accepted_at_ms[0], 1100u);
-  check_uint_eq(capture.accepted_at_ms[1], 1200u);
+  check_equal(replayed, 2u);
+  check_equal(capture.count, 2u);
+  check_equal(capture.indexes[0], 1u);
+  check_equal(capture.indexes[1], 2u);
+  check_equal(capture.accepted_at_ms[0], 1100u);
+  check_equal(capture.accepted_at_ms[1], 1200u);
 
   memset(&capture, 0, sizeof(capture));
   replayed = 0u;
-  check_int_eq(mesh_control_wal_replay_v1(&second, 1u, capture_record, &capture, &replayed),
+  check_equal(mesh_control_wal_replay_v1(&second, 1u, capture_record, &capture, &replayed),
                MESH_CONTROL_WAL_OK);
-  check_size_eq(replayed, 1u);
-  check_size_eq(capture.count, 1u);
-  check_uint_eq(capture.indexes[0], 2u);
-  check_int_eq(mesh_control_wal_replay_v1(&second, 0u, reject_record, NULL, &replayed),
+  check_equal(replayed, 1u);
+  check_equal(capture.count, 1u);
+  check_equal(capture.indexes[0], 2u);
+  check_equal(mesh_control_wal_replay_v1(&second, 0u, reject_record, NULL, &replayed),
                MESH_CONTROL_WAL_CALLBACK_FAILED);
-  check_int_eq(mesh_control_wal_replay_v1(&second, 3u, capture_record, &capture, &replayed),
+  check_equal(mesh_control_wal_replay_v1(&second, 3u, capture_record, &capture, &replayed),
                MESH_CONTROL_WAL_CONFLICT);
 
   mesh_control_wal_close_v1(&second);
@@ -237,7 +237,7 @@ static void test_wal_rejects_wrong_binding_key_and_tampering(void) {
   mesh_control_wal_v1_t reopened = {0};
   mesh_control_wal_config_v1_t config;
   mesh_control_wal_config_v1_t wrong;
-  turbo_file_t file;
+  file_t file;
   uint8_t frame[MESH_MGMT_FRAME_MAX];
   uint8_t byte = 0u;
   size_t frame_size;
@@ -250,30 +250,30 @@ static void test_wal_rejects_wrong_binding_key_and_tampering(void) {
   cleanup_wal_files(path);
   make_config(&config, path);
   frame_size = make_signed_frame(1u, 0x10u, frame);
-  check_int_eq(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 1u, 1100u, frame, frame_size, &log_index),
+  check_equal(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
+  check_equal(mesh_control_wal_append_v1(&wal, 1u, 1100u, frame, frame_size, &log_index),
                MESH_CONTROL_WAL_OK);
   mesh_control_wal_close_v1(&wal);
 
   wrong = config;
   wrong.node_id[0] ^= 1u;
-  check_int_eq(mesh_control_wal_open_v1(&reopened, &wrong), MESH_CONTROL_WAL_BINDING_MISMATCH);
+  check_equal(mesh_control_wal_open_v1(&reopened, &wrong), MESH_CONTROL_WAL_BINDING_MISMATCH);
   wrong = config;
   wrong.authentication_key[0] ^= 1u;
-  check_int_eq(mesh_control_wal_open_v1(&reopened, &wrong), MESH_CONTROL_WAL_AUTH_FAILED);
+  check_equal(mesh_control_wal_open_v1(&reopened, &wrong), MESH_CONTROL_WAL_AUTH_FAILED);
 
-  file = turbo_fs_open(path, TURBO_FS_O_RDWR, 0);
-  check_true(file != TURBO_INVALID_FILE);
-  check_int_eq(turbo_fs_pread(file, (char *)&byte, 1u,
+  file = fs_open(path, SALTS_FS_O_RDWR, 0);
+  check_true(file != SALTS_INVALID_FILE);
+  check_equal(fs_pread(file, (char *)&byte, 1u,
                               TEST_WAL_HEADER_SIZE + TEST_WAL_RECORD_HEADER_SIZE + 10u),
                1);
   byte ^= 1u;
-  check_int_eq(turbo_fs_pwrite(file, (const char *)&byte, 1u,
+  check_equal(fs_pwrite(file, (const char *)&byte, 1u,
                                TEST_WAL_HEADER_SIZE + TEST_WAL_RECORD_HEADER_SIZE + 10u),
                1);
-  check_int_eq(turbo_fs_fsync(file), 0);
-  check_int_eq(turbo_fs_close(file), 0);
-  check_int_eq(mesh_control_wal_open_v1(&reopened, &config), MESH_CONTROL_WAL_AUTH_FAILED);
+  check_equal(fs_fsync(file), 0);
+  check_equal(fs_close(file), 0);
+  check_equal(mesh_control_wal_open_v1(&reopened, &config), MESH_CONTROL_WAL_AUTH_FAILED);
 
   cleanup_wal_files(path);
   free(path);
@@ -283,8 +283,8 @@ static void test_wal_rejects_a_partial_tail(void) {
   mesh_control_wal_v1_t wal = {0};
   mesh_control_wal_v1_t reopened = {0};
   mesh_control_wal_config_v1_t config;
-  turbo_fs_stat_t stat;
-  turbo_file_t file;
+  fs_stat_t stat;
+  file_t file;
   uint8_t frame[MESH_MGMT_FRAME_MAX];
   size_t frame_size;
   uint64_t log_index = 0u;
@@ -296,17 +296,17 @@ static void test_wal_rejects_a_partial_tail(void) {
   cleanup_wal_files(path);
   make_config(&config, path);
   frame_size = make_signed_frame(1u, 0x10u, frame);
-  check_int_eq(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 1u, 1100u, frame, frame_size, &log_index),
+  check_equal(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
+  check_equal(mesh_control_wal_append_v1(&wal, 1u, 1100u, frame, frame_size, &log_index),
                MESH_CONTROL_WAL_OK);
   mesh_control_wal_close_v1(&wal);
-  check_int_eq(turbo_fs_stat(path, &stat), 0);
-  file = turbo_fs_open(path, TURBO_FS_O_RDWR, 0);
-  check_true(file != TURBO_INVALID_FILE);
-  check_int_eq(turbo_fs_ftruncate(file, (int64_t)stat.size - 1), 0);
-  check_int_eq(turbo_fs_fsync(file), 0);
-  check_int_eq(turbo_fs_close(file), 0);
-  check_int_eq(mesh_control_wal_open_v1(&reopened, &config), MESH_CONTROL_WAL_CORRUPT);
+  check_equal(fs_stat(path, &stat), 0);
+  file = fs_open(path, SALTS_FS_O_RDWR, 0);
+  check_true(file != SALTS_INVALID_FILE);
+  check_equal(fs_ftruncate(file, (int64_t)stat.size - 1), 0);
+  check_equal(fs_fsync(file), 0);
+  check_equal(fs_close(file), 0);
+  check_equal(mesh_control_wal_open_v1(&reopened, &config), MESH_CONTROL_WAL_CORRUPT);
 
   cleanup_wal_files(path);
   free(path);
@@ -337,25 +337,25 @@ static void test_wal_authenticates_and_replays_operation_results(void) {
   operation_result.resource_id[0] = 0x72u;
   operation_result.desired_epoch = 1u;
 
-  check_int_eq(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 1u, 1100u, frame, frame_size, &log_index),
+  check_equal(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
+  check_equal(mesh_control_wal_append_v1(&wal, 1u, 1100u, frame, frame_size, &log_index),
                MESH_CONTROL_WAL_OK);
-  check_int_eq(
+  check_equal(
       mesh_control_wal_append_operation_result_v1(&wal, 2u, 1200u, &operation_result, &log_index),
       MESH_CONTROL_WAL_OK);
-  check_uint_eq(log_index, 2u);
-  check_int_eq(
+  check_equal(log_index, 2u);
+  check_equal(
       mesh_control_wal_append_operation_result_v1(&wal, 2u, 1200u, &operation_result, &log_index),
       MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_replay_v1(&wal, 0u, capture_mixed_record, &capture, &replayed),
+  check_equal(mesh_control_wal_replay_v1(&wal, 0u, capture_mixed_record, &capture, &replayed),
                MESH_CONTROL_WAL_OK);
-  check_size_eq(replayed, 2u);
-  check_size_eq(capture.count, 2u);
-  check_uint_eq(capture.types[0], MESH_CONTROL_WAL_RECORD_SIGNED_INTENT);
-  check_uint_eq(capture.types[1], MESH_CONTROL_WAL_RECORD_OPERATION_RESULT);
-  check_mem_eq(capture.operation_result.operation_id, operation_result.operation_id,
+  check_equal(replayed, 2u);
+  check_equal(capture.count, 2u);
+  check_equal(capture.types[0], MESH_CONTROL_WAL_RECORD_SIGNED_INTENT);
+  check_equal(capture.types[1], MESH_CONTROL_WAL_RECORD_OPERATION_RESULT);
+  check_equal(capture.operation_result.operation_id, operation_result.operation_id,
                sizeof(operation_result.operation_id));
-  check_uint_eq(capture.operation_result.outcome, MESH_CONTROL_WAL_OPERATION_SUCCEEDED);
+  check_equal(capture.operation_result.outcome, MESH_CONTROL_WAL_OPERATION_SUCCEEDED);
 
   mesh_control_wal_close_v1(&wal);
   cleanup_wal_files(path);
@@ -385,32 +385,32 @@ static void test_wal_compacts_only_at_a_checkpointed_tail(void) {
   first_size = make_signed_frame(1u, 0x10u, first);
   second_size = make_signed_frame(2u, 0x20u, second);
   third_size = make_signed_frame(3u, 0x30u, third);
-  check_int_eq(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 1u, 1100u, first, first_size, &log_index),
+  check_equal(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
+  check_equal(mesh_control_wal_append_v1(&wal, 1u, 1100u, first, first_size, &log_index),
                MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 2u, 1200u, second, second_size, &log_index),
+  check_equal(mesh_control_wal_append_v1(&wal, 2u, 1200u, second, second_size, &log_index),
                MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_compact_v1(&wal, 1u), MESH_CONTROL_WAL_CONFLICT);
-  check_int_eq(mesh_control_wal_compact_v1(&wal, 2u), MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_get_stats_v1(&wal, &stats), MESH_CONTROL_WAL_OK);
-  check_uint_eq(stats.base_index, 2u);
-  check_uint_eq(stats.tail_index, 2u);
-  check_size_eq(stats.record_count, 0u);
-  check_size_eq(stats.file_size, TEST_WAL_HEADER_SIZE);
-  check_int_eq(mesh_control_wal_replay_v1(&wal, 2u, capture_record, &capture, &replayed),
+  check_equal(mesh_control_wal_compact_v1(&wal, 1u), MESH_CONTROL_WAL_CONFLICT);
+  check_equal(mesh_control_wal_compact_v1(&wal, 2u), MESH_CONTROL_WAL_OK);
+  check_equal(mesh_control_wal_get_stats_v1(&wal, &stats), MESH_CONTROL_WAL_OK);
+  check_equal(stats.base_index, 2u);
+  check_equal(stats.tail_index, 2u);
+  check_equal(stats.record_count, 0u);
+  check_equal(stats.file_size, TEST_WAL_HEADER_SIZE);
+  check_equal(mesh_control_wal_replay_v1(&wal, 2u, capture_record, &capture, &replayed),
                MESH_CONTROL_WAL_OK);
-  check_size_eq(replayed, 0u);
+  check_equal(replayed, 0u);
   mesh_control_wal_close_v1(&wal);
 
-  check_int_eq(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
-  check_uint_eq(wal.base_index, 2u);
-  check_uint_eq(wal.tail_index, 2u);
-  check_int_eq(mesh_control_wal_append_v1(&wal, 3u, 1300u, third, third_size, &log_index),
+  check_equal(mesh_control_wal_open_v1(&wal, &config), MESH_CONTROL_WAL_OK);
+  check_equal(wal.base_index, 2u);
+  check_equal(wal.tail_index, 2u);
+  check_equal(mesh_control_wal_append_v1(&wal, 3u, 1300u, third, third_size, &log_index),
                MESH_CONTROL_WAL_OK);
-  check_int_eq(mesh_control_wal_replay_v1(&wal, 2u, capture_record, &capture, &replayed),
+  check_equal(mesh_control_wal_replay_v1(&wal, 2u, capture_record, &capture, &replayed),
                MESH_CONTROL_WAL_OK);
-  check_size_eq(replayed, 1u);
-  check_uint_eq(capture.indexes[0], 3u);
+  check_equal(replayed, 1u);
+  check_equal(capture.indexes[0], 3u);
   mesh_control_wal_close_v1(&wal);
   cleanup_wal_files(path);
   free(path);

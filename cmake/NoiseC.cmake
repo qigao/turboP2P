@@ -8,6 +8,7 @@ function(turbo_p2p_configure_noise_c)
     return()
   endif()
 
+  set(_noise_expected_revision "cfe25410979a87391bb9ac8d4d4bef64e9f268c6")
   if(TURBO_P2P_NOISE_C_SOURCE_DIR)
     get_filename_component(_noise_source
                            "${TURBO_P2P_NOISE_C_SOURCE_DIR}" ABSOLUTE)
@@ -19,8 +20,7 @@ function(turbo_p2p_configure_noise_c)
     FetchContent_Declare(
       turbo_p2p_noise_c
       GIT_REPOSITORY https://github.com/rweather/noise-c.git
-      GIT_TAG master
-      GIT_SHALLOW TRUE
+      GIT_TAG "${_noise_expected_revision}"
       GIT_PROGRESS TRUE)
     FetchContent_MakeAvailable(turbo_p2p_noise_c)
     set(_noise_source "${turbo_p2p_noise_c_SOURCE_DIR}")
@@ -35,6 +35,9 @@ function(turbo_p2p_configure_noise_c)
     OUTPUT_STRIP_TRAILING_WHITESPACE)
   if(NOT _noise_revision_result EQUAL 0)
     message(FATAL_ERROR "Cannot determine Noise-C source revision")
+  endif()
+  if(NOT _noise_revision STREQUAL _noise_expected_revision)
+    message(FATAL_ERROR "Noise-C must match pinned revision ${_noise_expected_revision}; got ${_noise_revision}")
   endif()
   message(STATUS "Noise-C source revision: ${_noise_revision}")
   execute_process(
@@ -74,7 +77,14 @@ function(turbo_p2p_configure_noise_c)
     PUBLIC "${_noise_source}/include"
     PRIVATE "${_noise_source}/src"
             "${_noise_source}/src/protocol")
-  target_link_libraries(noise_protocol PRIVATE Salts::Platform monocypher)
+  target_link_libraries(noise_protocol PRIVATE Salts::Core monocypher)
+  # Noise-C's fingerprint helper uses private SHA-256 routines whose generic
+  # names collide with the crypto SDK. Namespace both definitions and callers
+  # inside this target without changing upstream sources or consumer headers.
+  target_compile_definitions(noise_protocol PRIVATE
+    sha256_reset=turbop2p_noise_sha256_reset
+    sha256_update=turbop2p_noise_sha256_update
+    sha256_finish=turbop2p_noise_sha256_finish)
   if(MSVC)
     target_compile_definitions(noise_protocol PRIVATE WIN32)
     target_compile_options(noise_protocol PRIVATE /wd4244 /wd4267)

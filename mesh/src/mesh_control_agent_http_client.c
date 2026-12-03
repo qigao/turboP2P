@@ -1,66 +1,76 @@
 #include "mesh_control_agent_http_client.h"
-
-#include "mesh_control_controller_iris.h"
-
+#include <stdio.h>
 #include <string.h>
 
-static int https_url_valid(const char *url) {
-  size_t size;
-  const char *path;
-  static const char prefix[] = "https://";
-  if (!url || strncmp(url, prefix, sizeof(prefix) - 1u) != 0) return 0;
-  size = strlen(url);
-  path = strchr(url + sizeof(prefix) - 1u, '/');
-  return size > sizeof(prefix) - 1u && size < 2048u && path &&
-         path != url + sizeof(prefix) - 1u &&
-         strcmp(path, MESH_CONTROL_CONTROLLER_SYNC_PATH_V1) == 0;
-}
-
-static mesh_control_result_t create_http(
-    coro_context_t *context, uint64_t timeout_ms,
-    const turbo_tls_client_config_t *tls, turbo_http_t **out_http) {
-  turbo_http_options_t options;
-  turbo_http_t *http = NULL;
-  if (!context || !tls || !tls->ca_file || !tls->cert_file ||
-      !tls->key_file || tls->verify_peer != 1 || timeout_ms == 0u ||
-      timeout_ms > INT64_MAX || !out_http)
-    return MESH_CONTROL_INVALID_ARG;
-  *out_http = NULL;
-  if (turbo_http_options_init(&options, sizeof(options)) != TURBO_OK)
-    return MESH_CONTROL_INVALID_STATE;
-  options.transport = TURBO_HTTP_TRANSPORT_H2;
-  options.h2_fallback_to_h1 = 0;
-  options.follow_redirects = 0;
-  options.retry.max_retries = 0;
-  options.timeout_ms = (int64_t)timeout_ms;
-  if (turbo_http_create(context, &options, &http) != TURBO_OK || !http)
-    return MESH_CONTROL_INVALID_STATE;
-  if (turbo_http_set_tls_config(http, tls) != TURBO_OK) {
-    turbo_http_destroy(http);
-    return MESH_CONTROL_UNAUTHORIZED;
-  }
-  *out_http = http;
-  return MESH_CONTROL_OK;
+static int parse_sync_url(mesh_control_agent_http_client_v1_t *client,
+                          const char *url) {
+  const char prefix[] = "https://";
+  if (!url || strncmp(url, prefix, sizeof(prefix)-1u)) return 0;
+  const char *host = url + sizeof(prefix)-1u;
+  const char *path = strchr(host, '/');
+  if (!path || path == host || strcmp(path, MESH_CONTROL_CONTROLLER_SYNC_PATH_V1))
+    return 0;
+  size_t n = (size_t)(path-host);
+  if (n >= sizeof(client->authority)) return 0;
+  for (size_t i=0; i<n; ++i)
+    if ((unsigned char)host[i] <= 32u || (unsigned char)host[i] == 127u ||
+        strchr("@?#", host[i])) return 0;
+  memcpy(client->authority, host, n);
+  client->authority[n] = 0;
+  int written = snprintf(client->connection_uri, sizeof(client->connection_uri),
+                         "tls://%s", client->authority);
+  return written > 0 && (size_t)written < sizeof(client->connection_uri);
 }
 
 mesh_control_result_t mesh_control_agent_http_client_init_v1(
-    mesh_control_agent_http_client_v1_t *client, coro_context_t *context,
+    mesh_control_agent_http_client_v1_t *client,
     const mesh_control_agent_http_client_config_v1_t *config) {
-  mesh_control_result_t result;
-  if (!client || client->initialized || !context || !config ||
-      !https_url_valid(config->sync_url) || !config->tls ||
-      !config->tls->ca_file || !config->tls->cert_file ||
-      !config->tls->key_file || config->tls->verify_peer != 1 ||
-      config->timeout_ms == 0u || config->timeout_ms > INT64_MAX)
+  static const char *const h2[] = {"h2"};
+  chttp_client_config policy = {0};
+  cnet_tls_client_config tls;
+  if (!client || client->initialized || client->http.impl || client->tls.impl ||
+      !config || !config->timeout_ms || !config->tls ||
+      config->tls->size != sizeof(tls) || !config->tls->ca_file ||
+      !config->tls->cert_file || !config->tls->key_file)
     return MESH_CONTROL_INVALID_ARG;
   memset(client, 0, sizeof(*client));
-  result = create_http(context, config->timeout_ms, config->tls,
-                       &client->http);
-  if (result != MESH_CONTROL_OK) return result;
-  memcpy(client->sync_url, config->sync_url, strlen(config->sync_url) + 1u);
-  client->context = context;
+  if (!parse_sync_url(client, config->sync_url)) return MESH_CONTROL_INVALID_ARG;
+  tls = *config->tls;
+  tls.alpn_protocols = h2;
+  tls.alpn_protocol_count = 1u;
+  if (chttp_tls_profile_init(&client->tls, &tls) != SALTS_OK)
+    return MESH_CONTROL_UNAUTHORIZED;
+#if defined(_WIN32)
+  policy.network.backend = NATIVE_IO_BACKEND_IOCP;
+#elif defined(__linux__)
+  policy.network.backend = NATIVE_IO_BACKEND_EPOLL;
+#else
+  policy.network.backend = NATIVE_IO_BACKEND_KQUEUE;
+#endif
+  policy.network.connection_capacity = 1u;
+  policy.network.command_capacity = policy.network.event_capacity = 32u;
+  policy.network.request_capacity = 16u;
+  policy.network.completion_batch_capacity = 8u;
+  policy.network.max_send_bytes = 128u*1024u;
+  policy.network.receive_buffer_bytes = 16u*1024u;
+  policy.network.connect_timeout_ms = policy.network.write_timeout_ms = config->timeout_ms;
+  policy.network.tls_io_buffer_bytes = CNET_TLS_MIN_IO_BUFFER_BYTES;
+  policy.network.tls_handshake_timeout_ms = config->timeout_ms;
+  policy.network.command_buffer_bytes = policy.network.event_buffer_bytes = 512u*1024u;
+  /* Keep application deadlines independent of reciprocal TLS shutdown. */
+  policy.network.read_timeout_ms = 0u;
+  policy.request_capacity = 1u;
+  policy.max_start_line_bytes = 2048u;
+  policy.max_header_count = 16u;
+  policy.max_header_bytes = 4096u;
+  policy.max_request_body_bytes = policy.max_response_body_bytes = MESH_CONTROL_MAX_FRAME_SIZE_V1;
+  policy.max_informational_responses = 2u;
   client->timeout_ms = config->timeout_ms;
-  client->initialized = 1u;
+  if (chttp_client_init(&client->http, &policy) != SALTS_OK) {
+    if (!client->http.impl) (void)chttp_tls_profile_destroy(&client->tls);
+    return MESH_CONTROL_INVALID_STATE;
+  }
+  client->initialized = 1;
   return MESH_CONTROL_OK;
 }
 
@@ -68,72 +78,64 @@ mesh_control_result_t mesh_control_agent_http_client_exchange_v1(
     mesh_control_agent_http_client_v1_t *client, const uint8_t *request,
     size_t request_size, uint8_t *response, size_t response_capacity,
     size_t *out_response_size) {
-  const char *headers[] = {
-      "Content-Type: " MESH_CONTROL_CONTROLLER_SYNC_MEDIA_TYPE_V1,
-      "Accept: " MESH_CONTROL_CONTROLLER_SYNC_MEDIA_TYPE_V1};
-  http_response_t *http_response;
+  const chttp_header headers[] = {
+    {"Content-Type", MESH_CONTROL_CONTROLLER_SYNC_MEDIA_TYPE_V1},
+    {"Accept", MESH_CONTROL_CONTROLLER_SYNC_MEDIA_TYPE_V1}
+  };
+  chttp_response received = {0};
+  chttp_error error = {0};
   mesh_control_agent_sync_message_v1_t decoded;
+  mesh_control_result_t result;
   if (!out_response_size) return MESH_CONTROL_INVALID_ARG;
   *out_response_size = 0u;
   if (!client || !client->initialized || client->closed || !request ||
-      request_size == 0u || request_size > MESH_CONTROL_MAX_FRAME_SIZE_V1 ||
-      !response || response_capacity == 0u)
-    return MESH_CONTROL_INVALID_ARG;
-  http_response = turbo_http_request(
-      client->http, HTTP_POST, client->sync_url, headers, 2,
-      (const char *)request, request_size);
-  if (!http_response || http_response->error ||
-      http_response->status_code != 200) {
-    client->transport_failures++;
-    if (http_response) http_response_free(http_response);
-    return MESH_CONTROL_PROVIDER_UNAVAILABLE;
+      !request_size || request_size > MESH_CONTROL_MAX_FRAME_SIZE_V1 ||
+      !response || !response_capacity) return MESH_CONTROL_INVALID_ARG;
+  const chttp_options options = {
+    .connection_uri = client->connection_uri, .authority = client->authority,
+    .target = MESH_CONTROL_CONTROLLER_SYNC_PATH_V1,
+    .headers = headers, .header_count = 2u,
+    .body = request, .body_size = request_size, .timeout_ms = client->timeout_ms,
+    .tls = &client->tls, .protocol = CHTTP_HTTP_2
+  };
+  int status = chttp_post(&client->http, &options, &received, &error);
+  if (status != SALTS_OK || received.http_major != 2u || received.status_code != 200u) {
+    ++client->transport_failures;
+    result = MESH_CONTROL_PROVIDER_UNAVAILABLE;
+  } else {
+    const char *type = chttp_response_header(&received, "Content-Type");
+    if (!type || strcmp(type, MESH_CONTROL_CONTROLLER_SYNC_MEDIA_TYPE_V1) ||
+        !received.body || !received.body_size ||
+        received.body_size > MESH_CONTROL_MAX_FRAME_SIZE_V1 ||
+        mesh_control_agent_sync_decode_v1(received.body, received.body_size,
+                                        &decoded) != MESH_CONTROL_AGENT_SYNC_OK) {
+      ++client->protocol_failures;
+      result = MESH_CONTROL_INVALID_STATE;
+    } else {
+      *out_response_size = received.body_size;
+      if (response_capacity < received.body_size) result = MESH_CONTROL_RESOURCE_EXHAUSTED;
+      else {
+        memcpy(response, received.body, received.body_size);
+        ++client->exchanged;
+        result = MESH_CONTROL_OK;
+      }
+    }
   }
-  if (!http_response->body || http_response->body_len == 0u ||
-      http_response->body_len > MESH_CONTROL_MAX_FRAME_SIZE_V1 ||
-      mesh_control_agent_sync_decode_v1(
-          (const uint8_t *)http_response->body, http_response->body_len,
-          &decoded) != MESH_CONTROL_AGENT_SYNC_OK) {
-    client->protocol_failures++;
-    http_response_free(http_response);
+  chttp_response_destroy(&received);
+  return result;
+}
+
+mesh_control_result_t mesh_control_agent_http_client_destroy_v1(
+    mesh_control_agent_http_client_v1_t *client) {
+  if (!client) return MESH_CONTROL_INVALID_ARG;
+  client->closed = 1;
+  if (client->http.impl) {
+    int status = chttp_client_destroy(&client->http, client->timeout_ms);
+    if (status != SALTS_OK)
+      return status == SALTS_ETIMEDOUT ? MESH_CONTROL_TIMEOUT : MESH_CONTROL_INVALID_STATE;
+  }
+  if (chttp_tls_profile_destroy(&client->tls) != SALTS_OK)
     return MESH_CONTROL_INVALID_STATE;
-  }
-  *out_response_size = http_response->body_len;
-  if (response_capacity < http_response->body_len) {
-    http_response_free(http_response);
-    return MESH_CONTROL_RESOURCE_EXHAUSTED;
-  }
-  memcpy(response, http_response->body, http_response->body_len);
-  client->exchanged++;
-  http_response_free(http_response);
-  return MESH_CONTROL_OK;
-}
-
-mesh_control_result_t mesh_control_agent_http_client_close_v1(
-    mesh_control_agent_http_client_v1_t *client) {
-  if (!client || !client->initialized) return MESH_CONTROL_INVALID_ARG;
-  client->closed = 1u;
-  return MESH_CONTROL_OK;
-}
-
-mesh_control_result_t mesh_control_agent_http_client_reload_tls_v1(
-    mesh_control_agent_http_client_v1_t *client,
-    const turbo_tls_client_config_t *tls) {
-  turbo_http_t *replacement = NULL;
-  turbo_http_t *previous;
-  mesh_control_result_t result;
-  if (!client || !client->initialized || client->closed || !tls)
-    return MESH_CONTROL_INVALID_ARG;
-  result = create_http(client->context, client->timeout_ms, tls, &replacement);
-  if (result != MESH_CONTROL_OK) return result;
-  previous = client->http;
-  client->http = replacement;
-  turbo_http_destroy(previous);
-  return MESH_CONTROL_OK;
-}
-
-void mesh_control_agent_http_client_destroy_v1(
-    mesh_control_agent_http_client_v1_t *client) {
-  if (!client) return;
-  if (client->http) turbo_http_destroy(client->http);
   memset(client, 0, sizeof(*client));
+  return MESH_CONTROL_OK;
 }

@@ -1,7 +1,7 @@
 #ifndef MESH_CONTROL_AGENT_H
 #define MESH_CONTROL_AGENT_H
 
-#include "mesh_control_iris.h"
+#include "mesh_control_mmp.h"
 #include "mesh_control_network_provider.h"
 #include "mesh_control_owner.h"
 #include "mesh_control_policy.h"
@@ -10,8 +10,6 @@
 #include "mesh_control_status.h"
 #include "mesh_control_wal_worker.h"
 
-#include <CoroNet.h>
-
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,18 +17,9 @@
 extern "C" {
 #endif
 
-#define MESH_CONTROL_AGENT_HOST_MAX_V1 255u
-#define MESH_CONTROL_AGENT_STATUS_PATH_V1 "/v1/control/status"
-#define MESH_CONTROL_AGENT_EVENTS_PATH_V1 "/v1/control/events"
-#define MESH_CONTROL_AGENT_RECEIPTS_PATH_V1 "/v1/control/receipts"
-
 typedef uint64_t (*mesh_control_agent_now_ms_fn)(void *context);
 
 typedef struct {
-  const char *host;
-  uint16_t port;
-  const turbo_tls_server_config_t *tls;
-  const char *controller_tls_certificate_sha256;
   uint8_t controller_node_id[MESH_CONTROL_NODE_ID_SIZE];
   uint64_t controller_certificate_serial;
   uint64_t controller_permissions;
@@ -50,8 +39,7 @@ typedef struct {
   const mesh_control_network_provider_v1_t *network_provider;
   size_t network_capacity;
   mesh_control_owner_config_v1_t owner;
-  /** Optional production durability. Zero retains the legacy in-memory path. */
-  uint8_t durability_enabled;
+  /** Required authenticated local journal. */
   mesh_control_wal_config_v1_t wal;
   /** Optional checkpoint+compact gate; both values must be set together. */
   const char *checkpoint_path;
@@ -71,20 +59,15 @@ typedef struct {
 } mesh_control_agent_config_v1_t;
 
 typedef struct {
-  coro_context_t *context;
-  coro_socket_t *listener;
-  iris_app_t *app;
   mesh_control_channel_v1_t inbound;
-  mesh_control_iris_v1_t iris;
   mesh_control_owner_v1_t owner;
   mesh_control_reconciler_v1_t function_reconciler;
   mesh_network_reconciler_v1_t network_reconciler;
   mesh_control_network_provider_v1_t network_provider;
   mesh_control_wal_worker_v1_t wal_worker;
   mesh_control_agent_config_v1_t config;
-  char host[MESH_CONTROL_AGENT_HOST_MAX_V1 + 1u];
-  char controller_tls_certificate_sha256[CORO_TLS_PEER_CERT_SHA256_CAPACITY];
   uint8_t running;
+  uint8_t stopping;
   uint8_t function_reconciler_initialized;
   uint8_t network_reconciler_initialized;
   uint8_t network_provider_initialized;
@@ -110,33 +93,26 @@ typedef struct {
   uint64_t last_checkpoint_generation;
 } mesh_control_agent_v1_t;
 
-/**
- * Starts an mTLS-only Iris H1/H2 WebSocket endpoint and the single-owner
- * control domain. Prestaged function providers are injected explicitly;
- * provider descriptors are copied but their contexts remain caller-owned.
- * Native/WASM providers must be explicitly prestaged and independently
- * enabled by local runtime policy. The listener never falls back to
- * plaintext. agent must be
- * zero-initialized. config is copied, but TLS files, ALPN strings, callbacks
- * and callback context remain caller-owned and must outlive stop. Returns
- * INVALID_ARG for an invalid/active instance or unsafe configuration, and
- * INVALID_STATE when allocation, registration or listener startup fails.
+/** Opens the authenticated WAL and recovers the domain before accepting
+ * commands. The caller owns one domain thread and the prestaged providers.
+ * No network listener or I/O thread is owned by this domain.
  */
 mesh_control_result_t mesh_control_agent_start_v1(mesh_control_agent_v1_t *agent,
                                                   const mesh_control_agent_config_v1_t *config);
 
-/**
- * Pumps CoroNet once, applies at most max_commands_per_poll messages, then
- * advances bounded provider completions and starts on the same owner thread.
+/** The owner admits a complete signed MMP intent after transport authentication.
+ * Signature, principal, node, policy and time bindings are checked here;
+ * replay/state and durability are committed only by the owner poll.
  */
+mesh_control_result_t mesh_control_agent_ingest_v1(mesh_control_agent_v1_t *agent,
+    const uint8_t *frame, size_t frame_size);
+
+/** Advances bounded WAL and provider completions on the caller's owner thread. */
 mesh_control_result_t mesh_control_agent_poll_v1(mesh_control_agent_v1_t *agent,
                                                  size_t *out_processed);
 
-/**
- * Stops ingress, rejects queued unstarted commands, closes the listener and
- * drains managed CoroNet tasks. Returns INVALID_STATE if tasks do not quiesce
- * within the fixed drain budget; call again after subsequent poll/drain work.
- */
+/** Stops admission, drains accepted persistence and provider work; retry a
+ * failed stop with the owner retained. */
 mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent);
 
 const mesh_control_state_v1_t *mesh_control_agent_state_v1(const mesh_control_agent_v1_t *agent);

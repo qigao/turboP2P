@@ -3,11 +3,13 @@
 
 #include <tinytest.h>
 #include <cnet/cnet.h>
-#include <salts/clock.h>
+#include <core/clock.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 
 #include "mesh_stream_cnet_adapter.h"
+#include "mesh_test_service_scope.h"
+#include "mesh_test_service_authority.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -59,9 +61,11 @@ typedef struct {
   int accepted;
   mesh_stream_bind_store_v1_t store;
   mesh_stream_bind_ticket_v1_t ticket;
+  mesh_stream_bind_requester_ticket_v1_t delivery;
   mesh_stream_registry_v1_t registry;
   uint64_t now;
   test_peer_kind_t peer_kind;
+  uint64_t sender_authorization_generation,receiver_authorization_generation;
 } test_pair_t;
 
 /* A test-only TLS 1.2 client over public plaintext CNet. OpenSSL owns the TLS
@@ -151,10 +155,10 @@ static void on_state(void *user, cnet_connection connection, cnet_connection_sta
     owner->terminal = 1;
     if (owner_channel(owner) && owner_channel(owner)->state != MESH_STREAM_CHANNEL_UNINITIALIZED)
       (void)mesh_stream_cnet_channel_close_v1(&owner->channel, connection,
-          owner_channel(owner)->admission.generation, salts_monotonic_ms());
+          owner_channel(owner)->admission.generation, monotonic_ms());
     if (owner->bind.state != MESH_STREAM_CNET_UNINITIALIZED)
       owner->settle_result = mesh_stream_cnet_bind_abort_v1(
-          &owner->bind, connection, salts_monotonic_ms());
+          &owner->bind, connection, monotonic_ms());
   }
 }
 
@@ -186,7 +190,7 @@ static void on_send(void *user, cnet_connection connection, size_t bytes) {
     }
     owner->settle_result = mesh_stream_cnet_channel_complete_send_v1(&owner->channel,
         connection, owner_channel(owner)->admission.generation, token, SALTS_OK,
-        bytes, salts_monotonic_ms(), &frames);
+        bytes, monotonic_ms(), &frames);
     if (owner->settle_result != owner->expected_channel_result &&
         !(owner_channel(owner)->state != MESH_STREAM_CHANNEL_READY &&
           owner->settle_result == MESH_STREAM_CHANNEL_INVALID_STATE))
@@ -196,7 +200,7 @@ static void on_send(void *user, cnet_connection connection, size_t bytes) {
     return;
   }
   owner->settle_result = mesh_stream_cnet_bind_complete_send_v1(
-      &owner->bind, connection, SALTS_OK, bytes, salts_monotonic_ms());
+      &owner->bind, connection, SALTS_OK, bytes, monotonic_ms());
   if (owner->bind.state == MESH_STREAM_CNET_AUTHENTICATED)
     owner->published++;
   if (owner->settle_result != owner->expected_send_result &&
@@ -225,7 +229,7 @@ static void on_receive(void *user, cnet_connection connection, const cnet_receiv
     owner->receive_pending = 0;
     owner->settle_result = mesh_stream_cnet_channel_feed_v1(&owner->channel, connection,
         owner_channel(owner)->admission.generation, view->data, view->size,
-        salts_monotonic_ms(), &frames);
+        monotonic_ms(), &frames);
     if (owner->settle_result != owner->expected_channel_result) {
       owner->failed = 1;
       return;
@@ -306,7 +310,7 @@ static void init_pair(test_pair_t *pair, test_peer_kind_t peer_kind) {
   cnet_tls_server_config server_config = {0};
   cnet_tls_client_config tls_config = {0};
   cnet_connect_options options = {0};
-  uint64_t deadline = salts_monotonic_ms() + TEST_RUN_TIMEOUT_MS;
+  uint64_t deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
   uint16_t port = 0u;
   char uri[64];
 
@@ -358,7 +362,7 @@ static void init_pair(test_pair_t *pair, test_peer_kind_t peer_kind) {
   options.tls = peer_kind == TEST_CNET_TLS ? &tls_config : NULL;
   check_equal(cnet_connect(&pair->sender.client, &options, &pair->sender.connection), SALTS_OK);
   while ((!pair->sender.connected || !pair->receiver.connected) &&
-         salts_monotonic_ms() < deadline)
+         monotonic_ms() < deadline)
     drive_pair(pair);
   check_true(pair->sender.connected);
   check_true(pair->receiver.connected);
@@ -389,27 +393,39 @@ static const uint8_t INITIATOR_KEY[32] = {1u};
 static const uint8_t RESPONDER_KEY[32] = {2u};
 #define TEST_TICKET_TTL_MS 30000u
 
+static void init_bind_claims(test_pair_t *pair,const mesh_stream_bind_claims_v1_t *claims,
+    const mesh_service_authorizer_v1_t *initiator_authority,
+    const mesh_service_authorizer_v1_t *responder_authority,uint64_t grant_generation) {
+  mesh_stream_bind_store_config_v1_t config = {2u, TEST_TICKET_TTL_MS,*responder_authority};
+  pair->now = monotonic_ms();
+  check_equal(mesh_stream_bind_store_init_v1(&pair->store, &config), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_bind_ticket_issue_v1(&pair->store, claims, pair->now,
+                  TEST_TICKET_TTL_MS, &pair->ticket), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_bind_requester_ticket_accept_v1(&pair->ticket,initiator_authority,
+      grant_generation,pair->now,pair->now,&pair->delivery),MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_cnet_bind_init_v1(&pair->sender.bind, &pair->sender.client,
+                  pair->sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL,initiator_authority), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_cnet_bind_init_v1(&pair->receiver.bind, &pair->receiver.client,
+                  pair->receiver.connection, MESH_STREAM_CNET_ROLE_RESPONDER, &pair->store,NULL), MESH_STREAM_BIND_OK);
+}
 static void init_bind_generation(test_pair_t *pair, uint64_t generation) {
-  mesh_stream_bind_store_config_v1_t config = {2u, TEST_TICKET_TTL_MS};
+  pair->sender_authorization_generation=generation;
+  pair->receiver_authorization_generation=generation;
+  mesh_service_authorizer_v1_t initiator_authority={test_authorize_service,&pair->sender_authorization_generation};
+  mesh_service_authorizer_v1_t responder_authority={test_authorize_service,&pair->receiver_authorization_generation};
   mesh_stream_bind_claims_v1_t claims = {0};
-  pair->now = salts_monotonic_ms();
   claims.mesh_id_hash[0] = 1u;
   claims.initiator_node_id[0] = 2u;
   claims.responder_node_id[0] = 3u;
   claims.stream_id[0] = 4u;
   claims.stream_epoch = TEST_EPOCH;
   claims.admission_generation = generation;
+  claims.service=test_service_scope();
   check_equal(mesh_mgmt_ed25519_public_from_private(INITIATOR_KEY, claims.initiator_principal_key),
               MESH_MGMT_CRYPTO_OK);
   check_equal(mesh_mgmt_ed25519_public_from_private(RESPONDER_KEY, claims.responder_principal_key),
               MESH_MGMT_CRYPTO_OK);
-  check_equal(mesh_stream_bind_store_init_v1(&pair->store, &config), MESH_STREAM_BIND_OK);
-  check_equal(mesh_stream_bind_ticket_issue_v1(&pair->store, &claims, pair->now,
-                  TEST_TICKET_TTL_MS, &pair->ticket), MESH_STREAM_BIND_OK);
-  check_equal(mesh_stream_cnet_bind_init_v1(&pair->sender.bind, &pair->sender.client,
-                  pair->sender.connection, MESH_STREAM_CNET_ROLE_INITIATOR, NULL), MESH_STREAM_BIND_OK);
-  check_equal(mesh_stream_cnet_bind_init_v1(&pair->receiver.bind, &pair->receiver.client,
-                  pair->receiver.connection, MESH_STREAM_CNET_ROLE_RESPONDER, &pair->store), MESH_STREAM_BIND_OK);
+  init_bind_claims(pair,&claims,&initiator_authority,&responder_authority,generation);
 }
 
 static void init_bind(test_pair_t *pair) { init_bind_generation(pair, 1u); }
@@ -422,17 +438,19 @@ static void expect_message(test_owner_t *owner, size_t len) {
 }
 
 static void await_message(test_pair_t *pair, test_owner_t *writer, test_owner_t *reader) {
-  uint64_t deadline = salts_monotonic_ms() + TEST_RUN_TIMEOUT_MS;
+  uint64_t deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
   while ((writer->bind.pending_bytes || reader->received_size < reader->expected) &&
-         salts_monotonic_ms() < deadline)
+         !writer->terminal && !reader->terminal && monotonic_ms() < deadline)
     drive_pair(pair);
+  check_false(writer->terminal);
+  check_false(reader->terminal);
   check_equal(writer->bind.pending_bytes, 0u);
   check_equal(reader->received_size, reader->expected);
 }
 
 static void send_init(test_pair_t *pair) {
   expect_message(&pair->receiver, MESH_STREAM_BIND_INIT_SIZE);
-  check_equal(mesh_stream_cnet_bind_start_v1(&pair->sender.bind, &pair->ticket,
+  check_equal(mesh_stream_cnet_bind_start_v1(&pair->sender.bind, &pair->delivery,
                   INITIATOR_KEY, pair->now), MESH_STREAM_BIND_OK);
   check_equal(pair->sender.bind.state, MESH_STREAM_CNET_INIT_PENDING);
   await_message(pair, &pair->sender, &pair->receiver);
@@ -468,17 +486,19 @@ static mesh_stream_channel_admission_v1_t admission(test_pair_t *pair, int respo
   memcpy(value.stream_id, claims->stream_id, sizeof(value.stream_id));
   value.generation = claims->admission_generation;
   value.stream_epoch = claims->stream_epoch;
+  memcpy(value.mesh_id_hash,claims->mesh_id_hash,sizeof(value.mesh_id_hash));
+  value.service=claims->service;
   return value;
 }
 
 static void await_closed(test_pair_t *pair, test_owner_t *owner) {
-  uint64_t deadline = salts_monotonic_ms() + TEST_RUN_TIMEOUT_MS;
+  uint64_t deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
   /* Cancel authorization before submitting the asynchronous close command;
    * a queued logical write can still succeed while close is being processed. */
   check_equal(mesh_stream_cnet_bind_abort_v1(&owner->bind, owner->connection,
-                  salts_monotonic_ms()), MESH_STREAM_BIND_IO_FAILED);
+                  monotonic_ms()), MESH_STREAM_BIND_IO_FAILED);
   check_equal(cnet_close(&owner->client, owner->connection), SALTS_OK);
-  while (!owner->terminal && salts_monotonic_ms() < deadline)
+  while (!owner->terminal && monotonic_ms() < deadline)
     drive_pair(pair);
   check_true(owner->terminal);
   check_equal(owner->bind.state, MESH_STREAM_CNET_FAILED);

@@ -341,7 +341,7 @@ static int placement_compare(const void *left, const void *right) {
   return order < 0 ? -1 : (order > 0 ? 1 : 0);
 }
 
-static size_t encoded_size_v2(size_t chunk_count, size_t placement_count) {
+size_t m3_object_manifest_encoded_size_v2(size_t chunk_count, size_t placement_count) {
   size_t total;
 
   if (chunk_count > (SIZE_MAX - V2_HEADER_SIZE) / MANIFEST_RECORD_SIZE)
@@ -431,7 +431,7 @@ m3_object_manifest_result_t m3_object_manifest_encode_v2(
     qsort(sorted, manifest->placement_count, sizeof(*sorted),
           placement_compare);
   }
-  size = encoded_size_v2(manifest->chunk_count, manifest->placement_count);
+  size = m3_object_manifest_encoded_size_v2(manifest->chunk_count, manifest->placement_count);
   if (size == 0u) {
     free(sorted);
     return M3_OBJECT_MANIFEST_RESOURCE_EXHAUSTED;
@@ -546,7 +546,7 @@ m3_object_manifest_result_t m3_object_manifest_decode_v2(
   }
   chunk_count = read_u32(bytes + V2_HEADER_CHUNK_COUNT_OFFSET);
   placement_count = read_u32(bytes + V2_HEADER_PLACEMENT_COUNT_OFFSET);
-  expected_size = encoded_size_v2(chunk_count, placement_count);
+  expected_size = m3_object_manifest_encoded_size_v2(chunk_count, placement_count);
   if (chunk_count > max_chunks || placement_count > max_placements ||
       expected_size == 0u || size != expected_size) {
     return M3_OBJECT_MANIFEST_CORRUPT;

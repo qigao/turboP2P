@@ -40,6 +40,8 @@ typedef struct {
   uint8_t in_io_callback;
 } mesh_mgmt_p2p_adapter_v1_t;
 
+#define MESH_MGMT_P2P_MAGIC "TMGM"
+
 /** Return non-zero only when bytes carry the reserved MMP magic prefix. */
 int mesh_mgmt_p2p_message_is_mmp_v1(const void *bytes, size_t length);
 

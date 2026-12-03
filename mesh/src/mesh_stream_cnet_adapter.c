@@ -1,9 +1,9 @@
 #include "mesh_stream_cnet_adapter.h"
 
 #include <string.h>
-#include <salts/clock.h>
+#include <core/clock.h>
 
-/* The core v1 frames share an 8-byte length/type/version/reserved prefix. */
+/* Bind frames share an 8-byte length/type/version/reserved prefix. */
 #define BIND_TICKET_OFFSET 8u
 
 static int same_connection(cnet_connection a, cnet_connection b) {
@@ -42,6 +42,9 @@ static mesh_stream_bind_result_t fail_bind(mesh_stream_cnet_bind_v1_t *bind,
   mesh_mgmt_crypto_wipe(bind->channel_binding, sizeof(bind->channel_binding));
   mesh_mgmt_crypto_wipe(bind->accepted_init, sizeof(bind->accepted_init));
   bind->pending_bytes = 0u;
+  bind->authorization_generation=0u;
+  bind->request_started_ms=0u;
+  bind->local_deadline_ms=0u;
   bind->state = MESH_STREAM_CNET_FAILED;
   bind->last_result = result;
   return result;
@@ -84,13 +87,14 @@ static mesh_stream_bind_result_t submit(mesh_stream_cnet_bind_v1_t *bind,
 
 mesh_stream_bind_result_t mesh_stream_cnet_bind_init_v1(
     mesh_stream_cnet_bind_v1_t *bind, cnet_client *client, cnet_connection connection,
-    mesh_stream_cnet_role_v1_t role, mesh_stream_bind_store_v1_t *responder_store) {
+    mesh_stream_cnet_role_v1_t role, mesh_stream_bind_store_v1_t *responder_store,
+    const mesh_service_authorizer_v1_t *initiator_authority) {
   uint8_t exporter[32] = {0};
   mesh_stream_bind_result_t result;
   if (!bind || !client || !client->impl || bind->state != MESH_STREAM_CNET_UNINITIALIZED ||
       (role != MESH_STREAM_CNET_ROLE_INITIATOR && role != MESH_STREAM_CNET_ROLE_RESPONDER) ||
-      (role == MESH_STREAM_CNET_ROLE_RESPONDER && (!responder_store || !responder_store->entries)) ||
-      (role == MESH_STREAM_CNET_ROLE_INITIATOR && responder_store))
+      (role == MESH_STREAM_CNET_ROLE_RESPONDER && (!responder_store || !responder_store->entries || initiator_authority)) ||
+      (role == MESH_STREAM_CNET_ROLE_INITIATOR && (responder_store || !initiator_authority || !initiator_authority->authorize)))
     return MESH_STREAM_BIND_INVALID_ARG;
   result = export_binding(client, connection, exporter);
   if (result == MESH_STREAM_BIND_OK) {
@@ -98,6 +102,7 @@ mesh_stream_bind_result_t mesh_stream_cnet_bind_init_v1(
     bind->connection = connection;
     bind->role = role;
     bind->store = responder_store;
+    if(initiator_authority) bind->initiator_authority=*initiator_authority;
     memcpy(bind->channel_binding, exporter, sizeof(exporter));
     bind->state = MESH_STREAM_CNET_READY;
   }
@@ -106,20 +111,30 @@ mesh_stream_bind_result_t mesh_stream_cnet_bind_init_v1(
 }
 
 mesh_stream_bind_result_t mesh_stream_cnet_bind_start_v1(
-    mesh_stream_cnet_bind_v1_t *bind, const mesh_stream_bind_ticket_v1_t *ticket,
+    mesh_stream_cnet_bind_v1_t *bind, const mesh_stream_bind_requester_ticket_v1_t *delivery,
     const uint8_t private_key[32], uint64_t now_ms) {
   uint8_t wire[MESH_STREAM_BIND_INIT_SIZE] = {0};
   mesh_stream_bind_result_t result;
-  if (!bind || !ticket || !private_key)
+  if (!bind || !delivery || !private_key)
     return MESH_STREAM_BIND_INVALID_ARG;
   if (bind->state != MESH_STREAM_CNET_READY || bind->role != MESH_STREAM_CNET_ROLE_INITIATOR)
     return MESH_STREAM_BIND_INVALID_STATE;
   result = validate_binding(bind, now_ms);
-  if (result == MESH_STREAM_BIND_OK &&
-      (now_ms < ticket->issued_at_ms || now_ms >= ticket->expires_at_ms))
-    result = MESH_STREAM_BIND_EXPIRED;
+  if(result==MESH_STREAM_BIND_OK) {
+    if(now_ms<delivery->request_started_ms || now_ms>=delivery->deadline_ms)
+      result=MESH_STREAM_BIND_EXPIRED;
+    else if(!delivery->authorization_generation ||
+        mesh_stream_bind_authorization_v1(&bind->initiator_authority,&delivery->ticket.claims)!=
+            delivery->authorization_generation)
+      result=MESH_STREAM_BIND_AUTH_FAILED;
+    else {
+      bind->authorization_generation=delivery->authorization_generation;
+      bind->request_started_ms=delivery->request_started_ms;
+      bind->local_deadline_ms=delivery->deadline_ms;
+    }
+  }
   if (result == MESH_STREAM_BIND_OK)
-    result = mesh_stream_bind_initiator_start_v1(&bind->initiator, ticket, private_key,
+    result = mesh_stream_bind_initiator_start_v1(&bind->initiator, &delivery->ticket, private_key,
                                                    bind->channel_binding, wire);
   if (result == MESH_STREAM_BIND_OK)
     result = submit(bind, wire, sizeof(wire), MESH_STREAM_CNET_INIT_PENDING, now_ms);
@@ -163,8 +178,12 @@ mesh_stream_bind_result_t mesh_stream_cnet_bind_confirm_v1(
   if (bind->state != MESH_STREAM_CNET_WAIT_ACCEPT)
     return MESH_STREAM_BIND_INVALID_STATE;
   result = validate_binding(bind, now_ms);
-  if (result == MESH_STREAM_BIND_OK && now_ms >= bind->initiator.ticket.expires_at_ms)
+  if (result == MESH_STREAM_BIND_OK &&
+      (now_ms<bind->request_started_ms || now_ms>=bind->local_deadline_ms))
     result = MESH_STREAM_BIND_EXPIRED;
+  if(result==MESH_STREAM_BIND_OK &&
+     mesh_stream_bind_authorization_v1(&bind->initiator_authority,&bind->initiator.ticket.claims)!=
+         bind->authorization_generation) result=MESH_STREAM_BIND_AUTH_FAILED;
   if (result == MESH_STREAM_BIND_OK)
     result = mesh_stream_bind_initiator_confirm_v1(&bind->initiator, accept, len, private_key,
                                                      bind->channel_binding, wire);
@@ -218,8 +237,10 @@ mesh_stream_bind_result_t mesh_stream_cnet_bind_complete_send_v1(
   } else if (bind->state == MESH_STREAM_CNET_ACCEPT_PENDING) {
     bind->state = MESH_STREAM_CNET_WAIT_CONFIRM;
   } else if (bind->state == MESH_STREAM_CNET_CONFIRM_PENDING) {
-    if (now_ms >= bind->initiator.ticket.expires_at_ms)
+    if (now_ms<bind->request_started_ms || now_ms>=bind->local_deadline_ms)
       return fail_bind(bind, MESH_STREAM_BIND_EXPIRED, now_ms);
+    if(mesh_stream_bind_authorization_v1(&bind->initiator_authority,&bind->initiator.ticket.claims)!=
+       bind->authorization_generation) return fail_bind(bind,MESH_STREAM_BIND_AUTH_FAILED,now_ms);
     bind->ticket = bind->initiator.ticket;
     mesh_mgmt_crypto_wipe(&bind->initiator, sizeof(bind->initiator));
     bind->state = MESH_STREAM_CNET_AUTHENTICATED;
@@ -246,16 +267,23 @@ int mesh_stream_cnet_bind_authorizes_v1(
   const mesh_stream_bind_claims_v1_t *claims;
   const uint8_t *remote;
   int matches;
-  if (!bind || !admission || bind->state != MESH_STREAM_CNET_AUTHENTICATED || now_ms == 0u ||
-      now_ms < bind->ticket.issued_at_ms || now_ms >= bind->ticket.expires_at_ms)
+  if (!bind || !admission || bind->state != MESH_STREAM_CNET_AUTHENTICATED || now_ms == 0u)
     return 0;
   claims = &bind->ticket.claims;
+  if(bind->role==MESH_STREAM_CNET_ROLE_RESPONDER) {
+    if(!mesh_stream_bind_ticket_current_v1(bind->store,&bind->ticket,now_ms)) return 0;
+  } else if(now_ms<bind->request_started_ms || now_ms>=bind->local_deadline_ms ||
+            !bind->authorization_generation ||
+            mesh_stream_bind_authorization_v1(&bind->initiator_authority,claims)!=
+              bind->authorization_generation) return 0;
   remote = bind->role == MESH_STREAM_CNET_ROLE_INITIATOR ? claims->responder_node_id
                                                         : claims->initiator_node_id;
   matches = export_binding(bind->client, bind->connection, exporter) == MESH_STREAM_BIND_OK &&
             mesh_mgmt_crypto_equal_32(exporter, bind->channel_binding) &&
             mesh_mgmt_crypto_equal_32(remote, admission->remote_peer_id) &&
             mesh_mgmt_crypto_equal_16(claims->stream_id, admission->stream_id) &&
+            mesh_mgmt_crypto_equal_32(claims->mesh_id_hash,admission->mesh_id_hash) &&
+            mesh_service_scope_equal_v1(&claims->service,&admission->service) &&
             claims->stream_epoch == admission->stream_epoch &&
             claims->admission_generation == admission->generation;
   mesh_mgmt_crypto_wipe(exporter, sizeof(exporter));
@@ -313,7 +341,7 @@ static int channel_send_control(void *context, const uint8_t *bytes, size_t len,
   mesh_stream_cnet_channel_v1_t *adapter = context;
   mem_buffer_t *buffer;
   int status;
-  if (!channel_is_authorized(adapter, salts_monotonic_ms()))
+  if (!channel_is_authorized(adapter, monotonic_ms()))
     return SALTS_EPERM;
   mesh_stream_channel_v1_t *channel = mesh_stream_cnet_channel_borrow_v1(adapter);
   if (!channel || !channel->transport.send_pending ||
@@ -331,7 +359,7 @@ static int channel_send_control(void *context, const uint8_t *bytes, size_t len,
 
 static int channel_deliver_event(void *context, const mesh_stream_receive_event_v1_t *event) {
   mesh_stream_cnet_channel_v1_t *adapter = context;
-  if (!channel_is_authorized(adapter, salts_monotonic_ms()))
+  if (!channel_is_authorized(adapter, monotonic_ms()))
     return SALTS_EPERM;
   return adapter->on_event(adapter->event_context, event);
 }
@@ -428,7 +456,7 @@ mesh_stream_channel_result_t mesh_stream_cnet_channel_init_v1(
 }
 
 static void registry_retire_binding(void *context) {
-  retire_channel_binding(context, salts_monotonic_ms());
+  retire_channel_binding(context, monotonic_ms());
 }
 
 mesh_stream_registry_result_t mesh_stream_cnet_channel_register_v1(
@@ -470,6 +498,13 @@ mesh_stream_registry_result_t mesh_stream_cnet_channel_register_v1(
   adapter->registry = registry;
   adapter->registry_handle = *out_handle;
   return MESH_STREAM_REGISTRY_OK;
+}
+
+mesh_stream_channel_result_t mesh_stream_cnet_channel_revalidate_v1(
+    mesh_stream_cnet_channel_v1_t *adapter,cnet_connection connection,
+    uint64_t admission_generation,uint64_t now_ms) {
+  mesh_stream_channel_result_t rc=validate_channel_lifetime(adapter,connection,admission_generation,now_ms);
+  return rc==MESH_STREAM_CHANNEL_OK ? require_channel_authorization(adapter,now_ms) : rc;
 }
 
 mesh_stream_channel_result_t mesh_stream_cnet_channel_feed_v1(
@@ -537,7 +572,7 @@ void mesh_stream_cnet_channel_destroy_v1(mesh_stream_cnet_channel_v1_t *adapter)
     if (mesh_stream_cnet_channel_borrow_v1(adapter))
       (void)mesh_stream_registry_close_v1(adapter->registry, adapter->registry_handle);
   } else {
-    retire_channel_binding(adapter, salts_monotonic_ms());
+    retire_channel_binding(adapter, monotonic_ms());
     mesh_stream_channel_destroy_v1(&adapter->channel);
   }
   memset(adapter, 0, sizeof(*adapter));

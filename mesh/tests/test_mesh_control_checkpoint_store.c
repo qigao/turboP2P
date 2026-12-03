@@ -43,16 +43,16 @@ static void make_intent(mesh_control_envelope_v1_t *envelope) {
 }
 
 static void cleanup_store_files(const char *path) {
-  char lock_path[TURBO_FS_MAX_PATH + 6u];
-  char temp_path[TURBO_FS_MAX_PATH + 5u];
+  char lock_path[SALTS_FS_MAX_PATH + 6u];
+  char temp_path[SALTS_FS_MAX_PATH + 5u];
   (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
   (void)snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
-  if (turbo_fs_access(path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(path);
-  if (turbo_fs_access(lock_path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(lock_path);
-  if (turbo_fs_access(temp_path, TURBO_FS_ACCESS_EXISTS) == 0)
-    (void)turbo_fs_unlink(temp_path);
+  if (fs_access(path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(path);
+  if (fs_access(lock_path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(lock_path);
+  if (fs_access(temp_path, SALTS_FS_ACCESS_EXISTS) == 0)
+    (void)fs_unlink(temp_path);
 }
 
 static void test_store_persists_and_restores_owner(void) {
@@ -74,32 +74,32 @@ static void test_store_persists_and_restores_owner(void) {
   cleanup_store_files(path);
   make_config(&config);
   make_intent(&intent);
-  check_int_eq(mesh_control_channel_init_v1(&source_channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_channel_init_v1(&restored_channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&source, &source_channel, &config), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&restored, &restored_channel, &config), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_checkpoint_store_open_v1(&store, path),
+  check_equal(mesh_control_channel_init_v1(&source_channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&restored_channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&source, &source_channel, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&restored, &restored_channel, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_checkpoint_store_open_v1(&store, path),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
-  check_int_eq(mesh_control_checkpoint_store_load_v1(&store, &restored, 1100u, &found),
+  check_equal(mesh_control_checkpoint_store_load_v1(&store, &restored, 1100u, &found),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
   check_false(found);
-  check_int_eq(mesh_control_state_submit_document_v1(&source.state, &intent,
+  check_equal(mesh_control_state_submit_document_v1(&source.state, &intent,
                                                      MESH_CONTROL_DESIRED_APPLY,
                                                      (const uint8_t *)"abc", 3u, 1100u, &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_checkpoint_store_save_v1(&store, &source),
+  check_equal(mesh_control_checkpoint_store_save_v1(&store, &source),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
   mesh_control_checkpoint_store_close_v1(&store);
 
-  check_int_eq(mesh_control_checkpoint_store_open_v1(&store, path),
+  check_equal(mesh_control_checkpoint_store_open_v1(&store, path),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
-  check_int_eq(mesh_control_checkpoint_store_load_v1(&store, &restored, 1200u, &found),
+  check_equal(mesh_control_checkpoint_store_load_v1(&store, &restored, 1200u, &found),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
   check_true(found);
-  check_int_eq(mesh_control_state_get_resource_v1(&restored.state, intent.resource_kind,
+  check_equal(mesh_control_state_get_resource_v1(&restored.state, intent.resource_kind,
                                                   intent.resource_id, &status),
                MESH_CONTROL_OK);
-  check_int_eq(status.desired_epoch, 1u);
+  check_equal(status.desired_epoch, 1u);
 
   mesh_control_checkpoint_store_close_v1(&store);
   mesh_control_owner_destroy_v1(&restored);
@@ -116,7 +116,7 @@ static void test_store_locks_and_rejects_corruption(void) {
   mesh_control_channel_v1_t channel;
   mesh_control_owner_v1_t owner = {0};
   mesh_control_owner_config_v1_t config;
-  turbo_fs_buf_t corrupt;
+  fs_buf_t corrupt;
   uint8_t found = 1u;
   char *path = tt_make_temp_file("mesh-control-corrupt", ".bin");
 
@@ -125,20 +125,20 @@ static void test_store_locks_and_rejects_corruption(void) {
     return;
   cleanup_store_files(path);
   make_config(&config);
-  check_int_eq(mesh_control_channel_init_v1(&channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&owner, &channel, &config), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_checkpoint_store_open_v1(&first, path),
+  check_equal(mesh_control_channel_init_v1(&channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&owner, &channel, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_checkpoint_store_open_v1(&first, path),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
-  check_int_eq(mesh_control_checkpoint_store_open_v1(&second, path),
+  check_equal(mesh_control_checkpoint_store_open_v1(&second, path),
                MESH_CONTROL_CHECKPOINT_STORE_LOCKED);
   mesh_control_checkpoint_store_close_v1(&first);
 
   corrupt.base = "corrupt";
   corrupt.len = 7u;
-  check_int_eq(turbo_fs_write_file(path, &corrupt), 0);
-  check_int_eq(mesh_control_checkpoint_store_open_v1(&second, path),
+  check_equal(fs_write_file(path, &corrupt), 0);
+  check_equal(mesh_control_checkpoint_store_open_v1(&second, path),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
-  check_int_eq(mesh_control_checkpoint_store_load_v1(&second, &owner, 1100u, &found),
+  check_equal(mesh_control_checkpoint_store_load_v1(&second, &owner, 1100u, &found),
                MESH_CONTROL_CHECKPOINT_STORE_CORRUPT);
   check_false(found);
 
@@ -158,7 +158,7 @@ static void test_authenticated_store_rejects_wrong_key_and_tamper(void) {
   mesh_control_owner_config_v1_t config;
   mesh_control_envelope_v1_t intent;
   mesh_control_operation_v1_t operation;
-  turbo_file_t file = TURBO_INVALID_FILE;
+  file_t file = SALTS_INVALID_FILE;
   uint8_t key[MESH_CONTROL_CHECKPOINT_STORE_AUTH_KEY_SIZE_V1];
   uint8_t wrong_key[MESH_CONTROL_CHECKPOINT_STORE_AUTH_KEY_SIZE_V1];
   uint8_t byte = 0u;
@@ -173,41 +173,41 @@ static void test_authenticated_store_rejects_wrong_key_and_tamper(void) {
   memset(wrong_key, 0xb6, sizeof(wrong_key));
   make_config(&config);
   make_intent(&intent);
-  check_int_eq(mesh_control_channel_init_v1(&source_channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_channel_init_v1(&restored_channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&source, &source_channel, &config), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&restored, &restored_channel, &config), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_state_submit_document_v1(&source.state, &intent,
+  check_equal(mesh_control_channel_init_v1(&source_channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&restored_channel, 2u, 2048u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&source, &source_channel, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&restored, &restored_channel, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_state_submit_document_v1(&source.state, &intent,
                                                      MESH_CONTROL_DESIRED_APPLY,
                                                      (const uint8_t *)"abc", 3u, 1100u, &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_checkpoint_store_open_authenticated_v1(&store, path, key),
+  check_equal(mesh_control_checkpoint_store_open_authenticated_v1(&store, path, key),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
-  check_int_eq(mesh_control_checkpoint_store_save_v1(&store, &source),
+  check_equal(mesh_control_checkpoint_store_save_v1(&store, &source),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
   mesh_control_checkpoint_store_close_v1(&store);
 
-  check_int_eq(mesh_control_checkpoint_store_open_authenticated_v1(&store, path, wrong_key),
+  check_equal(mesh_control_checkpoint_store_open_authenticated_v1(&store, path, wrong_key),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
-  check_int_eq(mesh_control_checkpoint_store_load_v1(&store, &restored, 1200u, &found),
+  check_equal(mesh_control_checkpoint_store_load_v1(&store, &restored, 1200u, &found),
                MESH_CONTROL_CHECKPOINT_STORE_AUTH_FAILED);
   check_false(found);
   mesh_control_checkpoint_store_close_v1(&store);
 
-  file = turbo_fs_open(path, TURBO_FS_O_RDWR, 0);
-  check_true(file != TURBO_INVALID_FILE);
-  if (file != TURBO_INVALID_FILE) {
-    check_int_eq((int)turbo_fs_seek(file, 256, SEEK_SET), 256);
-    check_int_eq(turbo_fs_read(file, (char *)&byte, 1u), 1);
+  file = fs_open(path, SALTS_FS_O_RDWR, 0);
+  check_true(file != SALTS_INVALID_FILE);
+  if (file != SALTS_INVALID_FILE) {
+    check_equal((int)fs_seek(file, 256, SEEK_SET), 256);
+    check_equal(fs_read(file, (char *)&byte, 1u), 1);
     byte ^= 1u;
-    check_int_eq((int)turbo_fs_seek(file, 256, SEEK_SET), 256);
-    check_int_eq(turbo_fs_write(file, (const char *)&byte, 1u), 1);
-    check_int_eq(turbo_fs_close(file), 0);
-    file = TURBO_INVALID_FILE;
+    check_equal((int)fs_seek(file, 256, SEEK_SET), 256);
+    check_equal(fs_write(file, (const char *)&byte, 1u), 1);
+    check_equal(fs_close(file), 0);
+    file = SALTS_INVALID_FILE;
   }
-  check_int_eq(mesh_control_checkpoint_store_open_authenticated_v1(&store, path, key),
+  check_equal(mesh_control_checkpoint_store_open_authenticated_v1(&store, path, key),
                MESH_CONTROL_CHECKPOINT_STORE_OK);
-  check_int_eq(mesh_control_checkpoint_store_load_v1(&store, &restored, 1200u, &found),
+  check_equal(mesh_control_checkpoint_store_load_v1(&store, &restored, 1200u, &found),
                MESH_CONTROL_CHECKPOINT_STORE_AUTH_FAILED);
   check_false(found);
 

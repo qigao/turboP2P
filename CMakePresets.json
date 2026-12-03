@@ -1,37 +1,56 @@
 {
-    "version": 6,
-    "include": [
-        "presets/BuildPresets.json",
-        "presets/TestPresets.json",
-        "presets/AndroidPresets.json"
-    ],
-    "configurePresets": [
-        {
-            "name": "base-win-dev-user",
-            "hidden": true,
-            "displayName": "Developer Build (Windows, Base)",
-            "inherits": [
-                "dev-win-msvc-ninja",
-                "pkg-vcpkg"
-            ]
-        },
-        {
-            "name": "base-win-release-user",
-            "hidden": true,
-            "displayName": "Release Build (Windows, Base)",
-            "inherits": [
-                "release-win-msvc-ninja",
-                "pkg-vcpkg"
-            ]
-        },
-        {
-            "name": "base-linux-dev-user",
-            "hidden": true,
-            "displayName": "Developer Build (Linux, Base)",
-            "inherits": [
-                "dev-linux-ninja",
-                "pkg-vcpkg"
-            ]
-        }
-    ]
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "native-release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/native-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTS": "ON",
+        "BUILD_EXAMPLES": "OFF",
+        "TURBOP2P_BUILD_MESH": "ON",
+        "TURBOP2P_BUILD_MESH_VPN": "ON",
+        "TURBOP2P_BUILD_MESH_STREAM": "ON",
+        "TURBOP2P_BUILD_MESH_OBJECT": "ON",
+        "TURBOP2P_BUILD_MESH_MEDIA": "ON",
+        "TURBOP2P_BUILD_MESH_MANAGEMENT": "ON",
+        "TURBOP2P_BUILD_MESH_COMPUTE": "ON"
+      }
+    },
+    {
+      "name": "native-debug",
+      "inherits": "native-release",
+      "binaryDir": "${sourceDir}/build/native-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "native-release",
+      "configurePreset": "native-release"
+    },
+    {
+      "name": "native-debug",
+      "configurePreset": "native-debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "native-release",
+      "configurePreset": "native-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "native-debug",
+      "configurePreset": "native-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
 }

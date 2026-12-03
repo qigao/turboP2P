@@ -1,7 +1,8 @@
 #include "mesh_network_reconciler.h"
+#include "turbo_mesh_vpn.h"
 
-#include <salts/crypto.h>
-#include <turbo_crypto.h>
+#include <crypto/sha256.h>
+#include "mesh_mgmt_crypto.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -60,8 +61,7 @@ static int resource_id_matches(
   int matches = 0;
   if (mesh_network_resource_id_v1(document->mesh_id, document->network_uid,
                                   expected) == MESH_CONTROL_OK)
-    matches = turbo_crypto_verify(expected, resource_id, sizeof(expected)) ==
-              TURBO_CRYPTO_OK;
+    matches = mesh_mgmt_crypto_equal_32(expected, resource_id);
   memset(expected, 0, sizeof(expected));
   return matches;
 }
@@ -70,8 +70,8 @@ static size_t find_record(const mesh_network_reconciler_v1_t *reconciler,
                           const uint8_t resource_id[32]) {
   size_t index;
   for (index = 0u; index < reconciler->count; ++index) {
-    if (turbo_crypto_verify(reconciler->records[index].resource_id,
-                            resource_id, 32u) == TURBO_CRYPTO_OK)
+    if (mesh_mgmt_crypto_equal_32(reconciler->records[index].resource_id,
+                                  resource_id))
       return index;
   }
   return SIZE_MAX;
@@ -143,8 +143,9 @@ mesh_control_result_t mesh_network_reconciler_submit_v1(
   {
     mesh_control_network_document_v1_t decoded;
     mesh_network_membership_ticket_v1_t ticket;
+    mesh_vpn_profile_spec_v1_t vpn={0};
     mesh_network_spec_v2_t spec;
-    mesh_network_route_v2_t routes[MESH_CONTROL_NETWORK_MAX_ROUTES_V1];
+    mesh_vpn_route_v1_t routes[MESH_CONTROL_NETWORK_MAX_ROUTES_V1];
     mesh_network_t *network = NULL;
     uint8_t document_digest[MESH_CONTROL_DIGEST_SIZE];
     uint64_t applied_generation = 0u;
@@ -157,7 +158,8 @@ mesh_control_result_t mesh_network_reconciler_submit_v1(
         !resource_id_matches(&decoded, resource_id) ||
         mesh_network_membership_ticket_decode_v1(
             decoded.membership_ticket,
-            MESH_CONTROL_NETWORK_TICKET_SIZE_V1, &ticket) != MESH_OK)
+            MESH_CONTROL_NETWORK_TICKET_SIZE_V1, &ticket) != MESH_OK ||
+        mesh_vpn_membership_decode_v1(decoded.vpn_membership,MESH_CONTROL_NETWORK_VPN_SIZE_V1,&vpn.membership)!=MESH_OK)
       return MESH_CONTROL_INVALID_ARG;
     if (decoded.lifecycle != MESH_CONTROL_NETWORK_ACTIVE_V1)
       return MESH_CONTROL_UNSUPPORTED;
@@ -186,7 +188,7 @@ mesh_control_result_t mesh_network_reconciler_submit_v1(
     spec.name = decoded.name;
     spec.generation = decoded.generation;
     spec.policy_epoch = decoded.policy_epoch;
-    spec.route_epoch = decoded.route_epoch;
+    vpn.route_epoch = decoded.route_epoch;
     spec.mtu = decoded.mtu;
     spec.lifecycle = MESH_NETWORK_ACTIVE;
     spec.attach_mode =
@@ -196,10 +198,13 @@ mesh_control_result_t mesh_network_reconciler_submit_v1(
                   ? MESH_NETWORK_ATTACH_OS_SHARED
                   : MESH_NETWORK_ATTACH_OS_ISOLATED;
     spec.local_membership = ticket;
+    mesh_fabric_protocol_factory_v1_t factory=mesh_vpn_profile_factory_v1(&vpn);
+    spec.protocols=&factory;
+    spec.protocol_count=1u;
     spec.authorized_peer_node_ids = decoded.authorized_peer_node_ids;
     spec.authorized_peer_count = decoded.authorized_peer_count;
-    spec.routes = decoded.route_count == 0u ? NULL : routes;
-    spec.route_count = decoded.route_count;
+    vpn.routes = decoded.route_count == 0u ? NULL : routes;
+    vpn.route_count = decoded.route_count;
     if (index == SIZE_MAX) {
       if (precondition_generation != 0u)
         return MESH_CONTROL_STALE_EPOCH;

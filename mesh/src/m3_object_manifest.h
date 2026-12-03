@@ -103,6 +103,9 @@ m3_object_manifest_result_t m3_object_manifest_validate_v2(
     const m3_object_manifest_v2_t *manifest, uint64_t max_object_bytes,
     size_t max_chunks, size_t max_placements);
 
+/** Exact canonical V2 encoded size; zero on arithmetic overflow. */
+size_t m3_object_manifest_encoded_size_v2(size_t chunk_count,size_t placement_count);
+
 /**
  * Encode a canonical big-endian V2 manifest with a SHA-256 envelope digest
  * that covers the placement segment. Placements are canonically sorted by

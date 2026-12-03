@@ -236,7 +236,7 @@ m3_gateway_datapane_result_t m3_gateway_datapane_put_chunk_v1(
   if (m3_chunk_receipt_verify_v1(store->public_key, &receipt) !=
           M3_CHUNK_RECEIPT_OK ||
       m3_chunk_receipt_check_binding_v1(&receipt, store->node_id, cid,
-                                        &request_id, now_ms,
+                                        request_id.bytes, now_ms,
                                         datapane->policy.max_ttl_ms) !=
           M3_CHUNK_RECEIPT_OK) {
     return M3_GATEWAY_DATAPANE_CORRUPT;

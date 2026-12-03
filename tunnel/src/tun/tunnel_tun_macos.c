@@ -24,7 +24,7 @@
 #include <net/if_utun.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
-#include <fmt.h>
+#include <core/fmt.h>
 
 /* utun control name */
 #define UTUN_CONTROL_NAME "com.apple.net.utun_control"

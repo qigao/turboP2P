@@ -34,7 +34,7 @@ static void fill_control_envelope(mesh_control_envelope_v1_t *envelope,
     envelope->target_node_id[index] = (uint8_t)(0x50u + index);
     envelope->resource_id[index] = (uint8_t)(0x60u + index);
   }
-  check_int_eq(mesh_control_mmp_body_digest_v1(
+  check_equal(mesh_control_mmp_body_digest_v1(
                    body, body_size, envelope->payload_digest),
                MESH_CONTROL_MMP_OK);
 }
@@ -79,43 +79,43 @@ static void test_signed_control_frame_round_trips(void) {
   size_t decoded_body_size = 0u;
 
   fill_control_envelope(&input_envelope, body, sizeof(body));
-  check_int_eq(mesh_control_mmp_payload_encode_v1(
+  check_equal(mesh_control_mmp_payload_encode_v1(
                    &input_envelope, body, sizeof(body), control_payload,
                    sizeof(control_payload), &control_payload_size),
                MESH_CONTROL_MMP_OK);
-  check_int_eq(control_payload_size,
+  check_equal(control_payload_size,
                MESH_CONTROL_MMP_PAYLOAD_HEADER_SIZE_V1 + sizeof(body));
   fill_sign_input(&sign_input, &input_envelope, control_payload,
                   control_payload_size);
-  check_int_eq(mesh_mgmt_envelope_sign_v1(
+  check_equal(mesh_mgmt_envelope_sign_v1(
                    &sign_input, frame, sizeof(frame), &frame_size),
                MESH_MGMT_ENVELOPE_OK);
-  check_int_eq(mesh_mgmt_envelope_verify_v1(frame, frame_size, &verified),
+  check_equal(mesh_mgmt_envelope_verify_v1(frame, frame_size, &verified),
                MESH_MGMT_ENVELOPE_OK);
-  check_int_eq(mesh_control_mmp_payload_decode_v1(
+  check_equal(mesh_control_mmp_payload_decode_v1(
                    &verified, &decoded_envelope, &decoded_body,
                    &decoded_body_size),
                MESH_CONTROL_MMP_OK);
 
-  check_mem_eq(decoded_envelope.message_id, input_envelope.message_id,
+  check_equal(decoded_envelope.message_id, input_envelope.message_id,
                sizeof(input_envelope.message_id));
-  check_mem_eq(decoded_envelope.mesh_id, input_envelope.mesh_id,
+  check_equal(decoded_envelope.mesh_id, input_envelope.mesh_id,
                sizeof(input_envelope.mesh_id));
-  check_mem_eq(decoded_envelope.target_node_id,
+  check_equal(decoded_envelope.target_node_id,
                input_envelope.target_node_id,
                sizeof(input_envelope.target_node_id));
-  check_mem_eq(decoded_envelope.request_id, input_envelope.request_id,
+  check_equal(decoded_envelope.request_id, input_envelope.request_id,
                sizeof(input_envelope.request_id));
-  check_mem_eq(decoded_envelope.resource_id, input_envelope.resource_id,
+  check_equal(decoded_envelope.resource_id, input_envelope.resource_id,
                sizeof(input_envelope.resource_id));
-  check_int_eq(decoded_envelope.kind, input_envelope.kind);
-  check_int_eq(decoded_envelope.resource_kind,
+  check_equal(decoded_envelope.kind, input_envelope.kind);
+  check_equal(decoded_envelope.resource_kind,
                input_envelope.resource_kind);
-  check_int_eq(decoded_envelope.epoch, input_envelope.epoch);
-  check_int_eq(decoded_envelope.precondition_epoch,
+  check_equal(decoded_envelope.epoch, input_envelope.epoch);
+  check_equal(decoded_envelope.precondition_epoch,
                input_envelope.precondition_epoch);
-  check_int_eq(decoded_body_size, sizeof(body));
-  check_mem_eq(decoded_body, body, sizeof(body));
+  check_equal(decoded_body_size, sizeof(body));
+  check_equal(decoded_body, body, sizeof(body));
 }
 
 static void test_encode_checks_digest_and_capacity(void) {
@@ -126,17 +126,17 @@ static void test_encode_checks_digest_and_capacity(void) {
 
   fill_control_envelope(&envelope, body, sizeof(body));
   envelope.payload_digest[0] ^= 1u;
-  check_int_eq(mesh_control_mmp_payload_encode_v1(
+  check_equal(mesh_control_mmp_payload_encode_v1(
                    &envelope, body, sizeof(body), output, sizeof(output),
                    &output_size),
                MESH_CONTROL_MMP_DIGEST_MISMATCH);
-  check_int_eq(output_size, 0u);
+  check_equal(output_size, 0u);
 
   fill_control_envelope(&envelope, body, sizeof(body));
-  check_int_eq(mesh_control_mmp_payload_encode_v1(
+  check_equal(mesh_control_mmp_payload_encode_v1(
                    &envelope, body, sizeof(body), output, 1u, &output_size),
                MESH_CONTROL_MMP_RESOURCE_EXHAUSTED);
-  check_int_eq(output_size,
+  check_equal(output_size,
                MESH_CONTROL_MMP_PAYLOAD_HEADER_SIZE_V1 + sizeof(body));
 }
 
@@ -148,7 +148,7 @@ static void test_decode_rejects_wrong_mmp_kind(void) {
 
   memset(&verified, 0, sizeof(verified));
   verified.frame.kind = MESH_MGMT_KIND_COMMAND_REQUEST;
-  check_int_eq(mesh_control_mmp_payload_decode_v1(
+  check_equal(mesh_control_mmp_payload_decode_v1(
                    &verified, &envelope, &body, &body_size),
                MESH_CONTROL_MMP_INVALID_SCHEMA);
 }

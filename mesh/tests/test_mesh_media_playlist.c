@@ -2,7 +2,7 @@
 
 #include "mesh_media_playlist.h"
 
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 #include <stdio.h>
 #include <stdlib.h>

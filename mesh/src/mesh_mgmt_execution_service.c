@@ -26,6 +26,8 @@ mesh_mgmt_execution_service_map_orchestrator_result(
       return MESH_MGMT_EXECUTION_SERVICE_INVALID_ARG;
     case MESH_MGMT_EXECUTION_ORCHESTRATOR_AUTH_FAILED:
       return MESH_MGMT_EXECUTION_SERVICE_AUTH_FAILED;
+    case MESH_MGMT_EXECUTION_ORCHESTRATOR_RETIRED:
+      return MESH_MGMT_EXECUTION_SERVICE_RETIRED;
     case MESH_MGMT_EXECUTION_ORCHESTRATOR_CONFLICT:
       return MESH_MGMT_EXECUTION_SERVICE_CONFLICT;
     case MESH_MGMT_EXECUTION_ORCHESTRATOR_BUSY:
@@ -109,7 +111,8 @@ mesh_mgmt_execution_service_result_t mesh_mgmt_execution_service_execute_v1(
 
   memset(&result, 0, sizeof(result));
   orchestrator_result = mesh_mgmt_execution_orchestrator_execute_v1(
-      service->orchestrator, &command->grant, &command->request, authorization,
+      service->orchestrator, &command->grant, &command->request, command->reply_node_id,
+      authorization,
       io, &result);
   service_result =
       mesh_mgmt_execution_service_map_orchestrator_result(orchestrator_result);

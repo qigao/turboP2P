@@ -42,7 +42,7 @@ typedef struct {
 } mesh_mgmt_service_publish_v1_t;
 
 /**
- * Single-event-loop owner for the local signed RPC service fact. The P2P node
+ * Single-event-loop owner for local signed service facts. The P2P node
  * is borrowed. The signer owns and wipes its copied management seed.
  */
 typedef struct {
@@ -80,6 +80,13 @@ mesh_mgmt_service_publisher_result_t
 mesh_mgmt_service_publisher_publish_cached_v1(mesh_mgmt_service_publisher_v1_t *publisher,
                                               const mesh_mgmt_service_publish_v1_t *service,
                                               uint64_t *out_record_epoch);
+
+/* Publish an exact member-addressed application scope, not a virtual-IP
+ * endpoint or a grant. Same signer, epoch allocator, record codec and DHT
+ * cache owner as RPC publication. Trusted service owner supplies the scope. */
+mesh_mgmt_service_publisher_result_t mesh_mgmt_service_publisher_publish_scoped_cached_v1(
+    mesh_mgmt_service_publisher_v1_t *publisher,const mesh_service_scope_v1_t *scope,
+    uint64_t *out_record_epoch);
 
 void mesh_mgmt_service_publisher_destroy_v1(mesh_mgmt_service_publisher_v1_t *publisher);
 

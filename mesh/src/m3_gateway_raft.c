@@ -197,7 +197,6 @@ void m3_gateway_raft_close_v1(m3_gateway_raft_v1_t *raft) {
 }
 
 int m3_gateway_raft_poll_v1(m3_gateway_raft_v1_t *raft, size_t *out_completed) {
-  size_t completed = 0u;
   int result;
 
   if (!out_completed) {
@@ -215,14 +214,12 @@ int m3_gateway_raft_poll_v1(m3_gateway_raft_v1_t *raft, size_t *out_completed) {
                                                            raft->election_max_ticks);
     result = tr_raft_service_tick(raft->service, &tick);
   }
-  if (result != TURBO_OK) {
-    return result;
+  if (result == TURBO_OK) {
+    result = tr_raft_service_poll(raft->service);
   }
-  result = tr_raft_service_poll(raft->service);
-  if (result != TURBO_OK) {
-    return result;
-  }
-  return m3_namespace_raft_adapter_poll_v1(raft->adapter, &completed);
+  /* Retire namespace deadlines even when Raft progress is blocked. */
+  const int read_result = m3_namespace_raft_adapter_poll_v1(raft->adapter, out_completed);
+  return result == TURBO_OK ? read_result : result;
 }
 
 static int raft_wait_applied(m3_gateway_raft_v1_t *raft, uint64_t before_index) {

@@ -4,6 +4,7 @@
 #include "mesh_mgmt_execution_result.h"
 #include "mesh_mgmt_execution_runner.h"
 #include "mesh_mgmt_execution_store.h"
+#include "mesh_mgmt_execution_object_broker.h"
 
 #include <stdint.h>
 
@@ -21,6 +22,7 @@ typedef enum {
   MESH_MGMT_EXECUTION_ORCHESTRATOR_STORE_FAILED = -6,
   MESH_MGMT_EXECUTION_ORCHESTRATOR_SIGN_FAILED = -7,
   MESH_MGMT_EXECUTION_ORCHESTRATOR_CLOCK_FAILED = -8,
+  MESH_MGMT_EXECUTION_ORCHESTRATOR_RETIRED = -9,
 } mesh_mgmt_execution_orchestrator_result_t;
 
 typedef int (*mesh_mgmt_execution_verify_grant_v1_fn)(
@@ -50,6 +52,7 @@ typedef struct {
   /** Optional isolated runner boundary; NULL preserves in-process behavior. */
   mesh_mgmt_execution_orchestrator_runner_v1_fn execute_runner;
   void *execute_runner_context;
+  mesh_mgmt_execution_object_broker_v1_t *object_broker;
 } mesh_mgmt_execution_orchestrator_config_v1_t;
 
 /**
@@ -69,6 +72,7 @@ typedef struct {
   void *clock_context;
   mesh_mgmt_execution_orchestrator_runner_v1_fn execute_runner;
   void *execute_runner_context;
+  mesh_mgmt_execution_object_broker_v1_t *object_broker;
   uint8_t initialized;
 } mesh_mgmt_execution_orchestrator_v1_t;
 
@@ -85,6 +89,7 @@ mesh_mgmt_execution_orchestrator_execute_v1(
     mesh_mgmt_execution_orchestrator_v1_t *orchestrator,
     const mesh_mgmt_execution_grant_v1_t *grant,
     const mesh_mgmt_execution_request_v1_t *request,
+    const uint8_t requester_node_id[32],
     const mesh_mgmt_execution_authorization_input_v1_t *authorization,
     const mesh_mgmt_execution_runner_io_v1_t *io,
     mesh_mgmt_execution_result_v1_t *out_result);

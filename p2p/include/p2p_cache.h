@@ -7,7 +7,7 @@
 
 #include "p2p_types.h"
 #include <time.h>
-#include "platform.h"
+#include "p2p.h"
 
 #ifdef __cplusplus
 extern "C" {

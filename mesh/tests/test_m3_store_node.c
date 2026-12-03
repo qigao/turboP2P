@@ -101,7 +101,7 @@ static void test_store_node_put_read_round_trip(void) {
   check_int_eq(m3_chunk_receipt_verify_v1(public_key, &receipt),
                M3_CHUNK_RECEIPT_OK);
   check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   &receipt, config.node_id, &cid, &claims.request_id,
+                   &receipt, config.node_id, &cid, claims.request_id.bytes,
                    g_now_ms, 3600u * 1000u),
                M3_CHUNK_RECEIPT_OK);
 

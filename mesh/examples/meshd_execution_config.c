@@ -462,7 +462,7 @@ int meshd_execution_config_validate(
       config->egress_capacity > MESH_MGMT_EXECUTION_EGRESS_MAX_CAPACITY ||
       config->capabilities == 0u ||
       (config->capabilities &
-       ~MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES) != 0u ||
+       ~MESH_MGMT_EXECUTION_NODE_SUPPORTED_CAPABILITIES) != 0u ||
       config->limits.module_bytes == 0u ||
       config->limits.stack_bytes == 0u ||
       config->limits.linear_memory_bytes == 0u ||
@@ -480,8 +480,10 @@ int meshd_execution_config_validate(
     for (index = 0u; index < config->deployment_count; ++index)
       if (config->deployments[index].runtime ==
               MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1 &&
-          config->capabilities !=
-              MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1)
+          config->capabilities != MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1 &&
+          config->capabilities != MESH_MGMT_EXECUTION_INPUT_WASM_CAPABILITIES_V1 &&
+          config->capabilities != MESH_MGMT_EXECUTION_OUTPUT_WASM_CAPABILITIES_V1 &&
+          config->capabilities != MESH_MGMT_EXECUTION_IO_WASM_CAPABILITIES_V1)
         return -1;
   }
   return 0;
@@ -494,19 +496,17 @@ int meshd_execution_config_build_node(
     const uint8_t grant_issuer_key[MESH_MGMT_EXECUTION_DIGEST_SIZE],
     mesh_mgmt_execution_clock_v1_fn clock_now_ms,
     void *clock_context,
-    mesh_mgmt_execution_process_v1_t *execution_process,
     mesh_mgmt_execution_node_config_v1_t *out_config) {
   if (!config || !local_node_id || !result_private_key ||
-      !grant_issuer_key || !clock_now_ms || !execution_process || !out_config ||
+      !grant_issuer_key || !clock_now_ms || !out_config ||
       (config->mode != MESHD_EXECUTION_MODE_PRESTAGED_WASM &&
        config->mode != MESHD_EXECUTION_MODE_PRESTAGED_ISOLATED) ||
       meshd_execution_config_validate(config) != 0)
     return -1;
-  if (meshd_execution_config_build_process(config, execution_process) != 0)
-    return -1;
   memset(out_config, 0, sizeof(*out_config));
   out_config->store_path = config->store_file;
   out_config->store_capacity = config->worker_queue_capacity;
+  out_config->tombstone_capacity = MESH_MGMT_EXECUTION_TOMBSTONE_MAX;
   out_config->deployment_capacity = config->deployment_count;
   out_config->worker_queue_capacity = config->worker_queue_capacity;
   out_config->egress_capacity = config->egress_capacity;
@@ -520,41 +520,21 @@ int meshd_execution_config_build_node(
          sizeof(out_config->grant_issuer_key));
   out_config->host_capabilities = config->capabilities;
   out_config->hard_capabilities =
-      MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES;
+      config->capabilities;
   out_config->host_limits = config->limits;
   out_config->hard_limits = config->limits;
   out_config->worker_generation = MESHD_EXECUTION_WORKER_GENERATION;
   out_config->clock_now_ms = clock_now_ms;
   out_config->clock_context = clock_context;
-  out_config->execute_runner = mesh_mgmt_execution_process_run_v1;
-  out_config->execute_runner_context = execution_process;
+  out_config->process.worker_program=config->worker_program;
+  memcpy(out_config->process.worker_sha256,config->worker_sha256,32u);
+  out_config->process.maximum_worker_bytes=config->maximum_worker_bytes;
+  out_config->process.sandbox_program=config->sandbox_program;
+  memcpy(out_config->process.sandbox_sha256,config->sandbox_sha256,32u);
+  out_config->process.sandbox_args=config->sandbox_args;
+  out_config->process.sandbox_arg_count=config->sandbox_arg_count;
+  out_config->process.maximum_output_bytes=config->maximum_output_bytes;
+  out_config->process.maximum_address_space_bytes=UINT64_C(536870912);
   return 0;
 }
 
-int meshd_execution_config_build_process(
-    const meshd_execution_config_t *config,
-    mesh_mgmt_execution_process_v1_t *execution_process) {
-  mesh_mgmt_execution_process_config_v1_t process_config;
-  if (!config || !execution_process || execution_process->initialized ||
-      (config->mode != MESHD_EXECUTION_MODE_PRESTAGED_WASM &&
-       config->mode != MESHD_EXECUTION_MODE_PRESTAGED_ISOLATED) ||
-      meshd_execution_config_validate(config) != 0)
-    return -1;
-  memset(&process_config, 0, sizeof(process_config));
-  process_config.worker_program = config->worker_program;
-  memcpy(process_config.worker_sha256, config->worker_sha256,
-         sizeof(process_config.worker_sha256));
-  process_config.maximum_worker_bytes = config->maximum_worker_bytes;
-  process_config.sandbox_program = config->sandbox_program;
-  memcpy(process_config.sandbox_sha256, config->sandbox_sha256,
-         sizeof(process_config.sandbox_sha256));
-  process_config.sandbox_args = config->sandbox_args;
-  process_config.sandbox_arg_count = config->sandbox_arg_count;
-  process_config.maximum_output_bytes = config->maximum_output_bytes;
-  process_config.native_capabilities = config->capabilities;
-  return mesh_mgmt_execution_process_init_v1(execution_process,
-                                              &process_config) ==
-                 MESH_MGMT_EXECUTION_RUNNER_OK
-             ? 0
-             : -1;
-}

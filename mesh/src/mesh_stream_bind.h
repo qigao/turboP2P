@@ -3,6 +3,7 @@
 
 #include "mesh_mgmt_crypto.h"
 #include "mesh_stream_codec.h"
+#include "mesh_service_authority.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -18,7 +19,7 @@ extern "C" {
 #define MESH_STREAM_BIND_MAX_TICKETS 4096u
 #define MESH_STREAM_BIND_MAX_TTL_MS 60000u
 
-#define MESH_STREAM_BIND_INIT_SIZE 368u
+#define MESH_STREAM_BIND_INIT_SIZE (368u + MESH_SERVICE_SCOPE_WIRE_SIZE)
 #define MESH_STREAM_BIND_ACCEPT_SIZE 232u
 #define MESH_STREAM_BIND_CONFIRM_SIZE 200u
 
@@ -49,23 +50,39 @@ typedef struct {
   uint8_t stream_id[MESH_STREAM_ID_SIZE];
   uint64_t stream_epoch;
   uint64_t admission_generation;
+  mesh_service_scope_v1_t service;
 } mesh_stream_bind_claims_v1_t;
 
 /**
  * One-time authorization created by the responder and delivered through the
  * authenticated management channel. The random ID is not a bearer secret:
- * use also requires the expected initiator signature.
+ * use also requires the expected initiator signature. The ticket issuer
+ * must supply a service scope already authorized by local policy; neither
+ * negotiated transport features nor caller-requested capabilities grant it.
  */
 typedef struct {
   uint8_t ticket_id[MESH_STREAM_BIND_ID_SIZE];
   mesh_stream_bind_claims_v1_t claims;
+  /* Responder monotonic clock; initiator treats both values as opaque
+   * except for their difference (bounded ticket lifetime). */
   uint64_t issued_at_ms;
   uint64_t expires_at_ms;
 } mesh_stream_bind_ticket_v1_t;
 
+/* Owner-local accepted delivery, never serialized. The original request
+ * start and authorization generation must be captured before sending it;
+ * receiving/replaying a response never extends the request's lifetime. */
+typedef struct {
+  mesh_stream_bind_ticket_v1_t ticket;
+  uint64_t request_started_ms;
+  uint64_t deadline_ms;
+  uint64_t authorization_generation;
+} mesh_stream_bind_requester_ticket_v1_t;
+
 typedef struct {
   size_t capacity;
   uint64_t max_ttl_ms;
+  mesh_service_authorizer_v1_t authority;
 } mesh_stream_bind_store_config_v1_t;
 
 typedef enum {
@@ -77,6 +94,7 @@ typedef enum {
 
 typedef struct {
   mesh_stream_bind_ticket_v1_t ticket;
+  uint64_t authorization_generation;
   uint8_t init_hash[32];
   uint8_t accept_hash[32];
   uint8_t channel_binding[MESH_STREAM_BIND_CHANNEL_BINDING_SIZE];
@@ -88,6 +106,7 @@ typedef struct {
   mesh_stream_bind_store_entry_v1_t *entries;
   size_t capacity;
   uint64_t max_ttl_ms;
+  mesh_service_authorizer_v1_t authority;
 } mesh_stream_bind_store_v1_t;
 
 typedef enum {
@@ -113,6 +132,33 @@ mesh_stream_bind_result_t
 mesh_stream_bind_ticket_issue_v1(mesh_stream_bind_store_v1_t *store,
                                  const mesh_stream_bind_claims_v1_t *claims, uint64_t now_ms,
                                  uint64_t ttl_ms, mesh_stream_bind_ticket_v1_t *out_ticket);
+
+/* Authority callback is mandatory, returns one stable local grant generation.
+ * The responder's consumed ticket remains a tombstone until expiry; verify its
+ * original grant before any subsequent TLS channel data operation. */
+/* Project the exact canonical service claim from valid ticket claims. */
+int mesh_stream_bind_service_claim_v1(const mesh_stream_bind_claims_v1_t *claims,
+    mesh_service_claim_v1_t *out);
+uint64_t mesh_stream_bind_authorization_v1(
+    const mesh_service_authorizer_v1_t *authority,const mesh_stream_bind_claims_v1_t *claims);
+/* Called only after matching the authenticated ticket delivery to the exact
+ * original request. Uses the requester's local monotonic clock exclusively.
+ * The caller supplies the original (not newly observed) grant generation. */
+mesh_stream_bind_result_t mesh_stream_bind_requester_ticket_accept_v1(
+    const mesh_stream_bind_ticket_v1_t *ticket,
+    const mesh_service_authorizer_v1_t *authority,uint64_t original_authorization_generation,
+    uint64_t request_started_ms,uint64_t now_ms,
+    mesh_stream_bind_requester_ticket_v1_t *out);
+/* Verify that a responder-owned ticket is still eligible to be delivered.
+ * Revocation zeros the authorization generation even for a consumed ticket. */
+int mesh_stream_bind_ticket_issued_v1(mesh_stream_bind_store_v1_t *store,
+                                    const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms);
+int mesh_stream_bind_ticket_current_v1(mesh_stream_bind_store_v1_t *store,
+                                       const mesh_stream_bind_ticket_v1_t *ticket,uint64_t now_ms);
+
+/* An active challenge belongs to exactly one transcript, not just a ticket ID. */
+int mesh_stream_bind_ticket_challenge_current_v1(mesh_stream_bind_store_v1_t *store,
+    const mesh_stream_bind_ticket_v1_t *ticket,const uint8_t channel_binding[32],uint64_t now_ms);
 
 size_t mesh_stream_bind_ticket_sweep_v1(mesh_stream_bind_store_v1_t *store, uint64_t now_ms);
 

@@ -1,15 +1,13 @@
 #include "mesh_control_agent.h"
 
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
+#include <core/clock.h>
+#include <threads/threads.h>
+#include "mesh_mgmt_crypto.h"
 
-#include <ctype.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-
-static mesh_control_result_t
-agent_authorize_transport(void *context,
-                          const char peer_certificate_sha256[CORO_TLS_PEER_CERT_SHA256_CAPACITY]);
 
 static int bytes_zero(const uint8_t *bytes, size_t size) {
   uint8_t aggregate = 0u;
@@ -25,20 +23,18 @@ static int durability_config_valid(const mesh_control_agent_config_v1_t *config)
   const mesh_control_wal_config_v1_t *wal;
   int checkpoint_disabled;
   int checkpoint_enabled;
-  if (!config || config->durability_enabled > 1u)
+  if (!config)
     return 0;
-  if (!config->durability_enabled)
-    return config->checkpoint_path == NULL && config->checkpoint_interval_records == 0u;
   wal = &config->wal;
   checkpoint_disabled =
       config->checkpoint_path == NULL && config->checkpoint_interval_records == 0u;
   checkpoint_enabled = config->checkpoint_path != NULL && config->checkpoint_path[0] != '\0' &&
-                       turbo_fs_path_is_absolute(config->checkpoint_path) &&
+                       fs_path_is_absolute(config->checkpoint_path) &&
                        config->checkpoint_interval_records != 0u &&
                        config->checkpoint_interval_records < wal->record_capacity &&
                        wal->byte_capacity >= MESH_CONTROL_WAL_FILE_HEADER_SIZE_V1 +
                                                  2u * MESH_CONTROL_WAL_MAX_RECORD_SIZE_V1;
-  return wal->path && wal->path[0] != '\0' && turbo_fs_path_is_absolute(wal->path) &&
+  return wal->path && wal->path[0] != '\0' && fs_path_is_absolute(wal->path) &&
          wal->record_capacity != 0u && wal->record_capacity <= MESH_CONTROL_WAL_MAX_RECORDS_V1 &&
          wal->byte_capacity != 0u && wal->byte_capacity <= MESH_CONTROL_WAL_MAX_FILE_SIZE_V1 &&
          !bytes_zero(wal->authentication_key, sizeof(wal->authentication_key)) &&
@@ -54,34 +50,6 @@ static int durability_config_valid(const mesh_control_agent_config_v1_t *config)
          memcmp(wal->session_id, config->owner.replay_binding.session_id,
                 sizeof(wal->session_id)) == 0 &&
          (checkpoint_disabled || checkpoint_enabled);
-}
-
-static int digest_string_valid(const char *value) {
-  size_t index;
-  if (value == NULL || strlen(value) != 71u || memcmp(value, "sha256:", 7u) != 0)
-    return 0;
-  for (index = 7u; index < 71u; ++index) {
-    if (!isxdigit((unsigned char)value[index]) || (value[index] >= 'A' && value[index] <= 'F'))
-      return 0;
-  }
-  return 1;
-}
-
-static int tls_alpn_valid(const turbo_tls_server_config_t *tls) {
-  size_t index;
-  int has_h2 = 0;
-  int has_http1 = 0;
-  if (tls == NULL || tls->alpn_protos == NULL || tls->alpn_proto_count == 0u)
-    return 0;
-  for (index = 0u; index < tls->alpn_proto_count; ++index) {
-    if (tls->alpn_protos[index] == NULL)
-      return 0;
-    if (strcmp(tls->alpn_protos[index], "h2") == 0)
-      has_h2 = 1;
-    else if (strcmp(tls->alpn_protos[index], "http/1.1") == 0)
-      has_http1 = 1;
-  }
-  return has_h2 && has_http1;
 }
 
 static int status_limits_valid(const mesh_control_agent_config_v1_t *config) {
@@ -151,13 +119,8 @@ static int config_valid(const mesh_control_agent_config_v1_t *config) {
       (config->max_provider_completions_per_poll == 0u ||
        config->max_provider_starts_per_poll == 0u))
     provider_config_valid = 0;
-  return config->host != NULL && config->host[0] != '\0' &&
-         strlen(config->host) <= MESH_CONTROL_AGENT_HOST_MAX_V1 && config->tls != NULL &&
-         config->tls->size == sizeof(turbo_tls_server_config_t) && config->tls->cert_file != NULL &&
-         config->tls->key_file != NULL && config->tls->ca_file != NULL &&
-         config->tls->client_auth == TURBO_TLS_CLIENT_AUTH_REQUIRED &&
-         tls_alpn_valid(config->tls) &&
-         digest_string_valid(config->controller_tls_certificate_sha256) &&
+  return !bytes_zero(config->controller_node_id, sizeof(config->controller_node_id)) &&
+         config->max_provider_completions_per_poll != 0u &&
          config->controller_certificate_serial != 0u && config->channel_capacity != 0u &&
          config->channel_retained_bytes != 0u && config->channel_max_payload != 0u &&
          config->max_commands_per_poll != 0u && provider_config_valid &&
@@ -167,222 +130,6 @@ static int config_valid(const mesh_control_agent_config_v1_t *config) {
          (config->controller_permissions & MESH_CONTROL_PERMISSION_MANAGE) != 0u &&
          (config->controller_permissions & ~MESH_CONTROL_PERMISSION_KNOWN_V1) == 0u &&
          mesh_control_node_policy_validate_v1(&config->node_policy) == MESH_CONTROL_OK;
-}
-
-static int parse_size_query(const char *value, size_t *out_value) {
-  size_t parsed = 0u;
-  const unsigned char *cursor = (const unsigned char *)value;
-  if (value == NULL || value[0] == '\0' || out_value == NULL)
-    return 0;
-  while (*cursor != '\0') {
-    size_t digit;
-    if (*cursor < '0' || *cursor > '9')
-      return 0;
-    digit = (size_t)(*cursor - '0');
-    if (parsed > (SIZE_MAX - digit) / 10u)
-      return 0;
-    parsed = parsed * 10u + digit;
-    ++cursor;
-  }
-  *out_value = parsed;
-  return 1;
-}
-
-static int parse_u64_query(const char *value, uint64_t *out_value) {
-  uint64_t parsed = 0u;
-  const unsigned char *cursor = (const unsigned char *)value;
-  if (value == NULL || value[0] == '\0' || out_value == NULL)
-    return 0;
-  while (*cursor != '\0') {
-    uint64_t digit;
-    if (*cursor < '0' || *cursor > '9')
-      return 0;
-    digit = (uint64_t)(*cursor - '0');
-    if (parsed > (UINT64_MAX - digit) / 10u)
-      return 0;
-    parsed = parsed * 10u + digit;
-    ++cursor;
-  }
-  *out_value = parsed;
-  return 1;
-}
-
-static int parse_hex_id(const char *value, uint8_t output[MESH_CONTROL_ID_SIZE]) {
-  size_t index;
-  if (!value || !output || strlen(value) != MESH_CONTROL_ID_SIZE * 2u)
-    return 0;
-  for (index = 0u; index < MESH_CONTROL_ID_SIZE; ++index) {
-    unsigned char high = (unsigned char)value[index * 2u];
-    unsigned char low = (unsigned char)value[index * 2u + 1u];
-    uint8_t high_value;
-    uint8_t low_value;
-    if (!((high >= '0' && high <= '9') || (high >= 'a' && high <= 'f')) ||
-        !((low >= '0' && low <= '9') || (low >= 'a' && low <= 'f'))) {
-      return 0;
-    }
-    high_value = high <= '9' ? (uint8_t)(high - '0') : (uint8_t)(high - 'a' + 10u);
-    low_value = low <= '9' ? (uint8_t)(low - '0') : (uint8_t)(low - 'a' + 10u);
-    output[index] = (uint8_t)((high_value << 4u) | low_value);
-  }
-  return 1;
-}
-
-static int agent_request_observe_authorized(mesh_control_agent_v1_t *agent, const Req *req) {
-  char peer_certificate_sha256[CORO_TLS_PEER_CERT_SHA256_CAPACITY];
-  if (agent == NULL || req == NULL)
-    return 0;
-  memset(peer_certificate_sha256, 0, sizeof(peer_certificate_sha256));
-  return req_get_verified_tls_peer_certificate_sha256(req, peer_certificate_sha256) == 0 &&
-         agent_authorize_transport(agent, peer_certificate_sha256) == MESH_CONTROL_OK &&
-         (agent->config.controller_permissions & MESH_CONTROL_PERMISSION_OBSERVE) != 0u &&
-         (agent->config.node_policy.local_permissions & MESH_CONTROL_PERMISSION_OBSERVE) != 0u;
-}
-
-static void mesh_control_agent_status_handler(Req *req, Res *res) {
-  mesh_control_agent_v1_t *agent;
-  const char *generation_text;
-  const char *resource_offset_text;
-  const char *operation_offset_text;
-  uint64_t generation = 0u;
-  size_t resource_offset = 0u;
-  size_t operation_offset = 0u;
-  size_t output_capacity;
-  size_t output_size = 0u;
-  uint8_t *output;
-  mesh_control_result_t result;
-
-  agent = req == NULL || req->app == NULL ? NULL
-                                          : (mesh_control_agent_v1_t *)iris_app_lookup_rpc_context(
-                                                req->app, MESH_CONTROL_AGENT_STATUS_PATH_V1);
-  if (agent == NULL || agent->running == 0u) {
-    reply(res, 503, "text/plain", NULL, 0u);
-    return;
-  }
-  if (!agent_request_observe_authorized(agent, req)) {
-    reply(res, 403, "text/plain", NULL, 0u);
-    return;
-  }
-  generation_text = get_query(req, "generation");
-  resource_offset_text = get_query(req, "resource_offset");
-  operation_offset_text = get_query(req, "operation_offset");
-  if ((generation_text != NULL && !parse_u64_query(generation_text, &generation)) ||
-      (resource_offset_text != NULL && !parse_size_query(resource_offset_text, &resource_offset)) ||
-      (operation_offset_text != NULL &&
-       !parse_size_query(operation_offset_text, &operation_offset)) ||
-      (generation == 0u && (resource_offset != 0u || operation_offset != 0u))) {
-    reply(res, 400, "text/plain", NULL, 0u);
-    return;
-  }
-  output_capacity =
-      MESH_CONTROL_STATUS_HEADER_SIZE_V1 +
-      agent->config.status_page_resource_limit * MESH_CONTROL_STATUS_RESOURCE_RECORD_SIZE_V1 +
-      agent->config.status_page_operation_limit * MESH_CONTROL_STATUS_OPERATION_RECORD_SIZE_V1;
-  output = (uint8_t *)malloc(output_capacity);
-  if (output == NULL) {
-    reply(res, 503, "text/plain", NULL, 0u);
-    return;
-  }
-  result = mesh_control_agent_status_page_v1(agent, generation, resource_offset, operation_offset,
-                                             output, output_capacity, &output_size);
-  if (result == MESH_CONTROL_OK)
-    reply(res, 200, MESH_CONTROL_STATUS_MIME_V1, output, output_size);
-  else if (result == MESH_CONTROL_CONFLICT)
-    reply(res, 409, "text/plain", NULL, 0u);
-  else if (result == MESH_CONTROL_INVALID_ARG)
-    reply(res, 400, "text/plain", NULL, 0u);
-  else
-    reply(res, 503, "text/plain", NULL, 0u);
-  free(output);
-}
-
-static void mesh_control_agent_events_handler(Req *req, Res *res) {
-  mesh_control_agent_v1_t *agent;
-  const char *cursor_text;
-  uint64_t cursor = 0u;
-  size_t output_capacity;
-  size_t output_size = 0u;
-  uint8_t *output;
-  mesh_control_result_t result;
-
-  agent = req == NULL || req->app == NULL ? NULL
-                                          : (mesh_control_agent_v1_t *)iris_app_lookup_rpc_context(
-                                                req->app, MESH_CONTROL_AGENT_EVENTS_PATH_V1);
-  if (agent == NULL || agent->running == 0u) {
-    reply(res, 503, "text/plain", NULL, 0u);
-    return;
-  }
-  if (!agent_request_observe_authorized(agent, req)) {
-    reply(res, 403, "text/plain", NULL, 0u);
-    return;
-  }
-  cursor_text = get_query(req, "cursor");
-  if (cursor_text != NULL && !parse_u64_query(cursor_text, &cursor)) {
-    reply(res, 400, "text/plain", NULL, 0u);
-    return;
-  }
-  output_capacity = MESH_CONTROL_EVENT_HEADER_SIZE_V1 +
-                    agent->config.status_event_limit * MESH_CONTROL_EVENT_RECORD_SIZE_V1;
-  output = (uint8_t *)malloc(output_capacity);
-  if (output == NULL) {
-    reply(res, 503, "text/plain", NULL, 0u);
-    return;
-  }
-  result = mesh_control_agent_event_page_v1(agent, cursor, output, output_capacity, &output_size);
-  if (result == MESH_CONTROL_OK)
-    reply(res, 200, MESH_CONTROL_EVENT_MIME_V1, output, output_size);
-  else if (result == MESH_CONTROL_CONFLICT)
-    reply(res, 409, "text/plain", NULL, 0u);
-  else if (result == MESH_CONTROL_INVALID_ARG)
-    reply(res, 400, "text/plain", NULL, 0u);
-  else
-    reply(res, 503, "text/plain", NULL, 0u);
-  free(output);
-}
-
-static void mesh_control_agent_receipts_handler(Req *req, Res *res) {
-  mesh_control_agent_v1_t *agent;
-  const char *operation_id_text;
-  uint8_t operation_id[MESH_CONTROL_ID_SIZE];
-  uint8_t output[MESH_CONTROL_RECEIPT_SIZE_V1];
-  size_t output_size = 0u;
-  mesh_control_result_t result;
-
-  agent = req == NULL || req->app == NULL ? NULL
-                                          : (mesh_control_agent_v1_t *)iris_app_lookup_rpc_context(
-                                                req->app, MESH_CONTROL_AGENT_RECEIPTS_PATH_V1);
-  if (!agent || !agent->running) {
-    reply(res, 503, "text/plain", NULL, 0u);
-    return;
-  }
-  if (!agent_request_observe_authorized(agent, req)) {
-    reply(res, 403, "text/plain", NULL, 0u);
-    return;
-  }
-  operation_id_text = get_query(req, "operation_id");
-  if (!parse_hex_id(operation_id_text, operation_id)) {
-    reply(res, 400, "text/plain", NULL, 0u);
-    return;
-  }
-  result = mesh_control_agent_receipt_v1(agent, operation_id, output, &output_size);
-  if (result == MESH_CONTROL_OK)
-    reply(res, 200, MESH_CONTROL_RECEIPT_MIME_V1, output, output_size);
-  else if (result == MESH_CONTROL_EMPTY)
-    reply(res, 404, "text/plain", NULL, 0u);
-  else if (result == MESH_CONTROL_INVALID_ARG)
-    reply(res, 400, "text/plain", NULL, 0u);
-  else
-    reply(res, 503, "text/plain", NULL, 0u);
-}
-
-static mesh_control_result_t
-agent_authorize_transport(void *context,
-                          const char peer_certificate_sha256[CORO_TLS_PEER_CERT_SHA256_CAPACITY]) {
-  mesh_control_agent_v1_t *agent = (mesh_control_agent_v1_t *)context;
-  if (agent == NULL || peer_certificate_sha256 == NULL)
-    return MESH_CONTROL_INVALID_ARG;
-  return strcmp(agent->controller_tls_certificate_sha256, peer_certificate_sha256) == 0
-             ? MESH_CONTROL_OK
-             : MESH_CONTROL_CONFLICT;
 }
 
 static mesh_control_result_t
@@ -395,8 +142,9 @@ agent_authorize_message(void *context, const mesh_mgmt_verified_envelope_v1_t *v
   mesh_control_function_spec_v1_t function_spec;
   uint64_t now_ms;
 
-  (void)verified;
-  if (agent == NULL || envelope == NULL || (body_size != 0u && body == NULL))
+  if (agent == NULL || !verified || envelope == NULL ||
+      envelope->kind != MESH_CONTROL_MESSAGE_INTENT ||
+      (body_size != 0u && body == NULL))
     return MESH_CONTROL_INVALID_ARG;
   now_ms = agent->config.now_ms(agent->config.now_context);
   if (memcmp(envelope->mesh_id, agent->config.owner.mesh_id, sizeof(envelope->mesh_id)) != 0 ||
@@ -407,6 +155,10 @@ agent_authorize_message(void *context, const mesh_mgmt_verified_envelope_v1_t *v
       memcmp(envelope->origin_node_id, agent->config.controller_node_id,
              sizeof(envelope->origin_node_id)) != 0 ||
       envelope->certificate_serial != agent->config.controller_certificate_serial ||
+      envelope->principal_epoch != agent->config.owner.replay_binding.principal_epoch ||
+      envelope->incarnation != agent->config.owner.replay_binding.incarnation ||
+      memcmp(envelope->session_id, agent->config.owner.replay_binding.session_id,
+             sizeof(envelope->session_id)) != 0 ||
       now_ms < envelope->issued_at_ms || now_ms >= envelope->expires_at_ms) {
     return MESH_CONTROL_CONFLICT;
   }
@@ -462,6 +214,27 @@ agent_authorize_message(void *context, const mesh_mgmt_verified_envelope_v1_t *v
                : MESH_CONTROL_CONFLICT;
   }
   return MESH_CONTROL_OK;
+}
+
+mesh_control_result_t mesh_control_agent_ingest_v1(mesh_control_agent_v1_t *agent,
+    const uint8_t *frame, size_t frame_size) {
+  mesh_mgmt_verified_envelope_v1_t verified;
+  mesh_control_envelope_v1_t envelope;
+  const uint8_t *body = NULL;
+  size_t body_size = 0u;
+  if (!agent || !agent->running || !frame || !frame_size ||
+      frame_size > MESH_MGMT_FRAME_MAX) return MESH_CONTROL_INVALID_ARG;
+  if (agent->stopping) return MESH_CONTROL_CLOSED;
+  if (agent->persistence_fault) return MESH_CONTROL_INVALID_STATE;
+  if (mesh_mgmt_envelope_verify_v1(frame, frame_size, &verified) != MESH_MGMT_ENVELOPE_OK ||
+      verified.frame.kind != MESH_MGMT_KIND_CONTROL_FRAME ||
+      mesh_control_mmp_payload_decode_v1(&verified, &envelope, &body, &body_size) !=
+          MESH_CONTROL_MMP_OK)
+    return MESH_CONTROL_UNAUTHORIZED;
+  mesh_control_result_t result = agent_authorize_message(agent, &verified, &envelope, body, body_size);
+  if (result != MESH_CONTROL_OK) return result;
+  return mesh_control_channel_try_push_signed_v1(&agent->inbound, &envelope, body,
+                                                 body_size, frame, frame_size);
 }
 
 static size_t agent_find_network_record(
@@ -966,16 +739,6 @@ static mesh_control_result_t agent_poll_volatile_network_provider(
 }
 
 static void cleanup_started_agent(mesh_control_agent_v1_t *agent) {
-  if (agent->listener != NULL) {
-    coro_socket_destroy(agent->listener);
-    agent->listener = NULL;
-  }
-  if (agent->app != NULL) {
-    (void)iris_app_unbind_rpc_context(agent->app, MESH_CONTROL_AGENT_STATUS_PATH_V1, agent);
-    (void)iris_app_unbind_rpc_context(agent->app, MESH_CONTROL_AGENT_EVENTS_PATH_V1, agent);
-    (void)iris_app_unbind_rpc_context(agent->app, MESH_CONTROL_AGENT_RECEIPTS_PATH_V1, agent);
-  }
-  mesh_control_iris_destroy_v1(&agent->iris);
   if (agent->wal_worker_initialized) {
     mesh_control_wal_worker_destroy_v1(&agent->wal_worker);
     agent->wal_worker_initialized = 0u;
@@ -995,15 +758,6 @@ static void cleanup_started_agent(mesh_control_agent_v1_t *agent) {
   agent->network_operation_scan = NULL;
   mesh_control_owner_destroy_v1(&agent->owner);
   mesh_control_channel_destroy_v1(&agent->inbound);
-  if (agent->app != NULL) {
-    iris_app_destroy(agent->app);
-    agent->app = NULL;
-  }
-  if (agent->context != NULL) {
-    coro_context_stop(agent->context);
-    coro_context_destroy(agent->context);
-    agent->context = NULL;
-  }
 }
 
 static int agent_recover_wal_record(void *context,
@@ -1093,19 +847,12 @@ static mesh_control_result_t agent_recover_function_operations(mesh_control_agen
 
 mesh_control_result_t mesh_control_agent_start_v1(mesh_control_agent_v1_t *agent,
                                                   const mesh_control_agent_config_v1_t *config) {
-  mesh_control_iris_config_v1_t iris_config;
   mesh_control_wal_worker_config_v1_t wal_worker_config;
 
   if (agent == NULL || agent->running != 0u || !config_valid(config))
     return MESH_CONTROL_INVALID_ARG;
   memset(agent, 0, sizeof(*agent));
   agent->config = *config;
-  memcpy(agent->host, config->host, strlen(config->host) + 1u);
-  memcpy(agent->controller_tls_certificate_sha256, config->controller_tls_certificate_sha256,
-         CORO_TLS_PEER_CERT_SHA256_CAPACITY);
-  agent->config.host = agent->host;
-  agent->config.controller_tls_certificate_sha256 = agent->controller_tls_certificate_sha256;
-
   if (mesh_control_channel_init_v1(&agent->inbound, config->channel_capacity,
                                    config->channel_retained_bytes,
                                    config->channel_max_payload) != MESH_CONTROL_OK)
@@ -1142,7 +889,7 @@ mesh_control_result_t mesh_control_agent_start_v1(mesh_control_agent_v1_t *agent
       agent->network_provider_initialized = 1u;
     }
   }
-  if (config->durability_enabled) {
+  {
     mesh_control_snapshot_page_info_v1_t checkpoint_page = {0};
     mesh_control_wal_worker_stats_v1_t wal_stats;
     memset(&wal_worker_config, 0, sizeof(wal_worker_config));
@@ -1175,31 +922,6 @@ mesh_control_result_t mesh_control_agent_start_v1(mesh_control_agent_v1_t *agent
   if (agent_recover_function_operations(agent) != MESH_CONTROL_OK)
     goto failed;
   if (agent_restore_network_runtime(agent) != MESH_CONTROL_OK)
-    goto failed;
-  agent->app = iris_app_create();
-  agent->context = coro_context_create(NULL);
-  if (agent->app == NULL || agent->context == NULL)
-    goto failed;
-  memset(&iris_config, 0, sizeof(iris_config));
-  iris_config.inbound = &agent->inbound;
-  iris_config.authorize_transport = agent_authorize_transport;
-  iris_config.admit = agent_authorize_message;
-  iris_config.auth_context = agent;
-  if (mesh_control_iris_register_v1(&agent->iris, agent->app, &iris_config) != MESH_CONTROL_OK)
-    goto failed;
-  if (iris_app_bind_rpc_context(agent->app, MESH_CONTROL_AGENT_STATUS_PATH_V1, agent) != 0)
-    goto failed;
-  if (iris_app_bind_rpc_context(agent->app, MESH_CONTROL_AGENT_EVENTS_PATH_V1, agent) != 0)
-    goto failed;
-  if (iris_app_bind_rpc_context(agent->app, MESH_CONTROL_AGENT_RECEIPTS_PATH_V1, agent) != 0)
-    goto failed;
-  iris_app_get(agent->app, MESH_CONTROL_AGENT_STATUS_PATH_V1, mesh_control_agent_status_handler);
-  iris_app_get(agent->app, MESH_CONTROL_AGENT_EVENTS_PATH_V1, mesh_control_agent_events_handler);
-  iris_app_get(agent->app, MESH_CONTROL_AGENT_RECEIPTS_PATH_V1,
-               mesh_control_agent_receipts_handler);
-  agent->listener =
-      iris_server_start_tls_on(agent->app, agent->context, agent->host, config->port, config->tls);
-  if (agent->listener == NULL)
     goto failed;
   agent->running = 1u;
   return MESH_CONTROL_OK;
@@ -1611,8 +1333,7 @@ mesh_control_result_t mesh_control_agent_poll_v1(mesh_control_agent_v1_t *agent,
   if (agent == NULL || agent->running == 0u || out_processed == NULL)
     return MESH_CONTROL_INVALID_ARG;
   *out_processed = 0u;
-  if (coro_context_current() != agent->context)
-    (void)coro_context_run(agent->context, TURBO_RUN_NOWAIT);
+  if (agent->stopping) return MESH_CONTROL_CLOSED;
   now_ms = agent->config.now_ms(agent->config.now_context);
   if (agent->network_provider_initialized &&
       (agent->network_provider_restore_pending ||
@@ -1685,9 +1406,20 @@ mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent)
   mesh_control_result_t result;
   if (agent == NULL || agent->running == 0u)
     return MESH_CONTROL_INVALID_ARG;
-  (void)mesh_control_iris_close_v1(&agent->iris);
+  agent->stopping = 1u;
   (void)mesh_control_channel_close_v1(&agent->inbound);
-  drain_started_at_ms = turbo_monotonic_ms();
+  drain_started_at_ms = monotonic_ms();
+  /* Drain an accepted WAL write before closing its provider. Do not prepare
+   * additional queued commands once admission is closed. */
+  while (agent->owner.preparation_active || agent->checkpoint_persisting) {
+    size_t progress = 0u;
+    result = agent_poll_durable_commands(agent, agent->config.now_ms(agent->config.now_context),
+                                         0u, &progress);
+    if (result != MESH_CONTROL_OK) return result;
+    if (monotonic_ms() - drain_started_at_ms >= agent->config.shutdown_drain_timeout_ms)
+      return MESH_CONTROL_TIMEOUT;
+    if (progress == 0u) sleep_ms(1u);
+  }
 
   while (agent->network_provider_initialized &&
          (agent->network_provider_restore_pending ||
@@ -1696,11 +1428,11 @@ mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent)
     result = agent_poll_network_provider_restore(agent, &restore_progress);
     if (result != MESH_CONTROL_OK)
       return result;
-    if (turbo_monotonic_ms() - drain_started_at_ms >=
+    if (monotonic_ms() - drain_started_at_ms >=
         agent->config.shutdown_drain_timeout_ms)
       return MESH_CONTROL_INVALID_STATE;
     if (restore_progress == 0u)
-      turbo_sleep_ms(1u);
+      sleep_ms(1u);
   }
 
   if (agent->wal_worker_initialized) {
@@ -1721,10 +1453,10 @@ mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent)
                                            0u, &processed);
       if (result != MESH_CONTROL_OK)
         return result;
-      if (turbo_monotonic_ms() - drain_started_at_ms >= agent->config.shutdown_drain_timeout_ms) {
+      if (monotonic_ms() - drain_started_at_ms >= agent->config.shutdown_drain_timeout_ms) {
         return MESH_CONTROL_INVALID_STATE;
       }
-      turbo_sleep_ms(1u);
+      sleep_ms(1u);
     }
   } else if (agent->network_provider_initialized) {
     while (agent->network_provider_active ||
@@ -1735,11 +1467,11 @@ mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent)
           &network_progress);
       if (result != MESH_CONTROL_OK)
         return result;
-      if (turbo_monotonic_ms() - drain_started_at_ms >=
+      if (monotonic_ms() - drain_started_at_ms >=
           agent->config.shutdown_drain_timeout_ms)
         return MESH_CONTROL_INVALID_STATE;
       if (network_progress == 0u)
-        turbo_sleep_ms(1u);
+        sleep_ms(1u);
     }
   }
 
@@ -1766,11 +1498,11 @@ mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent)
         return MESH_CONTROL_INVALID_STATE;
       if (mesh_control_reconciler_is_drained_v1(&agent->function_reconciler))
         break;
-      if (turbo_monotonic_ms() - drain_started_at_ms >= agent->config.shutdown_drain_timeout_ms) {
+      if (monotonic_ms() - drain_started_at_ms >= agent->config.shutdown_drain_timeout_ms) {
         return MESH_CONTROL_INVALID_STATE;
       }
       if (durable_progress == 0u && shutdown_progress == 0u)
-        turbo_sleep_ms(1u);
+        sleep_ms(1u);
     }
   }
 
@@ -1784,10 +1516,10 @@ mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent)
     agent->network_provider.ops.close(agent->network_provider.context);
     while (!agent->network_provider.ops.is_drained(
         agent->network_provider.context)) {
-      if (turbo_monotonic_ms() - drain_started_at_ms >=
+      if (monotonic_ms() - drain_started_at_ms >=
           agent->config.shutdown_drain_timeout_ms)
         return MESH_CONTROL_INVALID_STATE;
-      turbo_sleep_ms(1u);
+      sleep_ms(1u);
     }
     agent->network_provider_initialized = 0u;
   }
@@ -1802,10 +1534,10 @@ mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent)
                                            0u, &processed);
       if (result != MESH_CONTROL_OK)
         return result;
-      if (turbo_monotonic_ms() - drain_started_at_ms >= agent->config.shutdown_drain_timeout_ms) {
+      if (monotonic_ms() - drain_started_at_ms >= agent->config.shutdown_drain_timeout_ms) {
         return MESH_CONTROL_INVALID_STATE;
       }
-      turbo_sleep_ms(1u);
+      sleep_ms(1u);
     }
   }
 
@@ -1813,17 +1545,6 @@ mesh_control_result_t mesh_control_agent_stop_v1(mesh_control_agent_v1_t *agent)
       mesh_control_wal_worker_shutdown_v1(&agent->wal_worker) != MESH_CONTROL_WAL_WORKER_OK) {
     return MESH_CONTROL_INVALID_STATE;
   }
-  if (agent->listener != NULL) {
-    coro_socket_destroy(agent->listener);
-    agent->listener = NULL;
-  }
-  coro_context_stop(agent->context);
-  while (coro_context_alive(agent->context) &&
-         turbo_monotonic_ms() - drain_started_at_ms < agent->config.shutdown_drain_timeout_ms) {
-    (void)coro_context_run(agent->context, TURBO_RUN_ONCE);
-  }
-  if (coro_context_alive(agent->context))
-    return MESH_CONTROL_INVALID_STATE;
   agent->running = 0u;
   cleanup_started_agent(agent);
   memset(agent, 0, sizeof(*agent));
@@ -1908,7 +1629,7 @@ mesh_control_agent_receipt_v1(mesh_control_agent_v1_t *agent,
   if (!agent || !agent->running || !operation_id || !output || !out_size)
     return MESH_CONTROL_INVALID_ARG;
   *out_size = 0u;
-  if (!agent->wal_worker_initialized)
+  if (!agent->wal_worker_initialized || agent->persistence_fault)
     return MESH_CONTROL_INVALID_STATE;
   memset(&receipt, 0, sizeof(receipt));
   result = mesh_control_state_get_operation_v1(mesh_control_owner_state_v1(&agent->owner),

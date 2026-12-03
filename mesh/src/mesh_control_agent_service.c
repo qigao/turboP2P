@@ -1,6 +1,6 @@
 #include "mesh_control_agent_service.h"
 
-#include "platform.h"
+#include "mesh_mgmt_crypto.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -39,7 +39,7 @@ static mesh_control_result_t real_ingest(void *context, const uint8_t *frame,
                                          size_t frame_size) {
   mesh_control_agent_v1_t *agent = (mesh_control_agent_v1_t *)context;
   if (!agent || !agent->running) return MESH_CONTROL_INVALID_STATE;
-  return mesh_control_iris_receive_frame_v1(&agent->iris, frame, frame_size);
+  return mesh_control_agent_ingest_v1(agent, frame, frame_size);
 }
 
 static mesh_control_result_t real_receipt(
@@ -300,7 +300,8 @@ mesh_control_result_t mesh_control_agent_service_init_http_v1(
     const mesh_control_agent_service_config_v1_t *identity_config) {
   mesh_control_agent_service_config_v1_t config;
   if (!agent || !agent->running || !http_client || !http_client->initialized ||
-      !identity_config)
+      !identity_config || !agent->wal_worker_initialized ||
+      !mesh_mgmt_crypto_equal_32(identity_config->node_id, agent->config.owner.node_id))
     return MESH_CONTROL_INVALID_ARG;
   config = *identity_config;
   config.exchange = real_exchange;
@@ -354,43 +355,6 @@ mesh_control_result_t mesh_control_agent_service_close_v1(
   if (!service || !service->initialized) return MESH_CONTROL_INVALID_ARG;
   service->accepting = 0u;
   service->state = MESH_CONTROL_AGENT_SERVICE_CLOSED;
-  return MESH_CONTROL_OK;
-}
-
-mesh_control_result_t mesh_control_agent_service_rotate_certificate_v1(
-    mesh_control_agent_service_v1_t *service,
-    mesh_control_agent_http_client_v1_t *http_client,
-    const mesh_certificate_lifecycle_v1_t *lifecycle,
-    const turbo_tls_client_config_t *tls_template) {
-  turbo_tls_client_config_t tls;
-  uint64_t now_ms;
-  mesh_control_result_t result;
-  if (!service || !service->initialized || !service->accepting ||
-      !http_client || !http_client->initialized || !lifecycle ||
-      !lifecycle->initialized ||
-      lifecycle->role != MESH_CERTIFICATE_ROLE_CLIENT_V1 || !tls_template ||
-      lifecycle->policy_generation <= service->certificate_policy_generation)
-    return MESH_CONTROL_INVALID_ARG;
-  now_ms = service->config.now_ms(service->config.now_context);
-  if (!lifecycle->current.configured ||
-      now_ms < lifecycle->current.not_before_ms ||
-      now_ms >= lifecycle->current.expires_at_ms)
-    return MESH_CONTROL_UNAUTHORIZED;
-  tls = *tls_template;
-  tls.cert_file = lifecycle->current.certificate_file;
-  tls.key_file = lifecycle->current.private_key_file;
-  tls.verify_peer = 1;
-  result = mesh_control_agent_http_client_reload_tls_v1(http_client, &tls);
-  if (result != MESH_CONTROL_OK) return result;
-  memcpy(service->config.tls_certificate_sha256,
-         lifecycle->current.certificate_sha256,
-         sizeof(service->config.tls_certificate_sha256));
-  service->config.certificate_serial = lifecycle->current.serial;
-  service->config.certificate_policy_generation =
-      lifecycle->policy_generation;
-  service->certificate_policy_generation = lifecycle->policy_generation;
-  service->counters.certificate_rotations++;
-  disconnect(service);
   return MESH_CONTROL_OK;
 }
 

@@ -1,6 +1,6 @@
 #include "mesh_mgmt_p2p_security.h"
 
-#include <salts/crypto.h>
+#include <crypto/sha256.h>
 
 #include <string.h>
 #include <time.h>

@@ -6,11 +6,20 @@
 #ifndef TUNNEL_TYPES_H
 #define TUNNEL_TYPES_H
 
+/* Address-family constants and network byte order, not socket ownership. */
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#endif
+
 #include "turbo_tunnel.h"
 #include <cnet/cnet.h>
-#include <salts/thread.h>
-#include <salts/clock.h>
-#include <fmt.h>
+#include <threads/threads.h>
+#include <core/clock.h>
+#include <core/fmt.h>
 
 /* =============================================================================
  * Internal Markers
@@ -219,6 +228,7 @@ struct tunnel_proxy_s {
     cnet_client client;
     tunnel_proxy_conn_t *connections;
     size_t connection_count;
+    uint32_t receive_timeout_ms; /* Application read deadline, independent of TLS shutdown. */
     int polling;
     int stop_requested;
 
@@ -351,7 +361,7 @@ struct tunnel_s {
     int stopping;
 
     /* Thread safety */
-    salts_mutex_t mutex;
+    sync_mutex_t mutex;
 };
 
 /* =============================================================================

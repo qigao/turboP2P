@@ -14,6 +14,14 @@ spec("authenticated CNet receiver channel") {
     proof.generation++;
     check_equal(open_channel(&pair, &proof, &config), MESH_STREAM_CHANNEL_AUTH_REQUIRED);
     proof = admission(&pair, 1);
+    proof.service.service_id[0]^=1u;
+    check_equal(open_channel(&pair,&proof,&config),MESH_STREAM_CHANNEL_AUTH_REQUIRED);
+    check_null(receiver_channel(&pair)->transport.buffer);
+    proof=admission(&pair,1);
+    proof.service.capabilities|=1u;
+    check_equal(open_channel(&pair,&proof,&config),MESH_STREAM_CHANNEL_AUTH_REQUIRED);
+    check_null(receiver_channel(&pair)->transport.buffer);
+    proof=admission(&pair,1);
     config.send_high_watermark++;
     check_equal(open_channel(&pair, &proof, &config), MESH_STREAM_CHANNEL_TRANSPORT_ERROR);
     check_equal(receiver_channel(&pair)->last_io_result, SALTS_EINVAL);
@@ -106,7 +114,7 @@ spec("authenticated CNet receiver channel") {
   }
 
   it("revokes before delivering DATA when live identity authorization is lost") {
-    uint64_t deadline = salts_monotonic_ms() + TEST_RUN_TIMEOUT_MS;
+    uint64_t deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
     start_stream(&pair);
     check_equal(settle_held(&pair, SALTS_OK, pair.receiver.held_bytes, pair.now), MESH_STREAM_CHANNEL_OK);
     check_equal(mesh_stream_cnet_bind_abort_v1(&pair.receiver.bind, pair.receiver.connection, pair.now),
@@ -114,11 +122,29 @@ spec("authenticated CNet receiver channel") {
     pair.receiver.expected_channel_result = MESH_STREAM_CHANNEL_AUTH_REQUIRED;
     send_stream(&pair, MESH_STREAM_FRAME_DATA, 1u, 0u);
     while (receiver_channel(&pair)->state == MESH_STREAM_CHANNEL_READY &&
-           salts_monotonic_ms() < deadline)
+           monotonic_ms() < deadline)
       drive_pair(&pair);
     check_equal(receiver_channel(&pair)->state, MESH_STREAM_CHANNEL_REVOKED);
     check_equal(pair.receiver.data_bytes, 0u);
     check_null(receiver_channel(&pair)->transport.buffer);
+    close_stream(&pair);
+  }
+
+  it("revokes an idle or pending channel after its service grant changes") {
+    mesh_stream_channel_v1_t *channel=&pair.receiver.channel.channel;
+    start_stream(&pair);
+    const uint64_t generation=channel->admission.generation;
+    pair.receiver_authorization_generation++;
+    check_equal(mesh_stream_cnet_channel_revalidate_v1(&pair.receiver.channel,
+        pair.receiver.connection,generation,pair.now),MESH_STREAM_CHANNEL_AUTH_REQUIRED);
+    check_equal(channel->state,MESH_STREAM_CHANNEL_REVOKED);
+    check_equal(channel->sent_control_frames,0u);
+    check_equal(pair.receiver.data_bytes,0u);
+    size_t frames=99u;
+    check_equal(mesh_stream_cnet_channel_complete_send_v1(&pair.receiver.channel,
+        pair.receiver.connection,generation,pair.receiver.held_token,SALTS_OK,
+        pair.receiver.held_bytes,pair.now,&frames),MESH_STREAM_CHANNEL_INVALID_STATE);
+    check_equal(frames,0u);
     close_stream(&pair);
   }
 

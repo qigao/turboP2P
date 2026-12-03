@@ -2,7 +2,7 @@
 #define MESH_CONTROL_CHECKPOINT_STORE_H
 
 #include "mesh_control_checkpoint.h"
-#include "turbo_fs.h"
+#include <file/fs.h>
 
 #include <stdint.h>
 
@@ -27,14 +27,14 @@ typedef enum {
 
 /**
  * Single-writer synchronous checkpoint store. Every call may block on file
- * I/O and therefore must run on a dedicated worker, never on a CoroNet/Iris
- * event loop or transport callback.
+ * I/O and therefore must run on a dedicated worker, never on a CNet I/O owner
+ * or transport callback.
  */
 typedef struct {
-  char path[TURBO_FS_MAX_PATH];
-  char temp_path[TURBO_FS_MAX_PATH + 5u];
-  char lock_path[TURBO_FS_MAX_PATH + 6u];
-  turbo_file_t lock_file;
+  char path[SALTS_FS_MAX_PATH];
+  char temp_path[SALTS_FS_MAX_PATH + 5u];
+  char lock_path[SALTS_FS_MAX_PATH + 6u];
+  file_t lock_file;
   uint8_t authentication_key[MESH_CONTROL_CHECKPOINT_STORE_AUTH_KEY_SIZE_V1];
   uint8_t open;
   uint8_t authenticated;
@@ -59,7 +59,7 @@ mesh_control_checkpoint_store_load_v1(const mesh_control_checkpoint_store_v1_t *
                                       mesh_control_owner_v1_t *owner, uint64_t now_ms,
                                       uint8_t *out_found);
 
-/** Writes temp -> fsync(file) -> close -> atomic rename. */
+/** Durably publishes a staged checkpoint, including the namespace replacement. */
 mesh_control_checkpoint_store_result_t
 mesh_control_checkpoint_store_save_v1(const mesh_control_checkpoint_store_v1_t *store,
                                       const mesh_control_owner_v1_t *owner);
