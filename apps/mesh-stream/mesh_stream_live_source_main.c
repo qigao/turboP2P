@@ -188,7 +188,7 @@ int main(int argc, char **argv) {
     goto fail;
   session_opened = 1;
 
-  deadline = monotonic_ms() + 3000u;
+  deadline = monotonic_ms() + 5000u;
   while (!kcp_state.open && !kcp_state.closed && monotonic_ms() < deadline) {
     size_t events = 0u;
     (void)cnet_packet_poll(&endpoint, 5u, &events);
@@ -228,8 +228,8 @@ int main(int argc, char **argv) {
   mesh_stream_live_destroy(tx);
   tx = NULL;
 
-  /* Drain outbound KCP frames so the relay receives FIN cleanly. */
-  deadline = monotonic_ms() + 500u;
+  /* Drain outbound KCP frames so the relay receives FIN cleanly over WAN. */
+  deadline = monotonic_ms() + 2500u;
   while (!kcp_state.closed && monotonic_ms() < deadline) {
     size_t events = 0u;
     (void)cnet_packet_poll(&endpoint, 5u, &events);

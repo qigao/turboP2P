@@ -708,17 +708,17 @@ static int media_http_client_init(media_http_client_t *mc,
   snprintf(mc->authority, sizeof(mc->authority), "%s", host_port);
   memset(&cfg, 0, sizeof(cfg));
   cfg.network.backend = media_io_backend();
-  cfg.network.connection_capacity = 4u;
-  cfg.network.command_capacity = 16u;
-  cfg.network.request_capacity = 16u;
+  cfg.network.connection_capacity = 16u;
+  cfg.network.command_capacity = 32u;
+  cfg.network.request_capacity = 32u;
   cfg.network.completion_batch_capacity = 16u;
   cfg.network.event_capacity = 64u;
   cfg.network.receive_buffer_bytes = 64u * 1024u;
   cfg.network.max_send_bytes = 4u * 1024u * 1024u;
-  cfg.network.connect_timeout_ms = 10000u;
-  cfg.network.read_timeout_ms = 10000u;
-  cfg.network.write_timeout_ms = 10000u;
-  cfg.request_capacity = 4u;
+  cfg.network.connect_timeout_ms = 30000u;
+  cfg.network.read_timeout_ms = 30000u;
+  cfg.network.write_timeout_ms = 30000u;
+  cfg.request_capacity = 16u;
   cfg.max_start_line_bytes = 4096u;
   cfg.max_header_count = 64u;
   cfg.max_header_bytes = 16384u;
@@ -732,6 +732,16 @@ static void media_http_client_destroy(media_http_client_t *mc) {
   if (!mc)
     return;
   (void)chttp_client_destroy(&mc->client, 1000u);
+}
+
+static int media_http_client_reset(media_http_client_t *mc) {
+  char host_port[160];
+
+  if (!mc)
+    return -1;
+  snprintf(host_port, sizeof(host_port), "%s", mc->authority);
+  media_http_client_destroy(mc);
+  return media_http_client_init(mc, host_port);
 }
 
 typedef struct {
@@ -761,6 +771,7 @@ static int signed_put(media_http_client_t *client, const char *host,
   chttp_options options;
   chttp_response resp;
   chttp_error err;
+  int rc;
   int ok = 0;
 
   sha256_hex(body, body_len, payload_hex);
@@ -786,11 +797,25 @@ static int signed_put(media_http_client_t *client, const char *host,
   options.header_count = 3u;
   options.body = body;
   options.body_size = body_len;
-  options.timeout_ms = 10000u;
+  options.timeout_ms = 30000u;
   options.protocol = CHTTP_HTTP_1_1;
-  if (chttp_put(&client->client, &options, &resp, &err) == SALTS_OK &&
-      resp.status_code == 200u) {
-    ok = 1;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    memset(&resp, 0, sizeof(resp));
+    memset(&err, 0, sizeof(err));
+    rc = chttp_put(&client->client, &options, &resp, &err);
+    if (rc == SALTS_OK && resp.status_code == 200u) {
+      ok = 1;
+      break;
+    }
+    if (attempt == 0 && rc != SALTS_OK && resp.status_code == 0u) {
+      chttp_response_destroy(&resp);
+      if (media_http_client_reset(client) != 0)
+        return -1;
+      continue;
+    }
+    fprintf(stderr, "PUT %s (%s) failed: rc=%d http=%u err=%d\n", uri, host, rc,
+            (unsigned)resp.status_code, err.status);
+    break;
   }
   chttp_response_destroy(&resp);
   return ok ? 0 : -1;
@@ -1065,6 +1090,7 @@ static int signed_get_path(media_http_client_t *client, const char *host,
   chttp_options options;
   chttp_response resp;
   chttp_error err;
+  int rc;
   media_http_response_t *out = NULL;
 
   amzdate_now(amzdate);
@@ -1087,10 +1113,22 @@ static int signed_get_path(media_http_client_t *client, const char *host,
   options.target = request_uri;
   options.headers = headers;
   options.header_count = 3u;
-  options.timeout_ms = 10000u;
+  options.timeout_ms = 30000u;
   options.protocol = CHTTP_HTTP_1_1;
-  if (chttp_get(&client->client, &options, &resp, &err) != SALTS_OK ||
-      resp.status_code != 200u) {
+  for (int attempt = 0; attempt < 2; attempt++) {
+    memset(&resp, 0, sizeof(resp));
+    memset(&err, 0, sizeof(err));
+    rc = chttp_get(&client->client, &options, &resp, &err);
+    if (rc == SALTS_OK && resp.status_code == 200u)
+      break;
+    if (attempt == 0 && rc != SALTS_OK && resp.status_code == 0u) {
+      chttp_response_destroy(&resp);
+      if (media_http_client_reset(client) != 0)
+        return -1;
+      continue;
+    }
+    fprintf(stderr, "GET %s (%s) failed: rc=%d http=%u err=%d\n", request_uri,
+            host, rc, (unsigned)resp.status_code, err.status);
     chttp_response_destroy(&resp);
     return -1;
   }

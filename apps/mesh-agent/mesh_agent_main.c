@@ -682,9 +682,11 @@ static int configure_and_start(mesh_agent_app_v1_t *app,
 
 #ifdef TURBO_P2P_ENABLE_NODE_EXECUTION
   if (!build_execution(app, options, node_id, management_key)) goto cleanup;
-  agent->function_reconciler.providers = app->provider_descriptors;
-  agent->function_reconciler.provider_count = app->provider_count;
-  agent->function_reconciler.inflight_capacity = app->provider_count;
+  if (app->provider_count > 0u) {
+    agent->function_reconciler.providers = app->provider_descriptors;
+    agent->function_reconciler.provider_count = app->provider_count;
+    agent->function_reconciler.inflight_capacity = MESH_AGENT_STATE_CAPACITY;
+  }
 #endif
   agent->host = options->host;
   agent->port = (uint16_t)options->port;

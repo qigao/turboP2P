@@ -45,6 +45,7 @@ typedef struct {
   uint64_t segments;
   uint64_t interval_ms;
   uint64_t block_size;
+  const char *bind_host;
   unsigned short kcp_port; /* >0: relay mode (receive live over KCP) */
   volatile int stop;
 } live_server_t;
@@ -175,7 +176,7 @@ static void relay_thread(void *arg) {
   cfg.protocol = CNET_PACKET_KCP;
   cfg.session_capacity = 4u;
   cfg.datagram.backend = relay_io_backend();
-  cfg.datagram.host = "127.0.0.1";
+  cfg.datagram.host = srv->bind_host ? srv->bind_host : "127.0.0.1";
   cfg.datagram.port = (uint16_t)srv->kcp_port;
   cfg.datagram.send_capacity = 64u;
   cfg.datagram.request_capacity = 128u;
@@ -373,6 +374,7 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
+  srv.bind_host = bind_host;
   config.max_segment_bytes = srv.block_size;
   if (port == 0u || srv.segments == 0u || srv.interval_ms == 0u)
     return 1;

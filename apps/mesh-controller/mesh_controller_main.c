@@ -389,7 +389,8 @@ static int configure_and_start(mesh_controller_app_v1_t *app,
   config.session.outbox.entry_capacity = MESH_CONTROLLER_OUTBOX_ENTRIES;
   config.session.outbox.session_capacity = MESH_CONTROLLER_OUTBOX_SESSIONS;
   config.session.outbox.byte_capacity = MESH_CONTROLLER_OUTBOX_BYTES;
-  config.session.outbox.max_payload_size = MESH_CONTROL_MAX_FRAME_SIZE_V1;
+  config.session.outbox.max_payload_size =
+      MESH_CONTROL_AGENT_SYNC_MAX_PAYLOAD_V1;
   config.session.outbox.max_claim_lease_ms =
       MESH_CONTROLLER_MAX_CLAIM_LEASE_MS;
   config.session.outbox.ack_retention_ms =
