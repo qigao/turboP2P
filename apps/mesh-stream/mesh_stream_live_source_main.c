@@ -25,6 +25,9 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #endif
 
 #define DEFAULT_BLOCK 256u
@@ -147,8 +150,46 @@ int main(int argc, char **argv) {
     remote_peer.port = (uint16_t)port;
     memcpy(remote_peer.address, &v6, 16u);
   } else {
-    fprintf(stderr, "invalid numeric host: %s\n", host);
-    return 1;
+    struct addrinfo hints;
+    struct addrinfo *res = NULL;
+    int resolved = 0;
+#ifdef _WIN32
+    WSADATA wsa;
+    int wsa_ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#endif
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host, NULL, &hints, &res) == 0 && res) {
+      for (struct addrinfo *it = res; it; it = it->ai_next) {
+        if (it->ai_family == AF_INET) {
+          const struct sockaddr_in *s4 =
+              (const struct sockaddr_in *)it->ai_addr;
+          remote_peer.family = CNET_DATAGRAM_ADDRESS_IPV4;
+          remote_peer.port = (uint16_t)port;
+          memcpy(remote_peer.address, &s4->sin_addr, 4u);
+          resolved = 1;
+          break;
+        }
+        if (it->ai_family == AF_INET6 && !resolved) {
+          const struct sockaddr_in6 *s6 =
+              (const struct sockaddr_in6 *)it->ai_addr;
+          remote_peer.family = CNET_DATAGRAM_ADDRESS_IPV6;
+          remote_peer.port = (uint16_t)port;
+          memcpy(remote_peer.address, &s6->sin6_addr, 16u);
+          resolved = 1;
+        }
+      }
+      freeaddrinfo(res);
+    }
+#ifdef _WIN32
+    if (wsa_ok)
+      WSACleanup();
+#endif
+    if (!resolved) {
+      fprintf(stderr, "failed to resolve host: %s\n", host);
+      return 1;
+    }
   }
 
   block = (uint8_t *)malloc((size_t)block_size);

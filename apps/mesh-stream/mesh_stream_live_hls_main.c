@@ -29,6 +29,7 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -341,6 +342,7 @@ int main(int argc, char **argv) {
   mesh_stream_live_hls_config_v1_t config;
   sync_thread_t producer = NULL;
   const char *bind_host = "127.0.0.1";
+  char resolved_bind_host[64] = {0};
   uint16_t port = 0u;
   sock_t listener = INVALID_SOCK;
   struct sockaddr_in addr;
@@ -374,20 +376,9 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  srv.bind_host = bind_host;
   config.max_segment_bytes = srv.block_size;
   if (port == 0u || srv.segments == 0u || srv.interval_ms == 0u)
     return 1;
-  if (mesh_stream_live_hls_init_v1(&srv.hls, &config) !=
-      MESH_STREAM_LIVE_HLS_OK) {
-    return 1;
-  }
-  if (srv.kcp_port != 0u) {
-    if (sync_thread_create(&producer, relay_thread, &srv) != 0)
-      return 1;
-  } else if (sync_thread_create(&producer, producer_thread, &srv) != 0) {
-    return 1;
-  }
 
 #ifdef _WIN32
   {
@@ -397,26 +388,70 @@ int main(int argc, char **argv) {
       return 1;
   }
 #endif
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  if (inet_pton(AF_INET, bind_host, &addr.sin_addr) == 1) {
+    snprintf(resolved_bind_host, sizeof(resolved_bind_host), "%s", bind_host);
+  } else {
+    struct addrinfo hints;
+    struct addrinfo *res = NULL;
+    int resolved = 0;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(bind_host, NULL, &hints, &res) == 0 && res) {
+      for (struct addrinfo *it = res; it; it = it->ai_next) {
+        if (it->ai_family == AF_INET) {
+          const struct sockaddr_in *s4 =
+              (const struct sockaddr_in *)it->ai_addr;
+          addr.sin_addr = s4->sin_addr;
+          if (inet_ntop(AF_INET, &s4->sin_addr, resolved_bind_host,
+                        sizeof(resolved_bind_host))) {
+            resolved = 1;
+            break;
+          }
+        }
+      }
+      freeaddrinfo(res);
+    }
+    if (!resolved) {
+      fprintf(stderr, "failed to resolve --host IPv4 address: %s\n", bind_host);
+#ifdef _WIN32
+      WSACleanup();
+#endif
+      return 1;
+    }
+  }
+  srv.bind_host = resolved_bind_host;
+  if (mesh_stream_live_hls_init_v1(&srv.hls, &config) !=
+      MESH_STREAM_LIVE_HLS_OK) {
+#ifdef _WIN32
+    WSACleanup();
+#endif
+    return 1;
+  }
+  if (srv.kcp_port != 0u) {
+    if (sync_thread_create(&producer, relay_thread, &srv) != 0)
+      return 1;
+  } else if (sync_thread_create(&producer, producer_thread, &srv) != 0) {
+    return 1;
+  }
+
   listener = (sock_t)socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (listener == INVALID_SOCK)
     return 1;
   (void)setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse,
                    sizeof(reuse));
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  if (inet_pton(AF_INET, bind_host, &addr.sin_addr) != 1) {
-    fprintf(stderr, "invalid --host IPv4 address: %s\n", bind_host);
-    CLOSE_SOCK(listener);
-    return 1;
-  }
   addr.sin_port = htons(port);
   if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
       listen(listener, 4) != 0) {
+    CLOSE_SOCK(listener);
     return 1;
   }
-  printf("LIVE READY host=%s port=%u window=%llu segments=%llu\n", bind_host,
-         (unsigned)port, (unsigned long long)config.window,
-         (unsigned long long)srv.segments);
+  printf("LIVE READY host=%s (%s) port=%u window=%llu segments=%llu\n",
+         bind_host, resolved_bind_host, (unsigned)port,
+         (unsigned long long)config.window, (unsigned long long)srv.segments);
   fflush(stdout);
   while (!srv.stop) {
     sock_t client = (sock_t)accept(listener, NULL, NULL);

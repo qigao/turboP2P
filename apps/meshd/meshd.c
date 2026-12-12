@@ -83,6 +83,7 @@ static void meshd_unlock_exclusive_file(file_t fd) {
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -2405,10 +2406,38 @@ static int meshd_mgmt_server_start(meshd_mgmt_server_t *server,
     bind_addr.sin_family = AF_INET;
     bind_addr.sin_port = htons(server->bind_port);
     if (inet_pton(AF_INET, server->bind_host, &bind_addr.sin_addr) != 1) {
-        fprintf(stderr, "Invalid RPC bind host: %s\n", server->bind_host);
-        meshd_close_socket(server->listen_socket);
-        server->listen_socket = MESHD_INVALID_SOCKET;
-        return -1;
+        char resolved_ip[64] = {0};
+        int resolved = 0;
+
+        if (mesh &&
+            mesh_resolve_magic_dns(mesh, server->bind_host, resolved_ip,
+                                   sizeof(resolved_ip)) == MESH_OK &&
+            inet_pton(AF_INET, resolved_ip, &bind_addr.sin_addr) == 1) {
+            resolved = 1;
+        } else {
+            struct addrinfo hints;
+            struct addrinfo *res = NULL;
+            memset(&hints, 0, sizeof(hints));
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            if (getaddrinfo(server->bind_host, NULL, &hints, &res) == 0 && res) {
+                for (struct addrinfo *it = res; it; it = it->ai_next) {
+                    if (it->ai_family == AF_INET) {
+                        bind_addr.sin_addr =
+                            ((const struct sockaddr_in *)it->ai_addr)->sin_addr;
+                        resolved = 1;
+                        break;
+                    }
+                }
+                freeaddrinfo(res);
+            }
+        }
+        if (!resolved) {
+            fprintf(stderr, "Invalid RPC bind host: %s\n", server->bind_host);
+            meshd_close_socket(server->listen_socket);
+            server->listen_socket = MESHD_INVALID_SOCKET;
+            return -1;
+        }
     }
 
     if (bind(server->listen_socket, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) != 0) {
@@ -4325,11 +4354,31 @@ static int meshd_doctor_check_bootstrap_peer(const char *endpoint) {
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
     if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {
-        meshd_doctor_result(label, 0, "invalid IPv4 address");
+        struct addrinfo hints;
+        struct addrinfo *res = NULL;
+        int resolved = 0;
+
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(ip, NULL, &hints, &res) == 0 && res) {
+            for (struct addrinfo *it = res; it; it = it->ai_next) {
+                if (it->ai_family == AF_INET) {
+                    addr.sin_addr =
+                        ((const struct sockaddr_in *)it->ai_addr)->sin_addr;
+                    resolved = 1;
+                    break;
+                }
+            }
+            freeaddrinfo(res);
+        }
+        if (!resolved) {
+            meshd_doctor_result(label, 0, "failed to resolve IPv4 address");
 #ifdef _WIN32
-        WSACleanup();
+            WSACleanup();
 #endif
-        return 0;
+            return 0;
+        }
     }
 
     fd = socket(AF_INET, SOCK_STREAM, 0);

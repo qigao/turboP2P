@@ -41,6 +41,59 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
+static int resolve_numeric_host(const char *host, char *out, size_t out_cap) {
+  struct in_addr v4;
+  struct in6_addr v6;
+  struct addrinfo hints;
+  struct addrinfo *res = NULL;
+  int ok = 0;
+
+  if (!host || !host[0] || !out || out_cap == 0u)
+    return -1;
+  if (inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1) {
+    int n = snprintf(out, out_cap, "%s", host);
+    return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+  }
+#ifdef _WIN32
+  WSADATA wsa;
+  int wsa_ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#endif
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  if (getaddrinfo(host, NULL, &hints, &res) == 0 && res) {
+    for (struct addrinfo *it = res; it; it = it->ai_next) {
+      if (it->ai_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)it->ai_addr;
+        if (inet_ntop(AF_INET, &s4->sin_addr, out, (socklen_t)out_cap)) {
+          ok = 1;
+          break;
+        }
+      } else if (it->ai_family == AF_INET6 && !ok) {
+        const struct sockaddr_in6 *s6 =
+            (const struct sockaddr_in6 *)it->ai_addr;
+        if (inet_ntop(AF_INET6, &s6->sin6_addr, out, (socklen_t)out_cap))
+          ok = 1;
+      }
+    }
+    freeaddrinfo(res);
+  }
+#ifdef _WIN32
+  if (wsa_ok)
+    WSACleanup();
+#endif
+  return ok ? 0 : -1;
+}
 
 cmeta_component_empty(m3_gateway_main_http_component);
 
@@ -329,6 +382,9 @@ static void print_usage(const char *program) {
 int main(int argc, char **argv) {
   const char *root;
   const char *http_host = "0.0.0.0";
+  char resolved_http_host[64] = {0};
+  char resolved_raft_host[64] = {0};
+  char resolved_mesh_host[64] = {0};
   const char *secret_hex;
   int port = 8080;
   int arg_start = 2;
@@ -538,7 +594,13 @@ int main(int argc, char **argv) {
 
     memset(&raft_cfg, 0, sizeof(raft_cfg));
     raft_cfg.node_id = node_id;
-    raft_cfg.listen_host = raft_listen_host;
+    if (resolve_numeric_host(raft_listen_host, resolved_raft_host,
+                             sizeof(resolved_raft_host)) != 0) {
+      fprintf(stderr, "failed to resolve --raft-listen-host: %s\n",
+              raft_listen_host);
+      return 1;
+    }
+    raft_cfg.listen_host = resolved_raft_host;
     raft_cfg.listen_port = raft_listen_port;
     raft_cfg.sqlite_path = sqlite_path;
     raft_cfg.cert_file = cert_file;
@@ -580,7 +642,12 @@ int main(int argc, char **argv) {
     m3_chunk_capability_policy_v1_t policy = {0};
     int all_transport_pinned = 1;
 
-    mesh_node = p2p_create(mesh_host, mesh_listen_port);
+    if (resolve_numeric_host(mesh_host, resolved_mesh_host,
+                             sizeof(resolved_mesh_host)) != 0) {
+      fprintf(stderr, "failed to resolve --mesh-host: %s\n", mesh_host);
+      return 1;
+    }
+    mesh_node = p2p_create(resolved_mesh_host, mesh_listen_port);
     if (!mesh_node) {
       fprintf(stderr, "p2p_create(%s:%d) failed\n", mesh_host, mesh_listen_port);
       salts_crypto_clear(mesh_private_key, sizeof(mesh_private_key));
@@ -711,8 +778,19 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  if (resolve_numeric_host(http_host, resolved_http_host,
+                           sizeof(resolved_http_host)) != 0) {
+    fprintf(stderr, "failed to resolve --host: %s\n", http_host);
+    m3_gateway_destroy_v1(&gateway);
+#ifdef M3_GATEWAY_WITH_P2P_MESH
+    if (mesh_node)
+      p2p_destroy(mesh_node);
+#endif
+    return 1;
+  }
+
   app_cfg = chttp_application_config_default();
-  app_cfg.http.host = http_host;
+  app_cfg.http.host = resolved_http_host;
   app_cfg.http.port = (uint16_t)port;
   app_cfg.http.route_capacity = 32u;
   app_cfg.http.max_route_param_count = 8u;

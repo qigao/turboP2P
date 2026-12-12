@@ -28,7 +28,21 @@
         "files": [
           "m3-gateway/m3_gateway_main.c"
         ]
-      }
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
     },
     "mesh_controller_main": {
       "kind": "executable",
@@ -44,7 +58,21 @@
         "files": [
           "mesh-controller/mesh_controller_main.c"
         ]
-      }
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
     },
     "m3_raft_node_main": {
       "kind": "executable",
@@ -99,7 +127,21 @@
         "files": [
           "mesh-agent/mesh_agent_main.c"
         ]
-      }
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
     },
     "mesh_stream_node_main": {
       "kind": "executable",
@@ -111,6 +153,20 @@
           "mesh_mgmt_service_record"
         ]
       },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
       "sources": {
         "files": [
           "mesh-stream/mesh_stream_node_main.c"

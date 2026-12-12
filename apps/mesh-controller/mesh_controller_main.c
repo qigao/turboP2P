@@ -14,8 +14,59 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #endif
+
+static int resolve_numeric_host(const char *host, char *out, size_t out_cap) {
+  struct in_addr v4;
+  struct in6_addr v6;
+  struct addrinfo hints;
+  struct addrinfo *res = NULL;
+  int ok = 0;
+
+  if (!host || !host[0] || !out || out_cap == 0u)
+    return 0;
+  if (inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1) {
+    int n = snprintf(out, out_cap, "%s", host);
+    return n > 0 && (size_t)n < out_cap;
+  }
+#ifdef _WIN32
+  WSADATA wsa;
+  int wsa_ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#endif
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  if (getaddrinfo(host, NULL, &hints, &res) == 0 && res) {
+    for (struct addrinfo *it = res; it; it = it->ai_next) {
+      if (it->ai_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)it->ai_addr;
+        if (inet_ntop(AF_INET, &s4->sin_addr, out, (socklen_t)out_cap)) {
+          ok = 1;
+          break;
+        }
+      } else if (it->ai_family == AF_INET6 && !ok) {
+        const struct sockaddr_in6 *s6 =
+            (const struct sockaddr_in6 *)it->ai_addr;
+        if (inet_ntop(AF_INET6, &s6->sin6_addr, out, (socklen_t)out_cap))
+          ok = 1;
+      }
+    }
+    freeaddrinfo(res);
+  }
+#ifdef _WIN32
+  if (wsa_ok)
+    WSACleanup();
+#endif
+  return ok;
+}
 
 enum {
   MESH_CONTROLLER_DEFAULT_PORT = 9443,
@@ -370,7 +421,15 @@ static int configure_and_start(mesh_controller_app_v1_t *app,
       goto cleanup;
     identity->certificate.ca_file = options->ca_file;
   }
-  config.host = options->host;
+  char resolved_host[64] = {0};
+
+  if (!resolve_numeric_host(options->host, resolved_host,
+                            sizeof(resolved_host))) {
+    fprintf(stderr, "mesh-controller: failed to resolve --host %s\n",
+            options->host ? options->host : "");
+    goto cleanup;
+  }
+  config.host = resolved_host;
   config.port = (uint16_t)options->port;
   config.server_certificate.ca_file = options->ca_file;
   config.server_certificate.role = MESH_CERTIFICATE_ROLE_SERVER_V1;
