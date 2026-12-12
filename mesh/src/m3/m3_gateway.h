@@ -8,6 +8,7 @@
 
 #include <chttp_app/app.h>
 #include <cmeta/data.h>
+#include <threads/threads.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -58,6 +59,8 @@ typedef struct {
   uint64_t max_chunk_bytes;
   m3_gateway_datapane_v1_t datapane; /* data-plane client; enabled when stores are registered */
   int datapane_enabled;
+  sync_mutex_t node_lock;
+  uint8_t node_lock_initialized;
   uint8_t initialized;
 } m3_gateway_t;
 

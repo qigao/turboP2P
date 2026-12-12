@@ -128,6 +128,22 @@ typedef struct {
     void *resolve_service_context;
 } meshd_mgmt_server_t;
 
+#define MESHD_MAGIC_DNS_MAX_PACKET_SIZE 512u
+#define MESHD_MAGIC_DNS_POLL_BATCH 32u
+#define MESHD_MAGIC_DNS_DEFAULT_TTL 60u
+
+typedef struct {
+    meshd_socket_t socket_fd;
+    char bind_host[64];
+    uint16_t bind_port;
+    char listen_endpoint[80];
+    int wsa_started;
+    uint64_t queries_total;
+    uint64_t hits_total;
+    uint64_t nxdomain_total;
+    uint64_t errors_total;
+} meshd_magic_dns_server_t;
+
 typedef enum {
     MESHD_MGMT_HTTP_NEED_MORE = 0,
     MESHD_MGMT_HTTP_COMPLETE = 1,
@@ -385,6 +401,7 @@ static mesh_node_config_t g_config;
 static uint64_t g_started_ms = 0;
 static uint32_t g_mgmt_task_counter = 0;
 static meshd_mgmt_server_t g_mgmt_server;
+static meshd_magic_dns_server_t g_magic_dns_server;
 static mesh_mgmt_agent_runtime_v1_t g_management_runtime;
 static mesh_mgmt_peer_signer_config_v1_t g_management_signer;
 static mesh_mgmt_dispatch_config_v1_t g_management_dispatch;
@@ -2434,6 +2451,449 @@ static void meshd_mgmt_server_stop(meshd_mgmt_server_t *server) {
 #endif
 }
 
+static uint16_t meshd_dns_read_be16(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0] << 8u) | (uint16_t)p[1]);
+}
+
+static void meshd_dns_write_be16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v >> 8u);
+    p[1] = (uint8_t)(v & 0xffu);
+}
+
+static void meshd_dns_write_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24u) & 0xffu);
+    p[1] = (uint8_t)((v >> 16u) & 0xffu);
+    p[2] = (uint8_t)((v >> 8u) & 0xffu);
+    p[3] = (uint8_t)(v & 0xffu);
+}
+
+/* Decode an uncompressed RFC 1035 QNAME starting at req[offset].
+ * Rejects pointer compression in the question section and out-of-bounds lengths.
+ * Returns 0 on success, -1 on malformed input. */
+static int meshd_dns_decode_qname(const uint8_t *req, size_t req_len,
+                                  size_t offset, char *out_name,
+                                  size_t out_cap, size_t *out_next_offset) {
+    size_t pos = offset;
+    size_t out_pos = 0u;
+
+    if (!req || !out_name || out_cap < 2u || !out_next_offset || pos >= req_len) {
+        return -1;
+    }
+    while (pos < req_len) {
+        uint8_t label_len = req[pos++];
+        if (label_len == 0u) {
+            out_name[out_pos] = '\0';
+            *out_next_offset = pos;
+            return 0;
+        }
+        if ((label_len & 0xc0u) != 0u || label_len > 63u) {
+            return -1;
+        }
+        if (pos + label_len > req_len) {
+            return -1;
+        }
+        if (out_pos > 0u) {
+            if (out_pos + 1u >= out_cap) {
+                return -1;
+            }
+            out_name[out_pos++] = '.';
+        }
+        if (out_pos + label_len >= out_cap) {
+            return -1;
+        }
+        for (size_t i = 0u; i < label_len; i++) {
+            unsigned char ch = req[pos + i];
+            if (ch < 0x21u || ch > 0x7eu) {
+                return -1;
+            }
+            out_name[out_pos++] = (char)tolower(ch);
+        }
+        pos += label_len;
+    }
+    return -1;
+}
+
+static int meshd_dns_encode_name(const char *name, uint8_t *out, size_t out_cap,
+                                 size_t *out_len) {
+    const char *p = name;
+    size_t pos = 0u;
+
+    if (!name || !out || !out_len || name[0] == '\0') {
+        return -1;
+    }
+    while (*p != '\0') {
+        const char *dot = strchr(p, '.');
+        size_t label_len = dot ? (size_t)(dot - p) : strlen(p);
+        if (label_len == 0u || label_len > 63u || pos + 1u + label_len >= out_cap) {
+            return -1;
+        }
+        out[pos++] = (uint8_t)label_len;
+        memcpy(out + pos, p, label_len);
+        pos += label_len;
+        if (!dot) {
+            break;
+        }
+        p = dot + 1;
+        if (*p == '\0') {
+            break;
+        }
+    }
+    if (pos + 1u > out_cap) {
+        return -1;
+    }
+    out[pos++] = 0u;
+    *out_len = pos;
+    return 0;
+}
+
+/* Parse "<d>.<c>.<b>.<a>.in-addr.arpa" into "a.b.c.d". Returns 1 on match. */
+static int meshd_dns_parse_in_addr_arpa(const char *qname, char *ip_out,
+                                        size_t ip_cap) {
+    unsigned int o[4] = {0};
+    char suffix[32] = {0};
+    char extra = '\0';
+    int n;
+
+    if (!qname || !ip_out || ip_cap < 16u) {
+        return 0;
+    }
+    n = sscanf(qname, "%u.%u.%u.%u.%31s%c", &o[3], &o[2], &o[1], &o[0],
+               suffix, &extra);
+    if (n != 5 || o[0] > 255u || o[1] > 255u || o[2] > 255u || o[3] > 255u) {
+        return 0;
+    }
+    if (strcmp(suffix, "in-addr.arpa") != 0) {
+        return 0;
+    }
+    snprintf(ip_out, ip_cap, "%u.%u.%u.%u", o[0], o[1], o[2], o[3]);
+    return 1;
+}
+
+/* Build a bounded RFC 1035 UDP DNS response from mesh MagicDNS tables.
+ * Returns 0 if a response was produced (*out_resp_len > 0), -1 if packet
+ * should be silently ignored (e.g. too short or QR=1 response packet). */
+static int meshd_magic_dns_build_response(mesh_network_t *mesh,
+                                          const uint8_t *req,
+                                          size_t req_len,
+                                          uint8_t *resp,
+                                          size_t resp_cap,
+                                          size_t *out_resp_len,
+                                          int *out_hit,
+                                          int *out_nxdomain,
+                                          int *out_error) {
+    uint16_t id;
+    uint16_t flags;
+    uint16_t opcode;
+    uint16_t rd;
+    uint16_t qdcount;
+    size_t qend = 0u;
+    char qname[256] = {0};
+    uint16_t qtype = 0u;
+    uint16_t qclass = 0u;
+    uint16_t rcode = 0u;
+    uint16_t ancount = 0u;
+    size_t resp_len = 0u;
+
+    if (out_resp_len) *out_resp_len = 0u;
+    if (out_hit) *out_hit = 0;
+    if (out_nxdomain) *out_nxdomain = 0;
+    if (out_error) *out_error = 0;
+    if (!mesh || !req || !resp || !out_resp_len || req_len < 12u ||
+        req_len > MESHD_MAGIC_DNS_MAX_PACKET_SIZE || resp_cap < 12u) {
+        if (out_error) *out_error = 1;
+        return -1;
+    }
+
+    id = meshd_dns_read_be16(req + 0u);
+    flags = meshd_dns_read_be16(req + 2u);
+    qdcount = meshd_dns_read_be16(req + 4u);
+    if ((flags & 0x8000u) != 0u) {
+        return -1;
+    }
+    opcode = (uint16_t)((flags >> 11u) & 0x0fu);
+    rd = (uint16_t)(flags & 0x0100u);
+
+    memset(resp, 0, 12u);
+    meshd_dns_write_be16(resp + 0u, id);
+    if (opcode != 0u) {
+        meshd_dns_write_be16(resp + 2u, (uint16_t)(0x8400u | rd | 4u));
+        *out_resp_len = 12u;
+        if (out_error) *out_error = 1;
+        return 0;
+    }
+    if (qdcount != 1u ||
+        meshd_dns_decode_qname(req, req_len, 12u, qname, sizeof(qname), &qend) != 0 ||
+        qend + 4u > req_len) {
+        meshd_dns_write_be16(resp + 2u, (uint16_t)(0x8400u | rd | 1u));
+        *out_resp_len = 12u;
+        if (out_error) *out_error = 1;
+        return 0;
+    }
+
+    qtype = meshd_dns_read_be16(req + qend);
+    qclass = meshd_dns_read_be16(req + qend + 2u);
+    {
+        size_t question_bytes = (qend + 4u) - 12u;
+        if (12u + question_bytes > resp_cap) {
+            meshd_dns_write_be16(resp + 2u, (uint16_t)(0x8400u | rd | 1u));
+            *out_resp_len = 12u;
+            if (out_error) *out_error = 1;
+            return 0;
+        }
+        memcpy(resp + 12u, req + 12u, question_bytes);
+        resp_len = 12u + question_bytes;
+    }
+    meshd_dns_write_be16(resp + 4u, 1u);
+
+    if (qclass != 1u && qclass != 255u) {
+        rcode = 3u;
+        if (out_nxdomain) *out_nxdomain = 1;
+    } else if (qtype == 12u) {
+        char rev_ip[32] = {0};
+        char fqdn[160] = {0};
+        uint8_t wire_name[256];
+        size_t wire_len = 0u;
+        if (meshd_dns_parse_in_addr_arpa(qname, rev_ip, sizeof(rev_ip)) &&
+            mesh_reverse_magic_dns(mesh, rev_ip, fqdn, sizeof(fqdn)) == MESH_OK &&
+            meshd_dns_encode_name(fqdn, wire_name, sizeof(wire_name), &wire_len) == 0 &&
+            resp_len + 12u + wire_len <= resp_cap) {
+            resp[resp_len++] = 0xc0u;
+            resp[resp_len++] = 0x0cu;
+            meshd_dns_write_be16(resp + resp_len, 12u);
+            resp_len += 2u;
+            meshd_dns_write_be16(resp + resp_len, 1u);
+            resp_len += 2u;
+            meshd_dns_write_be32(resp + resp_len, MESHD_MAGIC_DNS_DEFAULT_TTL);
+            resp_len += 4u;
+            meshd_dns_write_be16(resp + resp_len, (uint16_t)wire_len);
+            resp_len += 2u;
+            memcpy(resp + resp_len, wire_name, wire_len);
+            resp_len += wire_len;
+            ancount = 1u;
+            rcode = 0u;
+            if (out_hit) *out_hit = 1;
+        } else {
+            rcode = 3u;
+            if (out_nxdomain) *out_nxdomain = 1;
+        }
+    } else {
+        char resolved_ip[32] = {0};
+        if (mesh_resolve_magic_dns(mesh, qname, resolved_ip, sizeof(resolved_ip)) == MESH_OK) {
+            if (qtype == 1u || qtype == 255u) {
+                struct in_addr ipv4;
+                if (inet_pton(AF_INET, resolved_ip, &ipv4) == 1 &&
+                    resp_len + 16u <= resp_cap) {
+                    resp[resp_len++] = 0xc0u;
+                    resp[resp_len++] = 0x0cu;
+                    meshd_dns_write_be16(resp + resp_len, 1u);
+                    resp_len += 2u;
+                    meshd_dns_write_be16(resp + resp_len, 1u);
+                    resp_len += 2u;
+                    meshd_dns_write_be32(resp + resp_len, MESHD_MAGIC_DNS_DEFAULT_TTL);
+                    resp_len += 4u;
+                    meshd_dns_write_be16(resp + resp_len, 4u);
+                    resp_len += 2u;
+                    memcpy(resp + resp_len, &ipv4.s_addr, 4u);
+                    resp_len += 4u;
+                    ancount = 1u;
+                }
+            }
+            rcode = 0u;
+            if (out_hit) *out_hit = 1;
+        } else {
+            rcode = 3u;
+            if (out_nxdomain) *out_nxdomain = 1;
+        }
+    }
+
+    meshd_dns_write_be16(resp + 2u, (uint16_t)(0x8400u | rd | (rcode & 0x0fu)));
+    meshd_dns_write_be16(resp + 6u, ancount);
+    *out_resp_len = resp_len;
+    return 0;
+}
+
+static int meshd_magic_dns_server_start(meshd_magic_dns_server_t *server,
+                                        const char *listen_arg) {
+    struct sockaddr_in bind_addr;
+    struct sockaddr_in bound_addr;
+#ifdef _WIN32
+    int bound_len = (int)sizeof(bound_addr);
+#else
+    socklen_t bound_len = (socklen_t)sizeof(bound_addr);
+#endif
+    int reuse = 1;
+    const char *colon;
+    char host_buf[64] = {0};
+    long port = 0;
+    char *end = NULL;
+
+    if (!server || !listen_arg || listen_arg[0] == '\0') {
+        return -1;
+    }
+
+    memset(server, 0, sizeof(*server));
+    server->socket_fd = MESHD_INVALID_SOCKET;
+
+    colon = strrchr(listen_arg, ':');
+    if (!colon || colon == listen_arg || *(colon + 1) == '\0' ||
+        (size_t)(colon - listen_arg) >= sizeof(host_buf)) {
+        fprintf(stderr, "Invalid magic_dns_listen format: %s\n", listen_arg);
+        return -1;
+    }
+    memcpy(host_buf, listen_arg, (size_t)(colon - listen_arg));
+    host_buf[colon - listen_arg] = '\0';
+    errno = 0;
+    port = strtol(colon + 1, &end, 10);
+    if (errno != 0 || !end || *end != '\0' || port < 0 || port > 65535) {
+        fprintf(stderr, "Invalid magic_dns_listen port: %s\n", listen_arg);
+        return -1;
+    }
+    snprintf(server->bind_host, sizeof(server->bind_host), "%s", host_buf);
+    server->bind_port = (uint16_t)port;
+
+#ifdef _WIN32
+    {
+        WSADATA wsa_data;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
+            fprintf(stderr, "Failed to initialize Winsock for MagicDNS server\n");
+            return -1;
+        }
+        server->wsa_started = 1;
+    }
+#endif
+
+    server->socket_fd = (meshd_socket_t)socket(AF_INET, SOCK_DGRAM, 0);
+    if (!meshd_socket_is_valid(server->socket_fd)) {
+        fprintf(stderr, "MagicDNS UDP socket create failed\n");
+        if (server->wsa_started) {
+#ifdef _WIN32
+            WSACleanup();
+#endif
+            server->wsa_started = 0;
+        }
+        return -1;
+    }
+
+    if (meshd_socket_set_nonblocking(server->socket_fd) != 0) {
+        fprintf(stderr, "MagicDNS UDP set nonblocking failed\n");
+        meshd_close_socket(server->socket_fd);
+        server->socket_fd = MESHD_INVALID_SOCKET;
+        if (server->wsa_started) {
+#ifdef _WIN32
+            WSACleanup();
+#endif
+            server->wsa_started = 0;
+        }
+        return -1;
+    }
+
+    (void)setsockopt(server->socket_fd, SOL_SOCKET, SO_REUSEADDR,
+                     (const char *)&reuse, sizeof(reuse));
+
+    memset(&bind_addr, 0, sizeof(bind_addr));
+    bind_addr.sin_family = AF_INET;
+    bind_addr.sin_port = htons(server->bind_port);
+    if (inet_pton(AF_INET, server->bind_host, &bind_addr.sin_addr) != 1) {
+        fprintf(stderr, "Invalid MagicDNS bind host: %s\n", server->bind_host);
+        meshd_close_socket(server->socket_fd);
+        server->socket_fd = MESHD_INVALID_SOCKET;
+        if (server->wsa_started) {
+#ifdef _WIN32
+            WSACleanup();
+#endif
+            server->wsa_started = 0;
+        }
+        return -1;
+    }
+
+    if (bind(server->socket_fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) != 0) {
+        fprintf(stderr, "MagicDNS UDP bind failed on %s:%u\n",
+                server->bind_host, (unsigned)server->bind_port);
+        meshd_close_socket(server->socket_fd);
+        server->socket_fd = MESHD_INVALID_SOCKET;
+        if (server->wsa_started) {
+#ifdef _WIN32
+            WSACleanup();
+#endif
+            server->wsa_started = 0;
+        }
+        return -1;
+    }
+
+    memset(&bound_addr, 0, sizeof(bound_addr));
+    if (getsockname(server->socket_fd, (struct sockaddr *)&bound_addr, &bound_len) == 0) {
+        server->bind_port = ntohs(bound_addr.sin_port);
+    }
+    snprintf(server->listen_endpoint, sizeof(server->listen_endpoint),
+             "%s:%u", server->bind_host, (unsigned)server->bind_port);
+    fprintf(stdout, "MagicDNS UDP listening on %s\n", server->listen_endpoint);
+    return 0;
+}
+
+static int meshd_magic_dns_poll(meshd_magic_dns_server_t *server,
+                                mesh_network_t *mesh) {
+    int handled = 0;
+
+    if (!server || !mesh || !meshd_socket_is_valid(server->socket_fd)) {
+        return 0;
+    }
+
+    for (size_t i = 0u; i < MESHD_MAGIC_DNS_POLL_BATCH; i++) {
+        uint8_t req[MESHD_MAGIC_DNS_MAX_PACKET_SIZE];
+        uint8_t resp[MESHD_MAGIC_DNS_MAX_PACKET_SIZE];
+        struct sockaddr_in peer_addr;
+#ifdef _WIN32
+        int peer_len = (int)sizeof(peer_addr);
+        int recv_len;
+#else
+        socklen_t peer_len = (socklen_t)sizeof(peer_addr);
+        ssize_t recv_len;
+#endif
+        size_t resp_len = 0u;
+        int hit = 0;
+        int nxdomain = 0;
+        int err = 0;
+
+        memset(&peer_addr, 0, sizeof(peer_addr));
+        recv_len = recvfrom(server->socket_fd, (char *)req, (int)sizeof(req), 0,
+                            (struct sockaddr *)&peer_addr, &peer_len);
+        if (recv_len <= 0) {
+            break;
+        }
+
+        handled++;
+        server->queries_total++;
+        if (meshd_magic_dns_build_response(mesh, req, (size_t)recv_len,
+                                           resp, sizeof(resp), &resp_len,
+                                           &hit, &nxdomain, &err) == 0 &&
+            resp_len > 0u) {
+            (void)sendto(server->socket_fd, (const char *)resp, (int)resp_len, 0,
+                         (const struct sockaddr *)&peer_addr, peer_len);
+        }
+        if (hit) server->hits_total++;
+        if (nxdomain) server->nxdomain_total++;
+        if (err) server->errors_total++;
+    }
+    return handled;
+}
+
+static void meshd_magic_dns_server_stop(meshd_magic_dns_server_t *server) {
+    if (!server) {
+        return;
+    }
+    meshd_close_socket(server->socket_fd);
+    server->socket_fd = MESHD_INVALID_SOCKET;
+    server->bind_port = 0u;
+    server->bind_host[0] = '\0';
+    server->listen_endpoint[0] = '\0';
+    if (server->wsa_started) {
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        server->wsa_started = 0;
+    }
+}
+
 static void meshd_encode_hex(const uint8_t *bytes,
                              size_t bytes_size,
                              char *out,
@@ -3427,6 +3887,19 @@ static void meshd_write_status_json(FILE *fp, void *user_data) {
     fputs(",\"network_control\":", fp);
     meshd_write_network_control_json(fp);
 
+    fputs(",\"magic_dns\":{", fp);
+    fprintf(fp, "\"enabled\":%s,\"listen\":",
+            meshd_socket_is_valid(g_magic_dns_server.socket_fd) ? "true" : "false");
+    meshd_json_string(fp, g_magic_dns_server.listen_endpoint);
+    fputs(",\"domain\":", fp);
+    meshd_json_string(fp, g_config.magic_dns_domain);
+    fprintf(fp, ",\"records\":%d,\"queries\":%llu,\"hits\":%llu,\"nxdomain\":%llu,\"errors\":%llu}",
+            g_config.magic_dns_record_count,
+            (unsigned long long)g_magic_dns_server.queries_total,
+            (unsigned long long)g_magic_dns_server.hits_total,
+            (unsigned long long)g_magic_dns_server.nxdomain_total,
+            (unsigned long long)g_magic_dns_server.errors_total);
+
     fprintf(fp, ",\"mesh\":{\"direct_peers\":%d,\"relay_routes\":%d,\"route_policy\":%d,"
                 "\"peer_admission\":%d,\"peer_identity_admission\":%d,\"peer_protocol_major_policy\":%u,"
                 "\"peer_count\":%u,\"tx_packets\":%llu,\"rx_packets\":%llu,"
@@ -3700,6 +4173,7 @@ static void meshd_usage(const char *argv0) {
     printf("  %s run -c <mesh.yaml> [--status-file <path>] [--pid-file <path>] [--status-interval-ms <n>]\n",
            argv0);
     printf("             [--rpc-listen <ip:port>] [--rpc-token <token>]\n");
+    printf("             [--magic-dns-listen <ip:port>]\n");
     printf("             [--network-control] [--network-control-port <port>]\n");
 }
 
@@ -4218,6 +4692,11 @@ static int meshd_run(const char *config_path,
             g_config.network_control_port =
                 override_cfg->network_control_port;
         }
+        if (override_cfg->magic_dns_listen[0] != '\0') {
+            strncpy(g_config.magic_dns_listen, override_cfg->magic_dns_listen,
+                    sizeof(g_config.magic_dns_listen) - 1);
+            g_config.magic_dns_listen[sizeof(g_config.magic_dns_listen) - 1] = '\0';
+        }
     }
 
     if (mesh_node_config_validate(&g_config) != 0) {
@@ -4236,6 +4715,8 @@ static int meshd_run(const char *config_path,
     g_started_ms = meshd_now_ms();
     memset(&g_mgmt_server, 0, sizeof(g_mgmt_server));
     g_mgmt_server.listen_socket = MESHD_INVALID_SOCKET;
+    memset(&g_magic_dns_server, 0, sizeof(g_magic_dns_server));
+    g_magic_dns_server.socket_fd = MESHD_INVALID_SOCKET;
 
     if (tunnel_init() != TUNNEL_OK) {
         fprintf(stderr, "Failed to initialize tunnel\n");
@@ -4365,7 +4846,8 @@ static int meshd_run(const char *config_path,
         g_tunnel = NULL;
         meshd_free_tunnel_config(&tun_cfg);
         tunnel_shutdown();
-        meshd_mgmt_server_stop(&g_mgmt_server);
+        meshd_magic_dns_server_stop(&g_magic_dns_server);
+    meshd_mgmt_server_stop(&g_mgmt_server);
         return 1;
     }
 
@@ -4382,7 +4864,8 @@ static int meshd_run(const char *config_path,
         tunnel_destroy(g_tunnel);
         g_tunnel = NULL;
         meshd_free_tunnel_config(&tun_cfg);
-        meshd_mgmt_server_stop(&g_mgmt_server);
+        meshd_magic_dns_server_stop(&g_magic_dns_server);
+    meshd_mgmt_server_stop(&g_mgmt_server);
         tunnel_shutdown();
         return 1;
     }
@@ -4391,7 +4874,8 @@ static int meshd_run(const char *config_path,
         g_mgmt_server.resolve_service_context = &g_management_runtime;
         if (meshd_management_publish_rpc_service() != 0) {
             fprintf(stderr, "Failed to publish signed RPC virtual service\n");
-            meshd_mgmt_server_stop(&g_mgmt_server);
+            meshd_magic_dns_server_stop(&g_magic_dns_server);
+    meshd_mgmt_server_stop(&g_mgmt_server);
             tunnel_stop(g_tunnel);
             meshd_management_stop();
             (void)meshd_mesh_stop();
@@ -4404,18 +4888,36 @@ static int meshd_run(const char *config_path,
         }
     }
 
+    if (g_config.magic_dns_listen[0] != '\0' &&
+        meshd_magic_dns_server_start(&g_magic_dns_server,
+                                     g_config.magic_dns_listen) != 0) {
+        meshd_mgmt_server_stop(&g_mgmt_server);
+        tunnel_stop(g_tunnel);
+        meshd_management_stop();
+        (void)meshd_mesh_stop();
+        meshd_mesh_destroy();
+        tunnel_destroy(g_tunnel);
+        g_tunnel = NULL;
+        meshd_free_tunnel_config(&tun_cfg);
+        tunnel_shutdown();
+        return 1;
+    }
+
     meshd_write_pid_file();
     meshd_flush_status();
     last_status_ms = meshd_now_ms();
 
     while (meshd_is_running()) {
-        tunnel_poll(g_tunnel, 100);
-        if (meshd_mesh_poll(100) != MESH_OK) {
+        int tun_active = tunnel_poll(g_tunnel, 0);
+        int dns_active = 0;
+
+        if (meshd_mesh_poll(0) != MESH_OK) {
             fprintf(stderr, "Mesh owner loop failed\n");
             ret = 1;
             break;
         }
         meshd_mgmt_accept_and_serve(&g_mgmt_server);
+        dns_active = meshd_magic_dns_poll(&g_magic_dns_server, g_mesh);
 #ifdef TURBO_P2P_ENABLE_NODE_EXECUTION
         (void)meshd_execution_drain();
 #endif
@@ -4443,11 +4945,14 @@ static int meshd_run(const char *config_path,
         }
 #endif
 
-        meshd_sleep_ms(100);
+        if (tun_active <= 0 && dns_active <= 0) {
+            meshd_sleep_ms(5);
+        }
     }
 
     meshd_flush_status();
     meshd_remove_pid_file();
+    meshd_magic_dns_server_stop(&g_magic_dns_server);
     meshd_mgmt_server_stop(&g_mgmt_server);
     meshd_management_stop();
     if (meshd_mesh_stop() != 0) {
@@ -4536,6 +5041,14 @@ int main(int argc, char **argv) {
 
         if (strcmp(argv[i], "--rpc-token") == 0 && i + 1 < argc) {
             rpc_token = argv[i + 1];
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--magic-dns-listen") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.magic_dns_listen, argv[i + 1],
+                    sizeof(override_cfg.magic_dns_listen) - 1);
+            override_cfg.magic_dns_listen[sizeof(override_cfg.magic_dns_listen) - 1] = '\0';
             i++;
             continue;
         }

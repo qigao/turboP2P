@@ -220,9 +220,14 @@
         "includeDirs": [
           "."
         ],
+        "defines": {
+          "M3_GATEWAY_WITH_P2P_MESH": "1"
+        },
         "deps": [
+          "m3_chunk_mesh",
           "m3_store_node",
-          "m3_object_manifest"
+          "m3_object_manifest",
+          "p2p"
         ]
       },
       "private": {

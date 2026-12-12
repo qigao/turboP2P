@@ -36,7 +36,21 @@ const cmeta_data_desc *m3_gateway_data_desc_v1(void) {
 
 /* Metadata backend abstraction: local store (default) or raft (Phase 2a). */
 #ifdef TURBO_P2P_M3_RAFT_ENABLED
-static void gateway_capture_node_leader(m3_gateway_t *g) {
+#define M3_GATEWAY_NODE_WAIT_MS 15000u
+
+static void gateway_node_lock(m3_gateway_t *g) {
+  if (g && g->node_lock_initialized) {
+    sync_mutex_lock(&g->node_lock);
+  }
+}
+
+static void gateway_node_unlock(m3_gateway_t *g) {
+  if (g && g->node_lock_initialized) {
+    sync_mutex_unlock(&g->node_lock);
+  }
+}
+
+static void gateway_capture_node_leader_locked(m3_gateway_t *g) {
   tr_raft_node_id_t leader_id = 0u;
 
   if (m3_raft_node_leader(g->node, &leader_id) == SALTS_OK) {
@@ -48,18 +62,22 @@ static int gateway_meta_put_start(m3_gateway_t *g, const char *bucket, const cha
                                     const uint8_t *manifest_bytes, size_t manifest_size) {
   int leader = 0;
 
+  gateway_node_lock(g);
   g->node_meta_not_leader = 0;
   if (m3_raft_node_is_leader(g->node, &leader) != SALTS_OK || !leader) {
     g->node_meta_not_leader = 1;
-    gateway_capture_node_leader(g);
+    gateway_capture_node_leader_locked(g);
+    gateway_node_unlock(g);
     return -1;
   }
   g->meta_mutation_before = m3_raft_node_applied_index(g->node);
   if (m3_raft_node_propose_put(g->node, g->tenant_id, bucket, object, manifest_bytes,
                                manifest_size) != SALTS_OK) {
+    gateway_node_unlock(g);
     return -1;
   }
   g->meta_mutation_pending = 1;
+  gateway_node_unlock(g);
   return 0;
 }
 
@@ -70,10 +88,22 @@ static void gateway_meta_poll(m3_gateway_t *g);
  * in-process harness), so this only sleeps; pumping here would race that
  * thread on the node context. */
 static int gateway_meta_wait(m3_gateway_t *g) {
-  for (size_t i = 0u; i < 5000u && g->meta_mutation_pending; i++) {
+  int pending = 1;
+
+  for (size_t i = 0u; i < M3_GATEWAY_NODE_WAIT_MS; i++) {
+    gateway_node_lock(g);
+    pending = g->meta_mutation_pending;
+    gateway_node_unlock(g);
+    if (!pending)
+      return 0;
     sleep_ms(1u);
   }
-  return g->meta_mutation_pending ? -1 : 0;
+  gateway_node_lock(g);
+  pending = g->meta_mutation_pending;
+  if (pending)
+    g->meta_mutation_pending = 0;
+  gateway_node_unlock(g);
+  return pending ? -1 : 0;
 }
 #endif
 
@@ -108,17 +138,21 @@ static int gateway_meta_tombstone_start(m3_gateway_t *g, const char *bucket,
                                           const char *object) {
   int leader = 0;
 
+  gateway_node_lock(g);
   g->node_meta_not_leader = 0;
   if (m3_raft_node_is_leader(g->node, &leader) != SALTS_OK || !leader) {
     g->node_meta_not_leader = 1;
-    gateway_capture_node_leader(g);
+    gateway_capture_node_leader_locked(g);
+    gateway_node_unlock(g);
     return -1;
   }
   g->meta_mutation_before = m3_raft_node_applied_index(g->node);
   if (m3_raft_node_propose_tombstone(g->node, g->tenant_id, bucket, object) != SALTS_OK) {
+    gateway_node_unlock(g);
     return -1;
   }
   g->meta_mutation_pending = 1;
+  gateway_node_unlock(g);
   return 0;
 }
 #endif
@@ -161,21 +195,126 @@ static m3_namespace_lookup_result_t node_lookup_start(void *context,
                                                        void *user_data) {
   m3_gateway_t *g = (m3_gateway_t *)context;
   m3_namespace_lookup_adapter_v1_t raft_adapter;
+  m3_namespace_lookup_result_t result;
   int leader = 0;
 
   if (g == NULL || request == NULL || complete_cb == NULL) {
     return M3_NAMESPACE_LOOKUP_INVALID_ARG;
   }
+  gateway_node_lock(g);
   g->node_lookup_not_leader = 0;
   if (m3_raft_node_is_leader(g->node, &leader) != SALTS_OK || !leader) {
     /* Linearizable reads are leader-only; surface the leader id so the caller
      * can route (HTTP 307/503, or control-plane forwarding). */
     g->node_lookup_not_leader = 1;
-    gateway_capture_node_leader(g);
+    gateway_capture_node_leader_locked(g);
+    gateway_node_unlock(g);
     return M3_NAMESPACE_LOOKUP_UNAVAILABLE;
   }
   raft_adapter = m3_gateway_raft_lookup_v1(m3_raft_node_gateway(g->node));
-  return raft_adapter.start(raft_adapter.context, request, complete_cb, user_data);
+  result = raft_adapter.start(raft_adapter.context, request, complete_cb, user_data);
+  gateway_node_unlock(g);
+  return result;
+}
+
+typedef struct {
+  int done;
+  int cancelled;
+  m3_namespace_lookup_result_t result;
+  uint8_t *manifest;
+  size_t manifest_size;
+} node_sync_lookup_bridge_t;
+
+/* Runs under g->node_lock (either synchronously in start() or on the pump
+ * thread inside m3_raft_node_poll()). Never invokes HTTP or datapane I/O. */
+static void node_sync_lookup_cb(m3_namespace_lookup_result_t result,
+                                const m3_namespace_lookup_response_v1_t *response,
+                                void *user_data) {
+  node_sync_lookup_bridge_t *bridge = (node_sync_lookup_bridge_t *)user_data;
+
+  if (!bridge) {
+    return;
+  }
+  if (bridge->cancelled) {
+    free(bridge->manifest);
+    free(bridge);
+    return;
+  }
+  bridge->result = result;
+  if (result == M3_NAMESPACE_LOOKUP_OK && response != NULL &&
+      response->manifest_size > 0u) {
+    bridge->manifest = (uint8_t *)malloc(response->manifest_size);
+    if (bridge->manifest != NULL) {
+      memcpy(bridge->manifest, response->manifest_bytes, response->manifest_size);
+      bridge->manifest_size = response->manifest_size;
+    } else {
+      bridge->result = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+    }
+  }
+  bridge->done = 1;
+}
+
+/* Thread-safe synchronous linearizable lookup for node mode: starts the
+ * read-index barrier under g->node_lock, waits without holding the lock while
+ * the pump thread progresses Raft, then returns the copied manifest bytes on
+ * the caller's thread. */
+static m3_namespace_lookup_result_t
+gateway_node_sync_lookup(m3_gateway_t *g,
+                         const m3_namespace_lookup_request_v1_t *request,
+                         m3_namespace_lookup_result_t *out_cb_result,
+                         uint8_t **out_manifest, size_t *out_manifest_size) {
+  node_sync_lookup_bridge_t *bridge;
+  m3_namespace_lookup_adapter_v1_t raft_adapter;
+  m3_namespace_lookup_result_t start_result;
+  int leader = 0;
+  int done = 0;
+
+  *out_cb_result = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+  *out_manifest = NULL;
+  *out_manifest_size = 0u;
+  bridge = (node_sync_lookup_bridge_t *)calloc(1u, sizeof(*bridge));
+  if (!bridge) {
+    return M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+  }
+
+  gateway_node_lock(g);
+  g->node_lookup_not_leader = 0;
+  if (m3_raft_node_is_leader(g->node, &leader) != SALTS_OK || !leader) {
+    g->node_lookup_not_leader = 1;
+    gateway_capture_node_leader_locked(g);
+    gateway_node_unlock(g);
+    free(bridge);
+    return M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+  }
+  raft_adapter = m3_gateway_raft_lookup_v1(m3_raft_node_gateway(g->node));
+  start_result =
+      raft_adapter.start(raft_adapter.context, request, node_sync_lookup_cb, bridge);
+  done = bridge->done;
+  gateway_node_unlock(g);
+
+  if (start_result != M3_NAMESPACE_LOOKUP_OK && !done) {
+    free(bridge);
+    return start_result;
+  }
+  for (size_t i = 0u; i < M3_GATEWAY_NODE_WAIT_MS && !done; i++) {
+    sleep_ms(1u);
+    gateway_node_lock(g);
+    done = bridge->done;
+    gateway_node_unlock(g);
+  }
+
+  gateway_node_lock(g);
+  if (!bridge->done) {
+    bridge->cancelled = 1;
+    gateway_node_unlock(g);
+    return M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+  }
+  *out_cb_result = bridge->result;
+  *out_manifest = bridge->manifest;
+  *out_manifest_size = bridge->manifest_size;
+  gateway_node_unlock(g);
+  free(bridge);
+  return M3_NAMESPACE_LOOKUP_OK;
 }
 #endif
 
@@ -204,17 +343,22 @@ static int gateway_meta_list(m3_gateway_t *g, const uint8_t *bucket, size_t buck
 #ifdef TURBO_P2P_M3_RAFT_ENABLED
   if (g->node) {
     int leader = 0;
+    int rc;
 
+    gateway_node_lock(g);
     g->node_lookup_not_leader = 0;
     if (m3_raft_node_is_leader(g->node, &leader) != SALTS_OK || !leader) {
       g->node_lookup_not_leader = 1;
-      gateway_capture_node_leader(g);
+      gateway_capture_node_leader_locked(g);
+      gateway_node_unlock(g);
       return -1;
     }
-    return m3_raft_node_list(g->node, g->tenant_id, bucket, bucket_size, prefix,
-                             prefix_size, cb, user) == SALTS_OK
-               ? 0
-               : -1;
+    rc = m3_raft_node_list(g->node, g->tenant_id, bucket, bucket_size, prefix,
+                           prefix_size, cb, user) == SALTS_OK
+             ? 0
+             : -1;
+    gateway_node_unlock(g);
+    return rc;
   }
 #endif
   return m3_namespace_local_store_list_v1(&g->namespace_store, g->tenant_id, bucket,
@@ -227,11 +371,13 @@ static int gateway_meta_list(m3_gateway_t *g, const uint8_t *bucket, size_t buck
 static void gateway_meta_poll(m3_gateway_t *g) {
 #ifdef TURBO_P2P_M3_RAFT_ENABLED
   if (g->node) {
+    gateway_node_lock(g);
     (void)m3_raft_node_poll(g->node);
     if (g->meta_mutation_pending &&
         m3_raft_node_applied_index(g->node) > g->meta_mutation_before) {
       g->meta_mutation_pending = 0;
     }
+    gateway_node_unlock(g);
     return;
   }
   if (g->raft) {
@@ -994,6 +1140,21 @@ static int serve_manifest_object(m3_gateway_t *g,
   return rc;
 }
 
+static int send_lookup_error(m3_gateway_t *g, const chttp_invocation *invocation,
+                             m3_namespace_lookup_result_t result) {
+  if (g && g->node_lookup_not_leader) {
+    return send_gateway_not_leader(g, invocation);
+  }
+  if (result == M3_NAMESPACE_LOOKUP_UNAVAILABLE ||
+      result == M3_NAMESPACE_LOOKUP_STALE ||
+      result == M3_NAMESPACE_LOOKUP_RESOURCE_EXHAUSTED) {
+    return send_s3_error(invocation, 503u, "ServiceUnavailable",
+                         "Metadata service unavailable.");
+  }
+  return send_s3_error(invocation, 404u, "NoSuchKey",
+                       "The specified key does not exist.");
+}
+
 static void get_lookup_complete(m3_namespace_lookup_result_t result,
                                 const m3_namespace_lookup_response_v1_t *response,
                                 void *user_data) {
@@ -1003,7 +1164,11 @@ static void get_lookup_complete(m3_namespace_lookup_result_t result,
   uint64_t total;
 
   ctx->handled = 1;
-  if (result != M3_NAMESPACE_LOOKUP_OK || !response ||
+  if (result != M3_NAMESPACE_LOOKUP_OK) {
+    ctx->respond_status = send_lookup_error(g, ctx->invocation, result);
+    return;
+  }
+  if (!response ||
       m3_object_manifest_decode_v2(
           response->manifest_bytes, response->manifest_size,
           M3_GATEWAY_MAX_OBJECT_BYTES, M3_GATEWAY_MAX_CHUNKS,
@@ -1110,25 +1275,33 @@ static int gateway_lookup(m3_gateway_t *g,
   lookup_req.object_key = (const uint8_t *)chttp_server_request_param(request, "object");
   lookup_req.object_key_size = strlen((const char *)lookup_req.object_key);
   lookup_req.require_linearizable = 1u;
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
+  if (g->node) {
+    m3_namespace_lookup_result_t cb_result = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+    uint8_t *manifest = NULL;
+    size_t manifest_size = 0u;
+    m3_namespace_lookup_result_t rc = gateway_node_sync_lookup(
+        g, &lookup_req, &cb_result, &manifest, &manifest_size);
+    if (rc == M3_NAMESPACE_LOOKUP_OK) {
+      m3_namespace_lookup_response_v1_t response = {0};
+      response.manifest_bytes = manifest;
+      response.manifest_size = manifest_size;
+      get_lookup_complete(cb_result,
+                          cb_result == M3_NAMESPACE_LOOKUP_OK ? &response : NULL,
+                          ctx);
+      free(manifest);
+    }
+    return (int)rc;
+  }
+#endif
   adapter = gateway_meta_lookup(g);
   {
     int lookup_result =
         adapter.start(adapter.context, &lookup_req, get_lookup_complete, ctx);
     if (lookup_result == M3_NAMESPACE_LOOKUP_OK && !ctx->handled) {
-#ifdef TURBO_P2P_M3_RAFT_ENABLED
-      if (g->node) {
-        /* The node loop is pumped by the owner (background thread or harness);
-         * sleep-poll the completion instead of pumping here to avoid a race. */
-        for (size_t i = 0u; i < 5000u && !ctx->handled; i++) {
-          sleep_ms(1u);
-        }
-      } else
-#endif
-      {
-        /* raft reads are asynchronous (read-index barrier); drive poll. */
-        for (size_t i = 0u; i < 100000u && !ctx->handled; i++) {
-          gateway_meta_poll(g);
-        }
+      /* raft reads are asynchronous (read-index barrier); drive poll. */
+      for (size_t i = 0u; i < 100000u && !ctx->handled; i++) {
+        gateway_meta_poll(g);
       }
     }
     return lookup_result;
@@ -1203,12 +1376,14 @@ int m3_gateway_action_get_object(void *self, const chttp_invocation *invocation)
   ctx.respond_status = SALTS_OK;
   if (gateway_query_param(request->target, "listing", listing_raw, sizeof(listing_raw)) > 0)
     ctx.want_release = 1; /* ?listing=1 serves the release manifest listing */
-  if (gateway_lookup(g, request, &ctx) != M3_NAMESPACE_LOOKUP_OK && !ctx.handled) {
-    if (g->node_lookup_not_leader) {
-      return send_gateway_not_leader(g, invocation);
-    } else {
-      return send_s3_error(invocation, 404u, "NoSuchKey",
-                           "The specified key does not exist.");
+  {
+    int lookup_result = gateway_lookup(g, request, &ctx);
+    if (!ctx.handled) {
+      return send_lookup_error(
+          g, invocation,
+          lookup_result == M3_NAMESPACE_LOOKUP_OK
+              ? M3_NAMESPACE_LOOKUP_UNAVAILABLE
+              : (m3_namespace_lookup_result_t)lookup_result);
     }
   }
   return ctx.respond_status;
@@ -1231,12 +1406,14 @@ static int m3_handle_get_playlist(m3_gateway_t *g,
   ctx.invocation = invocation;
   ctx.want_playlist = 1;
   ctx.respond_status = SALTS_OK;
-  if (gateway_lookup(g, request, &ctx) != M3_NAMESPACE_LOOKUP_OK && !ctx.handled) {
-    if (g->node_lookup_not_leader) {
-      return send_gateway_not_leader(g, invocation);
-    } else {
-      return send_s3_error(invocation, 404u, "NoSuchKey",
-                           "The specified key does not exist.");
+  {
+    int lookup_result = gateway_lookup(g, request, &ctx);
+    if (!ctx.handled) {
+      return send_lookup_error(
+          g, invocation,
+          lookup_result == M3_NAMESPACE_LOOKUP_OK
+              ? M3_NAMESPACE_LOOKUP_UNAVAILABLE
+              : (m3_namespace_lookup_result_t)lookup_result);
     }
   }
   return ctx.respond_status;
@@ -1259,25 +1436,29 @@ static int m3_handle_get_release(m3_gateway_t *g,
   ctx.invocation = invocation;
   ctx.want_release = 1;
   ctx.respond_status = SALTS_OK;
-  if (gateway_lookup(g, request, &ctx) != M3_NAMESPACE_LOOKUP_OK && !ctx.handled) {
-    if (g->node_lookup_not_leader) {
-      return send_gateway_not_leader(g, invocation);
-    } else {
-      return send_s3_error(invocation, 404u, "NoSuchKey",
-                           "The specified key does not exist.");
+  {
+    int lookup_result = gateway_lookup(g, request, &ctx);
+    if (!ctx.handled) {
+      return send_lookup_error(
+          g, invocation,
+          lookup_result == M3_NAMESPACE_LOOKUP_OK
+              ? M3_NAMESPACE_LOOKUP_UNAVAILABLE
+              : (m3_namespace_lookup_result_t)lookup_result);
     }
   }
   return ctx.respond_status;
 }
 
 /* Synchronous committed-manifest fetch through the metadata adapter.
- * Returns 0 and owns *out (released with free()) on success; -1 otherwise.
- * Sets node_lookup_not_leader on the leader-routed failure path so callers
- * can answer 503 with the leader hint.
+ * Returns M3_NAMESPACE_LOOKUP_OK (0) and owns *out (released with free()) on
+ * success; otherwise returns the lookup error code. Sets node_lookup_not_leader
+ * on the leader-routed failure path so callers can answer 503 with the leader
+ * hint.
  */
 typedef struct {
   uint8_t *manifest;
   size_t manifest_size;
+  m3_namespace_lookup_result_t result;
   int handled;
   int ok;
 } manifest_lookup_ctx_t;
@@ -1288,19 +1469,22 @@ static void manifest_lookup_complete(m3_namespace_lookup_result_t result,
   manifest_lookup_ctx_t *ctx = (manifest_lookup_ctx_t *)user_data;
 
   ctx->handled = 1;
+  ctx->result = result;
   if (result != M3_NAMESPACE_LOOKUP_OK || !response || response->manifest_size == 0u)
     return;
   ctx->manifest = (uint8_t *)malloc(response->manifest_size);
-  if (!ctx->manifest)
+  if (!ctx->manifest) {
+    ctx->result = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
     return;
+  }
   memcpy(ctx->manifest, response->manifest_bytes, response->manifest_size);
   ctx->manifest_size = response->manifest_size;
   ctx->ok = 1;
 }
 
-static int gateway_fetch_manifest(m3_gateway_t *g, const char *bucket,
-                                  const char *object, uint8_t **out,
-                                  size_t *out_size) {
+static m3_namespace_lookup_result_t gateway_fetch_manifest(
+    m3_gateway_t *g, const char *bucket, const char *object, uint8_t **out,
+    size_t *out_size) {
   m3_namespace_lookup_request_v1_t request = {0};
   m3_namespace_lookup_adapter_v1_t adapter;
   manifest_lookup_ctx_t ctx = {0};
@@ -1311,34 +1495,52 @@ static int gateway_fetch_manifest(m3_gateway_t *g, const char *bucket,
   if (out_size)
     *out_size = 0u;
   if (!g || !g->initialized || !bucket || !object || !out || !out_size)
-    return -1;
+    return M3_NAMESPACE_LOOKUP_INVALID_ARG;
+  ctx.result = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
   memcpy(request.tenant_id, g->tenant_id, sizeof(request.tenant_id));
   request.bucket = (const uint8_t *)bucket;
   request.bucket_size = strlen(bucket);
   request.object_key = (const uint8_t *)object;
   request.object_key_size = strlen(object);
   request.require_linearizable = 1u;
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
+  if (g->node) {
+    m3_namespace_lookup_result_t cb_result = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+    uint8_t *manifest = NULL;
+    size_t manifest_size = 0u;
+    m3_namespace_lookup_result_t rc = gateway_node_sync_lookup(
+        g, &request, &cb_result, &manifest, &manifest_size);
+    if (rc == M3_NAMESPACE_LOOKUP_OK && cb_result == M3_NAMESPACE_LOOKUP_OK &&
+        manifest != NULL && manifest_size > 0u) {
+      *out = manifest;
+      *out_size = manifest_size;
+      return M3_NAMESPACE_LOOKUP_OK;
+    }
+    free(manifest);
+    if (rc != M3_NAMESPACE_LOOKUP_OK)
+      return rc;
+    return cb_result != M3_NAMESPACE_LOOKUP_OK ? cb_result
+                                               : M3_NAMESPACE_LOOKUP_NOT_FOUND;
+  }
+#endif
   adapter = gateway_meta_lookup(g);
   result = adapter.start(adapter.context, &request, manifest_lookup_complete, &ctx);
   if (result == M3_NAMESPACE_LOOKUP_OK && !ctx.handled) {
-#ifdef TURBO_P2P_M3_RAFT_ENABLED
-    if (g->node) {
-      for (size_t i = 0u; i < 5000u && !ctx.handled; i++)
-        sleep_ms(1u);
-    } else
-#endif
-    {
-      for (size_t i = 0u; i < 100000u && !ctx.handled; i++)
-        gateway_meta_poll(g);
-    }
+    for (size_t i = 0u; i < 100000u && !ctx.handled; i++)
+      gateway_meta_poll(g);
   }
   if (ctx.ok) {
     *out = ctx.manifest;
     *out_size = ctx.manifest_size;
-    return 0;
+    return M3_NAMESPACE_LOOKUP_OK;
   }
   free(ctx.manifest);
-  return -1;
+  if (result != M3_NAMESPACE_LOOKUP_OK)
+    return (m3_namespace_lookup_result_t)result;
+  return ctx.handled ? (ctx.result != M3_NAMESPACE_LOOKUP_OK
+                            ? ctx.result
+                            : M3_NAMESPACE_LOOKUP_NOT_FOUND)
+                     : M3_NAMESPACE_LOOKUP_UNAVAILABLE;
 }
 
 /* SigV4 auth for the release-file route: the canonical resource is the full
@@ -1457,12 +1659,12 @@ static int m3_handle_get_release_file(m3_gateway_t *g,
     return send_s3_error(invocation, 400u, "InvalidRequest",
                          "Release file path required.");
   }
-  if (gateway_fetch_manifest(g, bucket, object, &release_manifest,
-                             &release_manifest_size) != 0) {
-    if (g->node_lookup_not_leader)
-      return send_gateway_not_leader(g, invocation);
-    return send_s3_error(invocation, 404u, "NoSuchKey",
-                         "Release manifest not found.");
+  {
+    m3_namespace_lookup_result_t fetch_rc = gateway_fetch_manifest(
+        g, bucket, object, &release_manifest, &release_manifest_size);
+    if (fetch_rc != M3_NAMESPACE_LOOKUP_OK) {
+      return send_lookup_error(g, invocation, fetch_rc);
+    }
   }
   {
     m3_object_manifest_owned_v2_t owned = {0};
@@ -1505,12 +1707,13 @@ static int m3_handle_get_release_file(m3_gateway_t *g,
     return send_s3_error(invocation, 500u, "InternalError",
                          "Release file object key invalid.");
   }
-  if (gateway_fetch_manifest(g, target_bucket, target_object, &target_manifest,
-                             &target_manifest_size) != 0) {
-    if (g->node_lookup_not_leader)
-      return send_gateway_not_leader(g, invocation);
-    return send_s3_error(invocation, 404u, "NoSuchKey",
-                         "Release file object not found.");
+  {
+    m3_namespace_lookup_result_t fetch_rc = gateway_fetch_manifest(
+        g, target_bucket, target_object, &target_manifest,
+        &target_manifest_size);
+    if (fetch_rc != M3_NAMESPACE_LOOKUP_OK) {
+      return send_lookup_error(g, invocation, fetch_rc);
+    }
   }
   rc = serve_manifest_object(g, invocation, target_manifest, target_manifest_size,
                              gateway_header_lookup((void *)request, "Range"));
@@ -1563,7 +1766,11 @@ static void head_lookup_complete(m3_namespace_lookup_result_t result,
   char etag[2u + 2u * M3_CHUNK_CID_DIGEST_SIZE + 1u];
 
   ctx->handled = 1;
-  if (result != M3_NAMESPACE_LOOKUP_OK || !response ||
+  if (result != M3_NAMESPACE_LOOKUP_OK) {
+    ctx->respond_status = send_lookup_error(ctx->gateway, ctx->invocation, result);
+    return;
+  }
+  if (!response ||
       m3_object_manifest_decode_v2(
           response->manifest_bytes, response->manifest_size,
           M3_GATEWAY_MAX_OBJECT_BYTES, M3_GATEWAY_MAX_CHUNKS,
@@ -1603,25 +1810,45 @@ int m3_gateway_action_head_object(void *self, const chttp_invocation *invocation
   lookup_req.object_key = (const uint8_t *)chttp_server_request_param(request, "object");
   lookup_req.object_key_size = strlen((const char *)lookup_req.object_key);
   lookup_req.require_linearizable = 1u;
-  adapter = gateway_meta_lookup(g);
   ctx.gateway = g;
   ctx.invocation = invocation;
   ctx.respond_status = SALTS_OK;
   {
-    int lookup_result =
-        adapter.start(adapter.context, &lookup_req, head_lookup_complete, &ctx);
-    if (lookup_result == M3_NAMESPACE_LOOKUP_OK && !ctx.handled) {
-      for (size_t i = 0u; i < 100000u && !ctx.handled; i++) {
-        gateway_meta_poll(g);
+    int lookup_result;
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
+    if (g->node) {
+      m3_namespace_lookup_result_t cb_result = M3_NAMESPACE_LOOKUP_UNAVAILABLE;
+      uint8_t *manifest = NULL;
+      size_t manifest_size = 0u;
+      lookup_result = (int)gateway_node_sync_lookup(
+          g, &lookup_req, &cb_result, &manifest, &manifest_size);
+      if (lookup_result == M3_NAMESPACE_LOOKUP_OK) {
+        m3_namespace_lookup_response_v1_t response = {0};
+        response.manifest_bytes = manifest;
+        response.manifest_size = manifest_size;
+        head_lookup_complete(cb_result,
+                             cb_result == M3_NAMESPACE_LOOKUP_OK ? &response : NULL,
+                             &ctx);
+        free(manifest);
+      }
+    } else
+#endif
+    {
+      adapter = gateway_meta_lookup(g);
+      lookup_result =
+          adapter.start(adapter.context, &lookup_req, head_lookup_complete, &ctx);
+      if (lookup_result == M3_NAMESPACE_LOOKUP_OK && !ctx.handled) {
+        for (size_t i = 0u; i < 100000u && !ctx.handled; i++) {
+          gateway_meta_poll(g);
+        }
       }
     }
-    if (lookup_result != M3_NAMESPACE_LOOKUP_OK && !ctx.handled) {
-      if (g->node_lookup_not_leader) {
-        return send_gateway_not_leader(g, invocation);
-      } else {
-        return send_s3_error(invocation, 404u, "NoSuchKey",
-                             "The specified key does not exist.");
-      }
+    if (!ctx.handled) {
+      return send_lookup_error(
+          g, invocation,
+          lookup_result == M3_NAMESPACE_LOOKUP_OK
+              ? M3_NAMESPACE_LOOKUP_UNAVAILABLE
+              : (m3_namespace_lookup_result_t)lookup_result);
     }
   }
   return ctx.respond_status;
@@ -2128,6 +2355,8 @@ int m3_gateway_init_node_v1(m3_gateway_t *gateway, const char *store_root,
     m3_chunk_store_close_v1(&gateway->chunk_store);
     return -1;
   }
+  sync_mutex_init(&gateway->node_lock);
+  gateway->node_lock_initialized = 1u;
   gateway->initialized = 1u;
   return 0;
 #else
@@ -2156,6 +2385,10 @@ void m3_gateway_destroy_v1(m3_gateway_t *gateway) {
     if (gateway->node) {
       m3_raft_node_destroy(gateway->node);
       gateway->node = NULL;
+    }
+    if (gateway->node_lock_initialized) {
+      sync_mutex_destroy(&gateway->node_lock);
+      gateway->node_lock_initialized = 0u;
     }
     if (gateway->raft) {
       m3_gateway_raft_close_v1(gateway->raft);
@@ -2279,7 +2512,15 @@ int m3_gateway_meta_tombstone_start_v1(m3_gateway_t *gateway, const char *bucket
 }
 
 int m3_gateway_meta_mutation_pending_v1(const m3_gateway_t *gateway) {
-  return (gateway && gateway->node) ? gateway->meta_mutation_pending : 0;
+  int pending = 0;
+
+  if (!gateway || !gateway->node) {
+    return 0;
+  }
+  gateway_node_lock((m3_gateway_t *)gateway);
+  pending = gateway->meta_mutation_pending;
+  gateway_node_unlock((m3_gateway_t *)gateway);
+  return pending;
 }
 
 int m3_gateway_meta_lookup_start_v1(m3_gateway_t *gateway, const char *bucket,
@@ -2337,12 +2578,15 @@ int m3_gateway_meta_lookup_try_v1(m3_gateway_t *gateway,
   if (!gateway || !out || !out_done) {
     return -1;
   }
+  gateway_node_lock(gateway);
   bridge = gateway->node_lookup_bridge;
   if (bridge == NULL) {
+    gateway_node_unlock(gateway);
     *out_done = 1;
     return 0;
   }
   if (!bridge->done) {
+    gateway_node_unlock(gateway);
     *out_done = 0;
     return 0;
   }
@@ -2351,6 +2595,7 @@ int m3_gateway_meta_lookup_try_v1(m3_gateway_t *gateway,
                                      : gateway->applied_index;
   free(bridge);
   gateway->node_lookup_bridge = NULL;
+  gateway_node_unlock(gateway);
   *out_done = 1;
   return 0;
 }
@@ -2401,12 +2646,17 @@ int m3_gateway_meta_list_v1(m3_gateway_t *gateway, const char *bucket,
 }
 
 int m3_gateway_leader_v1(const m3_gateway_t *gateway, tr_raft_node_id_t *out_leader_id) {
+  int rc = 0;
+
   if (!out_leader_id) {
     return -1;
   }
   *out_leader_id = 0u;
   if (gateway && gateway->node) {
-    return m3_raft_node_leader(gateway->node, out_leader_id);
+    gateway_node_lock((m3_gateway_t *)gateway);
+    rc = m3_raft_node_leader(gateway->node, out_leader_id);
+    gateway_node_unlock((m3_gateway_t *)gateway);
+    return rc;
   }
   return 0;
 }
@@ -2417,19 +2667,23 @@ static int gateway_meta_update_placement_start(m3_gateway_t *g, const char *buck
                                                size_t manifest_size) {
   int leader = 0;
 
+  gateway_node_lock(g);
   g->node_meta_not_leader = 0;
   if (m3_raft_node_is_leader(g->node, &leader) != SALTS_OK || !leader) {
     g->node_meta_not_leader = 1;
-    gateway_capture_node_leader(g);
+    gateway_capture_node_leader_locked(g);
+    gateway_node_unlock(g);
     return -1;
   }
   g->meta_mutation_before = m3_raft_node_applied_index(g->node);
   if (m3_raft_node_propose_update_placement(g->node, g->tenant_id, bucket, object,
                                             manifest_bytes, manifest_size) !=
       SALTS_OK) {
+    gateway_node_unlock(g);
     return -1;
   }
   g->meta_mutation_pending = 1;
+  gateway_node_unlock(g);
   return 0;
 }
 

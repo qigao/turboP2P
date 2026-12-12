@@ -1010,6 +1010,8 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
                 strncpy(cfg->network_id, value, sizeof(cfg->network_id) - 1);
             } else if (strcmp(key, "magic_dns_domain") == 0) {
                 strncpy(cfg->magic_dns_domain, value, sizeof(cfg->magic_dns_domain) - 1);
+            } else if (strcmp(key, "magic_dns_listen") == 0) {
+                strncpy(cfg->magic_dns_listen, value, sizeof(cfg->magic_dns_listen) - 1);
             } else if (strcmp(key, "virtual_ip") == 0) {
                 strncpy(cfg->virtual_ip, value, sizeof(cfg->virtual_ip) - 1);
             } else if (strcmp(key, "advertise_ip") == 0) {
@@ -1343,6 +1345,18 @@ int mesh_node_config_validate(const mesh_node_config_t *cfg) {
         return -1;
     }
 
+    if (cfg->magic_dns_listen[0] != '\0') {
+        char dns_ip[64] = {0};
+        int dns_port = 0;
+        if (!mesh_node_parse_bootstrap_endpoint(cfg->magic_dns_listen,
+                                                dns_ip, sizeof(dns_ip),
+                                                &dns_port) ||
+            !mesh_node_parse_ipv4(dns_ip)) {
+            fprintf(stderr, "Invalid magic_dns_listen: %s\n", cfg->magic_dns_listen);
+            return -1;
+        }
+    }
+
     if (cfg->status_interval_ms == 0) {
         fprintf(stderr, "status_interval_ms must be > 0\n");
         return -1;
@@ -1446,6 +1460,8 @@ void mesh_node_config_print(const mesh_node_config_t *cfg) {
     printf("network_id     : %s\n", cfg->network_id);
     printf("magic_dns_domain: %s\n",
            cfg->magic_dns_domain[0] ? cfg->magic_dns_domain : "(unset)");
+    printf("magic_dns_listen: %s\n",
+           cfg->magic_dns_listen[0] ? cfg->magic_dns_listen : "(disabled)");
     printf("virtual_ip     : %s/%u\n", cfg->virtual_ip, cfg->virtual_prefix);
     printf("advertise_ip   : %s\n", cfg->advertise_ip[0] ? cfg->advertise_ip : "(unset)");
     printf("identity       : %s\n",

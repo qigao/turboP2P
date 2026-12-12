@@ -12,6 +12,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+static uint64_t raft_node_current_thread_id(void) {
+#ifdef _WIN32
+  return (uint64_t)GetCurrentThreadId();
+#else
+  return (uint64_t)(uintptr_t)pthread_self();
+#endif
+}
 
 /* CNet mTLS + TurboRaft peer handshake/transport node.
  * Single-owner non-blocking progress driven strictly from m3_raft_node_poll(). */
@@ -84,6 +97,7 @@ struct m3_raft_node {
   tr_raft_transport_t transport;
   m3_namespace_local_store_v1_t store;
   m3_gateway_raft_v1_t *raft;
+  uint64_t owner_thread_id;
   uint64_t last_raft_poll_ms;
   uint64_t dropped_messages;
   int last_pump_error;
@@ -822,7 +836,12 @@ static int node_transport_enqueue(void *context, const tr_raft_message_t *messag
     return rc;
   }
   peer->queue_count++;
-  flush_peer_outbound(node, peer);
+  /* Only touch CNet on the owner thread that created node->cnet; cross-thread
+   * proposals/read_index calls enqueue safely and are flushed by the owner's
+   * next m3_raft_node_poll(). */
+  if (raft_node_current_thread_id() == node->owner_thread_id) {
+    flush_peer_outbound(node, peer);
+  }
   return SALTS_OK;
 }
 
@@ -879,6 +898,7 @@ int m3_raft_node_create(const m3_raft_node_config_t *config,
   if (result != SALTS_OK) {
     goto fail;
   }
+  node->owner_thread_id = raft_node_current_thread_id();
   result = node_open_raft(node);
   if (result != SALTS_OK) {
     goto fail;
@@ -902,6 +922,10 @@ int m3_raft_node_poll(m3_raft_node_t *node) {
   node_accept_inbound(node);
   node_step_outbound_dials(node, now);
   node_expire_handshakes(node, now);
+
+  for (size_t i = 0u; i < node->peer_count; ++i) {
+    flush_peer_outbound(node, &node->peers[i]);
+  }
 
   for (int i = 0; i < 4; ++i) {
     size_t events = 0u;

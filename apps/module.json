@@ -18,6 +18,8 @@
       "private": {
         "deps": [
           "m3_gateway",
+          "mesh_mgmt_crypto",
+          "p2p",
           "salts_crypto",
           "salts"
         ]

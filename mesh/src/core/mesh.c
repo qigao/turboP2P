@@ -2220,19 +2220,17 @@ static void mesh_ice_poll_peer(mesh_network_t *mesh, mesh_peer_t *peer) {
     if (w->local_creds_ready && !w->local_creds_emitted) {
         strncpy(peer->ice_local_ufrag, w->local_ufrag, sizeof(peer->ice_local_ufrag) - 1);
         strncpy(peer->ice_local_pwd, w->local_pwd, sizeof(peer->ice_local_pwd) - 1);
-        w->local_creds_emitted = 1;
         emit_auth = 1;
     }
-    while (w->local_cand_emitted < w->local_cand_count &&
-           pending_cand_count < ICE_MAX_CANDIDATES) {
-        strncpy(pending_cands[pending_cand_count], w->local_cands[w->local_cand_emitted],
+    for (int idx = w->local_cand_emitted;
+         idx < w->local_cand_count && pending_cand_count < ICE_MAX_CANDIDATES;
+         idx++) {
+        strncpy(pending_cands[pending_cand_count], w->local_cands[idx],
                 sizeof(pending_cands[0]) - 1);
         pending_cands[pending_cand_count][sizeof(pending_cands[0]) - 1] = '\0';
-        w->local_cand_emitted++;
         pending_cand_count++;
     }
     if (w->gathering_complete && !w->gathering_emitted) {
-        w->gathering_emitted = 1;
         emit_eoc = 1;
     }
     if (w->checks_started && !w->checks_started_emitted) {
@@ -2259,23 +2257,51 @@ static void mesh_ice_poll_peer(mesh_network_t *mesh, mesh_peer_t *peer) {
     }
     sync_mutex_unlock(&w->lock);
 
-    if (emit_auth) {
-        mesh_ice_send_auth(peer);
-    }
-    for (int i = 0; i < pending_cand_count; i++) {
-        char msg[640];
-        peer->ice_local_candidate_count++;
-        fmt(msg, sizeof(msg), "MESH_ICE_CANDIDATE:{}:{}",
-            mesh->virtual_ip, pending_cands[i]);
-        if (mesh_send_control_message(mesh, peer->virtual_ip, msg) == MESH_OK) {
-            mesh->ice_candidate_messages_tx++;
+    {
+        int auth_committed = 0;
+        int sent_cands = 0;
+        int eoc_committed = 0;
+
+        if (emit_auth) {
+            mesh_ice_send_auth(peer);
+            if (peer->ice_auth_sent) {
+                auth_committed = 1;
+            }
         }
-    }
-    if (emit_eoc) {
-        peer->ice_gathering_complete = 1;
-        mesh_ice_tracef("mesh_ice_on_gathering_changed peer=%s real=%s state=complete",
-                        peer->virtual_ip, peer->real_ip);
-        mesh_ice_send_end_of_candidates(peer);
+        if (peer->ice_auth_sent) {
+            for (int i = 0; i < pending_cand_count; i++) {
+                char msg[640];
+                fmt(msg, sizeof(msg), "MESH_ICE_CANDIDATE:{}:{}",
+                    mesh->virtual_ip, pending_cands[i]);
+                if (mesh_send_control_message(mesh, peer->virtual_ip, msg) == MESH_OK) {
+                    peer->ice_local_candidate_count++;
+                    mesh->ice_candidate_messages_tx++;
+                    sent_cands++;
+                } else {
+                    break;
+                }
+            }
+            if (emit_eoc && sent_cands == pending_cand_count) {
+                peer->ice_gathering_complete = 1;
+                mesh_ice_tracef("mesh_ice_on_gathering_changed peer=%s real=%s state=complete",
+                                peer->virtual_ip, peer->real_ip);
+                mesh_ice_send_end_of_candidates(peer);
+                if (peer->ice_end_of_candidates_sent) {
+                    eoc_committed = 1;
+                }
+            }
+        }
+        if (auth_committed || sent_cands > 0 || eoc_committed) {
+            sync_mutex_lock(&w->lock);
+            if (auth_committed) {
+                w->local_creds_emitted = 1;
+            }
+            w->local_cand_emitted += sent_cands;
+            if (eoc_committed) {
+                w->gathering_emitted = 1;
+            }
+            sync_mutex_unlock(&w->lock);
+        }
     }
     if (emit_checks_started) {
         peer->ice_check_start_local_candidate_count = peer->ice_local_candidate_count;
@@ -2692,7 +2718,8 @@ static int mesh_try_routed_ice_connect(mesh_network_t *mesh, const char *virtual
     }
 
     route = mesh_route_find(mesh, virtual_ip);
-    if (!route || !route->next_hop || !route->next_hop->is_connected) {
+    if (!route || !route->next_hop || !route->next_hop->is_connected ||
+        !mesh_peer_has_capability(route->next_hop, MESH_CAP_ROUTED_CONTROL)) {
         return 0;
     }
 
@@ -2713,6 +2740,7 @@ static int mesh_try_routed_ice_connect(mesh_network_t *mesh, const char *virtual
         if (state == ICE_STATE_FAILED || state == ICE_STATE_DISCONNECTED ||
             state == ICE_STATE_CLOSED) {
             mesh_ice_destroy_peer(peer);
+            route->direct_connect_after_ms = now_ms + 15000;
         }
     }
 
@@ -3203,6 +3231,12 @@ static int mesh_send_control_message(mesh_network_t *mesh, const char *dest_virt
     }
 
     next_hop = mesh_next_hop_find(mesh, dest_virtual_ip);
+    if (!next_hop || !next_hop->p2p_peer) {
+        mesh_route_t *route = mesh_learned_route_find_connected(mesh, dest_virtual_ip);
+        if (route && route->next_hop && route->next_hop->p2p_peer) {
+            next_hop = route->next_hop;
+        }
+    }
     if (!next_hop || !next_hop->p2p_peer) {
         return MESH_ERR_NOT_FOUND;
     }

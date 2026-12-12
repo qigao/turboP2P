@@ -669,8 +669,11 @@ void p2p_node_on_peer_authenticated(p2p_node_t *node, p2p_peer_t *peer) {
     p2p_peer_t *stale_peer = NULL;
     p2p_peer_t *duplicate_peer = NULL;
     node_peer_event_cb_t on_peer_connected = NULL;
+    node_peer_event_cb_t on_stale_disconnected = NULL;
     void *peer_user_data = NULL;
+    void *stale_user_data = NULL;
     int hold_peer = 0;
+    int hold_stale_peer = 0;
 
     if (!node || !peer) return;
 
@@ -678,6 +681,11 @@ void p2p_node_on_peer_authenticated(p2p_node_t *node, p2p_peer_t *peer) {
     should_publish_endpoint = node_activate_authenticated_peer_locked(node, peer,
                                                                       &stale_peer,
                                                                       &duplicate_peer);
+    if (stale_peer) {
+        node_capture_peer_event_locked(node, stale_peer, node->on_peer_disconnected,
+                                       node->peer_user_data, &on_stale_disconnected,
+                                       &stale_user_data, &hold_stale_peer);
+    }
     if (!duplicate_peer) {
         if (should_publish_endpoint) {
             node_publish_peer_route_locked(node, peer);
@@ -689,6 +697,12 @@ void p2p_node_on_peer_authenticated(p2p_node_t *node, p2p_peer_t *peer) {
     sync_mutex_unlock(&node->mutex);
 
     if (stale_peer) {
+        if (on_stale_disconnected) {
+            on_stale_disconnected(stale_peer, stale_user_data);
+        }
+        if (hold_stale_peer) {
+            p2p_peer_release(stale_peer);
+        }
         p2p_peer_destroy(stale_peer);
     }
     if (duplicate_peer) {

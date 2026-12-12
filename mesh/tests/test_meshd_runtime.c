@@ -1606,6 +1606,200 @@ static void test_http_request_parser_enforces_resource_bounds(void) {
                  MESHD_MGMT_HTTP_RESOURCE_EXHAUSTED);
 }
 
+static size_t meshd_test_build_dns_query(uint16_t id,
+                                         const char *name,
+                                         uint16_t qtype,
+                                         uint8_t *out,
+                                         size_t out_cap) {
+    size_t name_len = 0u;
+
+    if (!name || !out || out_cap < 18u) {
+        return 0u;
+    }
+    memset(out, 0, 12u);
+    meshd_dns_write_be16(out + 0u, id);
+    meshd_dns_write_be16(out + 2u, 0x0100u); /* RD=1, standard query */
+    meshd_dns_write_be16(out + 4u, 1u);      /* QDCOUNT=1 */
+    if (meshd_dns_encode_name(name, out + 12u, out_cap - 16u, &name_len) != 0) {
+        return 0u;
+    }
+    meshd_dns_write_be16(out + 12u + name_len, qtype);
+    meshd_dns_write_be16(out + 12u + name_len + 2u, 1u); /* IN */
+    return 12u + name_len + 4u;
+}
+
+static int meshd_test_udp_dns_roundtrip(meshd_magic_dns_server_t *server,
+                                        mesh_network_t *mesh,
+                                        const uint8_t *query,
+                                        size_t query_len,
+                                        uint8_t *resp,
+                                        size_t resp_cap,
+                                        size_t *out_resp_len) {
+    meshd_socket_t client;
+    struct sockaddr_in dst;
+    int got = 0;
+
+    client = (meshd_socket_t)socket(AF_INET, SOCK_DGRAM, 0);
+    if (!meshd_socket_is_valid(client)) {
+        return -1;
+    }
+    if (meshd_socket_set_nonblocking(client) != 0) {
+        meshd_close_socket(client);
+        return -1;
+    }
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(server->bind_port);
+    if (inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr) != 1) {
+        meshd_close_socket(client);
+        return -1;
+    }
+    if (sendto(client, (const char *)query, (int)query_len, 0,
+               (const struct sockaddr *)&dst, sizeof(dst)) != (int)query_len) {
+        meshd_close_socket(client);
+        return -1;
+    }
+    for (int i = 0; i < 50; i++) {
+        int n;
+        (void)meshd_magic_dns_poll(server, mesh);
+        n = (int)recvfrom(client, (char *)resp, (int)resp_cap, 0, NULL, NULL);
+        if (n > 0) {
+            *out_resp_len = (size_t)n;
+            got = 1;
+            break;
+        }
+        meshd_sleep_ms(2);
+    }
+    meshd_close_socket(client);
+    return got ? 0 : -1;
+}
+
+static void test_magic_dns_config_validation(void) {
+    mesh_node_config_t cfg;
+
+    mesh_node_config_init(&cfg);
+    snprintf(cfg.magic_dns_listen, sizeof(cfg.magic_dns_listen), "127.0.0.1:5353");
+    check_equal(0, mesh_node_config_validate(&cfg));
+
+    snprintf(cfg.magic_dns_listen, sizeof(cfg.magic_dns_listen), "not-an-ip:5353");
+    check_not_equal(0, mesh_node_config_validate(&cfg));
+
+    snprintf(cfg.magic_dns_listen, sizeof(cfg.magic_dns_listen), "127.0.0.1:99999");
+    check_not_equal(0, mesh_node_config_validate(&cfg));
+}
+
+static void test_magic_dns_udp_server_resolves_a_aaaa_ptr_and_errors(void) {
+    mesh_config_t mesh_cfg;
+    mesh_magic_dns_record_t records[2];
+    mesh_network_t *mesh = NULL;
+    meshd_magic_dns_server_t server;
+    uint8_t query[256];
+    uint8_t resp[512];
+    size_t query_len = 0u;
+    size_t resp_len = 0u;
+
+    memset(records, 0, sizeof(records));
+    records[0].name = "eu";
+    records[0].virtual_ip = "10.42.0.1";
+    records[1].name = "bj";
+    records[1].virtual_ip = "10.42.0.2";
+
+    mesh_config_init(&mesh_cfg);
+    mesh_cfg.virtual_ip = "10.42.0.1";
+    mesh_cfg.virtual_prefix = 16;
+    mesh_cfg.listen_port = 0;
+    mesh_cfg.network_id = "magicdns-test";
+    mesh_cfg.magic_dns_domain = "my-photo.xyz";
+    mesh_cfg.magic_dns_records = records;
+    mesh_cfg.magic_dns_record_count = 2;
+
+    mesh = mesh_create(&mesh_cfg);
+    check_not_null(mesh);
+
+    memset(&server, 0, sizeof(server));
+    server.socket_fd = MESHD_INVALID_SOCKET;
+    check_equal(0, meshd_magic_dns_server_start(&server, "127.0.0.1:0"));
+    check_true(server.bind_port > 0u);
+
+    /* 1. A query for FQDN -> 10.42.0.1 */
+    query_len = meshd_test_build_dns_query(0x1234u, "eu.my-photo.xyz", 1u,
+                                           query, sizeof(query));
+    check_true(query_len > 12u);
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(0x1234u, meshd_dns_read_be16(resp + 0u));
+    check_equal(0u, meshd_dns_read_be16(resp + 2u) & 0x000fu); /* NOERROR */
+    check_equal(1u, meshd_dns_read_be16(resp + 6u));           /* ANCOUNT=1 */
+    check_true(resp_len >= query_len + 16u);
+    check_equal(10u, resp[resp_len - 4u]);
+    check_equal(42u, resp[resp_len - 3u]);
+    check_equal(0u, resp[resp_len - 2u]);
+    check_equal(1u, resp[resp_len - 1u]);
+
+    /* 2. A query for short hostname -> 10.42.0.2 */
+    query_len = meshd_test_build_dns_query(0x1235u, "bj", 1u,
+                                           query, sizeof(query));
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(0u, meshd_dns_read_be16(resp + 2u) & 0x000fu);
+    check_equal(1u, meshd_dns_read_be16(resp + 6u));
+    check_equal(10u, resp[resp_len - 4u]);
+    check_equal(42u, resp[resp_len - 3u]);
+    check_equal(0u, resp[resp_len - 2u]);
+    check_equal(2u, resp[resp_len - 1u]);
+
+    /* 3. AAAA query for known IPv4 host -> NOERROR with ANCOUNT=0 */
+    query_len = meshd_test_build_dns_query(0x1236u, "eu.my-photo.xyz", 28u,
+                                           query, sizeof(query));
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(0u, meshd_dns_read_be16(resp + 2u) & 0x000fu);
+    check_equal(0u, meshd_dns_read_be16(resp + 6u));
+
+    /* 4. PTR reverse lookup -> bj.my-photo.xyz */
+    query_len = meshd_test_build_dns_query(0x1237u, "2.0.42.10.in-addr.arpa",
+                                           12u, query, sizeof(query));
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(0u, meshd_dns_read_be16(resp + 2u) & 0x000fu);
+    check_equal(1u, meshd_dns_read_be16(resp + 6u));
+    {
+        char ptr_name[128] = {0};
+        size_t next_off = 0u;
+        check_equal(0, meshd_dns_decode_qname(resp, resp_len, query_len + 12u,
+                                              ptr_name, sizeof(ptr_name),
+                                              &next_off));
+        check_equal("bj.my-photo.xyz", ptr_name);
+    }
+
+    /* 5. Unknown name -> NXDOMAIN (RCODE=3) */
+    query_len = meshd_test_build_dns_query(0x1238u, "missing.my-photo.xyz", 1u,
+                                           query, sizeof(query));
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(3u, meshd_dns_read_be16(resp + 2u) & 0x000fu);
+    check_equal(0u, meshd_dns_read_be16(resp + 6u));
+
+    /* 6. Malformed question (compression pointer in question) -> FORMERR (1) */
+    memset(query, 0, 18u);
+    meshd_dns_write_be16(query + 0u, 0x1239u);
+    meshd_dns_write_be16(query + 2u, 0x0100u);
+    meshd_dns_write_be16(query + 4u, 1u);
+    query[12] = 0xc0u;
+    query[13] = 0x0cu;
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, 18u,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(1u, meshd_dns_read_be16(resp + 2u) & 0x000fu);
+
+    check_equal(6u, server.queries_total);
+    check_equal(4u, server.hits_total);
+    check_equal(1u, server.nxdomain_total);
+    check_equal(1u, server.errors_total);
+
+    meshd_magic_dns_server_stop(&server);
+    mesh_destroy(mesh);
+}
+
 spec("meshd runtime") {
     describe("RPC control boundary") {
         it("separates data-plane reads from node-control mutations") {
@@ -1702,6 +1896,16 @@ spec("meshd runtime") {
 
         it("resolves a signed service and completes disabled execution over RPC") {
             test_production_management_loader_resolves_remote_signed_service();
+        }
+    }
+
+    describe("embedded MagicDNS UDP responder") {
+        it("validates magic_dns_listen endpoints fail-fast") {
+            test_magic_dns_config_validation();
+        }
+
+        it("serves A, AAAA, PTR, NXDOMAIN, and FORMERR over UDP") {
+            test_magic_dns_udp_server_resolves_a_aaaa_ptr_and_errors();
         }
     }
 

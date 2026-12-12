@@ -99,6 +99,7 @@ typedef struct {
     const char *local_egress_allow_cidrs[MESH_NODE_MAX_LOCAL_EGRESS_ALLOW_CIDRS];
     int local_egress_allow_count;
     char magic_dns_domain[64];
+    char magic_dns_listen[64];
     char magic_dns_name_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][64];
     char magic_dns_ip_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][16];
     mesh_magic_dns_record_t magic_dns_records[MESH_NODE_MAX_MAGIC_DNS_RECORDS];

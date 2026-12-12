@@ -20,6 +20,7 @@
 #include <core/clock.h>
 #include <threads/threads.h>
 
+#include <signal.h>
 #include <stdio.h>
 #include <time.h>
 #ifdef _WIN32
@@ -212,6 +213,11 @@ static BOOL WINAPI mesh_ctrl_handler(DWORD ctrl_type) {
   g_mesh_stop = 1;
   return TRUE;
 }
+#else
+static void mesh_posix_signal_handler(int sig) {
+  (void)sig;
+  g_mesh_stop = 1;
+}
 #endif
 
 /* Serve chunk PUT/GET over p2p until interrupted. trusted_gateway_keys are
@@ -219,6 +225,7 @@ static BOOL WINAPI mesh_ctrl_handler(DWORD ctrl_type) {
  * derives and allowlists their public keys). */
 static int run_mesh_serve(m3_store_node_config_v1_t *config,
                           const uint8_t node_id[M3_CHUNK_CAPABILITY_NODE_ID_SIZE],
+                          const char *mesh_host,
                           int mesh_port,
                           const uint8_t *const gateway_keys[],
                           size_t gateway_count) {
@@ -226,6 +233,7 @@ static int run_mesh_serve(m3_store_node_config_v1_t *config,
   m3_chunk_mesh_service_v1_t service;
   p2p_node_t *p2p = NULL;
   uint8_t public_key[MESH_MGMT_ED25519_PUBLIC_KEY_SIZE];
+  uint8_t transport_pub[P2P_KEY_SIZE];
   uint8_t trusted_transport_keys[M3_CHUNK_MESH_MAX_TRUSTED_KEYS]
                                 [P2P_KEY_SIZE];
   static const uint8_t mesh_network_id[P2P_SECURITY_ID_SIZE] = {
@@ -241,7 +249,7 @@ static int run_mesh_serve(m3_store_node_config_v1_t *config,
     fprintf(stderr, "store node init failed\n");
     return 1;
   }
-  p2p = p2p_create("127.0.0.1", mesh_port);
+  p2p = p2p_create(mesh_host && mesh_host[0] ? mesh_host : "127.0.0.1", mesh_port);
   if (!p2p) {
     fprintf(stderr, "p2p create failed\n");
     m3_store_node_destroy_v1(&node);
@@ -294,21 +302,36 @@ static int run_mesh_serve(m3_store_node_config_v1_t *config,
     m3_store_node_destroy_v1(&node);
     return 1;
   }
-  printf("store mesh serving on :%d (node=%02x.. trusted gateways=%zu) pubkey=",
-         mesh_port, node_id[0], gateway_count);
   {
     char key_hex[MESH_MGMT_ED25519_PUBLIC_KEY_SIZE * 2u + 1u];
+    char transport_hex[P2P_KEY_SIZE * 2u + 1u];
+    char line[512];
 
     if (mesh_mgmt_ed25519_public_from_private(
             config->signing_private_key, public_key) == MESH_MGMT_CRYPTO_OK) {
       bytes_to_hex(public_key, sizeof(public_key), key_hex);
-      printf("%s", key_hex);
     } else {
-      printf("(unavailable)");
+      snprintf(key_hex, sizeof(key_hex), "(unavailable)");
     }
+    if (p2p_node_get_public_key(p2p, transport_pub) == P2P_OK) {
+      bytes_to_hex(transport_pub, sizeof(transport_pub), transport_hex);
+    } else {
+      snprintf(transport_hex, sizeof(transport_hex), "(unavailable)");
+    }
+    snprintf(line, sizeof(line),
+             "store mesh serving on %s:%d (node=%02x.. trusted gateways=%zu) "
+             "pubkey=%s transport_key=%s\n",
+             mesh_host && mesh_host[0] ? mesh_host : "127.0.0.1",
+             mesh_port, node_id[0], gateway_count, key_hex, transport_hex);
+    fputs(line, stdout);
+    fflush(stdout);
   }
-  printf("\n");
-  fflush(stdout);
+#ifdef _WIN32
+  SetConsoleCtrlHandler(mesh_ctrl_handler, TRUE);
+#else
+  signal(SIGINT, mesh_posix_signal_handler);
+  signal(SIGTERM, mesh_posix_signal_handler);
+#endif
   while (!g_mesh_stop) {
     (void)p2p_poll(p2p, 5u);
     sleep_ms(1u);
@@ -328,6 +351,7 @@ int main(int argc, char **argv) {
   int command_index = 0;
   int exit_code = 1;
   int mesh_serve = 0;
+  const char *mesh_host = "127.0.0.1";
   int mesh_port = 0;
   const uint8_t *trusted_gateway_keys[M3_CHUNK_MESH_MAX_TRUSTED_KEYS];
   uint8_t trusted_gateway_storage[M3_CHUNK_MESH_MAX_TRUSTED_KEYS]
@@ -358,6 +382,8 @@ int main(int argc, char **argv) {
                argv[++i]);
     } else if (strcmp(argv[i], "--mesh-serve") == 0) {
       mesh_serve = 1;
+    } else if (strcmp(argv[i], "--mesh-host") == 0 && i + 1 < argc) {
+      mesh_host = argv[++i];
     } else if (strcmp(argv[i], "--mesh-listen") == 0 && i + 1 < argc) {
       mesh_port = atoi(argv[++i]);
     } else if (strcmp(argv[i], "--trusted-gateway") == 0 && i + 1 < argc) {
@@ -399,7 +425,7 @@ int main(int argc, char **argv) {
               "--trusted-gateway <hex32>\n");
       return 2;
     }
-    return run_mesh_serve(&config, config.node_id, mesh_port,
+    return run_mesh_serve(&config, config.node_id, mesh_host, mesh_port,
                           trusted_gateway_keys, trusted_gateway_count);
   }
 

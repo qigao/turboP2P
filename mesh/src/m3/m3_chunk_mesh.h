@@ -2,6 +2,7 @@
 #define M3_CHUNK_MESH_H
 
 #include "m3_store_node.h"
+#include <threads/threads.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -133,6 +134,10 @@ typedef struct m3_chunk_mesh_client_s {
   m3_chunk_receipt_v1_t receipt;
   int done;
   int status;
+  uint64_t owner_thread_id;
+  sync_mutex_t lock;
+  sync_cond_t cond;
+  uint8_t sync_initialized;
   struct m3_chunk_mesh_client_s *next;
 } m3_chunk_mesh_client_v1_t;
 

@@ -1,6 +1,7 @@
 #include "m3_gateway_datapane.h"
 
 #include <crypto/sha256.h>
+#include <crypto/symmetric.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,12 @@ static void next_request_id(m3_gateway_datapane_v1_t *datapane,
                             m3_uuid_v1_t *out) {
   uint64_t seq = datapane->request_seq++;
 
+  /* Use a fresh 128-bit CSPRNG request_id per operation so restarts and
+   * multi-gateway failovers never collide in a store's replay table. */
+  if (salts_crypto_random(out->bytes, sizeof(out->bytes)) == SALTS_CRYPTO_OK &&
+      bytes_are_nonzero(out->bytes, sizeof(out->bytes))) {
+    return;
+  }
   memset(out, 0, sizeof(*out));
   for (size_t k = 0u; k < 8u; k++)
     out->bytes[k] = (uint8_t)(seq >> (56u - k * 8u));

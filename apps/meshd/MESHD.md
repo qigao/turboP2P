@@ -9,6 +9,7 @@ It is not a full OS service manager yet. It is the first sane step away from ad-
 ```text
 meshd doctor -c mesh.yaml
 meshd run -c mesh.yaml [--status-file status.json] [--pid-file meshd.pid] [--status-interval-ms 1000]
+      [--magic-dns-listen 127.0.0.1:5353]
       [--network-control] [--network-control-port 24443]
 ```
 
@@ -47,6 +48,7 @@ local_egress_cidrs:
 local_egress_allow_cidrs:
   - 10.42.0.0/16
 magic_dns_domain: dev-mesh.mesh
+magic_dns_listen: 127.0.0.1:5353
 magic_dns_names:
   - eu-node=10.42.0.1
   - local-dev=10.42.0.2
@@ -63,6 +65,7 @@ Optional runtime flags can override:
 - `status_file`
 - `pid_file`
 - `status_interval_ms`
+- `magic_dns_listen` via `--magic-dns-listen` (serves local RFC 1035 UDP `A`/`AAAA`/`PTR` queries from `magic_dns_domain` and `magic_dns_names`)
 - `network_control_enabled` via `--network-control`
 - `network_control_port` via `--network-control-port`
 

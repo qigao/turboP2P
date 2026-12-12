@@ -10,6 +10,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+static uint64_t chunk_mesh_current_thread_id(void) {
+#ifdef _WIN32
+  return (uint64_t)GetCurrentThreadId();
+#else
+  return (uint64_t)(uintptr_t)pthread_self();
+#endif
+}
 
 #define FRAME_HEADER_SIZE 40u
 #define FRAME_CLAIMS_OFFSET FRAME_HEADER_SIZE
@@ -487,6 +500,8 @@ static void mesh_router_on_message(p2p_node_t *node, p2p_peer_t *peer,
     if (client->done)
       continue;
     if (memcmp(client->pending_correlation, correlation_id, 16u) == 0) {
+      if (client->sync_initialized)
+        sync_mutex_lock(&client->lock);
       client->status = status;
       if (status == (int32_t)M3_CHUNK_MESH_OK && payload_len > 0u &&
           payload_len <= client->response_storage_cap) {
@@ -501,6 +516,10 @@ static void mesh_router_on_message(p2p_node_t *node, p2p_peer_t *peer,
                                          &client->receipt);
       }
       client->done = 1;
+      if (client->sync_initialized) {
+        sync_cond_broadcast(&client->cond);
+        sync_mutex_unlock(&client->lock);
+      }
       return;
     }
   }
@@ -515,8 +534,7 @@ static void router_on_connected(p2p_peer_t *peer, void *user_data) {
     return;
   for (m3_chunk_mesh_client_v1_t *client = router->clients; client;
        client = client->next) {
-    if (!client->peer && strcmp(client->host, ip) == 0 &&
-        client->port == port) {
+    if (strcmp(client->host, ip) == 0 && client->port == port) {
       client->peer = peer;
       return;
     }
@@ -590,14 +608,26 @@ m3_chunk_mesh_result_t m3_chunk_mesh_client_connect_v1(
       (uint8_t *)malloc(client->response_storage_cap);
   if (!client->response_storage)
     return M3_CHUNK_MESH_RESOURCE_EXHAUSTED;
-  if (p2p_connect(node, host, port) != P2P_OK)
+  if (p2p_connect(node, host, port) != P2P_OK) {
+    free(client->response_storage);
+    client->response_storage = NULL;
     return M3_CHUNK_MESH_NETWORK;
+  }
+  client->owner_thread_id = chunk_mesh_current_thread_id();
+  sync_mutex_init(&client->lock);
+  sync_cond_init(&client->cond);
+  client->sync_initialized = 1u;
   return M3_CHUNK_MESH_OK;
 }
 
 void m3_chunk_mesh_client_destroy_v1(m3_chunk_mesh_client_v1_t *client) {
   if (!client)
     return;
+  if (client->sync_initialized) {
+    sync_cond_destroy(&client->cond);
+    sync_mutex_destroy(&client->lock);
+    client->sync_initialized = 0u;
+  }
   free(client->response_storage);
   memset(client, 0, sizeof(*client));
 }
@@ -616,6 +646,162 @@ static m3_chunk_mesh_result_t mesh_client_wait(
   return client->done ? M3_CHUNK_MESH_OK : M3_CHUNK_MESH_TIMEOUT;
 }
 
+typedef struct {
+  m3_chunk_mesh_client_v1_t *client;
+  m3_chunk_mesh_operation_t operation;
+  uint8_t claims_bytes[M3_CHUNK_MESH_CLAIMS_SIZE];
+  uint8_t signature[M3_CHUNK_MESH_SIGNATURE_SIZE];
+  uint8_t signer_public_key[M3_CHUNK_MESH_SIGNER_KEY_SIZE];
+  uint8_t *payload;
+  size_t payload_len;
+  int send_done;
+  int cancelled;
+  m3_chunk_mesh_result_t send_result;
+} mesh_client_posted_op_t;
+
+static m3_chunk_mesh_result_t mesh_client_send_on_owner(
+    m3_chunk_mesh_client_v1_t *client, m3_chunk_mesh_operation_t operation,
+    const uint8_t claims_bytes[M3_CHUNK_MESH_CLAIMS_SIZE],
+    const uint8_t signature[M3_CHUNK_MESH_SIGNATURE_SIZE],
+    const uint8_t signer_public_key[M3_CHUNK_MESH_SIGNER_KEY_SIZE],
+    const uint8_t *payload, size_t payload_len) {
+  uint8_t channel_public_key[M3_CHUNK_MESH_CHANNEL_KEY_SIZE];
+  p2p_peer_security_info_v2_t security_info;
+  uint8_t frame[M3_CHUNK_MESH_FRAME_MAX];
+  size_t frame_size = 0u;
+  m3_chunk_mesh_result_t result;
+
+  if (!client->peer)
+    return M3_CHUNK_MESH_NOT_READY;
+  memset(&security_info, 0, sizeof(security_info));
+  security_info.struct_size = sizeof(security_info);
+  if (p2p_peer_get_security_info_v2(client->peer, &security_info) != P2P_OK ||
+      !security_info.authenticated)
+    return M3_CHUNK_MESH_NETWORK;
+  memcpy(channel_public_key, security_info.channel_binding,
+         sizeof(channel_public_key));
+  memset(client->pending_correlation, 0, sizeof(client->pending_correlation));
+  client->pending_correlation[0] = (uint8_t)(client->port & 0xffu);
+  client->pending_correlation[1] =
+      (operation == M3_CHUNK_MESH_OP_PUT) ? 0x5au : 0x5bu;
+  client->done = 0;
+  client->status = (int32_t)M3_CHUNK_MESH_NOT_READY;
+  client->response_len = 0u;
+  if (operation == M3_CHUNK_MESH_OP_PUT) {
+    memset(&client->receipt, 0, sizeof(client->receipt));
+  }
+  result = m3_chunk_mesh_frame_encode_v1(
+      M3_CHUNK_MESH_FRAME_REQUEST, operation, 0,
+      client->pending_correlation, claims_bytes, signature, channel_public_key,
+      signer_public_key, payload, payload_len, frame, sizeof(frame), &frame_size);
+  if (result != M3_CHUNK_MESH_OK)
+    return result;
+  if (p2p_send(client->node, client->peer, frame, frame_size) != P2P_OK)
+    return M3_CHUNK_MESH_NETWORK;
+  return M3_CHUNK_MESH_OK;
+}
+
+static void mesh_client_posted_op_cb(void *arg1, void *arg2) {
+  mesh_client_posted_op_t *op = (mesh_client_posted_op_t *)arg1;
+  m3_chunk_mesh_client_v1_t *client;
+  m3_chunk_mesh_result_t rc;
+
+  (void)arg2;
+  if (!op || !op->client)
+    return;
+  client = op->client;
+  sync_mutex_lock(&client->lock);
+  if (op->cancelled) {
+    sync_mutex_unlock(&client->lock);
+    free(op->payload);
+    free(op);
+    return;
+  }
+  sync_mutex_unlock(&client->lock);
+
+  rc = mesh_client_send_on_owner(client, op->operation, op->claims_bytes,
+                                 op->signature, op->signer_public_key,
+                                 op->payload, op->payload_len);
+
+  sync_mutex_lock(&client->lock);
+  if (op->cancelled) {
+    sync_mutex_unlock(&client->lock);
+    free(op->payload);
+    free(op);
+    return;
+  }
+  op->send_result = rc;
+  op->send_done = 1;
+  sync_cond_broadcast(&client->cond);
+  sync_mutex_unlock(&client->lock);
+}
+
+static m3_chunk_mesh_result_t mesh_client_execute_cross_thread(
+    m3_chunk_mesh_client_v1_t *client, m3_chunk_mesh_operation_t operation,
+    const uint8_t claims_bytes[M3_CHUNK_MESH_CLAIMS_SIZE],
+    const uint8_t signature[M3_CHUNK_MESH_SIGNATURE_SIZE],
+    const uint8_t signer_public_key[M3_CHUNK_MESH_SIGNER_KEY_SIZE],
+    const uint8_t *payload, size_t payload_len, uint64_t timeout_ms) {
+  mesh_client_posted_op_t *op;
+  p2p_loop_t *loop = p2p_get_loop(client->node);
+  uint64_t deadline = monotonic_ms() + timeout_ms;
+  m3_chunk_mesh_result_t rc = M3_CHUNK_MESH_TIMEOUT;
+
+  if (!loop || !client->sync_initialized)
+    return M3_CHUNK_MESH_NETWORK;
+  op = (mesh_client_posted_op_t *)calloc(1u, sizeof(*op));
+  if (!op)
+    return M3_CHUNK_MESH_RESOURCE_EXHAUSTED;
+  op->client = client;
+  op->operation = operation;
+  memcpy(op->claims_bytes, claims_bytes, M3_CHUNK_MESH_CLAIMS_SIZE);
+  memcpy(op->signature, signature, M3_CHUNK_MESH_SIGNATURE_SIZE);
+  memcpy(op->signer_public_key, signer_public_key, M3_CHUNK_MESH_SIGNER_KEY_SIZE);
+  if (payload && payload_len > 0u) {
+    op->payload = (uint8_t *)malloc(payload_len);
+    if (!op->payload) {
+      free(op);
+      return M3_CHUNK_MESH_RESOURCE_EXHAUSTED;
+    }
+    memcpy(op->payload, payload, payload_len);
+    op->payload_len = payload_len;
+  }
+
+  sync_mutex_lock(&client->lock);
+  client->done = 0;
+  sync_mutex_unlock(&client->lock);
+
+  if (p2p_loop_post(loop, mesh_client_posted_op_cb, op, NULL) != 0) {
+    free(op->payload);
+    free(op);
+    return M3_CHUNK_MESH_NETWORK;
+  }
+
+  sync_mutex_lock(&client->lock);
+  while (monotonic_ms() < deadline) {
+    if (op->send_done) {
+      if (op->send_result != M3_CHUNK_MESH_OK) {
+        rc = op->send_result;
+        break;
+      }
+      if (client->done) {
+        rc = M3_CHUNK_MESH_OK;
+        break;
+      }
+    }
+    (void)sync_cond_timedwait(&client->cond, &client->lock, 5000000ULL);
+  }
+  if (!op->send_done) {
+    op->cancelled = 1;
+    sync_mutex_unlock(&client->lock);
+    return M3_CHUNK_MESH_TIMEOUT;
+  }
+  sync_mutex_unlock(&client->lock);
+  free(op->payload);
+  free(op);
+  return rc;
+}
+
 m3_chunk_mesh_result_t m3_chunk_mesh_client_put_v1(
     m3_chunk_mesh_client_v1_t *client,
     const m3_chunk_capability_claims_v1_t *claims,
@@ -624,10 +810,6 @@ m3_chunk_mesh_result_t m3_chunk_mesh_client_put_v1(
     const uint8_t *bytes, size_t size, uint64_t timeout_ms,
     m3_chunk_receipt_v1_t *out_receipt) {
   uint8_t claims_bytes[M3_CHUNK_MESH_CLAIMS_SIZE];
-  uint8_t channel_public_key[M3_CHUNK_MESH_CHANNEL_KEY_SIZE];
-  p2p_peer_security_info_v2_t security_info;
-  uint8_t frame[M3_CHUNK_MESH_FRAME_MAX];
-  size_t frame_size = 0u;
   m3_chunk_mesh_result_t result;
 
   if (out_receipt)
@@ -640,29 +822,18 @@ m3_chunk_mesh_result_t m3_chunk_mesh_client_put_v1(
   result = m3_chunk_mesh_claims_encode_v1(claims, claims_bytes);
   if (result != M3_CHUNK_MESH_OK)
     return result;
-  memset(&security_info, 0, sizeof(security_info));
-  security_info.struct_size = sizeof(security_info);
-  if (p2p_peer_get_security_info_v2(client->peer, &security_info) != P2P_OK ||
-      !security_info.authenticated)
-    return M3_CHUNK_MESH_NETWORK;
-  memcpy(channel_public_key, security_info.channel_binding,
-         sizeof(channel_public_key));
-  memset(client->pending_correlation, 0, sizeof(client->pending_correlation));
-  client->pending_correlation[0] = (uint8_t)(client->port & 0xffu);
-  client->pending_correlation[1] = 0x5au;
-  client->done = 0;
-  client->status = (int32_t)M3_CHUNK_MESH_NOT_READY;
-  client->response_len = 0u;
-  memset(&client->receipt, 0, sizeof(client->receipt));
-  result = m3_chunk_mesh_frame_encode_v1(
-      M3_CHUNK_MESH_FRAME_REQUEST, M3_CHUNK_MESH_OP_PUT, 0,
-      client->pending_correlation, claims_bytes, signature, channel_public_key,
-      signer_public_key, bytes, size, frame, sizeof(frame), &frame_size);
-  if (result != M3_CHUNK_MESH_OK)
-    return result;
-  if (p2p_send(client->node, client->peer, frame, frame_size) != P2P_OK)
-    return M3_CHUNK_MESH_NETWORK;
-  result = mesh_client_wait(client, timeout_ms);
+  if (client->sync_initialized &&
+      chunk_mesh_current_thread_id() != client->owner_thread_id) {
+    result = mesh_client_execute_cross_thread(
+        client, M3_CHUNK_MESH_OP_PUT, claims_bytes, signature,
+        signer_public_key, bytes, size, timeout_ms);
+  } else {
+    result = mesh_client_send_on_owner(client, M3_CHUNK_MESH_OP_PUT,
+                                       claims_bytes, signature,
+                                       signer_public_key, bytes, size);
+    if (result == M3_CHUNK_MESH_OK)
+      result = mesh_client_wait(client, timeout_ms);
+  }
   if (result != M3_CHUNK_MESH_OK)
     return result;
   if (client->status != (int32_t)M3_CHUNK_MESH_OK)
@@ -680,10 +851,6 @@ m3_chunk_mesh_result_t m3_chunk_mesh_client_get_v1(
     const uint8_t signer_public_key[M3_CHUNK_MESH_SIGNER_KEY_SIZE],
     uint8_t *buffer, size_t buffer_size, size_t *out_read, uint64_t timeout_ms) {
   uint8_t claims_bytes[M3_CHUNK_MESH_CLAIMS_SIZE];
-  uint8_t channel_public_key[M3_CHUNK_MESH_CHANNEL_KEY_SIZE];
-  p2p_peer_security_info_v2_t security_info;
-  uint8_t frame[M3_CHUNK_MESH_FRAME_MAX];
-  size_t frame_size = 0u;
   m3_chunk_mesh_result_t result;
 
   if (out_read)
@@ -694,28 +861,18 @@ m3_chunk_mesh_result_t m3_chunk_mesh_client_get_v1(
   result = m3_chunk_mesh_claims_encode_v1(claims, claims_bytes);
   if (result != M3_CHUNK_MESH_OK)
     return result;
-  memset(&security_info, 0, sizeof(security_info));
-  security_info.struct_size = sizeof(security_info);
-  if (p2p_peer_get_security_info_v2(client->peer, &security_info) != P2P_OK ||
-      !security_info.authenticated)
-    return M3_CHUNK_MESH_NETWORK;
-  memcpy(channel_public_key, security_info.channel_binding,
-         sizeof(channel_public_key));
-  memset(client->pending_correlation, 0, sizeof(client->pending_correlation));
-  client->pending_correlation[0] = (uint8_t)(client->port & 0xffu);
-  client->pending_correlation[1] = 0x5bu;
-  client->done = 0;
-  client->status = (int32_t)M3_CHUNK_MESH_NOT_READY;
-  client->response_len = 0u;
-  result = m3_chunk_mesh_frame_encode_v1(
-      M3_CHUNK_MESH_FRAME_REQUEST, M3_CHUNK_MESH_OP_GET, 0,
-      client->pending_correlation, claims_bytes, signature, channel_public_key,
-      signer_public_key, NULL, 0u, frame, sizeof(frame), &frame_size);
-  if (result != M3_CHUNK_MESH_OK)
-    return result;
-  if (p2p_send(client->node, client->peer, frame, frame_size) != P2P_OK)
-    return M3_CHUNK_MESH_NETWORK;
-  result = mesh_client_wait(client, timeout_ms);
+  if (client->sync_initialized &&
+      chunk_mesh_current_thread_id() != client->owner_thread_id) {
+    result = mesh_client_execute_cross_thread(
+        client, M3_CHUNK_MESH_OP_GET, claims_bytes, signature,
+        signer_public_key, NULL, 0u, timeout_ms);
+  } else {
+    result = mesh_client_send_on_owner(client, M3_CHUNK_MESH_OP_GET,
+                                       claims_bytes, signature,
+                                       signer_public_key, NULL, 0u);
+    if (result == M3_CHUNK_MESH_OK)
+      result = mesh_client_wait(client, timeout_ms);
+  }
   if (result != M3_CHUNK_MESH_OK)
     return result;
   if (client->status != (int32_t)M3_CHUNK_MESH_OK)
