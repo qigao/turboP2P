@@ -672,6 +672,25 @@ CXX_C_API int mesh_reverse_magic_dns(mesh_network_t *mesh,
                                      size_t name_len);
 
 /**
+ * Copy the active MagicDNS domain suffix into buf (empty string when unset).
+ */
+CXX_C_API int mesh_get_magic_dns_domain(mesh_network_t *mesh,
+                                        char *buf,
+                                        size_t buf_len);
+
+/**
+ * Atomically replace the active MagicDNS domain and static record table.
+ *
+ * Call from the mesh event-loop thread. All inputs are validated against the
+ * mesh virtual prefix before mutating live state; on error, previous records
+ * remain active unchanged.
+ */
+CXX_C_API int mesh_set_magic_dns_records(mesh_network_t *mesh,
+                                         const char *domain,
+                                         const mesh_magic_dns_record_t *records,
+                                         int record_count);
+
+/**
  * Copy local node identity/public-key hex into the caller buffer
  * @param mesh Mesh handle
  * @param buf Output buffer

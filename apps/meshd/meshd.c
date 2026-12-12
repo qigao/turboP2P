@@ -399,6 +399,7 @@ static tunnel_t *g_tunnel = NULL;
 static meshd_network_control_t g_network_control;
 #endif
 static mesh_node_config_t g_config;
+static char g_config_path[260] = {0};
 static uint64_t g_started_ms = 0;
 static uint32_t g_mgmt_task_counter = 0;
 static meshd_mgmt_server_t g_mgmt_server;
@@ -1476,6 +1477,25 @@ static void meshd_classify_mgmt_task(const char *method,
         out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
         out_task->impact = "read";
         out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if ((strcmp(method, "GET") == 0 && strcmp(path, "/dns") == 0) ||
+        (strcmp(method, "GET") == 0 && strcmp(path, "/v1/dns") == 0)) {
+        out_task->type = "mesh.dns.query";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/dns/reload") == 0) {
+        out_task->type = "node.dns.reload";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
         out_task->safe_to_retry = 1;
         return;
     }
@@ -3151,6 +3171,153 @@ static int meshd_handle_execution_http(
         client_socket, status, status_text, body, strlen(body));
 }
 
+static void meshd_buf_append_json_str(char *buf, size_t cap, size_t *pos, const char *s) {
+    if (!buf || !pos || *pos >= cap) return;
+    if (*pos + 1u < cap) buf[(*pos)++] = '"';
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; ++p) {
+            if (*p == '"' || *p == '\\') {
+                if (*pos + 2u < cap) {
+                    buf[(*pos)++] = '\\';
+                    buf[(*pos)++] = (char)*p;
+                }
+            } else if (*p >= 0x20u && *p <= 0x7eu) {
+                if (*pos + 1u < cap) buf[(*pos)++] = (char)*p;
+            }
+        }
+    }
+    if (*pos + 1u < cap) buf[(*pos)++] = '"';
+    buf[*pos < cap ? *pos : cap - 1u] = '\0';
+}
+
+static void meshd_buf_append_raw(char *buf, size_t cap, size_t *pos, const char *s) {
+    if (!buf || !pos || !s || *pos >= cap) return;
+    size_t n = strlen(s);
+    if (*pos + n >= cap) {
+        n = cap - 1u - *pos;
+    }
+    memcpy(buf + *pos, s, n);
+    *pos += n;
+    buf[*pos] = '\0';
+}
+
+static void meshd_build_magic_dns_json(char *out, size_t out_cap) {
+    char domain[64] = {0};
+    char num[128];
+    size_t pos = 0u;
+    int count = 0;
+
+    if (!out || out_cap == 0u) return;
+    out[0] = '\0';
+    if (g_mesh) {
+        (void)mesh_get_magic_dns_domain(g_mesh, domain, sizeof(domain));
+        count = mesh_get_magic_dns_count(g_mesh);
+    } else {
+        snprintf(domain, sizeof(domain), "%s", g_config.magic_dns_domain);
+        count = g_config.magic_dns_record_count;
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "{\"enabled\":");
+    meshd_buf_append_raw(out, out_cap, &pos,
+                         meshd_socket_is_valid(g_magic_dns_server.socket_fd) ? "true" : "false");
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"listen\":");
+    meshd_buf_append_json_str(out, out_cap, &pos, g_magic_dns_server.listen_endpoint);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"domain\":");
+    meshd_buf_append_json_str(out, out_cap, &pos, domain);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"file\":");
+    meshd_buf_append_json_str(out, out_cap, &pos, g_config.magic_dns_file);
+    snprintf(num, sizeof(num),
+             ",\"record_count\":%d,\"queries\":%llu,\"hits\":%llu,\"nxdomain\":%llu,\"errors\":%llu,\"records\":[",
+             count,
+             (unsigned long long)g_magic_dns_server.queries_total,
+             (unsigned long long)g_magic_dns_server.hits_total,
+             (unsigned long long)g_magic_dns_server.nxdomain_total,
+             (unsigned long long)g_magic_dns_server.errors_total);
+    meshd_buf_append_raw(out, out_cap, &pos, num);
+    for (int i = 0; i < count; i++) {
+        mesh_magic_dns_info_t info;
+        char fqdn[160] = {0};
+        memset(&info, 0, sizeof(info));
+        if (g_mesh) {
+            if (mesh_get_magic_dns_info(g_mesh, i, &info) != MESH_OK) continue;
+        } else if (i < g_config.magic_dns_record_count) {
+            snprintf(info.name, sizeof(info.name), "%s", g_config.magic_dns_records[i].name);
+            snprintf(info.virtual_ip, sizeof(info.virtual_ip), "%s", g_config.magic_dns_records[i].virtual_ip);
+        }
+        if (domain[0] != '\0' && !strchr(info.name, '.')) {
+            snprintf(fqdn, sizeof(fqdn), "%s.%s", info.name, domain);
+        } else {
+            snprintf(fqdn, sizeof(fqdn), "%s", info.name);
+        }
+        if (i > 0) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_buf_append_raw(out, out_cap, &pos, "{\"name\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, info.name);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"fqdn\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, fqdn);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"virtual_ip\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, info.virtual_ip);
+        meshd_buf_append_raw(out, out_cap, &pos, "}");
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "]}");
+}
+
+static int meshd_reload_magic_dns(char *err_buf, size_t err_cap) {
+    if (err_buf && err_cap > 0u) err_buf[0] = '\0';
+    if (!g_mesh) {
+        if (err_buf && err_cap > 0u) snprintf(err_buf, err_cap, "mesh runtime unavailable");
+        return -1;
+    }
+    if (g_config.magic_dns_file[0] != '\0') {
+        mesh_dns_zone_config_t zone;
+        const char *effective_domain;
+        mesh_dns_zone_config_init(&zone);
+        if (mesh_dns_zone_config_load(&zone, g_config.magic_dns_file) != 0) {
+            if (err_buf && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "failed to load magic_dns_file");
+            }
+            return -1;
+        }
+        effective_domain = zone.domain[0] != '\0' ? zone.domain : g_config.magic_dns_domain;
+        if (mesh_set_magic_dns_records(g_mesh, effective_domain,
+                                       zone.records, zone.record_count) != MESH_OK) {
+            if (err_buf && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "zone records failed mesh virtual prefix validation");
+            }
+            return -1;
+        }
+        snprintf(g_config.magic_dns_domain, sizeof(g_config.magic_dns_domain),
+                 "%s", effective_domain ? effective_domain : "");
+        g_config.magic_dns_record_count = zone.record_count;
+        return 0;
+    }
+    if (g_config_path[0] != '\0') {
+        mesh_node_config_t fresh;
+        mesh_node_config_init(&fresh);
+        if (mesh_node_config_load(&fresh, g_config_path) != 0 ||
+            mesh_node_config_validate(&fresh) != 0) {
+            if (err_buf && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "failed to reload mesh config");
+            }
+            return -1;
+        }
+        if (mesh_set_magic_dns_records(g_mesh, fresh.magic_dns_domain,
+                                       fresh.magic_dns_records,
+                                       fresh.magic_dns_record_count) != MESH_OK) {
+            if (err_buf && err_cap > 0u) {
+                snprintf(err_buf, err_cap, "reloaded records failed mesh virtual prefix validation");
+            }
+            return -1;
+        }
+        snprintf(g_config.magic_dns_domain, sizeof(g_config.magic_dns_domain),
+                 "%s", fresh.magic_dns_domain);
+        g_config.magic_dns_record_count = fresh.magic_dns_record_count;
+        return 0;
+    }
+    if (err_buf && err_cap > 0u) {
+        snprintf(err_buf, err_cap, "no magic_dns_file or config path configured");
+    }
+    return -1;
+}
+
 static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
                                     meshd_socket_t client_socket,
                                     const meshd_mgmt_http_request_t *request) {
@@ -3387,15 +3554,66 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
                                         body_len);
     }
 
+    if ((strcmp(method, "GET") == 0 && strcmp(path, "/dns") == 0) ||
+        (strcmp(method, "GET") == 0 && strcmp(path, "/v1/dns") == 0)) {
+        char dns_json[8192];
+        meshd_build_magic_dns_json(dns_json, sizeof(dns_json));
+        if (strcmp(path, "/dns") == 0) {
+            return meshd_send_http_response(client_socket, 200, "OK",
+                                            dns_json, strlen(dns_json));
+        }
+        meshd_build_task_response_json(task_body,
+                                       sizeof(task_body),
+                                       task_id,
+                                       &task_model,
+                                       1,
+                                       dns_json,
+                                       NULL,
+                                       NULL);
+        body = task_body;
+        body_len = strlen(task_body);
+        return meshd_send_http_response(client_socket, status, status_text, body, body_len);
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/dns/reload") == 0) {
+        char reload_err[160] = {0};
+        if (meshd_reload_magic_dns(reload_err, sizeof(reload_err)) == 0) {
+            char dns_json[8192];
+            meshd_build_magic_dns_json(dns_json, sizeof(dns_json));
+            meshd_build_task_response_json(task_body,
+                                           sizeof(task_body),
+                                           task_id,
+                                           &task_model,
+                                           1,
+                                           dns_json,
+                                           NULL,
+                                           NULL);
+        } else {
+            meshd_build_task_response_json(task_body,
+                                           sizeof(task_body),
+                                           task_id,
+                                           &task_model,
+                                           0,
+                                           NULL,
+                                           "dns.reload.failed",
+                                           reload_err[0] ? reload_err : "dns reload failed");
+            status = 400;
+            status_text = "Bad Request";
+        }
+        body = task_body;
+        body_len = strlen(task_body);
+        return meshd_send_http_response(client_socket, status, status_text, body, body_len);
+    }
+
     if ((strcmp(method, "GET") == 0 && strcmp(path, "/v1/task-model") == 0)) {
         meshd_build_task_response_json(task_body,
                                       sizeof(task_body),
                                       task_id,
                                       &task_model,
                                       1,
-                                      "{\"data_plane\":[\"mesh.health.query\",\"mesh.status.snapshot\",\"mesh.ping\",\"mesh.task-model\",\"node.resolve\"],"
+                                      "{\"data_plane\":[\"mesh.health.query\",\"mesh.status.snapshot\",\"mesh.dns.query\",\"mesh.ping\",\"mesh.task-model\",\"node.resolve\"],"
                                       "\"node_execution\":[\"node.execution.submit\",\"node.execution.query\"],"
-                                      "\"node_control\":[\"node.shutdown\"]}",
+                                      "\"node_control\":[\"node.dns.reload\",\"node.shutdown\"]}",
                                       NULL,
                                       NULL);
         body = task_body;
@@ -3921,13 +4139,25 @@ static void meshd_write_status_json(FILE *fp, void *user_data) {
             meshd_socket_is_valid(g_magic_dns_server.socket_fd) ? "true" : "false");
     meshd_json_string(fp, g_magic_dns_server.listen_endpoint);
     fputs(",\"domain\":", fp);
-    meshd_json_string(fp, g_config.magic_dns_domain);
-    fprintf(fp, ",\"records\":%d,\"queries\":%llu,\"hits\":%llu,\"nxdomain\":%llu,\"errors\":%llu}",
-            g_config.magic_dns_record_count,
-            (unsigned long long)g_magic_dns_server.queries_total,
-            (unsigned long long)g_magic_dns_server.hits_total,
-            (unsigned long long)g_magic_dns_server.nxdomain_total,
-            (unsigned long long)g_magic_dns_server.errors_total);
+    {
+        char live_domain[64] = {0};
+        int live_records = g_config.magic_dns_record_count;
+        if (g_mesh) {
+            (void)mesh_get_magic_dns_domain(g_mesh, live_domain, sizeof(live_domain));
+            live_records = mesh_get_magic_dns_count(g_mesh);
+        } else {
+            snprintf(live_domain, sizeof(live_domain), "%s", g_config.magic_dns_domain);
+        }
+        meshd_json_string(fp, live_domain);
+        fputs(",\"file\":", fp);
+        meshd_json_string(fp, g_config.magic_dns_file);
+        fprintf(fp, ",\"records\":%d,\"queries\":%llu,\"hits\":%llu,\"nxdomain\":%llu,\"errors\":%llu}",
+                live_records,
+                (unsigned long long)g_magic_dns_server.queries_total,
+                (unsigned long long)g_magic_dns_server.hits_total,
+                (unsigned long long)g_magic_dns_server.nxdomain_total,
+                (unsigned long long)g_magic_dns_server.errors_total);
+    }
 
     fprintf(fp, ",\"mesh\":{\"direct_peers\":%d,\"relay_routes\":%d,\"route_policy\":%d,"
                 "\"peer_admission\":%d,\"peer_identity_admission\":%d,\"peer_protocol_major_policy\":%u,"
@@ -4202,7 +4432,7 @@ static void meshd_usage(const char *argv0) {
     printf("  %s run -c <mesh.yaml> [--status-file <path>] [--pid-file <path>] [--status-interval-ms <n>]\n",
            argv0);
     printf("             [--rpc-listen <ip:port>] [--rpc-token <token>]\n");
-    printf("             [--magic-dns-listen <ip:port>]\n");
+    printf("             [--magic-dns-listen <ip:port>] [--magic-dns-file <dns.yaml>]\n");
     printf("             [--network-control] [--network-control-port <port>]\n");
 }
 
@@ -4713,6 +4943,7 @@ static int meshd_run(const char *config_path,
     uint64_t last_status_ms = 0;
 
     mesh_node_config_init(&g_config);
+    snprintf(g_config_path, sizeof(g_config_path), "%s", config_path ? config_path : "");
     if (mesh_node_config_load(&g_config, config_path) != 0) {
         return 1;
     }
@@ -4745,6 +4976,33 @@ static int meshd_run(const char *config_path,
             strncpy(g_config.magic_dns_listen, override_cfg->magic_dns_listen,
                     sizeof(g_config.magic_dns_listen) - 1);
             g_config.magic_dns_listen[sizeof(g_config.magic_dns_listen) - 1] = '\0';
+        }
+        if (override_cfg->magic_dns_file[0] != '\0') {
+            mesh_dns_zone_config_t zone;
+            mesh_dns_zone_config_init(&zone);
+            if (mesh_dns_zone_config_load(&zone, override_cfg->magic_dns_file) != 0) {
+                fprintf(stderr, "Failed to load --magic-dns-file: %s\n",
+                        override_cfg->magic_dns_file);
+                return 1;
+            }
+            snprintf(g_config.magic_dns_file, sizeof(g_config.magic_dns_file),
+                     "%s", override_cfg->magic_dns_file);
+            if (zone.domain[0] != '\0') {
+                snprintf(g_config.magic_dns_domain, sizeof(g_config.magic_dns_domain),
+                         "%s", zone.domain);
+            }
+            g_config.magic_dns_record_count = 0;
+            for (int zi = 0; zi < zone.record_count; zi++) {
+                snprintf(g_config.magic_dns_name_storage[zi],
+                         sizeof(g_config.magic_dns_name_storage[zi]),
+                         "%s", zone.name_storage[zi]);
+                snprintf(g_config.magic_dns_ip_storage[zi],
+                         sizeof(g_config.magic_dns_ip_storage[zi]),
+                         "%s", zone.ip_storage[zi]);
+                g_config.magic_dns_records[zi].name = g_config.magic_dns_name_storage[zi];
+                g_config.magic_dns_records[zi].virtual_ip = g_config.magic_dns_ip_storage[zi];
+            }
+            g_config.magic_dns_record_count = zone.record_count;
         }
     }
 
@@ -5098,6 +5356,14 @@ int main(int argc, char **argv) {
             strncpy(override_cfg.magic_dns_listen, argv[i + 1],
                     sizeof(override_cfg.magic_dns_listen) - 1);
             override_cfg.magic_dns_listen[sizeof(override_cfg.magic_dns_listen) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--magic-dns-file") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.magic_dns_file, argv[i + 1],
+                    sizeof(override_cfg.magic_dns_file) - 1);
+            override_cfg.magic_dns_file[sizeof(override_cfg.magic_dns_file) - 1] = '\0';
             i++;
             continue;
         }

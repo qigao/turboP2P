@@ -653,12 +653,17 @@ rules, policy epochs, or controller-distributed policy.
 
 ## Current MagicDNS Boundary
 
-Current MagicDNS support is local static configuration:
+MagicDNS supports both inline configuration and a shared zone file, backed by
+the embedded RFC 1035 UDP responder (`magic_dns_listen` / `--magic-dns-listen`):
 
 - `magic_dns_domain` sets the optional suffix for short records
-- `magic_dns_names` maps configured names to mesh virtual IPs
-- names are normalized to lowercase
-- reverse lookup can return configured names with the suffix applied
+- `magic_dns_listen` enables the local RFC 1035 UDP `A`/`AAAA`/`PTR` responder
+- `magic_dns_file` (or `--magic-dns-file`) loads a shared zone YAML (`domain:` + `records:`)
+  and merges optional inline `magic_dns_names` overrides
+- names are normalized to lowercase; virtual IPs must fall inside the mesh prefix
+- live inspection and hot-reload are exposed over RPC (`GET /v1/dns` in
+  `mesh_data_plane` read scope; `POST /v1/dns/reload` in `node_control`
+  mutating scope, fail-closed on validation failure)
 
-It does not yet run a DNS server, install OS search domains, distribute names
-through the control plane, or synthesize records from live peer state.
+OS search-domain installation (e.g. `meshctl dns export-resolv`) and
+control-plane-wide name distribution remain operator/deployment responsibilities.

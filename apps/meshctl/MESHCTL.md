@@ -301,16 +301,16 @@ Current local-egress format:
 - non-mesh packets with a source outside the mesh virtual prefix are not delivered to local egress
 - OS forwarding, route installation, and NAT remain deployment/daemon responsibilities
 
-Current MagicDNS format:
+Current MagicDNS format and `meshctl dns` tooling:
 
 - `magic_dns_domain:` optional suffix for short mesh names
-- `magic_dns_names:` static `name=virtual_ip` records
+- `magic_dns_listen:` optional `ip:port` for the `meshd` embedded RFC 1035 UDP responder
+- `magic_dns_file:` optional path to a shared zone YAML (`domain:` + `records:`)
+- `magic_dns_names:` optional inline `name=virtual_ip` records (overrides matching entries from `magic_dns_file`)
 - example: `local-dev=10.42.0.2`
 - names are normalized to lowercase
 - records must point at IPv4 addresses inside the configured mesh virtual prefix
-- short names and names under `magic_dns_domain` resolve through the mesh API
-- reverse lookup returns the configured name, with `magic_dns_domain` appended for short records
-- this is not a DNS server yet; OS search-domain setup and control-plane name distribution are still outside `meshctl`
+- `meshctl dns init|list|add|remove|resolve|export-resolv|status|reload` manages shared DNS zone files, queries live MagicDNS servers over UDP (`--server`), exports `resolv.conf`, and inspects or hot-reloads running `meshd` nodes via `/v1/dns` and `/v1/dns/reload`
 
 Current packet-policy format:
 

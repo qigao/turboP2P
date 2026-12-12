@@ -194,7 +194,21 @@
         "files": [
           "meshctl/meshctl.c"
         ]
-      }
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
     },
     "meshd": {
       "kind": "executable",

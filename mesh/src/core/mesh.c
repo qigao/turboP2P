@@ -4562,45 +4562,12 @@ mesh_network_t *mesh_create(const mesh_config_t *config) {
         strcpy(mesh->network_id, "default");
     }
 
-    if (config->magic_dns_domain && config->magic_dns_domain[0] != '\0') {
-        if (!mesh_magic_dns_normalize_name(config->magic_dns_domain,
-                                           mesh->magic_dns_domain,
-                                           sizeof(mesh->magic_dns_domain)) ||
-            !mesh_magic_dns_name_valid(mesh->magic_dns_domain)) {
-            mesh_destroy(mesh);
-            return NULL;
-        }
-    }
-
-    if (config->magic_dns_records && config->magic_dns_record_count > 0) {
-        mesh->magic_dns_records =
-            (mesh_magic_dns_entry_t *)calloc((size_t)config->magic_dns_record_count,
-                                             sizeof(mesh_magic_dns_entry_t));
-        if (!mesh->magic_dns_records) {
-            mesh_destroy(mesh);
-            return NULL;
-        }
-
-        mesh->magic_dns_record_count = config->magic_dns_record_count;
-        for (int i = 0; i < config->magic_dns_record_count; i++) {
-            const mesh_magic_dns_record_t *src = &config->magic_dns_records[i];
-            mesh_magic_dns_entry_t *dst = &mesh->magic_dns_records[i];
-            uint32_t ip = 0;
-
-            if (!src->name || !src->virtual_ip ||
-                !mesh_magic_dns_normalize_name(src->name, dst->name, sizeof(dst->name)) ||
-                !mesh_magic_dns_name_valid(dst->name)) {
-                mesh_destroy(mesh);
-                return NULL;
-            }
-
-            ip = ip_str_to_uint32(src->virtual_ip);
-            if (ip == 0 || !mesh_ip_in_virtual_network(mesh, ip)) {
-                mesh_destroy(mesh);
-                return NULL;
-            }
-            strncpy(dst->virtual_ip, src->virtual_ip, sizeof(dst->virtual_ip) - 1);
-        }
+    if (mesh_set_magic_dns_records(mesh,
+                                   config->magic_dns_domain,
+                                   config->magic_dns_records,
+                                   config->magic_dns_record_count) != MESH_OK) {
+        mesh_destroy(mesh);
+        return NULL;
     }
 
     /* Copy bootstrap peers */
@@ -5547,6 +5514,69 @@ int mesh_reverse_magic_dns(mesh_network_t *mesh,
     }
 
     return MESH_ERR_NOT_FOUND;
+}
+
+int mesh_get_magic_dns_domain(mesh_network_t *mesh,
+                              char *buf,
+                              size_t buf_len) {
+    if (!mesh || !buf || buf_len == 0) {
+        return MESH_ERR_INVALID_ARG;
+    }
+    if (strlen(mesh->magic_dns_domain) + 1 > buf_len) {
+        return MESH_ERR_INVALID_ARG;
+    }
+    memset(buf, 0, buf_len);
+    strncpy(buf, mesh->magic_dns_domain, buf_len - 1);
+    return MESH_OK;
+}
+
+int mesh_set_magic_dns_records(mesh_network_t *mesh,
+                               const char *domain,
+                               const mesh_magic_dns_record_t *records,
+                               int record_count) {
+    char next_domain[64] = {0};
+    mesh_magic_dns_entry_t *next_records = NULL;
+
+    if (!mesh || record_count < 0 || (record_count > 0 && !records)) {
+        return MESH_ERR_INVALID_ARG;
+    }
+    if (domain && domain[0] != '\0') {
+        if (!mesh_magic_dns_normalize_name(domain, next_domain, sizeof(next_domain)) ||
+            !mesh_magic_dns_name_valid(next_domain)) {
+            return MESH_ERR_INVALID_ARG;
+        }
+    }
+    if (record_count > 0) {
+        next_records = (mesh_magic_dns_entry_t *)calloc(
+            (size_t)record_count, sizeof(mesh_magic_dns_entry_t));
+        if (!next_records) {
+            return MESH_ERR_NO_MEMORY;
+        }
+        for (int i = 0; i < record_count; i++) {
+            const mesh_magic_dns_record_t *src = &records[i];
+            mesh_magic_dns_entry_t *dst = &next_records[i];
+            uint32_t ip = 0;
+
+            if (!src->name || !src->virtual_ip ||
+                !mesh_magic_dns_normalize_name(src->name, dst->name, sizeof(dst->name)) ||
+                !mesh_magic_dns_name_valid(dst->name)) {
+                free(next_records);
+                return MESH_ERR_INVALID_ARG;
+            }
+            ip = ip_str_to_uint32(src->virtual_ip);
+            if (ip == 0 || !mesh_ip_in_virtual_network(mesh, ip)) {
+                free(next_records);
+                return MESH_ERR_INVALID_ARG;
+            }
+            strncpy(dst->virtual_ip, src->virtual_ip, sizeof(dst->virtual_ip) - 1);
+        }
+    }
+
+    free(mesh->magic_dns_records);
+    mesh->magic_dns_records = next_records;
+    mesh->magic_dns_record_count = record_count;
+    memcpy(mesh->magic_dns_domain, next_domain, sizeof(mesh->magic_dns_domain));
+    return MESH_OK;
 }
 
 int mesh_get_node_id(mesh_network_t *mesh, char *buf, size_t buf_len) {

@@ -1800,6 +1800,122 @@ static void test_magic_dns_udp_server_resolves_a_aaaa_ptr_and_errors(void) {
     mesh_destroy(mesh);
 }
 
+static void test_magic_dns_zone_file_and_live_reload(void) {
+    char zone_path[260];
+    char cfg_path[260];
+    mesh_dns_zone_config_t zone;
+    mesh_dns_zone_config_t loaded;
+    mesh_node_config_t node_cfg;
+    mesh_config_t mcfg;
+    meshd_task_model_t task;
+    char resolved[160] = {0};
+    char err_buf[160] = {0};
+    char dns_json[2048] = {0};
+    FILE *fp = NULL;
+
+#ifdef _WIN32
+    {
+        const char *tmp = getenv("TEMP");
+        if (!tmp || !tmp[0]) tmp = ".";
+        snprintf(zone_path, sizeof(zone_path), "%s\\meshd-magic-dns-zone-test.yaml", tmp);
+        snprintf(cfg_path, sizeof(cfg_path), "%s\\meshd-magic-dns-node-test.yaml", tmp);
+    }
+#else
+    snprintf(zone_path, sizeof(zone_path), "/tmp/meshd-magic-dns-zone-test.yaml");
+    snprintf(cfg_path, sizeof(cfg_path), "/tmp/meshd-magic-dns-node-test.yaml");
+#endif
+
+    /* 1. Task boundary: /v1/dns is data-plane read, /v1/dns/reload is node_control mutating */
+    meshd_classify_mgmt_task("GET", "/v1/dns", &task);
+    check_equal(task.type, "mesh.dns.query");
+    check_equal(task.layer, "mesh_data_plane");
+    check_equal(task.impact, "read");
+    check_equal(0, task.requires_token);
+
+    meshd_classify_mgmt_task("POST", "/v1/dns/reload", &task);
+    check_equal(task.type, "node.dns.reload");
+    check_equal(task.layer, "node_control");
+    check_equal(task.impact, "mutating");
+    check_equal(1, task.requires_token);
+
+    /* 2. Zone file save/load/add/remove/resolve/reverse */
+    mesh_dns_zone_config_init(&zone);
+    snprintf(zone.domain, sizeof(zone.domain), "my-photo.xyz");
+    check_equal(0, mesh_dns_zone_config_set_record(&zone, "eu", "10.42.0.1"));
+    check_equal(0, mesh_dns_zone_config_set_record(&zone, "bj", "10.42.0.2"));
+    check_equal(0, mesh_dns_zone_config_save(&zone, zone_path));
+
+    mesh_dns_zone_config_init(&loaded);
+    check_equal(0, mesh_dns_zone_config_load(&loaded, zone_path));
+    check_equal("my-photo.xyz", loaded.domain);
+    check_equal(2, loaded.record_count);
+    check_equal(0, mesh_dns_zone_config_resolve(&loaded, "eu.my-photo.xyz", resolved, sizeof(resolved)));
+    check_equal("10.42.0.1", resolved);
+    check_equal(0, mesh_dns_zone_config_reverse(&loaded, "10.42.0.2", resolved, sizeof(resolved)));
+    check_equal("bj.my-photo.xyz", resolved);
+
+    /* 3. mesh.yaml references magic_dns_file and merges inline overrides */
+    fp = fopen(cfg_path, "wb");
+    check_not_null(fp);
+    fprintf(fp,
+            "node_name: eu\n"
+            "network_id: test-mesh\n"
+            "virtual_ip: 10.42.0.1\n"
+            "virtual_prefix: 16\n"
+            "listen_port: 22993\n"
+            "magic_dns_listen: 127.0.0.1:5353\n"
+            "magic_dns_file: %s\n"
+            "magic_dns_names:\n"
+            "  - sh=10.42.0.3\n",
+            zone_path);
+    fclose(fp);
+
+    mesh_node_config_init(&node_cfg);
+    check_equal(0, mesh_node_config_load(&node_cfg, cfg_path));
+    check_equal(0, mesh_node_config_validate(&node_cfg));
+    check_equal("my-photo.xyz", node_cfg.magic_dns_domain);
+    check_equal(3, node_cfg.magic_dns_record_count);
+
+    /* 4. Live reload on running meshd runtime */
+    mesh_config_init(&mcfg);
+    mcfg.virtual_ip = "10.42.0.1";
+    mcfg.virtual_prefix = 16;
+    mcfg.listen_port = 0;
+    mcfg.magic_dns_domain = node_cfg.magic_dns_domain;
+    mcfg.magic_dns_records = node_cfg.magic_dns_records;
+    mcfg.magic_dns_record_count = node_cfg.magic_dns_record_count;
+    g_mesh = mesh_create(&mcfg);
+    check_not_null(g_mesh);
+    g_config = node_cfg;
+
+    /* Mutate zone file to add api=10.42.0.9 and remove bj */
+    check_equal(0, mesh_dns_zone_config_set_record(&loaded, "api", "10.42.0.9"));
+    check_equal(0, mesh_dns_zone_config_remove_record(&loaded, "bj"));
+    check_equal(0, mesh_dns_zone_config_save(&loaded, zone_path));
+
+    check_equal(0, meshd_reload_magic_dns(err_buf, sizeof(err_buf)));
+    check_equal(MESH_OK, mesh_resolve_magic_dns(g_mesh, "api.my-photo.xyz", resolved, sizeof(resolved)));
+    check_equal("10.42.0.9", resolved);
+    check_equal(MESH_ERR_NOT_FOUND, mesh_resolve_magic_dns(g_mesh, "bj", resolved, sizeof(resolved)));
+
+    meshd_build_magic_dns_json(dns_json, sizeof(dns_json));
+    check_true(strstr(dns_json, "\"api.my-photo.xyz\"") != NULL);
+    check_true(strstr(dns_json, "\"10.42.0.9\"") != NULL);
+
+    /* Fail-closed reload with out-of-prefix IP keeps live api record intact */
+    check_equal(0, mesh_dns_zone_config_set_record(&loaded, "bad", "192.0.2.55"));
+    check_equal(0, mesh_dns_zone_config_save(&loaded, zone_path));
+    check_equal(-1, meshd_reload_magic_dns(err_buf, sizeof(err_buf)));
+    check_equal(MESH_OK, mesh_resolve_magic_dns(g_mesh, "api", resolved, sizeof(resolved)));
+    check_equal("10.42.0.9", resolved);
+
+    mesh_destroy(g_mesh);
+    g_mesh = NULL;
+    mesh_node_config_init(&g_config);
+    remove(zone_path);
+    remove(cfg_path);
+}
+
 spec("meshd runtime") {
     describe("RPC control boundary") {
         it("separates data-plane reads from node-control mutations") {
@@ -1906,6 +2022,10 @@ spec("meshd runtime") {
 
         it("serves A, AAAA, PTR, NXDOMAIN, and FORMERR over UDP") {
             test_magic_dns_udp_server_resolves_a_aaaa_ptr_and_errors();
+        }
+
+        it("loads shared magic_dns_file zone configs and hot-reloads fail-closed") {
+            test_magic_dns_zone_file_and_live_reload();
         }
     }
 

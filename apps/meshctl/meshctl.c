@@ -19,8 +19,14 @@
 #define MESH_SNAPSHOT_VERSION 1
 
 #ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -513,9 +519,23 @@ static int meshctl_write_init_config(FILE *fp,
     fprintf(fp, "# keep identity_secret_hex private\n");
     fprintf(fp, "node_name: %s\n", cfg->node_name);
     fprintf(fp, "network_id: %s\n", cfg->network_id);
-    fprintf(fp, "# magic_dns_domain: %s.mesh\n", cfg->network_id);
-    fprintf(fp, "# magic_dns_names:\n");
-    fprintf(fp, "#   - %s=%s\n", cfg->node_name, cfg->virtual_ip);
+    if (cfg->magic_dns_domain[0]) {
+        fprintf(fp, "magic_dns_domain: %s\n", cfg->magic_dns_domain);
+    } else {
+        fprintf(fp, "# magic_dns_domain: %s.mesh\n", cfg->network_id);
+    }
+    if (cfg->magic_dns_listen[0]) {
+        fprintf(fp, "magic_dns_listen: %s\n", cfg->magic_dns_listen);
+    } else {
+        fprintf(fp, "# magic_dns_listen: 127.0.0.55:53\n");
+    }
+    if (cfg->magic_dns_file[0]) {
+        fprintf(fp, "magic_dns_file: %s\n", cfg->magic_dns_file);
+    } else {
+        fprintf(fp, "# magic_dns_file: mesh-dns.yaml\n");
+        fprintf(fp, "# magic_dns_names:\n");
+        fprintf(fp, "#   - %s=%s\n", cfg->node_name, cfg->virtual_ip);
+    }
     fprintf(fp, "virtual_ip: %s\n", cfg->virtual_ip);
     if (cfg->advertise_ip[0]) {
         fprintf(fp, "advertise_ip: %s\n", cfg->advertise_ip);
@@ -2206,6 +2226,11 @@ static int meshctl_run_rpc(int argc, char **argv) {
         path = "/v1/status";
     } else if (strcmp(action, "health") == 0) {
         path = "/health";
+    } else if (strcmp(action, "dns") == 0) {
+        path = "/v1/dns";
+    } else if (strcmp(action, "dns-reload") == 0) {
+        path = "/v1/dns/reload";
+        method = "POST";
     } else if (strcmp(action, "ping") == 0) {
         path = "/ping";
     } else if (strcmp(action, "task-model") == 0 || strcmp(action, "v1-task-model") == 0) {
@@ -2296,6 +2321,12 @@ static int meshctl_run_init(int argc, char **argv) {
                 fprintf(stderr, "Too many bootstrap peers\n");
                 return 1;
             }
+        } else if (strcmp(argv[i], "--magic-dns-domain") == 0 && i + 1 < argc) {
+            strncpy(cfg.magic_dns_domain, argv[++i], sizeof(cfg.magic_dns_domain) - 1);
+        } else if (strcmp(argv[i], "--magic-dns-listen") == 0 && i + 1 < argc) {
+            strncpy(cfg.magic_dns_listen, argv[++i], sizeof(cfg.magic_dns_listen) - 1);
+        } else if (strcmp(argv[i], "--magic-dns-file") == 0 && i + 1 < argc) {
+            strncpy(cfg.magic_dns_file, argv[++i], sizeof(cfg.magic_dns_file) - 1);
         } else if (strcmp(argv[i], "--stun") == 0 && i + 1 < argc) {
             if (meshctl_config_add_stun(&cfg, argv[++i]) != 0) {
                 fprintf(stderr, "Too many stun servers\n");
@@ -2475,14 +2506,563 @@ static void meshctl_print_usage(const char *argv0) {
     printf("  %s genkey\n", argv0);
     printf("  %s init -o <mesh.yaml> [--node-name <name>] [--network-id <id>]\n", argv0);
     printf("         [--virtual-ip <ip>] [--virtual-prefix <n>] [--listen-port <port>]\n");
-    printf("         [--advertise-ip <ip>] [--bootstrap <ip:port>] [--stun <stun:host:port>]\n");
+    printf("         [--advertise-ip <ip>] [--bootstrap <host:port>] [--stun <stun:host:port>]\n");
+    printf("         [--magic-dns-domain <domain>] [--magic-dns-listen <ip:port>] [--magic-dns-file <dns.yaml>]\n");
     printf("         [--ice-enabled <true|false>] [--ice-allow-loopback <true|false>]\n");
     printf("  %s doctor -c <mesh.yaml>\n", argv0);
     printf("  %s up -c <mesh.yaml>\n", argv0);
+    printf("  %s dns init -o <dns.yaml> [--domain <domain>] [--record <name=ip>...] [--force]\n", argv0);
+    printf("  %s dns list (-f <dns.yaml> | -c <mesh.yaml>)\n", argv0);
+    printf("  %s dns add -f <dns.yaml> <name> <virtual-ip>\n", argv0);
+    printf("  %s dns remove -f <dns.yaml> <name>\n", argv0);
+    printf("  %s dns resolve (-f <dns.yaml> | -c <mesh.yaml> | --server <ip:port>) <name|virtual-ip>\n", argv0);
+    printf("  %s dns export-resolv -c <mesh.yaml> [-o <resolv.conf>]\n", argv0);
+    printf("  %s dns status --node <magic-dns|virtual-ip>[:port] [--token <token>] [--raw]\n", argv0);
+    printf("  %s dns reload --node <magic-dns|virtual-ip>[:port] [--token <token>] [--raw]\n", argv0);
     printf("  %s rpc [--node <magic-dns|virtual-ip>[:port]] [--token <token>] [--raw]\n", argv0);
-    printf("         <status|v1-status|health|ping|task-model|v1-task-model|resolve <node-id>|shutdown>\n");
+    printf("         <status|v1-status|health|dns|dns-reload|ping|task-model|v1-task-model|resolve <node-id>|shutdown>\n");
     printf("         compatibility: --addr <host:port>\n");
-    printf("  rpc scope: status/health/ping/task-model/resolve => mesh_data_plane; shutdown => node_control\n");
+    printf("  rpc scope: status/health/dns/ping/task-model/resolve => mesh_data_plane; dns-reload/shutdown => node_control\n");
+}
+
+/* ---- meshctl dns --------------------------------------------------------- */
+
+static void meshctl_dns_print_usage(void) {
+    fprintf(stderr,
+            "Usage: meshctl dns <init|list|add|remove|resolve|export-resolv|status|reload> ...\n"
+            "  init          -o <dns.yaml> [--domain <domain>] [--record <name=ip>...] [--force]\n"
+            "  list          (-f <dns.yaml> | -c <mesh.yaml>)\n"
+            "  add           -f <dns.yaml> <name> <virtual-ip>\n"
+            "  remove        -f <dns.yaml> <name>\n"
+            "  resolve       (-f <dns.yaml> | -c <mesh.yaml> | --server <ip:port>) <name|virtual-ip>\n"
+            "  export-resolv -c <mesh.yaml> [-o <resolv.conf>]\n"
+            "  status        --node <host[:port]> [--token <token>] [--raw]\n"
+            "  reload        --node <host[:port]> [--token <token>] [--raw]\n");
+}
+
+static int meshctl_dns_load_from_node_config(const char *config_path,
+                                             mesh_dns_zone_config_t *zone) {
+    meshctl_config_t cfg;
+
+    meshctl_config_init(&cfg);
+    if (meshctl_config_load(&cfg, config_path) != 0 ||
+        meshctl_config_validate(&cfg) != 0) {
+        return -1;
+    }
+    mesh_dns_zone_config_init(zone);
+    snprintf(zone->domain, sizeof(zone->domain), "%s", cfg.magic_dns_domain);
+    for (int i = 0; i < cfg.magic_dns_record_count; i++) {
+        if (mesh_dns_zone_config_set_record(zone, cfg.magic_dns_records[i].name,
+                                            cfg.magic_dns_records[i].virtual_ip) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int meshctl_dns_encode_qname(const char *name, uint8_t *out, size_t cap,
+                                    size_t *out_len) {
+    const char *p = name;
+    size_t pos = 0u;
+
+    if (!name || !out || !out_len || !name[0]) return -1;
+    while (*p != '\0') {
+        const char *dot = strchr(p, '.');
+        size_t len = dot ? (size_t)(dot - p) : strlen(p);
+        if (len == 0u || len > 63u || pos + 1u + len >= cap) return -1;
+        out[pos++] = (uint8_t)len;
+        memcpy(out + pos, p, len);
+        pos += len;
+        if (!dot) break;
+        p = dot + 1;
+        if (*p == '\0') break;
+    }
+    if (pos + 1u > cap) return -1;
+    out[pos++] = 0u;
+    *out_len = pos;
+    return 0;
+}
+
+static int meshctl_dns_decode_name(const uint8_t *pkt, size_t pkt_len,
+                                   size_t offset, char *out, size_t cap,
+                                   size_t *next_offset) {
+    size_t pos = offset;
+    size_t out_pos = 0u;
+    int jumped = 0;
+    int hops = 0;
+
+    if (!pkt || !out || cap < 2u || pos >= pkt_len) return -1;
+    while (pos < pkt_len && hops < 16) {
+        uint8_t b = pkt[pos];
+        if (b == 0u) {
+            if (!jumped && next_offset) *next_offset = pos + 1u;
+            out[out_pos] = '\0';
+            return 0;
+        }
+        if ((b & 0xc0u) == 0xc0u) {
+            if (pos + 1u >= pkt_len) return -1;
+            if (!jumped && next_offset) *next_offset = pos + 2u;
+            pos = (size_t)(((b & 0x3fu) << 8u) | pkt[pos + 1u]);
+            jumped = 1;
+            hops++;
+            continue;
+        }
+        if (b > 63u || pos + 1u + b > pkt_len) return -1;
+        if (out_pos > 0u) {
+            if (out_pos + 1u >= cap) return -1;
+            out[out_pos++] = '.';
+        }
+        if (out_pos + b >= cap) return -1;
+        memcpy(out + out_pos, pkt + pos + 1u, b);
+        out_pos += b;
+        pos += 1u + b;
+    }
+    return -1;
+}
+
+static int meshctl_dns_query_udp(const char *server_endpoint, const char *target) {
+    char ip[64] = {0};
+    int port = 53;
+    char qname[256] = {0};
+    uint16_t qtype = 1u; /* A */
+    uint8_t req[512];
+    uint8_t resp[512];
+    size_t qname_len = 0u;
+    size_t req_len = 0u;
+    struct sockaddr_in dst;
+    int rc = 1;
+#ifdef _WIN32
+    WSADATA wsa;
+    SOCKET fd = INVALID_SOCKET;
+    int wsa_ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#else
+    int fd = -1;
+#endif
+
+    if (!mesh_node_parse_bootstrap_endpoint(server_endpoint, ip, sizeof(ip), &port)) {
+        if (parse_ipv4(server_endpoint)) {
+            snprintf(ip, sizeof(ip), "%s", server_endpoint);
+            port = 53;
+        } else {
+            fprintf(stderr, "Invalid --server endpoint: %s\n", server_endpoint);
+            goto done;
+        }
+    }
+    if (parse_ipv4(target)) {
+        unsigned a, b, c, d;
+        sscanf(target, "%u.%u.%u.%u", &a, &b, &c, &d);
+        snprintf(qname, sizeof(qname), "%u.%u.%u.%u.in-addr.arpa", d, c, b, a);
+        qtype = 12u; /* PTR */
+    } else {
+        snprintf(qname, sizeof(qname), "%s", target);
+        qtype = 1u; /* A */
+    }
+
+    memset(req, 0, sizeof(req));
+    req[0] = 0x4du; req[1] = 0x44u; /* ID "MD" */
+    req[2] = 0x01u; req[3] = 0x00u; /* RD=1 */
+    req[4] = 0x00u; req[5] = 0x01u; /* QDCOUNT=1 */
+    if (meshctl_dns_encode_qname(qname, req + 12u, sizeof(req) - 16u, &qname_len) != 0) {
+        fprintf(stderr, "Invalid DNS query name: %s\n", target);
+        goto done;
+    }
+    req_len = 12u + qname_len;
+    req[req_len++] = (uint8_t)(qtype >> 8u);
+    req[req_len++] = (uint8_t)(qtype & 0xffu);
+    req[req_len++] = 0x00u;
+    req[req_len++] = 0x01u; /* IN */
+
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, ip, &dst.sin_addr) != 1) {
+        fprintf(stderr, "Invalid --server IPv4 address: %s\n", ip);
+        goto done;
+    }
+
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+#ifdef _WIN32
+    if (fd == INVALID_SOCKET) goto done;
+#else
+    if (fd < 0) goto done;
+#endif
+    if (sendto(fd, (const char *)req, (int)req_len, 0,
+               (const struct sockaddr *)&dst, sizeof(dst)) != (int)req_len) {
+        fprintf(stderr, "Failed to send DNS query to %s:%d\n", ip, port);
+        goto done;
+    }
+    {
+        fd_set rfds;
+        struct timeval tv = {2, 0};
+        int n;
+        FD_ZERO(&rfds);
+        FD_SET(fd, &rfds);
+        if (select((int)fd + 1, &rfds, NULL, NULL, &tv) <= 0) {
+            fprintf(stderr, "DNS query timed out waiting for %s:%d\n", ip, port);
+            goto done;
+        }
+        n = (int)recvfrom(fd, (char *)resp, (int)sizeof(resp), 0, NULL, NULL);
+        if (n < 12) {
+            fprintf(stderr, "Truncated DNS response\n");
+            goto done;
+        }
+        uint16_t rcode = (uint16_t)(resp[3] & 0x0fu);
+        uint16_t qdcount = (uint16_t)(((uint16_t)resp[4] << 8u) | resp[5]);
+        uint16_t ancount = (uint16_t)(((uint16_t)resp[6] << 8u) | resp[7]);
+        if (rcode != 0u || ancount == 0u) {
+            fprintf(stderr, "DNS lookup failed for %s (rcode=%u answers=%u)\n",
+                    target, (unsigned)rcode, (unsigned)ancount);
+            goto done;
+        }
+        size_t pos = 12u;
+        char skip_name[256];
+        for (uint16_t q = 0u; q < qdcount; q++) {
+            if (meshctl_dns_decode_name(resp, (size_t)n, pos, skip_name, sizeof(skip_name), &pos) != 0 ||
+                pos + 4u > (size_t)n) {
+                fprintf(stderr, "Malformed DNS question section\n");
+                goto done;
+            }
+            pos += 4u;
+        }
+        for (uint16_t a = 0u; a < ancount; a++) {
+            if (meshctl_dns_decode_name(resp, (size_t)n, pos, skip_name, sizeof(skip_name), &pos) != 0 ||
+                pos + 10u > (size_t)n) {
+                fprintf(stderr, "Malformed DNS answer section\n");
+                goto done;
+            }
+            uint16_t rtype = (uint16_t)(((uint16_t)resp[pos] << 8u) | resp[pos + 1u]);
+            uint16_t rdlen = (uint16_t)(((uint16_t)resp[pos + 8u] << 8u) | resp[pos + 9u]);
+            pos += 10u;
+            if (pos + rdlen > (size_t)n) goto done;
+            if (rtype == 1u && rdlen == 4u) {
+                printf("%u.%u.%u.%u\n", resp[pos], resp[pos + 1u], resp[pos + 2u], resp[pos + 3u]);
+                rc = 0;
+                goto done;
+            }
+            if (rtype == 12u) {
+                char fqdn[256];
+                if (meshctl_dns_decode_name(resp, (size_t)n, pos, fqdn, sizeof(fqdn), NULL) == 0) {
+                    printf("%s\n", fqdn);
+                    rc = 0;
+                    goto done;
+                }
+            }
+            pos += rdlen;
+        }
+    }
+done:
+#ifdef _WIN32
+    if (fd != INVALID_SOCKET) closesocket(fd);
+    if (wsa_ok) WSACleanup();
+#else
+    if (fd >= 0) close(fd);
+#endif
+    return rc;
+}
+
+static int meshctl_run_dns(int argc, char **argv) {
+    const char *sub;
+
+    if (argc < 1) {
+        meshctl_dns_print_usage();
+        return 1;
+    }
+    sub = argv[0];
+
+    if (strcmp(sub, "init") == 0) {
+        mesh_dns_zone_config_t zone;
+        const char *output_path = NULL;
+        int force = 0;
+        mesh_dns_zone_config_init(&zone);
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
+                output_path = argv[++i];
+            } else if (strcmp(argv[i], "--domain") == 0 && i + 1 < argc) {
+                snprintf(zone.domain, sizeof(zone.domain), "%s", argv[++i]);
+            } else if (strcmp(argv[i], "--record") == 0 && i + 1 < argc) {
+                char buf[128];
+                char *eq;
+                snprintf(buf, sizeof(buf), "%s", argv[++i]);
+                eq = strchr(buf, '=');
+                if (!eq) {
+                    fprintf(stderr, "Invalid --record (expected name=ip): %s\n", argv[i]);
+                    return 1;
+                }
+                *eq = '\0';
+                if (mesh_dns_zone_config_set_record(&zone, trim(buf), trim(eq + 1)) != 0) {
+                    fprintf(stderr, "Invalid MagicDNS record: %s=%s\n", buf, eq + 1);
+                    return 1;
+                }
+            } else if (strcmp(argv[i], "--force") == 0) {
+                force = 1;
+            } else {
+                fprintf(stderr, "Unknown dns init option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!output_path) {
+            fprintf(stderr, "dns init requires -o <dns.yaml>\n");
+            return 1;
+        }
+        if (!force && meshctl_path_exists(output_path)) {
+            fprintf(stderr, "Refusing to overwrite existing file (pass --force): %s\n", output_path);
+            return 1;
+        }
+        if (mesh_dns_zone_config_save(&zone, output_path) != 0) {
+            fprintf(stderr, "Failed to save MagicDNS zone file: %s\n", output_path);
+            return 1;
+        }
+        printf("Wrote MagicDNS zone: %s (domain=%s records=%d)\n",
+               output_path, zone.domain[0] ? zone.domain : "(unset)", zone.record_count);
+        return 0;
+    }
+
+    if (strcmp(sub, "list") == 0) {
+        mesh_dns_zone_config_t zone;
+        const char *dns_file = NULL;
+        const char *config_path = NULL;
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "--file") == 0) && i + 1 < argc) {
+                dns_file = argv[++i];
+            } else if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                config_path = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown dns list option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (dns_file) {
+            if (mesh_dns_zone_config_load(&zone, dns_file) != 0) {
+                fprintf(stderr, "Failed to load MagicDNS zone file: %s\n", dns_file);
+                return 1;
+            }
+        } else if (config_path) {
+            if (meshctl_dns_load_from_node_config(config_path, &zone) != 0) {
+                return 1;
+            }
+        } else {
+            fprintf(stderr, "dns list requires -f <dns.yaml> or -c <mesh.yaml>\n");
+            return 1;
+        }
+        printf("domain: %s\n", zone.domain[0] ? zone.domain : "(unset)");
+        printf("records: %d\n", zone.record_count);
+        for (int i = 0; i < zone.record_count; i++) {
+            char fqdn[160];
+            if (zone.domain[0] != '\0' && !strchr(zone.name_storage[i], '.')) {
+                snprintf(fqdn, sizeof(fqdn), "%s.%s", zone.name_storage[i], zone.domain);
+            } else {
+                snprintf(fqdn, sizeof(fqdn), "%s", zone.name_storage[i]);
+            }
+            printf("  %s\t%s\t-> %s\n", zone.name_storage[i], fqdn, zone.ip_storage[i]);
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "add") == 0) {
+        mesh_dns_zone_config_t zone;
+        const char *dns_file = NULL;
+        const char *name = NULL;
+        const char *vip = NULL;
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "--file") == 0) && i + 1 < argc) {
+                dns_file = argv[++i];
+            } else if (argv[i][0] != '-') {
+                if (!name) name = argv[i];
+                else if (!vip) vip = argv[i];
+                else {
+                    fprintf(stderr, "Unexpected argument: %s\n", argv[i]);
+                    return 1;
+                }
+            } else {
+                fprintf(stderr, "Unknown dns add option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!dns_file || !name || !vip) {
+            fprintf(stderr, "dns add requires -f <dns.yaml> <name> <virtual-ip>\n");
+            return 1;
+        }
+        if (mesh_dns_zone_config_load(&zone, dns_file) != 0) {
+            fprintf(stderr, "Failed to load MagicDNS zone file: %s\n", dns_file);
+            return 1;
+        }
+        if (mesh_dns_zone_config_set_record(&zone, name, vip) != 0 ||
+            mesh_dns_zone_config_save(&zone, dns_file) != 0) {
+            fprintf(stderr, "Failed to set MagicDNS record %s=%s\n", name, vip);
+            return 1;
+        }
+        printf("DNS SET %s -> %s (records=%d)\n", name, vip, zone.record_count);
+        return 0;
+    }
+
+    if (strcmp(sub, "remove") == 0) {
+        mesh_dns_zone_config_t zone;
+        const char *dns_file = NULL;
+        const char *name = NULL;
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "--file") == 0) && i + 1 < argc) {
+                dns_file = argv[++i];
+            } else if (argv[i][0] != '-' && !name) {
+                name = argv[i];
+            } else {
+                fprintf(stderr, "Unknown dns remove option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!dns_file || !name) {
+            fprintf(stderr, "dns remove requires -f <dns.yaml> <name>\n");
+            return 1;
+        }
+        if (mesh_dns_zone_config_load(&zone, dns_file) != 0) {
+            fprintf(stderr, "Failed to load MagicDNS zone file: %s\n", dns_file);
+            return 1;
+        }
+        if (mesh_dns_zone_config_remove_record(&zone, name) != 0 ||
+            mesh_dns_zone_config_save(&zone, dns_file) != 0) {
+            fprintf(stderr, "Failed to remove MagicDNS record: %s\n", name);
+            return 1;
+        }
+        printf("DNS REMOVED %s (records=%d)\n", name, zone.record_count);
+        return 0;
+    }
+
+    if (strcmp(sub, "resolve") == 0) {
+        const char *dns_file = NULL;
+        const char *config_path = NULL;
+        const char *server = NULL;
+        const char *target = NULL;
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "--file") == 0) && i + 1 < argc) {
+                dns_file = argv[++i];
+            } else if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                config_path = argv[++i];
+            } else if ((strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--server") == 0) && i + 1 < argc) {
+                server = argv[++i];
+            } else if (argv[i][0] != '-' && !target) {
+                target = argv[i];
+            } else {
+                fprintf(stderr, "Unknown dns resolve option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!target) {
+            fprintf(stderr, "dns resolve requires <name|virtual-ip>\n");
+            return 1;
+        }
+        if (server) {
+            return meshctl_dns_query_udp(server, target);
+        }
+        {
+            mesh_dns_zone_config_t zone;
+            char out[160] = {0};
+            if (dns_file) {
+                if (mesh_dns_zone_config_load(&zone, dns_file) != 0) {
+                    fprintf(stderr, "Failed to load MagicDNS zone file: %s\n", dns_file);
+                    return 1;
+                }
+            } else if (config_path) {
+                if (meshctl_dns_load_from_node_config(config_path, &zone) != 0) {
+                    return 1;
+                }
+            } else {
+                fprintf(stderr, "dns resolve requires -f <dns.yaml>, -c <mesh.yaml>, or --server <ip:port>\n");
+                return 1;
+            }
+            if (parse_ipv4(target)) {
+                if (mesh_dns_zone_config_reverse(&zone, target, out, sizeof(out)) != 0) {
+                    fprintf(stderr, "No MagicDNS reverse record for %s\n", target);
+                    return 1;
+                }
+            } else {
+                if (mesh_dns_zone_config_resolve(&zone, target, out, sizeof(out)) != 0) {
+                    fprintf(stderr, "No MagicDNS record for %s\n", target);
+                    return 1;
+                }
+            }
+            printf("%s\n", out);
+            return 0;
+        }
+    }
+
+    if (strcmp(sub, "export-resolv") == 0) {
+        meshctl_config_t cfg;
+        const char *config_path = NULL;
+        const char *output_path = NULL;
+        char dns_ip[64] = {0};
+        int dns_port = 0;
+        FILE *fp = stdout;
+
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                config_path = argv[++i];
+            } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
+                output_path = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown dns export-resolv option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!config_path) {
+            fprintf(stderr, "dns export-resolv requires -c <mesh.yaml>\n");
+            return 1;
+        }
+        meshctl_config_init(&cfg);
+        if (meshctl_config_load(&cfg, config_path) != 0 ||
+            meshctl_config_validate(&cfg) != 0) {
+            return 1;
+        }
+        if (cfg.magic_dns_listen[0] == '\0' ||
+            !mesh_node_parse_bootstrap_endpoint(cfg.magic_dns_listen, dns_ip, sizeof(dns_ip), &dns_port)) {
+            fprintf(stderr, "Config does not define a valid magic_dns_listen endpoint\n");
+            return 1;
+        }
+        if (dns_port != 53) {
+            fprintf(stderr, "Warning: standard resolv.conf uses UDP port 53 (configured magic_dns_listen port is %d)\n",
+                    dns_port);
+        }
+        if (output_path) {
+            fp = fopen(output_path, "wb");
+            if (!fp) {
+                fprintf(stderr, "Failed to open output file: %s\n", output_path);
+                return 1;
+            }
+        }
+        if (cfg.magic_dns_domain[0] != '\0') {
+            fprintf(fp, "search %s\n", cfg.magic_dns_domain);
+        }
+        fprintf(fp, "nameserver %s\n", dns_ip);
+        if (output_path) {
+            fclose(fp);
+            printf("Wrote resolv.conf: %s (nameserver=%s domain=%s)\n",
+                   output_path, dns_ip, cfg.magic_dns_domain[0] ? cfg.magic_dns_domain : "(unset)");
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "status") == 0 || strcmp(sub, "reload") == 0) {
+        const char *node = MESHD_CTL_RPC_ADDR_DEFAULT;
+        const char *token = NULL;
+        int raw = 0;
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--addr") == 0) && i + 1 < argc) {
+                node = argv[++i];
+            } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+                token = argv[++i];
+            } else if (strcmp(argv[i], "--raw") == 0) {
+                raw = 1;
+            } else {
+                fprintf(stderr, "Unknown dns %s option: %s\n", sub, argv[i]);
+                return 1;
+            }
+        }
+        if (strcmp(sub, "reload") == 0) {
+            return meshctl_rpc_send(node, "/v1/dns/reload", "POST", token, raw);
+        }
+        return meshctl_rpc_send(node, "/v1/dns", "GET", token, raw);
+    }
+
+    meshctl_dns_print_usage();
+    return 1;
 }
 
 /* ---- meshctl cluster (turbo_cmd) -----------------------------------------
@@ -2503,6 +3083,34 @@ typedef struct {
     char *token;
     bool raw;
 } meshctl_cluster_opts_t;
+
+static void meshctl_cluster_append_nodes(meshctl_cluster_opts_t *opts, const char *csv) {
+    const char *cursor = csv;
+
+    if (!opts || !csv || csv[0] == '\0')
+        return;
+    while (*cursor != '\0' && opts->node_count < MESHCTL_CLUSTER_MAX_NODES) {
+        const char *start;
+        size_t len;
+
+        while (*cursor == ',' || *cursor == ' ')
+            cursor++;
+        start = cursor;
+        while (*cursor != '\0' && *cursor != ',')
+            cursor++;
+        len = (size_t)(cursor - start);
+        while (len > 0u && start[len - 1u] == ' ')
+            len--;
+        if (len > 0u && len < sizeof(opts->scratch[0])) {
+            uint32_t index = opts->node_count;
+
+            memcpy(opts->scratch[index], start, len);
+            opts->scratch[index][len] = '\0';
+            opts->nodes[index] = opts->scratch[index];
+            opts->node_count++;
+        }
+    }
+}
 
 static int meshctl_cluster_parse(int argc, char **argv, meshctl_cluster_opts_t *opts) {
     int i;
@@ -2525,8 +3133,10 @@ static int meshctl_cluster_parse(int argc, char **argv, meshctl_cluster_opts_t *
             if (i + 1 >= argc)
                 return -1;
             opts->nodes_csv = argv[++i];
+            meshctl_cluster_append_nodes(opts, opts->nodes_csv);
         } else if (strncmp(arg, "--node=", 7) == 0) {
             opts->nodes_csv = (char *)(arg + 7);
+            meshctl_cluster_append_nodes(opts, opts->nodes_csv);
         } else if (opts->subcommand == 0 &&
                    (strcmp(arg, "--token") == 0 || strcmp(arg, "-t") == 0)) {
             if (i + 1 >= argc)
@@ -2538,33 +3148,6 @@ static int meshctl_cluster_parse(int argc, char **argv, meshctl_cluster_opts_t *
             opts->raw = true;
         } else {
             return -1;
-        }
-    }
-    /* Split the comma-separated node list into the node array without mutating
-     * the input (command-line argv is writable, test literals are not). */
-    if (opts->nodes_csv && opts->nodes_csv[0] != '\0') {
-        const char *cursor = opts->nodes_csv;
-
-        while (*cursor != '\0' && opts->node_count < MESHCTL_CLUSTER_MAX_NODES) {
-            const char *start;
-            size_t len;
-
-            while (*cursor == ',' || *cursor == ' ')
-                cursor++;
-            start = cursor;
-            while (*cursor != '\0' && *cursor != ',')
-                cursor++;
-            len = (size_t)(cursor - start);
-            while (len > 0u && start[len - 1u] == ' ')
-                len--;
-            if (len > 0u && len < sizeof(opts->scratch[0])) {
-                uint32_t index = opts->node_count;
-
-                memcpy(opts->scratch[index], start, len);
-                opts->scratch[index][len] = '\0';
-                opts->nodes[index] = opts->scratch[index];
-                opts->node_count++;
-            }
         }
     }
     return 0;
@@ -2632,6 +3215,10 @@ int main(int argc, char **argv) {
 
     if (strcmp(command, "init") == 0) {
         return meshctl_run_init(argc - 2, argv + 2);
+    }
+
+    if (strcmp(command, "dns") == 0) {
+        return meshctl_run_dns(argc - 2, argv + 2);
     }
 
     if (strcmp(command, "rpc") == 0) {

@@ -2310,6 +2310,39 @@ static void test_magic_dns_static_records(void) {
     check_equal("db.mesh.test", resolved_name);
     check_equal(MESH_ERR_NOT_FOUND,
                  mesh_reverse_magic_dns(mesh, "10.42.20.99", resolved_name, sizeof(resolved_name)));
+
+    /* Live atomic update via mesh_set_magic_dns_records */
+    {
+        mesh_magic_dns_record_t updated[] = {
+            {"api", "10.42.20.10"},
+            {"gw", "10.42.20.11"},
+        };
+        mesh_magic_dns_record_t bad_prefix[] = {
+            {"bad", "192.0.2.1"},
+        };
+        char domain_buf[64] = {0};
+
+        /* Fail-closed: out-of-prefix update must preserve previous table */
+        check_equal(MESH_ERR_INVALID_ARG,
+                    mesh_set_magic_dns_records(mesh, "mesh.test", bad_prefix, 1));
+        check_equal(3, mesh_get_magic_dns_count(mesh));
+        check_equal(MESH_OK,
+                    mesh_resolve_magic_dns(mesh, "router", resolved_ip, sizeof(resolved_ip)));
+        check_equal("10.42.20.1", resolved_ip);
+
+        /* Valid live swap replaces domain and records atomically */
+        check_equal(MESH_OK,
+                    mesh_set_magic_dns_records(mesh, "prod.mesh", updated, 2));
+        check_equal(2, mesh_get_magic_dns_count(mesh));
+        check_equal(MESH_OK,
+                    mesh_get_magic_dns_domain(mesh, domain_buf, sizeof(domain_buf)));
+        check_equal("prod.mesh", domain_buf);
+        check_equal(MESH_OK,
+                    mesh_resolve_magic_dns(mesh, "api.prod.mesh", resolved_ip, sizeof(resolved_ip)));
+        check_equal("10.42.20.10", resolved_ip);
+        check_equal(MESH_ERR_NOT_FOUND,
+                    mesh_resolve_magic_dns(mesh, "router", resolved_ip, sizeof(resolved_ip)));
+    }
     mesh_destroy(mesh);
 
     records[0].name = "bad_name";

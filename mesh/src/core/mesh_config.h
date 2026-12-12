@@ -100,6 +100,7 @@ typedef struct {
     int local_egress_allow_count;
     char magic_dns_domain[64];
     char magic_dns_listen[64];
+    char magic_dns_file[260];
     char magic_dns_name_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][64];
     char magic_dns_ip_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][16];
     mesh_magic_dns_record_t magic_dns_records[MESH_NODE_MAX_MAGIC_DNS_RECORDS];
@@ -126,6 +127,32 @@ int mesh_node_config_validate(const mesh_node_config_t *cfg);
 int mesh_node_config_management_enabled(const mesh_node_config_t *cfg);
 int mesh_node_config_network_control_enabled(const mesh_node_config_t *cfg);
 void mesh_node_config_print(const mesh_node_config_t *cfg);
+typedef struct {
+    char domain[64];
+    char name_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][64];
+    char ip_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][16];
+    mesh_magic_dns_record_t records[MESH_NODE_MAX_MAGIC_DNS_RECORDS];
+    int record_count;
+} mesh_dns_zone_config_t;
+
+void mesh_dns_zone_config_init(mesh_dns_zone_config_t *zone);
+int mesh_dns_zone_config_load(mesh_dns_zone_config_t *zone, const char *path);
+int mesh_dns_zone_config_save(const mesh_dns_zone_config_t *zone, const char *path);
+int mesh_dns_zone_config_validate(const mesh_dns_zone_config_t *zone);
+int mesh_dns_zone_config_set_record(mesh_dns_zone_config_t *zone,
+                                    const char *name,
+                                    const char *virtual_ip);
+int mesh_dns_zone_config_remove_record(mesh_dns_zone_config_t *zone,
+                                       const char *name);
+int mesh_dns_zone_config_resolve(const mesh_dns_zone_config_t *zone,
+                                 const char *name,
+                                 char *ip_out,
+                                 size_t ip_cap);
+int mesh_dns_zone_config_reverse(const mesh_dns_zone_config_t *zone,
+                                 const char *virtual_ip,
+                                 char *fqdn_out,
+                                 size_t fqdn_cap);
+
 int mesh_node_parse_bootstrap_endpoint(const char *value,
                                        char *ip,
                                        size_t ip_size,
