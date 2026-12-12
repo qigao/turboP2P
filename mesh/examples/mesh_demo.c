@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
-#include "tlog.h"
+#include <core/tlog.h>
 
 #ifdef _WIN32
 #include <conio.h>
@@ -202,17 +202,17 @@ static void send_test_packet(void) {
 int main(int argc, char *argv[]) {
     /* Initialize Logger */
     tlog_config_t log_config = {
-        .min_level = TURBO_LOG_LEVEL_DEBUG,
+        .min_level = SALTS_LOG_LEVEL_DEBUG,
         .buffer_size = 64 * 1024
     };
     tlog_t *logger = tlog_create(&log_config);
     if (logger) {
-        turbo_console_sink_opts_t console_opts = {
+        console_sink_opts_t console_opts = {
             .output = stdout,
             .use_colors = 1,
             .pattern = "[{time}] [{level}] {message}"
         };
-        tlog_add_sink(logger, turbo_sink_console_create(&console_opts));
+        tlog_add_sink(logger, sink_console_create(&console_opts));
         tlog_set_default(logger);
     }
 

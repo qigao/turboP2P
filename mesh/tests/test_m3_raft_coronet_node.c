@@ -2,8 +2,8 @@
 
 #include "m3_raft_node.h"
 
-#include <platform.h>
-#include <turbo_error.h>
+#include <core/clock.h>
+#include <core/error_codes.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -19,11 +19,11 @@
 #endif
 
 static const char k_node1_fingerprint[] =
-    "sha256:a9a12784e612bd3ced3dbc4ec6b9f1f58b84a4592650fda8be88f5d777f49800";
+    "sha256:290e39f6f252afda94ac4e7fecc9eea62771093e614c8c49a3aeb6180d5013d9";
 static const char k_node2_fingerprint[] =
-    "sha256:66a4ee96d3c72dacc600ecda40ff0d3a308e2bf06a1ff2d45e74d36d88e7f465";
+    "sha256:23dff65c978254df149516a081250a6a9c8506358bd8cf9e1190bc1d87042368";
 static const char k_node3_fingerprint[] =
-    "sha256:56fdbb74472b0d77a2fc182a44be32a41c4b9dbfab34a6cc68374b50066d24e1";
+    "sha256:603b02100cc88dccb6ba537b6a9bc5420a8d64c729f57bcf1e14d55a3921cd7f";
 
 typedef struct {
   m3_raft_node_t *node;
@@ -44,7 +44,7 @@ static int converge_done(void *ctx, m3_raft_node_t *node) {
 static int leader_elected(void *ctx, m3_raft_node_t *node) {
   int leader = 0;
   (void)ctx;
-  if (m3_raft_node_is_leader(node, &leader) == TURBO_OK && leader) {
+  if (m3_raft_node_is_leader(node, &leader) == SALTS_OK && leader) {
     return 1;
   }
   return 0;
@@ -55,7 +55,7 @@ static int connections_up(void *ctx, m3_raft_node_t *node) {
   (void)ctx;
   /* A leader can only be elected after the mTLS session admitted and raft
    * messages flowed, so leader election is the connection+quorum proof. */
-  return m3_raft_node_is_leader(node, &leader) == TURBO_OK && leader;
+  return m3_raft_node_is_leader(node, &leader) == SALTS_OK && leader;
 }
 
 static int make_manifest(uint8_t **out_bytes, size_t *out_size) {
@@ -116,7 +116,7 @@ static m3_raft_node_t *create_node(tr_raft_node_id_t node_id, int listen_port,
   config.peer_count = peer_count;
   config.max_snapshot_bytes = 4u * 1024 * 1024;
   config.max_pending_reads = 64u;
-  check_int_eq(TURBO_OK, m3_raft_node_create(&config, &node));
+  check_equal(SALTS_OK, m3_raft_node_create(&config, &node));
   return node;
 }
 
@@ -124,16 +124,16 @@ static m3_raft_node_t *create_node(tr_raft_node_id_t node_id, int listen_port,
  * election). Returns the leader node (or NULL on timeout). */
 static m3_raft_node_t *drive_until_leader(m3_raft_node_t *nodes[3], size_t count,
                                           uint64_t timeout_ms) {
-  uint64_t deadline = turbo_monotonic_ms() + timeout_ms;
+  uint64_t deadline = monotonic_ms() + timeout_ms;
   m3_raft_node_t *leader = NULL;
 
-  while (turbo_monotonic_ms() < deadline && leader == NULL) {
+  while (monotonic_ms() < deadline && leader == NULL) {
     for (size_t i = 0u; i < count; ++i) {
       int is_leader = 0;
-      if (m3_raft_node_poll(nodes[i]) != TURBO_OK) {
+      if (m3_raft_node_poll(nodes[i]) != SALTS_OK) {
         return NULL;
       }
-      if (m3_raft_node_is_leader(nodes[i], &is_leader) == TURBO_OK && is_leader) {
+      if (m3_raft_node_is_leader(nodes[i], &is_leader) == SALTS_OK && is_leader) {
         leader = nodes[i];
         break;
       }
@@ -145,13 +145,13 @@ static m3_raft_node_t *drive_until_leader(m3_raft_node_t *nodes[3], size_t count
 /* Drive up to three node loops until every node applied >= target. */
 static int drive_until_applied(m3_raft_node_t *nodes[3], size_t count,
                                uint64_t target, uint64_t timeout_ms) {
-  uint64_t deadline = turbo_monotonic_ms() + timeout_ms;
+  uint64_t deadline = monotonic_ms() + timeout_ms;
   int all_applied = 0;
 
-  while (turbo_monotonic_ms() < deadline && !all_applied) {
+  while (monotonic_ms() < deadline && !all_applied) {
     all_applied = 1;
     for (size_t i = 0u; i < count; ++i) {
-      if (m3_raft_node_poll(nodes[i]) != TURBO_OK) {
+      if (m3_raft_node_poll(nodes[i]) != SALTS_OK) {
         return 0;
       }
       if (m3_raft_node_applied_index(nodes[i]) < target) {
@@ -166,16 +166,16 @@ static int drive_until_applied(m3_raft_node_t *nodes[3], size_t count,
 static int drive_until_read(m3_raft_node_t *nodes[3], size_t count,
                             m3_raft_node_lookup_t *handle, int *out_found,
                             uint64_t timeout_ms) {
-  uint64_t deadline = turbo_monotonic_ms() + timeout_ms;
+  uint64_t deadline = monotonic_ms() + timeout_ms;
   int done = 0;
 
-  while (turbo_monotonic_ms() < deadline && !done) {
+  while (monotonic_ms() < deadline && !done) {
     for (size_t i = 0u; i < count; ++i) {
-      if (m3_raft_node_poll(nodes[i]) != TURBO_OK) {
+      if (m3_raft_node_poll(nodes[i]) != SALTS_OK) {
         return 0;
       }
     }
-    check_int_eq(TURBO_OK, m3_raft_node_lookup_try(handle, out_found, &done));
+    check_equal(SALTS_OK, m3_raft_node_lookup_try(handle, out_found, &done));
   }
   return done;
 }
@@ -210,18 +210,18 @@ static void test_two_node_quorum_commit(void) {
   /* Drive both event loops until one node is elected leader (this requires
    * the mTLS session, handshake and raft message flow to all work). */
   {
-    uint64_t deadline = turbo_monotonic_ms() + 15000u;
+    uint64_t deadline = monotonic_ms() + 15000u;
     int elected = 0;
-    while (turbo_monotonic_ms() < deadline && !elected) {
+    while (monotonic_ms() < deadline && !elected) {
       int is_leader = 0;
-      if (m3_raft_node_poll(node1) != TURBO_OK ||
-          m3_raft_node_poll(node2) != TURBO_OK) {
+      if (m3_raft_node_poll(node1) != SALTS_OK ||
+          m3_raft_node_poll(node2) != SALTS_OK) {
         break;
       }
-      if (m3_raft_node_is_leader(node1, &is_leader) == TURBO_OK && is_leader) {
+      if (m3_raft_node_is_leader(node1, &is_leader) == SALTS_OK && is_leader) {
         leader = node1;
         elected = 1;
-      } else if (m3_raft_node_is_leader(node2, &is_leader) == TURBO_OK && is_leader) {
+      } else if (m3_raft_node_is_leader(node2, &is_leader) == SALTS_OK && is_leader) {
         leader = node2;
         elected = 1;
       }
@@ -244,9 +244,9 @@ static void test_two_node_quorum_commit(void) {
   check_not_null(leader);
 
   memset(tenant, 0x77, sizeof(tenant));
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
+  check_equal(0, make_manifest(&manifest, &manifest_size));
   before = m3_raft_node_applied_index(leader);
-  check_int_eq(TURBO_OK,
+  check_equal(SALTS_OK,
                m3_raft_node_propose_put(leader, tenant, "bucket-a", "obj-1",
                                         manifest, manifest_size));
 
@@ -260,10 +260,10 @@ static void test_two_node_quorum_commit(void) {
     s2.node = node2;
     s2.target_index = before + 1u;
     {
-      uint64_t deadline = turbo_monotonic_ms() + 15000u;
-      while (turbo_monotonic_ms() < deadline && (!s1.done || !s2.done)) {
-        if (m3_raft_node_poll(node1) != TURBO_OK ||
-            m3_raft_node_poll(node2) != TURBO_OK) {
+      uint64_t deadline = monotonic_ms() + 15000u;
+      while (monotonic_ms() < deadline && (!s1.done || !s2.done)) {
+        if (m3_raft_node_poll(node1) != SALTS_OK ||
+            m3_raft_node_poll(node2) != SALTS_OK) {
           break;
         }
         (void)converge_done(&s1, node1);
@@ -280,27 +280,27 @@ static void test_two_node_quorum_commit(void) {
   {
     m3_raft_node_lookup_t *handle = NULL;
     int done = 0;
-    uint64_t deadline = turbo_monotonic_ms() + 15000u;
-    check_int_eq(TURBO_OK,
+    uint64_t deadline = monotonic_ms() + 15000u;
+    check_equal(SALTS_OK,
                  m3_raft_node_lookup_start(leader, tenant, "bucket-a", "obj-1", &handle));
     /* Keep pumping both loops until the barrier completes; release only after
      * completion so the adapter never writes into a freed capture. */
-    while (!done && turbo_monotonic_ms() < deadline) {
+    while (!done && monotonic_ms() < deadline) {
       (void)m3_raft_node_poll(node1);
       (void)m3_raft_node_poll(node2);
-      check_int_eq(TURBO_OK, m3_raft_node_lookup_try(handle, &found1, &done));
+      check_equal(SALTS_OK, m3_raft_node_lookup_try(handle, &found1, &done));
     }
     check_true(done);
-    check_int_eq(1, found1);
+    check_equal(1, found1);
     if (done) {
       m3_raft_node_lookup_release(handle);
     }
   }
   {
     m3_raft_node_t *follower = (leader == node1) ? node2 : node1;
-    check_int_eq(TURBO_EPROTO,
+    check_equal(SALTS_EPROTO,
                  m3_raft_node_lookup(follower, tenant, "bucket-a", "obj-1", &found2));
-    check_int_eq(0, found2);
+    check_equal(0, found2);
   }
 
   m3_raft_node_destroy(node2);
@@ -344,9 +344,9 @@ static void test_three_node_quorum_commit(void) {
   check_not_null(leader);
 
   memset(tenant, 0x77, sizeof(tenant));
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
+  check_equal(0, make_manifest(&manifest, &manifest_size));
   before = m3_raft_node_applied_index(leader);
-  check_int_eq(TURBO_OK,
+  check_equal(SALTS_OK,
                m3_raft_node_propose_put(leader, tenant, "bucket-b", "obj-2",
                                         manifest, manifest_size));
 
@@ -355,11 +355,11 @@ static void test_three_node_quorum_commit(void) {
 
   {
     m3_raft_node_lookup_t *handle = NULL;
-    check_int_eq(TURBO_OK,
+    check_equal(SALTS_OK,
                  m3_raft_node_lookup_start(leader, tenant, "bucket-b", "obj-2",
                                            &handle));
     check_true(drive_until_read(nodes, 3u, handle, &found, 20000u));
-    check_int_eq(1, found);
+    check_equal(1, found);
     m3_raft_node_lookup_release(handle);
   }
 
@@ -406,15 +406,15 @@ static void test_three_node_leader_switch_after_crash(void) {
   check_not_null(nodes[2]);
 
   memset(tenant, 0x77, sizeof(tenant));
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
+  check_equal(0, make_manifest(&manifest, &manifest_size));
 
   /* Phase A: elect, commit PUT "crash-a", converge everywhere. */
   leader = drive_until_leader(nodes, 3u, 20000u);
   check_not_null(leader);
-  check_int_eq(TURBO_OK, m3_raft_node_leader(leader, &leader_id));
+  check_equal(SALTS_OK, m3_raft_node_leader(leader, &leader_id));
   check_true(leader_id != 0u);
   before = m3_raft_node_applied_index(leader);
-  check_int_eq(TURBO_OK,
+  check_equal(SALTS_OK,
                m3_raft_node_propose_put(leader, tenant, "crash-a", "obj-a",
                                         manifest, manifest_size));
   check_true(drive_until_applied(nodes, 3u, before + 1u, 20000u));
@@ -422,11 +422,11 @@ static void test_three_node_leader_switch_after_crash(void) {
   /* Read back on the leader before the crash. */
   {
     m3_raft_node_lookup_t *handle = NULL;
-    check_int_eq(TURBO_OK,
+    check_equal(SALTS_OK,
                  m3_raft_node_lookup_start(leader, tenant, "crash-a", "obj-a",
                                            &handle));
     check_true(drive_until_read(nodes, 3u, handle, &found, 20000u));
-    check_int_eq(1, found);
+    check_equal(1, found);
     m3_raft_node_lookup_release(handle);
   }
 
@@ -439,21 +439,21 @@ static void test_three_node_leader_switch_after_crash(void) {
       survivors[survivor_count++] = nodes[i];
     }
   }
-  check_size_eq(2u, survivor_count);
+  check_equal(2u, survivor_count);
   m3_raft_node_destroy(leader);
   nodes[leader_index] = NULL;
 
   {
     m3_raft_node_t *new_leader = NULL;
     int elected = 0;
-    uint64_t deadline = turbo_monotonic_ms() + 20000u;
-    while (turbo_monotonic_ms() < deadline && !elected) {
+    uint64_t deadline = monotonic_ms() + 20000u;
+    while (monotonic_ms() < deadline && !elected) {
       for (size_t i = 0u; i < survivor_count; ++i) {
         int is_leader = 0;
-        if (m3_raft_node_poll(survivors[i]) != TURBO_OK) {
+        if (m3_raft_node_poll(survivors[i]) != SALTS_OK) {
           break;
         }
-        if (m3_raft_node_is_leader(survivors[i], &is_leader) == TURBO_OK &&
+        if (m3_raft_node_is_leader(survivors[i], &is_leader) == SALTS_OK &&
             is_leader) {
           new_leader = survivors[i];
           elected = 1;
@@ -468,11 +468,11 @@ static void test_three_node_leader_switch_after_crash(void) {
     /* A newly elected leader must commit an entry in its own term before
      * serving linearizable reads (raft invariant). Commit "crash-b" first;
      * quorum is 2 of 3, so the dead peer does not block the commit. */
-    check_int_eq(TURBO_OK, m3_raft_node_leader(new_leader, &new_leader_id));
+    check_equal(SALTS_OK, m3_raft_node_leader(new_leader, &new_leader_id));
     check_true(new_leader_id != 0u);
     check_true(new_leader_id != leader_id);
     before = m3_raft_node_applied_index(new_leader);
-    check_int_eq(TURBO_OK,
+    check_equal(SALTS_OK,
                  m3_raft_node_propose_put(new_leader, tenant, "crash-b",
                                           "obj-b", manifest, manifest_size));
     check_true(drive_until_applied(survivors, survivor_count, before + 1u,
@@ -482,20 +482,20 @@ static void test_three_node_leader_switch_after_crash(void) {
      * committed entry survives the leader switch (no committed-entry loss). */
     {
       m3_raft_node_lookup_t *handle = NULL;
-      check_int_eq(TURBO_OK,
+      check_equal(SALTS_OK,
                    m3_raft_node_lookup_start(new_leader, tenant, "crash-a",
                                              "obj-a", &handle));
       check_true(drive_until_read(survivors, survivor_count, handle, &found,
                                   20000u));
-      check_int_eq(1, found);
+      check_equal(1, found);
       m3_raft_node_lookup_release(handle);
     }
 
     /* Survivors agree on the new leader id. */
     for (size_t i = 0u; i < survivor_count; ++i) {
       tr_raft_node_id_t reported = 0u;
-      check_int_eq(TURBO_OK, m3_raft_node_leader(survivors[i], &reported));
-      check_int_eq((int)new_leader_id, (int)reported);
+      check_equal(SALTS_OK, m3_raft_node_leader(survivors[i], &reported));
+      check_equal((int)new_leader_id, (int)reported);
     }
 
     for (size_t i = 0u; i < survivor_count; ++i) {
@@ -527,31 +527,31 @@ static void test_two_node_transient_partition_heals(void) {
   check_not_null(nodes[1]);
 
   memset(tenant, 0x77, sizeof(tenant));
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
+  check_equal(0, make_manifest(&manifest, &manifest_size));
 
   /* Phase A: elect and commit "part-a" on both nodes. */
   leader = drive_until_leader(nodes, 2u, 20000u);
   check_not_null(leader);
   before = m3_raft_node_applied_index(leader);
-  check_int_eq(TURBO_OK,
+  check_equal(SALTS_OK,
                m3_raft_node_propose_put(leader, tenant, "part-a", "obj-a",
                                         manifest, manifest_size));
   check_true(drive_until_applied(nodes, 2u, before + 1u, 20000u));
 
   /* Phase B: transient partition. Node 1 always dials node 2, so closing that
    * session isolates the pair regardless of who is leader. */
-  check_int_eq(TURBO_OK, m3_raft_node_disconnect_peer(nodes[0], 2u));
+  check_equal(SALTS_OK, m3_raft_node_disconnect_peer(nodes[0], 2u));
 
   /* While partitioned, a proposal on the leader must NOT commit (no quorum).
    * Poll only the leader so the other side cannot ack. */
   before = m3_raft_node_applied_index(leader);
-  check_int_eq(TURBO_OK,
+  check_equal(SALTS_OK,
                m3_raft_node_propose_put(leader, tenant, "part-b", "obj-b",
                                         manifest, manifest_size));
   for (size_t i = 0u; i < 200u; i++) {
     (void)m3_raft_node_poll(leader);
   }
-  check_int_eq((int)before, (int)m3_raft_node_applied_index(leader));
+  check_equal((int)before, (int)m3_raft_node_applied_index(leader));
 
   /* Heal: drive both loops; the dial scheduler reconnects and the follower
    * catches up with the queued append. */
@@ -562,21 +562,21 @@ static void test_two_node_transient_partition_heals(void) {
   {
     m3_raft_node_lookup_t *handle = NULL;
     int found = 0;
-    check_int_eq(TURBO_OK,
+    check_equal(SALTS_OK,
                  m3_raft_node_lookup_start(leader, tenant, "part-a", "obj-a",
                                            &handle));
     check_true(drive_until_read(nodes, 2u, handle, &found, 20000u));
-    check_int_eq(1, found);
+    check_equal(1, found);
     m3_raft_node_lookup_release(handle);
   }
   {
     m3_raft_node_lookup_t *handle = NULL;
     int found = 0;
-    check_int_eq(TURBO_OK,
+    check_equal(SALTS_OK,
                  m3_raft_node_lookup_start(leader, tenant, "part-b", "obj-b",
                                            &handle));
     check_true(drive_until_read(nodes, 2u, handle, &found, 20000u));
-    check_int_eq(1, found);
+    check_equal(1, found);
     m3_raft_node_lookup_release(handle);
   }
 

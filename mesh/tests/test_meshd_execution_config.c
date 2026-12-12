@@ -78,23 +78,23 @@ static const char control_bound_config[] =
 static void test_parses_complete_prestaged_policy(void) {
   meshd_execution_config_t config;
 
-  check_int_eq(meshd_execution_config_parse(
+  check_equal(meshd_execution_config_parse(
                    &config, valid_config, strlen(valid_config)),
                0);
-  check_int_eq(config.mode, MESHD_EXECUTION_MODE_PRESTAGED_ISOLATED);
-  check_size_eq(config.worker_queue_capacity, 64u);
-  check_size_eq(config.egress_capacity, 64u);
-  check_size_eq(config.deployment_count, 2u);
-  check_size_eq(config.sandbox_arg_count, 3u);
-  check_str_eq(config.sandbox_args[0], "--unshare-all");
-  check_int_eq(config.capabilities,
+  check_equal(config.mode, MESHD_EXECUTION_MODE_PRESTAGED_ISOLATED);
+  check_equal(config.worker_queue_capacity, 64u);
+  check_equal(config.egress_capacity, 64u);
+  check_equal(config.deployment_count, 2u);
+  check_equal(config.sandbox_arg_count, 3u);
+  check_equal(config.sandbox_args[0], "--unshare-all");
+  check_equal(config.capabilities,
                MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES);
-  check_int_eq(config.deployments[0].generation, 1u);
-  check_int_eq(config.deployments[0].runtime,
+  check_equal(config.deployments[0].generation, 1u);
+  check_equal(config.deployments[0].runtime,
                MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1);
-  check_str_eq(config.deployments[0].module_path, TEST_MODULE_PATH);
-  check_int_eq(config.deployments[1].generation, 2u);
-  check_int_eq(config.deployments[1].runtime,
+  check_equal(config.deployments[0].module_path, TEST_MODULE_PATH);
+  check_equal(config.deployments[1].generation, 2u);
+  check_equal(config.deployments[1].runtime,
                MESH_MGMT_EXECUTION_DEPLOYMENT_NATIVE_PROCESS_V1);
 }
 
@@ -108,14 +108,14 @@ static void test_disabled_is_default_and_fail_closed(void) {
       "mgmt_execution_fallback: true\n";
   meshd_execution_config_t config;
 
-  check_int_eq(meshd_execution_config_parse(
+  check_equal(meshd_execution_config_parse(
                    &config, unrelated, strlen(unrelated)),
                0);
-  check_int_eq(config.mode, MESHD_EXECUTION_MODE_DISABLED);
-  check_int_eq(meshd_execution_config_parse(
+  check_equal(config.mode, MESHD_EXECUTION_MODE_DISABLED);
+  check_equal(meshd_execution_config_parse(
                    &config, incomplete, strlen(incomplete)),
                -1);
-  check_int_eq(meshd_execution_config_parse(
+  check_equal(meshd_execution_config_parse(
                    &config, unknown, strlen(unknown)),
                -1);
 }
@@ -123,27 +123,27 @@ static void test_disabled_is_default_and_fail_closed(void) {
 static void test_parses_control_plane_deployment_binding(void) {
   meshd_execution_config_t config;
 
-  check_int_eq(meshd_execution_config_parse(
+  check_equal(meshd_execution_config_parse(
                    &config, control_bound_config,
                    strlen(control_bound_config)),
                0);
-  check_size_eq(config.deployment_count, 1u);
-  check_int_eq(config.deployment_has_control_binding[0], 1u);
-  check_int_eq(config.deployments[0].runtime,
+  check_equal(config.deployment_count, 1u);
+  check_equal(config.deployment_has_control_binding[0], 1u);
+  check_equal(config.deployments[0].runtime,
                MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1);
-  check_int_eq(config.deployment_config_digests[0][0], 0x43);
-  check_int_eq(config.deployment_network_policy_digests[0][0], 0x53);
+  check_equal(config.deployment_config_digests[0][0], 0x43);
+  check_equal(config.deployment_network_policy_digests[0][0], 0x53);
 }
 
 static void test_rejects_partial_raw_wasm_capability_profile(void) {
   meshd_execution_config_t config;
 
-  check_int_eq(meshd_execution_config_parse(
+  check_equal(meshd_execution_config_parse(
                    &config, control_bound_config,
                    strlen(control_bound_config)),
                0);
   config.capabilities = MESH_MGMT_EXECUTION_CAP_CORE;
-  check_int_eq(meshd_execution_config_validate(&config), -1);
+  check_equal(meshd_execution_config_validate(&config), -1);
 }
 
 spec("meshd execution configuration") {

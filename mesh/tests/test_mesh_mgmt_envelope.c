@@ -53,7 +53,7 @@ static size_t sign_test_frame(mesh_mgmt_sign_input_v1_t *input,
                               uint8_t frame[MESH_MGMT_FRAME_MAX]) {
     size_t frame_len = 0;
 
-    check_int_eq(mesh_mgmt_envelope_sign_v1(
+    check_equal(mesh_mgmt_envelope_sign_v1(
                      input, frame, MESH_MGMT_FRAME_MAX, &frame_len),
                  MESH_MGMT_ENVELOPE_OK);
     return frame_len;
@@ -91,45 +91,45 @@ static void test_envelope_round_trips_authenticated_common_header(void) {
 
     fill_test_input(&input);
     frame_len = sign_test_frame(&input, frame);
-    check_size_eq(frame_len, MESH_MGMT_PREFIX_SIZE +
+    check_equal(frame_len, MESH_MGMT_PREFIX_SIZE +
                                  MESH_MGMT_HEADER_V1_ENCODED_SIZE +
                                  sizeof(TEST_PAYLOAD) +
                                  MESH_MGMT_SIGNATURE_SIZE);
-    check_int_eq(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
+    check_equal(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
                  MESH_MGMT_ENVELOPE_OK);
-    check_mem_eq(verified.header.origin_principal_key, TEST_PUBLIC_KEY,
+    check_equal(verified.header.origin_principal_key, TEST_PUBLIC_KEY,
                  sizeof(TEST_PUBLIC_KEY));
-    check_mem_eq(verified.header.mesh_id_hash, input.header.mesh_id_hash,
+    check_equal(verified.header.mesh_id_hash, input.header.mesh_id_hash,
                  sizeof(input.header.mesh_id_hash));
-    check_mem_eq(verified.header.origin_node_id, input.header.origin_node_id,
+    check_equal(verified.header.origin_node_id, input.header.origin_node_id,
                  sizeof(input.header.origin_node_id));
-    check_mem_eq(verified.header.target_node_id, input.header.target_node_id,
+    check_equal(verified.header.target_node_id, input.header.target_node_id,
                  sizeof(input.header.target_node_id));
-    check_hex64_eq(verified.header.principal_epoch,
+    check_equal(verified.header.principal_epoch,
                    input.header.principal_epoch);
-    check_hex64_eq(verified.header.incarnation, input.header.incarnation);
-    check_hex64_eq(verified.header.origin_sequence,
+    check_equal(verified.header.incarnation, input.header.incarnation);
+    check_equal(verified.header.origin_sequence,
                    input.header.origin_sequence);
-    check_hex64_eq(verified.header.issued_at_ms, input.header.issued_at_ms);
-    check_hex64_eq(verified.header.expires_at_ms, input.header.expires_at_ms);
-    check_uint_eq(verified.header.forward_budget,
+    check_equal(verified.header.issued_at_ms, input.header.issued_at_ms);
+    check_equal(verified.header.expires_at_ms, input.header.expires_at_ms);
+    check_equal(verified.header.forward_budget,
                   input.header.forward_budget);
-    check_hex64_eq(verified.header.certificate_serial,
+    check_equal(verified.header.certificate_serial,
                    input.header.certificate_serial);
-    check_mem_eq(verified.frame.payload, TEST_PAYLOAD, sizeof(TEST_PAYLOAD));
-    check_int_eq(mesh_mgmt_blake2b_256(TEST_PAYLOAD, sizeof(TEST_PAYLOAD),
+    check_equal(verified.frame.payload, TEST_PAYLOAD, sizeof(TEST_PAYLOAD));
+    check_equal(mesh_mgmt_blake2b_256(TEST_PAYLOAD, sizeof(TEST_PAYLOAD),
                                        payload_hash),
                  MESH_MGMT_CRYPTO_OK);
-    check_mem_eq(verified.header.payload_hash, payload_hash,
+    check_equal(verified.header.payload_hash, payload_hash,
                  sizeof(payload_hash));
 
     mesh_mgmt_tlv_reader_init(&reader, verified.frame.header,
                               verified.frame.header_len);
     while (mesh_mgmt_tlv_reader_next(&reader, &field) == 1) {
-        check_uint_eq(field.field_id, expected_id);
+        check_equal(field.field_id, expected_id);
         expected_id++;
     }
-    check_uint_eq(expected_id,
+    check_equal(expected_id,
                   MESH_MGMT_HEADER_FIELD_CERTIFICATE_SERIAL + 1u);
 }
 
@@ -142,10 +142,10 @@ static void test_envelope_rejects_payload_tampering_before_signature(void) {
 
     fill_test_input(&input);
     frame_len = sign_test_frame(&input, frame);
-    check_int_eq(mesh_mgmt_frame_decode(frame, frame_len, &view),
+    check_equal(mesh_mgmt_frame_decode(frame, frame_len, &view),
                  MESH_MGMT_CODEC_OK);
     ((uint8_t *)view.payload)[view.payload_len - 1u] ^= 0x01u;
-    check_int_eq(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
+    check_equal(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
                  MESH_MGMT_ENVELOPE_PAYLOAD_HASH_MISMATCH);
     check_null(verified.frame.header);
 }
@@ -159,7 +159,7 @@ static void test_envelope_rejects_signature_tampering(void) {
     fill_test_input(&input);
     frame_len = sign_test_frame(&input, frame);
     frame[frame_len - 1u] ^= 0x01u;
-    check_int_eq(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
+    check_equal(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
                  MESH_MGMT_ENVELOPE_AUTH_FAILED);
     check_null(verified.frame.signature);
 }
@@ -177,7 +177,7 @@ static void test_envelope_rejects_unknown_v1_header_field(void) {
         frame, frame_len, MESH_MGMT_HEADER_FIELD_CERTIFICATE_SERIAL);
     check_not_null(field_id);
     field_id[1] = 0x0f;
-    check_int_eq(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
+    check_equal(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
                  MESH_MGMT_ENVELOPE_INVALID_SCHEMA);
 }
 
@@ -188,26 +188,26 @@ static void test_envelope_rejects_invalid_cross_field_constraints(void) {
 
     fill_test_input(&input);
     input.header.expires_at_ms = input.header.issued_at_ms;
-    check_int_eq(mesh_mgmt_envelope_sign_v1(
+    check_equal(mesh_mgmt_envelope_sign_v1(
                      &input, frame, sizeof(frame), &frame_len),
                  MESH_MGMT_ENVELOPE_INVALID_SCHEMA);
-    check_size_eq(frame_len, 0);
+    check_equal(frame_len, 0);
 
     fill_test_input(&input);
     input.header.forward_budget = 2;
-    check_int_eq(mesh_mgmt_envelope_sign_v1(
+    check_equal(mesh_mgmt_envelope_sign_v1(
                      &input, frame, sizeof(frame), &frame_len),
                  MESH_MGMT_ENVELOPE_INVALID_SCHEMA);
-    check_size_eq(frame_len, 0);
+    check_equal(frame_len, 0);
 
     fill_test_input(&input);
     input.kind = MESH_MGMT_KIND_COMMAND_REQUEST;
     memset(input.header.target_node_id, 0,
            sizeof(input.header.target_node_id));
-    check_int_eq(mesh_mgmt_envelope_sign_v1(
+    check_equal(mesh_mgmt_envelope_sign_v1(
                      &input, frame, sizeof(frame), &frame_len),
                  MESH_MGMT_ENVELOPE_INVALID_SCHEMA);
-    check_size_eq(frame_len, 0);
+    check_equal(frame_len, 0);
 }
 
 static void test_envelope_rejects_unnegotiated_minor(void) {
@@ -218,15 +218,15 @@ static void test_envelope_rejects_unnegotiated_minor(void) {
 
     fill_test_input(&input);
     input.minor = 0;
-    check_int_eq(mesh_mgmt_envelope_sign_v1(
+    check_equal(mesh_mgmt_envelope_sign_v1(
                      &input, frame, sizeof(frame), &frame_len),
                  MESH_MGMT_ENVELOPE_UNSUPPORTED_VERSION);
-    check_size_eq(frame_len, 0);
+    check_equal(frame_len, 0);
 
     fill_test_input(&input);
     frame_len = sign_test_frame(&input, frame);
     frame[5] = 0;
-    check_int_eq(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
+    check_equal(mesh_mgmt_envelope_verify_v1(frame, frame_len, &verified),
                  MESH_MGMT_ENVELOPE_UNSUPPORTED_VERSION);
 }
 
@@ -239,23 +239,23 @@ static void test_envelope_reports_capacity_without_partial_output(void) {
     fill_test_input(&input);
     memset(output, 0xa5, sizeof(output));
     memcpy(unchanged, output, sizeof(output));
-    check_int_eq(mesh_mgmt_envelope_sign_v1(
+    check_equal(mesh_mgmt_envelope_sign_v1(
                      &input, output, sizeof(output), &output_len),
                  MESH_MGMT_ENVELOPE_RESOURCE_EXHAUSTED);
-    check_size_eq(output_len, MESH_MGMT_PREFIX_SIZE +
+    check_equal(output_len, MESH_MGMT_PREFIX_SIZE +
                                   MESH_MGMT_HEADER_V1_ENCODED_SIZE +
                                   sizeof(TEST_PAYLOAD) +
                                   MESH_MGMT_SIGNATURE_SIZE);
-    check_mem_eq(output, unchanged, sizeof(output));
+    check_equal(output, unchanged, sizeof(output));
 
     input.payload = TEST_PAYLOAD;
     input.payload_len = MESH_MGMT_FRAME_MAX;
     output_len = 99;
-    check_int_eq(mesh_mgmt_envelope_sign_v1(
+    check_equal(mesh_mgmt_envelope_sign_v1(
                      &input, output, sizeof(output), &output_len),
                  MESH_MGMT_ENVELOPE_RESOURCE_EXHAUSTED);
-    check_size_eq(output_len, 0);
-    check_mem_eq(output, unchanged, sizeof(output));
+    check_equal(output_len, 0);
+    check_equal(output, unchanged, sizeof(output));
 }
 
 spec("mesh management signed envelope") {

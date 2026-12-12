@@ -2,6 +2,8 @@
 
 #include "m3_store_node.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -22,19 +24,11 @@ static const m3_chunk_capability_policy_v1_t TEST_POLICY = {
 
 static uint64_t g_now_ms(void) { return (uint64_t)time(NULL) * 1000u; }
 
-static void make_store(m3_store_node_v1_t *node, char *root, size_t root_cap,
-                       const char *tag) {
+static char *make_store(m3_store_node_v1_t *node, const char *tag) {
   m3_store_node_config_v1_t config;
+  char *root = tt_make_temp_dir(tag);
 
-#ifdef _WIN32
-  char tmp[MAX_PATH];
-  GetTempPathA((DWORD)sizeof(tmp), tmp);
-  snprintf(root, root_cap, "%s%s-%lu", tmp, tag, (unsigned long)GetCurrentProcessId());
-  _mkdir(root);
-#else
-  snprintf(root, root_cap, "/tmp/%s-%d", tag, (int)getpid());
-  mkdir(root, 0755);
-#endif
+  check_not_null(root);
   memset(&config, 0, sizeof(config));
   snprintf(config.store_root, sizeof(config.store_root), "%s", root);
   config.max_chunk_bytes = 1024u * 1024u;
@@ -45,7 +39,8 @@ static void make_store(m3_store_node_v1_t *node, char *root, size_t root_cap,
   snprintf(config.failure_domain, sizeof(config.failure_domain), "dc-a");
   config.policy = TEST_POLICY;
   memset(node, 0, sizeof(*node));
-  check_int_eq(m3_store_node_init_v1(node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_store_node_init_v1(node, &config), M3_STORE_NODE_OK);
+  return root;
 }
 
 static void make_claims(const m3_store_node_v1_t *store, const m3_chunk_cid_v1_t *cid,
@@ -79,7 +74,7 @@ static void make_claims(const m3_store_node_v1_t *store, const m3_chunk_cid_v1_t
 
 static void test_gc_reclaims_orphans_keeps_live(void) {
   m3_store_node_v1_t node;
-  char root[512];
+  char *root = NULL;
   uint64_t now_ms = g_now_ms();
   static const uint8_t live_bytes[] = "live-chunk-data";
   static const uint8_t orphan_bytes[] = "orphan-chunk-data";
@@ -92,60 +87,62 @@ static void test_gc_reclaims_orphans_keeps_live(void) {
   size_t read = 0u;
   uint64_t reclaimed = 0u;
 
-  make_store(&node, root, sizeof(root), "m3-gc-store");
-  check_int_eq(M3_CHUNK_STORE_OK,
+  root = make_store(&node, "m3-gc-store");
+  check_equal(M3_CHUNK_STORE_OK,
                m3_chunk_cid_calculate_v1(live_bytes, sizeof(live_bytes) - 1u,
                                          &live_cid));
-  check_int_eq(M3_CHUNK_STORE_OK,
+  check_equal(M3_CHUNK_STORE_OK,
                m3_chunk_cid_calculate_v1(orphan_bytes, sizeof(orphan_bytes) - 1u,
                                          &orphan_cid));
 
   make_claims(&node, &live_cid, M3_CHUNK_OPERATION_PUT, &claims, &request, now_ms, 0x41u);
-  check_int_eq(M3_STORE_NODE_OK,
+  check_equal(M3_STORE_NODE_OK,
                m3_store_node_put_chunk_v1(&node, &claims, &request, live_bytes,
                                           sizeof(live_bytes) - 1u, &receipt));
   make_claims(&node, &orphan_cid, M3_CHUNK_OPERATION_PUT, &claims, &request, now_ms, 0x42u);
-  check_int_eq(M3_STORE_NODE_OK,
+  check_equal(M3_STORE_NODE_OK,
                m3_store_node_put_chunk_v1(&node, &claims, &request, orphan_bytes,
                                           sizeof(orphan_bytes) - 1u, &receipt));
 
   /* Too-recent chunks survive a short grace window. */
-  check_int_eq(M3_STORE_NODE_OK,
+  check_equal(M3_STORE_NODE_OK,
                m3_store_node_gc_v1(&node, &live_cid, 1u, 3600u * 1000u, now_ms,
                                    &reclaimed));
-  check_uint_eq(reclaimed, 0u);
+  check_equal(reclaimed, 0u);
   make_claims(&node, &orphan_cid, M3_CHUNK_OPERATION_READ, &claims, &request, now_ms, 0x43u);
-  check_int_eq(M3_STORE_NODE_OK,
+  check_equal(M3_STORE_NODE_OK,
                m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
                                            sizeof(buffer), &read));
 
   /* Grace elapsed: the orphan is reclaimed, the live chunk is kept. */
   now_ms += 2u * 3600u * 1000u;
-  check_int_eq(M3_STORE_NODE_OK,
+  check_equal(M3_STORE_NODE_OK,
                m3_store_node_gc_v1(&node, &live_cid, 1u, 3600u * 1000u, now_ms,
                                    &reclaimed));
-  check_uint_eq(reclaimed, sizeof(orphan_bytes) - 1u);
+  check_equal(reclaimed, sizeof(orphan_bytes) - 1u);
 
   memset(&claims, 0, sizeof(claims));
   memset(&request, 0, sizeof(request));
   make_claims(&node, &live_cid, M3_CHUNK_OPERATION_READ, &claims, &request, now_ms, 0x44u);
-  check_int_eq(M3_STORE_NODE_OK,
+  check_equal(M3_STORE_NODE_OK,
                m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
                                            sizeof(buffer), &read));
-  check_size_eq(read, sizeof(live_bytes) - 1u);
-  check_mem_eq(buffer, live_bytes, read);
+  check_equal(read, sizeof(live_bytes) - 1u);
+  check_equal(buffer, live_bytes, read);
 
   make_claims(&node, &orphan_cid, M3_CHUNK_OPERATION_READ, &claims, &request, now_ms, 0x45u);
-  check_int_eq(M3_STORE_NODE_NOT_FOUND,
+  check_equal(M3_STORE_NODE_NOT_FOUND,
                m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
                                            sizeof(buffer), &read));
 
-  check_int_eq(M3_STORE_NODE_INVALID_ARG,
+  check_equal(M3_STORE_NODE_INVALID_ARG,
                m3_store_node_gc_v1(&node, NULL, 1u, 0u, now_ms, &reclaimed));
-  check_int_eq(M3_STORE_NODE_INVALID_ARG,
+  check_equal(M3_STORE_NODE_INVALID_ARG,
                m3_store_node_gc_v1(NULL, &live_cid, 1u, 0u, now_ms, &reclaimed));
 
   m3_store_node_destroy_v1(&node);
+  check_equal(tt_remove_tree(root), 0);
+  free(root);
 }
 
 spec("m3 gc") {

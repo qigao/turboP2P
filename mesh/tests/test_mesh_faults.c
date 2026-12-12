@@ -67,7 +67,7 @@ static mesh_network_t *mesh_create_started(const char *virtual_ip,
 
     mesh_network_t *mesh = mesh_create(&config);
     check_not_null(mesh);
-    check_int_eq(MESH_OK, mesh_start(mesh));
+    check_equal(MESH_OK, mesh_start(mesh));
     return mesh;
 }
 

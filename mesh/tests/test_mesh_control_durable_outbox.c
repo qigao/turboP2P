@@ -1,6 +1,6 @@
 #include "mesh_control_durable_outbox.h"
 #include "tinytest.h"
-#include "turbo_fs.h"
+#include <file/fs.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,53 +91,53 @@ spec("Controller durable outbox") {
     configure(&config, path, 0x70u);
     make_message(&message, 0x31u, 7u, payload, sizeof(payload));
     fill_bytes(session, sizeof(session), 0x90u);
-    check_int_eq(mesh_control_durable_outbox_open_v1(&outbox, &config, &recovered),
+    check_equal(mesh_control_durable_outbox_open_v1(&outbox, &config, &recovered),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_size_eq(recovered, 0u);
-    check_int_eq(mesh_control_durable_outbox_submit_v1(&outbox, &message, &view),
+    check_equal(recovered, 0u);
+    check_equal(mesh_control_durable_outbox_submit_v1(&outbox, &message, &view),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(view.state, MESH_CONTROL_DURABLE_OUTBOX_PENDING);
-    check_mem_eq(view.payload, payload, sizeof(payload));
-    check_int_eq(mesh_control_durable_outbox_activate_session_v1(
+    check_equal(view.state, MESH_CONTROL_DURABLE_OUTBOX_PENDING);
+    check_equal(view.payload, payload, sizeof(payload));
+    check_equal(mesh_control_durable_outbox_activate_session_v1(
                      &outbox, message.target_node_id, session, 1900u,
                      &session_generation, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_claim_v1(
+    check_equal(mesh_control_durable_outbox_claim_v1(
                      &outbox, message.target_node_id, session,
                      session_generation, 2000u, 250u, &view),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(view.state, MESH_CONTROL_DURABLE_OUTBOX_CLAIMED);
-    check_uint_eq(view.lease_generation, 1u);
-    check_int_eq(mesh_control_durable_outbox_ack_v1(
+    check_equal(view.state, MESH_CONTROL_DURABLE_OUTBOX_CLAIMED);
+    check_equal(view.lease_generation, 1u);
+    check_equal(mesh_control_durable_outbox_ack_v1(
                      &outbox, message.target_node_id, message.message_id, session,
                      session_generation, view.lease_generation, 2100u),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_ack_v1(
+    check_equal(mesh_control_durable_outbox_ack_v1(
                      &outbox, message.target_node_id, message.message_id, session,
                      session_generation, view.lease_generation, 2100u),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
     mesh_control_durable_outbox_close_v1(&outbox);
 
-    check_int_eq(mesh_control_durable_outbox_open_v1(&outbox, &config, &recovered),
+    check_equal(mesh_control_durable_outbox_open_v1(&outbox, &config, &recovered),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_get_v1(&outbox, message.message_id, &view),
+    check_equal(mesh_control_durable_outbox_get_v1(&outbox, message.message_id, &view),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(view.state, MESH_CONTROL_DURABLE_OUTBOX_ACKED);
+    check_equal(view.state, MESH_CONTROL_DURABLE_OUTBOX_ACKED);
     check_null(view.payload);
-    check_size_eq(view.payload_size, 0u);
-    check_int_eq(mesh_control_durable_outbox_get_stats_v1(&outbox, &stats),
+    check_equal(view.payload_size, 0u);
+    check_equal(mesh_control_durable_outbox_get_stats_v1(&outbox, &stats),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_size_eq(stats.acked, 1u);
-    check_size_eq(stats.active_sessions, 0u);
-    check_uint_eq(stats.recovered_sessions, 1u);
-    check_size_eq(stats.retained_payload_bytes, 0u);
-    check_int_eq(mesh_control_durable_outbox_compact_v1(&outbox, 2199u, &removed),
+    check_equal(stats.acked, 1u);
+    check_equal(stats.active_sessions, 0u);
+    check_equal(stats.recovered_sessions, 1u);
+    check_equal(stats.retained_payload_bytes, 0u);
+    check_equal(mesh_control_durable_outbox_compact_v1(&outbox, 2199u, &removed),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_size_eq(removed, 0u);
-    check_int_eq(mesh_control_durable_outbox_compact_v1(&outbox, 2200u, &removed),
+    check_equal(removed, 0u);
+    check_equal(mesh_control_durable_outbox_compact_v1(&outbox, 2200u, &removed),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_size_eq(removed, 1u);
-    check_int_eq(mesh_control_durable_outbox_get_v1(&outbox, message.message_id, &view),
+    check_equal(removed, 1u);
+    check_equal(mesh_control_durable_outbox_get_v1(&outbox, message.message_id, &view),
                  MESH_CONTROL_DURABLE_OUTBOX_NOT_FOUND);
     mesh_control_durable_outbox_close_v1(&outbox);
     cleanup_store_path(directory, path);
@@ -159,32 +159,32 @@ spec("Controller durable outbox") {
     configure(&config, path, 0x21u);
     make_message(&message, 0x32u, 1u, payload, sizeof(payload));
     fill_bytes(old_session, sizeof(old_session), 0x40u);
-    check_int_eq(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
+    check_equal(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_submit_v1(&outbox, &message, NULL),
+    check_equal(mesh_control_durable_outbox_submit_v1(&outbox, &message, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_activate_session_v1(
+    check_equal(mesh_control_durable_outbox_activate_session_v1(
                      &outbox, message.target_node_id, old_session, 90u,
                      &session_generation, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_claim_v1(
+    check_equal(mesh_control_durable_outbox_claim_v1(
                      &outbox, message.target_node_id, old_session,
                      session_generation, 100u, 50u, &first),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_claim_v1(
+    check_equal(mesh_control_durable_outbox_claim_v1(
                      &outbox, message.target_node_id, old_session,
                      session_generation, 149u, 50u, &second),
                  MESH_CONTROL_DURABLE_OUTBOX_NOT_FOUND);
-    check_int_eq(mesh_control_durable_outbox_claim_v1(
+    check_equal(mesh_control_durable_outbox_claim_v1(
                      &outbox, message.target_node_id, old_session,
                      session_generation, 150u, 50u, &second),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_uint_eq(second.lease_generation, first.lease_generation + 1u);
-    check_int_eq(mesh_control_durable_outbox_ack_v1(
+    check_equal(second.lease_generation, first.lease_generation + 1u);
+    check_equal(mesh_control_durable_outbox_ack_v1(
                      &outbox, message.target_node_id, message.message_id, old_session,
                      session_generation, first.lease_generation, 160u),
                  MESH_CONTROL_DURABLE_OUTBOX_FENCED);
-    check_int_eq(mesh_control_durable_outbox_ack_v1(
+    check_equal(mesh_control_durable_outbox_ack_v1(
                      &outbox, message.target_node_id, message.message_id, old_session,
                      session_generation, second.lease_generation, 160u),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
@@ -208,28 +208,28 @@ spec("Controller durable outbox") {
     configure(&config, path, 0x22u);
     make_message(&message, 0x33u, 2u, payload, sizeof(payload));
     fill_bytes(session, sizeof(session), 0x44u);
-    check_int_eq(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
+    check_equal(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_submit_v1(&outbox, &message, NULL),
+    check_equal(mesh_control_durable_outbox_submit_v1(&outbox, &message, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_activate_session_v1(
+    check_equal(mesh_control_durable_outbox_activate_session_v1(
                      &outbox, message.target_node_id, session, 90u,
                      &session_generation, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_claim_v1(
+    check_equal(mesh_control_durable_outbox_claim_v1(
                      &outbox, message.target_node_id, session,
                      session_generation, 100u, 500u, &view),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
     mesh_control_durable_outbox_close_v1(&outbox);
 
-    check_int_eq(mesh_control_durable_outbox_open_v1(&outbox, &config, &recovered),
+    check_equal(mesh_control_durable_outbox_open_v1(&outbox, &config, &recovered),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_size_eq(recovered, 1u);
-    check_int_eq(mesh_control_durable_outbox_get_v1(&outbox, message.message_id, &view),
+    check_equal(recovered, 1u);
+    check_equal(mesh_control_durable_outbox_get_v1(&outbox, message.message_id, &view),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(view.state, MESH_CONTROL_DURABLE_OUTBOX_PENDING);
+    check_equal(view.state, MESH_CONTROL_DURABLE_OUTBOX_PENDING);
     check_true(view.lease_generation > 0u);
-    check_uint_eq(view.lease_expires_at_ms, 0u);
+    check_equal(view.lease_expires_at_ms, 0u);
     mesh_control_durable_outbox_close_v1(&outbox);
     cleanup_store_path(directory, path);
   }
@@ -254,49 +254,49 @@ spec("Controller durable outbox") {
     make_message(&message, 0x35u, 4u, payload, sizeof(payload));
     fill_bytes(old_session, sizeof(old_session), 0x45u);
     fill_bytes(new_session, sizeof(new_session), 0x65u);
-    check_int_eq(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
+    check_equal(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_submit_v1(&outbox, &message, NULL),
+    check_equal(mesh_control_durable_outbox_submit_v1(&outbox, &message, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_activate_session_v1(
+    check_equal(mesh_control_durable_outbox_activate_session_v1(
                      &outbox, message.target_node_id, old_session, 90u,
                      &old_session_generation, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_claim_v1(
+    check_equal(mesh_control_durable_outbox_claim_v1(
                      &outbox, message.target_node_id, old_session,
                      old_session_generation, 100u, 500u,
                      &old_claim),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_activate_session_v1(
+    check_equal(mesh_control_durable_outbox_activate_session_v1(
                      &outbox, message.target_node_id, new_session, 105u,
                      &new_session_generation, &released),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_size_eq(released, 1u);
-    check_uint_eq(new_session_generation, old_session_generation + 1u);
-    check_int_eq(mesh_control_durable_outbox_ack_v1(
+    check_equal(released, 1u);
+    check_equal(new_session_generation, old_session_generation + 1u);
+    check_equal(mesh_control_durable_outbox_ack_v1(
                      &outbox, message.target_node_id, message.message_id,
                      old_session, old_session_generation,
                      old_claim.lease_generation, 110u),
                  MESH_CONTROL_DURABLE_OUTBOX_FENCED);
-    check_int_eq(mesh_control_durable_outbox_claim_v1(
+    check_equal(mesh_control_durable_outbox_claim_v1(
                      &outbox, message.target_node_id, new_session,
                      new_session_generation, 111u, 500u,
                      &new_claim),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_uint_eq(new_claim.lease_generation, old_claim.lease_generation + 1u);
-    check_int_eq(mesh_control_durable_outbox_deactivate_session_v1(
+    check_equal(new_claim.lease_generation, old_claim.lease_generation + 1u);
+    check_equal(mesh_control_durable_outbox_deactivate_session_v1(
                      &outbox, message.target_node_id, new_session,
                      new_session_generation),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_claim_v1(
+    check_equal(mesh_control_durable_outbox_claim_v1(
                      &outbox, message.target_node_id, new_session,
                      new_session_generation, 112u, 500u, &new_claim),
                  MESH_CONTROL_DURABLE_OUTBOX_FENCED);
-    check_int_eq(mesh_control_durable_outbox_activate_session_v1(
+    check_equal(mesh_control_durable_outbox_activate_session_v1(
                      &outbox, message.target_node_id, new_session, 113u,
                      &new_session_generation, &released),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_uint_eq(new_session_generation, old_session_generation + 2u);
+    check_equal(new_session_generation, old_session_generation + 2u);
     mesh_control_durable_outbox_close_v1(&outbox);
     cleanup_store_path(directory, path);
   }
@@ -315,18 +315,18 @@ spec("Controller durable outbox") {
     configure(&config, path, 0x23u);
     config.byte_capacity = sizeof(payload);
     make_message(&message, 0x34u, 3u, payload, sizeof(payload));
-    check_int_eq(mesh_control_durable_outbox_open_v1(&first, &config, NULL),
+    check_equal(mesh_control_durable_outbox_open_v1(&first, &config, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
-    check_int_eq(mesh_control_durable_outbox_open_v1(&second, &config, NULL),
+    check_equal(mesh_control_durable_outbox_open_v1(&second, &config, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_LOCKED);
-    check_int_eq(mesh_control_durable_outbox_submit_v1(&first, &message, NULL),
+    check_equal(mesh_control_durable_outbox_submit_v1(&first, &message, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
     message.sequence++;
-    check_int_eq(mesh_control_durable_outbox_submit_v1(&first, &message, NULL),
+    check_equal(mesh_control_durable_outbox_submit_v1(&first, &message, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_CONFLICT);
     message.sequence++;
     fill_bytes(message.message_id, sizeof(message.message_id), 0x70u);
-    check_int_eq(mesh_control_durable_outbox_submit_v1(&first, &message, NULL),
+    check_equal(mesh_control_durable_outbox_submit_v1(&first, &message, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_RESOURCE_EXHAUSTED);
     mesh_control_durable_outbox_close_v1(&first);
     cleanup_store_path(directory, path);
@@ -340,11 +340,11 @@ spec("Controller durable outbox") {
 
     check_not_null(path);
     configure(&config, path, 0x24u);
-    check_int_eq(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
+    check_equal(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_OK);
     mesh_control_durable_outbox_close_v1(&outbox);
     configure(&config, path, 0x25u);
-    check_int_eq(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
+    check_equal(mesh_control_durable_outbox_open_v1(&outbox, &config, NULL),
                  MESH_CONTROL_DURABLE_OUTBOX_AUTH_FAILED);
     cleanup_store_path(directory, path);
   }

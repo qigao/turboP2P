@@ -523,7 +523,7 @@ Controller 保存意图和策略 epoch；节点保存已验证的执行 snapshot
 流的转发依赖，节点也不能在分区期间自行扩大权限。策略更新以完整 snapshot 原子替换，失败保留上一
 个有效 epoch 并报告原因，不能形成半应用状态。
 
-`事实（2026-08-13）`：内部控制骨架已增加 transport-neutral resource/intent/observation/
+`事实（2026-08-14）`：内部控制骨架已增加 transport-neutral resource/intent/observation/
 operation/event/receipt、MMP signed control frame、Iris `/v1/control` H1/H2 WebSocket 入站、
 有界 SPSC channel、单 owner desired/observed state、删除 tombstone、request 幂等、generation
 一致的有界分页 snapshot、event cursor、mTLS H1/H2 status/events/durable-receipt 查询和 agent
@@ -544,14 +544,15 @@ TLS 1.3-only、current/next fingerprint exact map 和非零 policy generation；
 server/client current/next leaf、正常双向传输、client/server 任一侧未映射或 old-pin 证书拒绝、双向
 EKU 错配、真实 overlap、listener restart 重认证与使用不同端证书的进程边界 typed mTLS 往返。显式
 client TLS config 禁用 session cache。远程控制路径已经组合 durable agent WAL、H2-only outbound
-client、typed HELLO/CLAIM/COMMAND/RECEIPT、Controller durable outbox/session 和证书 identity
+client、typed HELLO/CLAIM/COMMAND/RECEIPT/OBSERVATION、Controller durable outbox/session 和证书 identity
 registry；在线 session 绑定 durable generation、实际 TLS leaf digest 和 identity-policy generation，
 换证、重连或 policy reload 会 fence 旧 session。生产证书签发/私钥安全存储、FlowMQ 本地通道自动
 换证、发布级 service-manager 和审计仍按
 [`FLOWMQ_TLS_IDENTITY_BINDING_DESIGN.md`](../FLOWMQ_TLS_IDENTITY_BINDING_DESIGN.md) 作为剩余发布门槛。当前 adapter 拒绝
 CoroNet Pipe，不能作为 TLS fallback。digest-pinned Native/TurboWASM child process、bounded I/O、
-timeout 和 process-tree cleanup 已有实现；仍缺正式 Controller 应用/数据库、发布级 agent service、
-production OS sandbox profile 和完整 observation/audit 汇总。checkpoint
+timeout 和 process-tree cleanup 已有实现；agent 还能从已注册 provider 与 committed terminal operation
+生成 canonical observation，失败重连后精确重放。仍缺可部署 Product Controller 应用、发布级 agent
+service、production OS sandbox profile 和完整的多节点 observation/audit 聚合。checkpoint
 文件 I/O 禁止阻塞 CoroNet 事件循环。因此
 “通过 H2/WS 下发命令、收集状态”和
 “通过节点定义功能/网络”已有明确协议边界和部分
@@ -605,9 +606,35 @@ HTTP/S3-shaped gateway 等组件。`边界`：这些组件尚未全部接入统�
 | 对象与流服务 | 对象查询、Range/副本状态、repair、流服务与 QoS 查询 | M3 元数据、不可变对象与流状态 |
 | 节点执行 | deployment 查询、signed run、status、cancel、result 与审计 | 目标节点 durable command journal |
 
-`事实`：当前 `meshctl` 已覆盖网络启动、配置检查、status、health、DHT、peer、route、policy、
-admission、诊断和 ping。release 的 pack/publish/mirror/pull 当前位于独立的
-`mesh_stream_media_main` 示例 CLI；对象、流和节点执行也尚未形成稳定的 `meshctl` 命令面。
+`事实`：当前 `meshctl` 除网络启动、配置检查、status、health、DHT、peer、route、policy、admission、
+诊断和 ping 外，已增加类型化 `nodes`、`networks`、`artifacts`、`deployments`、`functions`、
+`placements` 和 `operations` Product Controller 命令；`operations watch` 已有 H2 SSE、严格递增 cursor、
+显式结束帧和有界解码。Iris 路由、mTLS 授权边界、签名 intent author 与 durable outbox 提交也已存在。
+独立 SQLite store 已原子持久化 desired resource、operation/event、audit、每节点 sequence 和 intent
+job，并验证 request-ID 幂等、重启恢复和 job lease fencing；operation list/get/cancel/watch callback 已
+连接该 journal，且取消审计绑定经过验证的 mTLS leaf。
+严格 JSON adapter 也已能把资源别名、目标、generation 和 canonical document hex 重新编译并核对
+Network/Function/Artifact/Deployment 的 typed ID 与关键不变量。
+resource backend 已把 Network APPLY、Artifact/Deployment/Function 生命周期 mutation 原子提交到 store；
+在线感知 dispatcher、runtime 签名/outbox adapter 和单 worker 有界桥也已有组件测试，Controller session
+只暴露 policy-current 在线节点，并在 outbox ACK durable 后保留一个 typed receipt。
+共享 runtime composition component 已把同一 Iris app、Controller runtime、Product routes、独立的 API
+SQLite worker、dispatcher SQLite worker、intent signer/outbox 与 placement 连接起来；Product SQLite V3
+先持久化 exact signed frame 和 binding，再提交 durable outbox；过期 PREPARED 帧由有效 lease fence 原子
+退役并以新 message ID 重签。V3 还持久化认证节点上报的 provider snapshot 与 terminal execution
+observation；Function catalog/status 只读取这两个提交事实，不再依赖外部 catalog callback。集成测试覆盖
+认证 HELLO、Function APPLY、agent claim、durable receipt、provider/terminal observation 写回、operation
+cursor 推进后 ACK 和重启查回 operation。Iris close/stop 还会停止
+新 admission、等待 active callback 和已接受 submit 排空，并解绑全部 route context。
+Controller-authored inventory adapter 也已复制并冻结节点身份元数据、标签和 capability，在单一 generation
+上执行 Selector，输出确定性 target/selection digest，并把在线状态限制为不影响选择摘要的派生快照。
+`边界`：仓库仍没有可部署的 Product Controller executable/config/service-manager；inventory 尚无持久化
+更新源，也未自动镜像 Controller session；durable acceptance receipt 与 terminal execution observation
+已严格绑定并写回 Product operation，但仍缺 multi-node operation 聚合、运行中 cancel acknowledgement，
+Network DELETE 的 drain budget 也尚未进入南向协议。
+因此不能描述为全网生产管理闭环。release 的
+pack/publish/mirror/pull 当前仍位于独立的 `mesh_stream_media_main` 示例 CLI；对象与流也尚未形成稳定的
+`meshctl` 命令面。
 
 `目标`：`meshctl` 通过类型化 Controller API 提交期望状态，支持 validate、test、diff、apply、查看
 每节点 applied epoch 和以新 epoch rollback。它只编排各领域公开 API，不复制状态，也不让文件或
@@ -977,15 +1004,21 @@ two-tier 场景。任何“全绿”声明都必须同时记录 commit、平台�
   SLO 与安全 Mesh 组合尚未闭环。
 - **块设备**：仓库没有 NBD/iSCSI/FUSE 或其他块设备实现；现有分块与多源拉取只支持数据传输，不能
   推导出 sector、flush、fencing 或崩溃一致性。可写 volume 当前不属于支持范围。
-- **控制入口**：当前 `meshctl` 只覆盖网络操作；文件/release、对象、流和执行仍是分散入口或内部组件。
+- **控制入口**：当前 `meshctl` 已覆盖类型化 Network、Artifact、Deployment、Function、placement 和
+  operation 命令；文件/release、对象与流仍是分散入口或内部组件，节点执行也没有开放任意远程 shell。
 - **SDN 控制面**：已有 H1/H2 WS 入站、mTLS H1/H2 状态/事件/receipt 拉取、MMP control frame、有界 channel、
   desired/observed、operation/event、精确 provider registry、有界 reconciler、统一 state/replay
   signed-intent/result WAL、带 snapshot/index 一致性校验的 authenticated checkpoint/compact、provider completion peek/ACK；
   standalone agent 已能对注入 fabric 执行 Network APPLY/DELETE，并以 result-WAL-before-observed 和 restart rebuild
   收敛 userspace Network；agent 主动拨出的 H2-only mTLS typed sync、Controller durable outbox/session、
   certificate lifecycle/identity registry 已有组件和组合测试；`meshd` 已有默认关闭且严格校验的
-  FlowMQ/mTLS 配置、唯一 fabric underlay owner 和有界 drain 接线；产品 Controller application/database、
-  agent/FlowMQ 发布进程接线、生产私钥存储、策略编译/签名、审计和全网 epoch 收敛仍未形成闭环。生产拓扑
+  FlowMQ/mTLS 配置、唯一 fabric underlay owner 和有界 drain 接线；Product transaction database、strict
+  resource compiler/backend、unsigned job、在线 dispatcher、runtime 签名 adapter、隔离 worker 与共享
+  runtime composition component、权威 immutable inventory/Selector placement adapter、Product SQLite V3
+  receipt/observation 写回以及 observation 驱动的 Function catalog/status 已有组件/集成测试，但仍缺
+  deployable Product Controller executable、inventory 持久化更新与 session 自动镜像、agent/FlowMQ
+  发布进程接线、生产私钥存储、完整审计和全网
+  epoch 收敛。生产拓扑
   不应要求 Controller 直连 NAT 后的节点。
 - **节点执行**：Native/WASM 权限和 availability 已分离，Native provider strategy 已接 agent，且
   typed FlowMQ provider adapter 已通过真实 reconciler/mTLS/RESULT/ACK 集成测试。execution plane 已有
@@ -993,6 +1026,10 @@ two-tier 场景。任何“全绿”声明都必须同时记录 commit、平台�
   cleanup；Provider durable claim 已覆盖 lost ACK、restart recovery 与 indeterminate fencing，生产
   配置必须给出 exact-digest sandbox launcher。低权限 service account、Windows/Linux
   sandbox profile、远程 feature rollout 和审计尚未完成，第三方 WASM 因此仍默认关闭。
+- **程序分发与激活**：typed Artifact/Deployment、publisher Ed25519 校验、M3 staging、原子持久化
+  registry activation 和 Function 动态 resolve 已有实现与组件/agent 组合测试。M3 保存不可变程序对象，
+  agent WAL 与本机 registry 保存控制状态；这不是区块链，也不意味着没有显式持久化状态。生产
+  publisher key 轮换、跨节点 rollout、artifact GC、审计与 sandbox 发布闸门仍未闭环。
 - **规模**：主要验证集中在 2–4 节点，10+ 节点与持续 churn 尚未完成。
 - **组合**：release、Mesh overlay、Raft 和多副本 store 尚缺一条共同的产品级跨层闭环。
 - **运维**：服务管理、配置热载、密钥安全存储、升级和回滚仍需产品化。
@@ -1029,6 +1066,9 @@ two-tier 场景。任何“全绿”声明都必须同时记录 commit、平台�
 - [`MESH_PRODUCT_CONTROL_PLANE.md`](../MESH_PRODUCT_CONTROL_PLANE.md)：产品控制面目标架构
 - [`MESHCTL_PRIMITIVES_DESIGN.md`](../MESHCTL_PRIMITIVES_DESIGN.md)：`turbo_cmd` 命令树、selector DSL、
   H2/SSE Controller client、operation/watch、文件/内容删除与执行权限边界
+- [`MESH_PRODUCT_RECEIPT_BINDING_DESIGN.md`](../MESH_PRODUCT_RECEIPT_BINDING_DESIGN.md)：Product
+  operation、exact signed delivery、durable outbox、节点 receipt 与 execution/provider observation 的
+  V3 崩溃一致性和迁移方案
 - [`MESH_LOCAL_IPC_DESIGN.md`](../MESH_LOCAL_IPC_DESIGN.md)：FlowMQ secure patterns/mTLS loopback 上的
   `meshd` typed IPC、所有权、背压、安全与恢复契约
 - [`FLOWMQ_TLS_IDENTITY_BINDING_DESIGN.md`](../FLOWMQ_TLS_IDENTITY_BINDING_DESIGN.md)：verified TLS
@@ -1038,6 +1078,8 @@ two-tier 场景。任何“全绿”声明都必须同时记录 commit、平台�
   Network、membership、地址池、路由隔离、重叠 CIDR、共享 underlay 与兼容迁移
 - [`MESH_TWO_TIER_DISTRIBUTION.md`](MESH_TWO_TIER_DISTRIBUTION.md)：骨干到当地边缘分发
 - [`M3_DISTRIBUTED_STORAGE_DESIGN.md`](../M3_DISTRIBUTED_STORAGE_DESIGN.md)：M3 对象存储设计
+- [`M3_ARTIFACT_DEPLOYMENT_DESIGN.md`](../M3_ARTIFACT_DEPLOYMENT_DESIGN.md)：publisher-signed Artifact、
+  M3 staging、原子 Deployment registry、删除语义与执行边界
 - [`M3_VOLUME_DESIGN.md`](../M3_VOLUME_DESIGN.md)：基于不可变 Hash 块、COW Merkle tree 与 Raft root
   commit 的可写远程块设备设计
 - [`M3_RAFT_DEPLOYMENT.md`](M3_RAFT_DEPLOYMENT.md)：Raft 部署与验证

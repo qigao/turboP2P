@@ -2,11 +2,16 @@
 
 #include "m3_gateway_datapane.h"
 #include "m3_namespace_local_store.h"
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
 #include "m3_namespace_raft_adapter.h"
+#include <core/error_codes.h>
+#endif
 #include "m3_object_manifest.h"
 #include "m3_repair.h"
 #include "m3_store_node.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -36,20 +41,11 @@ static const m3_chunk_capability_policy_v1_t TEST_POLICY = {
 
 static uint64_t g_now_ms(void) { return (uint64_t)time(NULL) * 1000u; }
 
-static void make_store(m3_store_node_v1_t *node, char *root, size_t root_cap,
-                       const char *tag, int index) {
+static char *make_store(m3_store_node_v1_t *node, const char *tag, int index) {
   m3_store_node_config_v1_t config;
+  char *root = tt_make_temp_dir(tag);
 
-#ifdef _WIN32
-  char tmp[MAX_PATH];
-  GetTempPathA((DWORD)sizeof(tmp), tmp);
-  snprintf(root, root_cap, "%s%s-%d-%lu", tmp, tag, index,
-           (unsigned long)GetCurrentProcessId());
-  _mkdir(root);
-#else
-  snprintf(root, root_cap, "/tmp/%s-%d-%d", tag, index, (int)getpid());
-  mkdir(root, 0755);
-#endif
+  check_not_null(root);
   memset(&config, 0, sizeof(config));
   snprintf(config.store_root, sizeof(config.store_root), "%s", root);
   config.max_chunk_bytes = 1024u * 1024u;
@@ -62,7 +58,8 @@ static void make_store(m3_store_node_v1_t *node, char *root, size_t root_cap,
            (char)('a' + index));
   config.policy = TEST_POLICY;
   memset(node, 0, sizeof(*node));
-  check_int_eq(m3_store_node_init_v1(node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_store_node_init_v1(node, &config), M3_STORE_NODE_OK);
+  return root;
 }
 
 static void ns_lookup_cb(m3_namespace_lookup_result_t result,
@@ -71,7 +68,7 @@ static void ns_lookup_cb(m3_namespace_lookup_result_t result,
 
 static void test_repair_backfills_and_converges(void) {
   m3_store_node_v1_t stores[3];
-  char roots[3][512];
+  char *roots[3] = {NULL, NULL, NULL};
   uint8_t publics[3][MESH_MGMT_ED25519_PUBLIC_KEY_SIZE];
   m3_gateway_datapane_v1_t datapane;
   uint8_t tenant[M3_CHUNK_CAPABILITY_TENANT_ID_SIZE];
@@ -89,31 +86,30 @@ static void test_repair_backfills_and_converges(void) {
   size_t i;
 
   for (i = 0u; i < 3u; i++) {
-    make_store(&stores[i], roots[i], sizeof(roots[i]), "m3-repair-store",
-               (int)i);
-    check_int_eq(mesh_mgmt_ed25519_public_from_private(
-                     STORE_KEYS[i], publics[i]),
-                 MESH_MGMT_CRYPTO_OK);
+    roots[i] = make_store(&stores[i], "m3-repair-store", (int)i);
+    check_equal(mesh_mgmt_ed25519_public_from_private(
+                    STORE_KEYS[i], publics[i]),
+                MESH_MGMT_CRYPTO_OK);
   }
   for (i = 0u; i < sizeof(tenant); i++)
     tenant[i] = (uint8_t)(0x11u + i);
 
   /* Publish with target 2 (stores 0 and 1); the third store is the repair
    * target. */
-  check_int_eq(M3_GATEWAY_DATAPANE_OK,
+  check_equal(M3_GATEWAY_DATAPANE_OK,
                m3_gateway_datapane_init_v1(&datapane, tenant, 2u, 2u,
                                            &TEST_POLICY));
   for (i = 0u; i < 3u; i++) {
-    check_int_eq(M3_GATEWAY_DATAPANE_OK,
+    check_equal(M3_GATEWAY_DATAPANE_OK,
                  m3_gateway_datapane_register_store_v1(
                      &datapane, stores[i].config.node_id, publics[i],
                      &stores[i]));
   }
-  check_int_eq(M3_GATEWAY_DATAPANE_OK,
+  check_equal(M3_GATEWAY_DATAPANE_OK,
                m3_gateway_datapane_put_object_v1(
                    &datapane, body, sizeof(body) - 1u, 16u, now_ms,
                    &manifest_bytes, &manifest_size, &object_size));
-  check_int_eq(M3_OBJECT_MANIFEST_OK,
+  check_equal(M3_OBJECT_MANIFEST_OK,
                m3_object_manifest_decode_v2(manifest_bytes, manifest_size,
                                             UINT64_C(1) << 30, 64u, 512u,
                                             &original));
@@ -126,26 +122,26 @@ static void test_repair_backfills_and_converges(void) {
       if (original.manifest.placements[j].chunk_index == i)
         count++;
     }
-    check_size_eq(count, 2u);
+    check_equal(count, 2u);
   }
 
   /* Simulate a replica loss on store 0: delete every chunk from it. */
   for (i = 0u; i < chunk_count; i++) {
-    check_int_eq(M3_CHUNK_STORE_OK,
+    check_equal(M3_CHUNK_STORE_OK,
                  m3_chunk_store_delete_v1(&stores[0].store,
                                           &original.manifest.chunks[i]));
   }
 
   /* Repair to target 3: reads from the surviving replica and writes store 2. */
-  check_int_eq(M3_REPAIR_OK,
+  check_equal(M3_REPAIR_OK,
                m3_repair_execute_v1(&datapane, &original.manifest, 3u, now_ms,
                                     &updated));
-  check_size_eq(updated.manifest.chunk_count, chunk_count);
-  check_size_eq(updated.manifest.placement_count, chunk_count * 3u);
-  check_int_eq(M3_OBJECT_MANIFEST_OK,
+  check_equal(updated.manifest.chunk_count, chunk_count);
+  check_equal(updated.manifest.placement_count, chunk_count * 3u);
+  check_equal(M3_OBJECT_MANIFEST_OK,
                m3_object_manifest_placement_policy_v2(&updated.manifest, 2u, 3u,
                                                       debt, 4u, &debt_count));
-  check_size_eq(debt_count, 0u);
+  check_equal(debt_count, 0u);
 
   /* The new replica on store 2 holds every chunk and the receipts verify. */
   for (i = 0u; i < chunk_count; i++) {
@@ -177,18 +173,21 @@ static void test_repair_backfills_and_converges(void) {
            sizeof(request.local_node_id));
     request.request_id = claims.request_id;
     request.now_ms = now_ms;
-    check_int_eq(M3_STORE_NODE_OK,
+    check_equal(M3_STORE_NODE_OK,
                  m3_store_node_read_chunk_v1(&stores[2], &claims, &request,
                                              buffer, sizeof(buffer), &read));
-    check_uint_eq(read, chunk_size);
+    check_equal(read, chunk_size);
   }
 
   m3_object_manifest_owned_destroy_v2(&updated);
   m3_object_manifest_owned_destroy_v2(&original);
   m3_object_manifest_bytes_free_v2(manifest_bytes);
   m3_gateway_datapane_destroy_v1(&datapane);
-  for (i = 0u; i < 3u; i++)
+  for (i = 0u; i < 3u; i++) {
     m3_store_node_destroy_v1(&stores[i]);
+    check_equal(tt_remove_tree(roots[i]), 0);
+    free(roots[i]);
+  }
 }
 
 static void test_update_placement_apply_and_codec(void) {
@@ -205,16 +204,12 @@ static void test_update_placement_apply_and_codec(void) {
   char *root = tt_make_temp_dir("m3-repair-ns");
   m3_namespace_lookup_request_v1_t request = {0};
   m3_namespace_lookup_adapter_v1_t adapter;
-  m3_namespace_raft_command_v1_t command = {0};
-  m3_namespace_raft_command_v1_t decoded = {0};
-  uint8_t frame[2048];
-  size_t frame_size = 0u;
   m3_chunk_cid_v1_t chunk;
   m3_object_manifest_placement_v1_t placements[2];
 
   check_not_null(root);
   memset(&ns, 0, sizeof(ns));
-  check_int_eq(M3_NAMESPACE_LOCAL_OK,
+  check_equal(M3_NAMESPACE_LOCAL_OK,
                m3_namespace_local_store_init_v1(&ns, 8u, 128u, 1024u, 65536u,
                                                 UINT64_C(1) << 30, 64u));
   for (size_t i = 0u; i < sizeof(tenant); i++)
@@ -245,7 +240,7 @@ static void test_update_placement_apply_and_codec(void) {
   original.owned_placements = (m3_object_manifest_placement_v1_t *)malloc(sizeof(placements[0]));
   original.owned_placements[0] = placements[0];
   original.manifest.placements = original.owned_placements;
-  check_int_eq(M3_OBJECT_MANIFEST_OK,
+  check_equal(M3_OBJECT_MANIFEST_OK,
                m3_object_manifest_encode_v2(&original.manifest, UINT64_C(1) << 30,
                                             64u, 512u, &original_bytes,
                                             &original_size));
@@ -263,12 +258,12 @@ static void test_update_placement_apply_and_codec(void) {
   augmented.owned_placements[1] = placements[1];
   augmented.manifest.placements = augmented.owned_placements;
   augmented.manifest.placement_count = 2u;
-  check_int_eq(M3_OBJECT_MANIFEST_OK,
+  check_equal(M3_OBJECT_MANIFEST_OK,
                m3_object_manifest_encode_v2(&augmented.manifest, UINT64_C(1) << 30,
                                             64u, 512u, &augmented_bytes,
                                             &augmented_size));
 
-  check_int_eq(M3_NAMESPACE_LOCAL_OK,
+  check_equal(M3_NAMESPACE_LOCAL_OK,
                m3_namespace_local_store_apply_put_v1(
                    &ns, 1u, tenant, (const uint8_t *)"bkt", 3u,
                    (const uint8_t *)"obj", 3u, original_bytes, original_size));
@@ -280,19 +275,19 @@ static void test_update_placement_apply_and_codec(void) {
     m3_object_manifest_v2_t wrong_manifest = augmented.manifest;
 
     wrong_manifest.object_cid.digest[0] ^= 0x01u;
-    check_int_eq(M3_OBJECT_MANIFEST_OK,
+    check_equal(M3_OBJECT_MANIFEST_OK,
                  m3_object_manifest_encode_v2(&wrong_manifest, UINT64_C(1) << 30,
                                               64u, 512u, &wrong, &wrong_size));
-    check_int_eq(M3_NAMESPACE_LOCAL_CONFLICT,
+    check_equal(M3_NAMESPACE_LOCAL_CONFLICT,
                  m3_namespace_local_store_apply_update_placement_v1(
                      &ns, 2u, tenant, (const uint8_t *)"bkt", 3u,
                      (const uint8_t *)"obj", 3u, wrong, wrong_size));
   }
-  check_int_eq(M3_NAMESPACE_LOCAL_OK,
+  check_equal(M3_NAMESPACE_LOCAL_OK,
                m3_namespace_local_store_apply_update_placement_v1(
                    &ns, 2u, tenant, (const uint8_t *)"bkt", 3u,
                    (const uint8_t *)"obj", 3u, augmented_bytes, augmented_size));
-  check_int_eq(M3_NAMESPACE_LOCAL_NOT_FOUND,
+  check_equal(M3_NAMESPACE_LOCAL_NOT_FOUND,
                m3_namespace_local_store_apply_update_placement_v1(
                    &ns, 3u, tenant, (const uint8_t *)"nope", 4u,
                    (const uint8_t *)"x", 1u, augmented_bytes, augmented_size));
@@ -314,49 +309,57 @@ static void test_update_placement_apply_and_codec(void) {
       size_t *size;
     } capture_t;
     capture_t cap = {0, 0, fetched, sizeof(fetched), &fetched_size};
-    check_int_eq(M3_NAMESPACE_LOOKUP_OK,
+    check_equal(M3_NAMESPACE_LOOKUP_OK,
                  adapter.start(adapter.context, &request, ns_lookup_cb, &cap));
     check_true(cap.done && cap.found);
   }
   {
     m3_object_manifest_owned_v2_t result = {0};
 
-    check_int_eq(M3_OBJECT_MANIFEST_OK,
+    check_equal(M3_OBJECT_MANIFEST_OK,
                  m3_object_manifest_decode_v2(fetched, fetched_size,
                                               UINT64_C(1) << 30, 64u, 512u,
                                               &result));
-    check_size_eq(result.manifest.placement_count, 2u);
-    check_mem_eq(result.manifest.object_cid.digest,
+    check_equal(result.manifest.placement_count, 2u);
+    check_equal(result.manifest.object_cid.digest,
                  original.manifest.object_cid.digest,
                  sizeof(result.manifest.object_cid.digest));
     m3_object_manifest_owned_destroy_v2(&result);
   }
 
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
   /* Raft UPDATE_PLACEMENT command codec round-trip. */
-  memset(&command, 0, sizeof(command));
-  command.type = M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT;
-  memcpy(command.tenant_id, tenant, sizeof(command.tenant_id));
-  command.bucket = (const uint8_t *)"bkt";
-  command.bucket_size = 3u;
-  command.object_key = (const uint8_t *)"obj";
-  command.object_key_size = 3u;
-  command.manifest_bytes = augmented_bytes;
-  command.manifest_size = augmented_size;
-  check_int_eq(TURBO_OK,
-               m3_namespace_raft_command_encode_v1(&command, frame,
-                                                   sizeof(frame), &frame_size));
-  check_int_eq(TURBO_OK,
-               m3_namespace_raft_command_decode_v1(frame, frame_size, &decoded));
-  check_int_eq((int)M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT, (int)decoded.type);
-  check_size_eq(decoded.manifest_size, augmented_size);
-  check_mem_eq(decoded.manifest_bytes, augmented_bytes, augmented_size);
+  {
+    m3_namespace_raft_command_v1_t command = {0};
+    m3_namespace_raft_command_v1_t decoded = {0};
+    uint8_t frame[2048];
+    size_t frame_size = 0u;
+
+    command.type = M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT;
+    memcpy(command.tenant_id, tenant, sizeof(command.tenant_id));
+    command.bucket = (const uint8_t *)"bkt";
+    command.bucket_size = 3u;
+    command.object_key = (const uint8_t *)"obj";
+    command.object_key_size = 3u;
+    command.manifest_bytes = augmented_bytes;
+    command.manifest_size = augmented_size;
+    check_equal(SALTS_OK,
+                m3_namespace_raft_command_encode_v1(&command, frame,
+                                                    sizeof(frame), &frame_size));
+    check_equal(SALTS_OK,
+                m3_namespace_raft_command_decode_v1(frame, frame_size, &decoded));
+    check_equal((int)M3_NAMESPACE_RAFT_COMMAND_UPDATE_PLACEMENT, (int)decoded.type);
+    check_equal(decoded.manifest_size, augmented_size);
+    check_equal(decoded.manifest_bytes, augmented_bytes, augmented_size);
+  }
+#endif
 
   m3_object_manifest_bytes_free_v2(original_bytes);
   m3_object_manifest_bytes_free_v2(augmented_bytes);
   m3_object_manifest_owned_destroy_v2(&augmented);
   m3_object_manifest_owned_destroy_v2(&original);
   m3_namespace_local_store_destroy_v1(&ns);
-  check_int_eq(tt_remove_tree(root), 0);
+  check_equal(tt_remove_tree(root), 0);
   free(root);
 }
 

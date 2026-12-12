@@ -112,11 +112,11 @@ static void test_reads_exact_permission_protected_key(void) {
     if (!path) {
         return;
     }
-    check_int_eq(write_private_key_file(path, expected, 1), 0);
-    check_int_eq(set_private_permissions(path, 0), 0);
-    check_int_eq(meshd_private_key_file_read(path, output),
+    check_equal(write_private_key_file(path, expected, 1), 0);
+    check_equal(set_private_permissions(path, 0), 0);
+    check_equal(meshd_private_key_file_read(path, output),
                  MESHD_KEY_FILE_OK);
-    check_int_eq(memcmp(output, expected, sizeof(output)), 0);
+    check_equal(memcmp(output, expected, sizeof(output)), 0);
     memset(expected, 0, sizeof(expected));
     memset(output, 0, sizeof(output));
     (void)tt_remove_file(path);
@@ -136,17 +136,17 @@ static void test_rejects_invalid_or_oversized_encoding_and_clears_output(void) {
     if (!path || !oversized_path) {
         goto cleanup;
     }
-    check_int_eq(tt_write_file(path, "0011-not-a-key\n", 15u), 0);
-    check_int_eq(set_private_permissions(path, 0), 0);
-    check_int_eq(meshd_private_key_file_read(path, output),
+    check_equal(tt_write_file(path, "0011-not-a-key\n", 15u), 0);
+    check_equal(set_private_permissions(path, 0), 0);
+    check_equal(meshd_private_key_file_read(path, output),
                  MESHD_KEY_FILE_INVALID_ENCODING);
     check_true(bytes_are_zero(output, sizeof(output)));
 
     memset(oversized, ' ', sizeof(oversized));
-    check_int_eq(tt_write_file(oversized_path, oversized, sizeof(oversized)), 0);
-    check_int_eq(set_private_permissions(oversized_path, 0), 0);
+    check_equal(tt_write_file(oversized_path, oversized, sizeof(oversized)), 0);
+    check_equal(set_private_permissions(oversized_path, 0), 0);
     memset(output, 0xa5, sizeof(output));
-    check_int_eq(meshd_private_key_file_read(oversized_path, output),
+    check_equal(meshd_private_key_file_read(oversized_path, output),
                  MESHD_KEY_FILE_INVALID_ENCODING);
     check_true(bytes_are_zero(output, sizeof(output)));
 
@@ -176,14 +176,14 @@ static void test_rejects_broad_permissions_and_non_file(void) {
     if (!path || !directory) {
         goto cleanup;
     }
-    check_int_eq(write_private_key_file(path, expected, 0), 0);
-    check_int_eq(set_private_permissions(path, 1), 0);
-    check_int_eq(meshd_private_key_file_read(path, output),
+    check_equal(write_private_key_file(path, expected, 0), 0);
+    check_equal(set_private_permissions(path, 1), 0);
+    check_equal(meshd_private_key_file_read(path, output),
                  MESHD_KEY_FILE_UNSAFE_PERMISSIONS);
     check_true(bytes_are_zero(output, sizeof(output)));
 
     memset(output, 0xa5, sizeof(output));
-    check_int_eq(meshd_private_key_file_read(directory, output),
+    check_equal(meshd_private_key_file_read(directory, output),
                  MESHD_KEY_FILE_UNSAFE_FILE_TYPE);
     check_true(bytes_are_zero(output, sizeof(output)));
 

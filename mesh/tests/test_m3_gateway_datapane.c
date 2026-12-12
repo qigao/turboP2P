@@ -2,19 +2,17 @@
 
 #include "m3_gateway.h"
 #include "m3_object_manifest.h"
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
 #include "m3_raft_node.h"
+#include <core/clock.h>
+#include <core/error_codes.h>
+#endif
 #include "m3_store_node.h"
 
-#include <platform.h>
-#include <turbo_crypto.h>
-#include <turbo_error.h>
-
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#include <windows.h>
-#include <direct.h>
-#endif
+#include <time.h>
 
 /* P3: gateway cross-node data plane. A PUT durably replicates every chunk to
  * target_replicas store nodes and only commits the metadata (V2 manifest with
@@ -22,16 +20,18 @@
  * through the placement replicas, so a leader switch no longer loses access
  * to object bytes (the Phase-1 leader-local CAS is only a fallback). */
 
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
 #ifndef M3_TEST_TLS_DIR
 #define M3_TEST_TLS_DIR "mesh/tests/data/m3tls"
 #endif
 
 static const char k_node1_fingerprint[] =
-    "sha256:a9a12784e612bd3ced3dbc4ec6b9f1f58b84a4592650fda8be88f5d777f49800";
+    "sha256:290e39f6f252afda94ac4e7fecc9eea62771093e614c8c49a3aeb6180d5013d9";
 static const char k_node2_fingerprint[] =
-    "sha256:66a4ee96d3c72dacc600ecda40ff0d3a308e2bf06a1ff2d45e74d36d88e7f465";
+    "sha256:23dff65c978254df149516a081250a6a9c8506358bd8cf9e1190bc1d87042368";
 static const char k_node3_fingerprint[] =
-    "sha256:56fdbb74472b0d77a2fc182a44be32a41c4b9dbfab34a6cc68374b50066d24e1";
+    "sha256:603b02100cc88dccb6ba537b6a9bc5420a8d64c729f57bcf1e14d55a3921cd7f";
+#endif
 
 static const uint8_t STORE_KEY_A[MESH_MGMT_ED25519_PRIVATE_KEY_SIZE] = {
     0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
@@ -61,22 +61,13 @@ static void fill_credential(m3_sigv4_credential_v1_t *cred) {
     cred->secret_key[i] = (uint8_t)(0x60 + i);
 }
 
-static void make_store_dir(char *path, size_t cap, const char *tag) {
-#ifdef _WIN32
-  char tmp[MAX_PATH];
-  DWORD len = GetTempPathA((DWORD)sizeof(tmp), tmp);
-  if (len == 0u || len >= sizeof(tmp)) {
-    strcpy(path, tag);
-  } else {
-    snprintf(path, cap, "%s%s-%lu", tmp, tag, (unsigned long)GetCurrentProcessId());
-  }
-  _mkdir(path);
-#else
-  snprintf(path, cap, "/tmp/%s-%d", tag, (int)getpid());
-  mkdir(path, 0755);
-#endif
+static char *make_store_dir(const char *tag) {
+  char *path = tt_make_temp_dir(tag);
+  check_not_null(path);
+  return path;
 }
 
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
 static void configure_peer(m3_raft_node_peer_config_t *peer, tr_raft_node_id_t id,
                            int port, const char *fingerprint) {
   memset(peer, 0, sizeof(*peer));
@@ -86,6 +77,7 @@ static void configure_peer(m3_raft_node_peer_config_t *peer, tr_raft_node_id_t i
   peer->port = port;
   strcpy(peer->certificate_sha256, fingerprint);
 }
+#endif
 
 static void create_store_node(m3_store_node_v1_t *node, const char *root,
                               uint8_t id_seed, const uint8_t key[32],
@@ -103,22 +95,23 @@ static void create_store_node(m3_store_node_v1_t *node, const char *root,
            (char)('a' + (id_seed & 0x0fu)));
   config.policy = TEST_POLICY;
   memset(node, 0, sizeof(*node));
-  check_int_eq(m3_store_node_init_v1(node, &config), M3_STORE_NODE_OK);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(key, public_key),
+  check_equal(m3_store_node_init_v1(node, &config), M3_STORE_NODE_OK);
+  check_equal(mesh_mgmt_ed25519_public_from_private(key, public_key),
                MESH_MGMT_CRYPTO_OK);
 }
 
 static void attach_stores(m3_gateway_t *gateway, m3_store_node_v1_t *stores[],
                           uint8_t public_keys[][32], size_t store_count) {
-  check_int_eq(0, m3_gateway_attach_datapane_v1(gateway, store_count, store_count,
+  check_equal(0, m3_gateway_attach_datapane_v1(gateway, store_count, store_count,
                                                 &TEST_POLICY));
   for (size_t i = 0u; i < store_count; i++) {
-    check_int_eq(0, m3_gateway_register_store_v1(
+    check_equal(0, m3_gateway_register_store_v1(
                         gateway, stores[i]->config.node_id, public_keys[i],
                         stores[i]));
   }
 }
 
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
 static void create_gateway_node(m3_gateway_t *gateway, tr_raft_node_id_t node_id,
                                 int listen_port, const tr_raft_node_id_t *voters,
                                 size_t voter_count, m3_raft_node_peer_config_t *peers,
@@ -151,9 +144,10 @@ static void create_gateway_node(m3_gateway_t *gateway, tr_raft_node_id_t node_id
 
   fill_credential(&credential);
   memset(gateway, 0, sizeof(*gateway));
-  check_int_eq(0, m3_gateway_init_node_v1(gateway, store_root, UINT64_C(1024) * 1024,
-                                          &credential, 1024u, &config));
+  check_equal(0, m3_gateway_init_node_v1(gateway, store_root, UINT64_C(1024) * 1024,
+                                         &credential, 1024u, &config));
 }
+#endif
 
 typedef struct {
   int completed;
@@ -231,9 +225,9 @@ static void store_read_claims(const m3_store_node_v1_t *store,
 }
 
 static void test_two_store_put_get(void) {
-  char store1_root[512];
-  char store2_root[512];
-  char gateway_root[512];
+  char *store1_root = NULL;
+  char *store2_root = NULL;
+  char *gateway_root = NULL;
   m3_store_node_v1_t store1;
   m3_store_node_v1_t store2;
   uint8_t public1[32];
@@ -257,9 +251,9 @@ static void test_two_store_put_get(void) {
   static const uint8_t body[] =
       "hello cross-node replication: data durable on two stores before commit";
 
-  make_store_dir(store1_root, sizeof(store1_root), "m3-dp-store1");
-  make_store_dir(store2_root, sizeof(store2_root), "m3-dp-store2");
-  make_store_dir(gateway_root, sizeof(gateway_root), "m3-dp-gw");
+  store1_root = make_store_dir("m3-dp-store1");
+  store2_root = make_store_dir("m3-dp-store2");
+  gateway_root = make_store_dir("m3-dp-gw");
   create_store_node(&store1, store1_root, 0x10u, STORE_KEY_A, public1);
   create_store_node(&store2, store2_root, 0x20u, STORE_KEY_B, public2);
   stores[0] = &store1;
@@ -269,55 +263,62 @@ static void test_two_store_put_get(void) {
 
   fill_credential(&credential);
   memset(&gateway, 0, sizeof(gateway));
-  check_int_eq(0, m3_gateway_init_v1(&gateway, gateway_root, UINT64_C(1024) * 1024,
+  check_equal(0, m3_gateway_init_v1(&gateway, gateway_root, UINT64_C(1024) * 1024,
                                      &credential, 1024u));
   attach_stores(&gateway, stores, publics, 2u);
 
-  check_int_eq(0, m3_gateway_put_object_v1(&gateway, "bkt", "obj", body,
+  check_equal(0, m3_gateway_put_object_v1(&gateway, "bkt", "obj", body,
                                            sizeof(body) - 1u, etag, sizeof(etag)));
 
   /* The committed manifest is V2 and carries two placements per chunk. */
-  check_int_eq(0, lookup_manifest_local(&gateway, "bkt", "obj", manifest,
+  check_equal(0, lookup_manifest_local(&gateway, "bkt", "obj", manifest,
                                         sizeof(manifest), &manifest_size));
-  check_int_eq(M3_OBJECT_MANIFEST_OK,
+  check_equal(M3_OBJECT_MANIFEST_OK,
                m3_object_manifest_decode_v2(manifest, manifest_size,
                                             M3_GATEWAY_MAX_OBJECT_BYTES,
                                             M3_GATEWAY_MAX_CHUNKS,
                                             M3_GATEWAY_MAX_CHUNKS *
                                                 M3_GATEWAY_DATAPANE_MAX_STORES,
                                             &owned));
-  check_uint_eq(M3_OBJECT_MANIFEST_VERSION_2, owned.manifest.version);
-  check_size_eq(1u, owned.manifest.chunk_count);
-  check_size_eq(2u, owned.manifest.placement_count);
+  check_equal(M3_OBJECT_MANIFEST_VERSION_2, owned.manifest.version);
+  check_equal(1u, owned.manifest.chunk_count);
+  check_equal(2u, owned.manifest.placement_count);
 
   /* Both stores hold the chunk bytes (durable before metadata commit). */
   chunk_cid = owned.manifest.chunks[0];
   store_read_claims(&store1, &chunk_cid, &claims, &request, now_ms);
-  check_int_eq(M3_STORE_NODE_OK,
+  check_equal(M3_STORE_NODE_OK,
                m3_store_node_read_chunk_v1(&store1, &claims, &request, buffer,
                                            sizeof(buffer), &read));
-  check_size_eq(read, sizeof(body) - 1u);
-  check_mem_eq(buffer, body, read);
+  check_equal(read, sizeof(body) - 1u);
+  check_equal(buffer, body, read);
   store_read_claims(&store2, &chunk_cid, &claims, &request, now_ms);
-  check_int_eq(M3_STORE_NODE_OK,
+  check_equal(M3_STORE_NODE_OK,
                m3_store_node_read_chunk_v1(&store2, &claims, &request, buffer,
                                            sizeof(buffer), &read));
-  check_mem_eq(buffer, body, read);
+  check_equal(buffer, body, read);
 
   /* GET assembles the object through the placement replicas. */
-  check_int_eq(0, m3_gateway_read_object_v1(&gateway, manifest, manifest_size,
+  check_equal(0, m3_gateway_read_object_v1(&gateway, manifest, manifest_size,
                                             0u, owned.manifest.object_cid.size - 1u,
                                             &out, &out_len));
-  check_size_eq(out_len, sizeof(body) - 1u);
-  check_mem_eq(out, body, out_len);
+  check_equal(out_len, sizeof(body) - 1u);
+  check_equal(out, body, out_len);
   free(out);
 
   m3_object_manifest_owned_destroy_v2(&owned);
   m3_gateway_destroy_v1(&gateway);
   m3_store_node_destroy_v1(&store2);
   m3_store_node_destroy_v1(&store1);
+  check_equal(tt_remove_tree(gateway_root), 0);
+  check_equal(tt_remove_tree(store2_root), 0);
+  check_equal(tt_remove_tree(store1_root), 0);
+  free(gateway_root);
+  free(store2_root);
+  free(store1_root);
 }
 
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
 static void drive_all(m3_gateway_t **gateways, size_t count) {
   for (size_t i = 0u; i < count; i++) {
     if (gateways[i])
@@ -327,14 +328,14 @@ static void drive_all(m3_gateway_t **gateways, size_t count) {
 
 static m3_gateway_t *drive_until_leader(m3_gateway_t **gateways, size_t count,
                                         uint64_t timeout_ms) {
-  uint64_t deadline = turbo_monotonic_ms() + timeout_ms;
+  uint64_t deadline = monotonic_ms() + timeout_ms;
 
-  while (turbo_monotonic_ms() < deadline) {
+  while (monotonic_ms() < deadline) {
     drive_all(gateways, count);
     for (size_t i = 0u; i < count; i++) {
       int is_leader = 0;
       if (gateways[i] &&
-          m3_raft_node_is_leader(gateways[i]->node, &is_leader) == TURBO_OK &&
+          m3_raft_node_is_leader(gateways[i]->node, &is_leader) == SALTS_OK &&
           is_leader) {
         return gateways[i];
       }
@@ -348,11 +349,11 @@ static void gateway_put_and_wait(m3_gateway_t *leader, m3_gateway_t **all,
                                  const char *object, const uint8_t *body,
                                  size_t body_len, char *etag_out,
                                  size_t etag_cap) {
-  check_int_eq(0, m3_gateway_put_object_start_v1(leader, bucket, object, body,
+  check_equal(0, m3_gateway_put_object_start_v1(leader, bucket, object, body,
                                                  body_len, etag_out, etag_cap));
   {
-    uint64_t deadline = turbo_monotonic_ms() + 15000u;
-    while (turbo_monotonic_ms() < deadline &&
+    uint64_t deadline = monotonic_ms() + 15000u;
+    while (monotonic_ms() < deadline &&
            m3_gateway_meta_mutation_pending_v1(leader)) {
       drive_all(all, count);
     }
@@ -366,14 +367,14 @@ static int gateway_read_manifest(m3_gateway_t *leader, m3_gateway_t **all,
                                  size_t manifest_cap, size_t *manifest_size,
                                  m3_gateway_lookup_result_v1_t *out) {
   int done = 0;
-  uint64_t deadline = turbo_monotonic_ms() + 15000u;
+  uint64_t deadline = monotonic_ms() + 15000u;
 
   memset(out, 0, sizeof(*out));
   if (m3_gateway_meta_lookup_start_v1(leader, bucket, object, manifest_out,
                                       manifest_cap, manifest_size, out) != 0) {
     return -1;
   }
-  while (turbo_monotonic_ms() < deadline && !done) {
+  while (monotonic_ms() < deadline && !done) {
     drive_all(all, count);
     (void)m3_gateway_meta_lookup_try_v1(leader, out, &done);
   }
@@ -395,11 +396,11 @@ static void test_leader_switch_reads_from_stores(void) {
   uint8_t public_b[32];
   m3_store_node_v1_t *stores[2];
   uint8_t publics[2][32];
-  char gw_root1[512];
-  char gw_root2[512];
-  char gw_root3[512];
-  char store_a_root[512];
-  char store_b_root[512];
+  char *gw_root1 = NULL;
+  char *gw_root2 = NULL;
+  char *gw_root3 = NULL;
+  char *store_a_root = NULL;
+  char *store_b_root = NULL;
   m3_gateway_t *leader = NULL;
   m3_gateway_t *new_leader = NULL;
   uint8_t manifest[4096];
@@ -417,11 +418,11 @@ static void test_leader_switch_reads_from_stores(void) {
   configure_peer(&peers3[0], 1u, 19800, k_node1_fingerprint);
   configure_peer(&peers3[1], 2u, 19801, k_node2_fingerprint);
 
-  make_store_dir(gw_root1, sizeof(gw_root1), "m3-dp-gw1");
-  make_store_dir(gw_root2, sizeof(gw_root2), "m3-dp-gw2");
-  make_store_dir(gw_root3, sizeof(gw_root3), "m3-dp-gw3");
-  make_store_dir(store_a_root, sizeof(store_a_root), "m3-dp-store-a");
-  make_store_dir(store_b_root, sizeof(store_b_root), "m3-dp-store-b");
+  gw_root1 = make_store_dir("m3-dp-gw1");
+  gw_root2 = make_store_dir("m3-dp-gw2");
+  gw_root3 = make_store_dir("m3-dp-gw3");
+  store_a_root = make_store_dir("m3-dp-store-a");
+  store_b_root = make_store_dir("m3-dp-store-b");
 
   create_store_node(&store_a, store_a_root, 0x30u, STORE_KEY_A, public_a);
   create_store_node(&store_b, store_b_root, 0x40u, STORE_KEY_B, public_b);
@@ -449,12 +450,12 @@ static void test_leader_switch_reads_from_stores(void) {
   /* PUT through the leader: chunks land on both stores, metadata commits. */
   gateway_put_and_wait(leader, all, 3u, "bkt", "obj", body, sizeof(body) - 1u,
                        etag, sizeof(etag));
-  check_int_eq(0, gateway_read_manifest(leader, all, 3u, "bkt", "obj", manifest,
+  check_equal(0, gateway_read_manifest(leader, all, 3u, "bkt", "obj", manifest,
                                         sizeof(manifest), &manifest_size, &lookup));
-  check_int_eq(0, m3_gateway_read_object_v1(leader, manifest, manifest_size,
+  check_equal(0, m3_gateway_read_object_v1(leader, manifest, manifest_size,
                                             0u, sizeof(body) - 2u, &out, &out_len));
-  check_size_eq(out_len, sizeof(body) - 1u);
-  check_mem_eq(out, body, out_len);
+  check_equal(out_len, sizeof(body) - 1u);
+  check_equal(out, body, out_len);
   free(out);
   out = NULL;
 
@@ -462,11 +463,11 @@ static void test_leader_switch_reads_from_stores(void) {
   {
     size_t survivor_count = 0u;
     m3_gateway_t *survivors[2];
-    uint64_t deadline = turbo_monotonic_ms() + 20000u;
+    uint64_t deadline = monotonic_ms() + 20000u;
     tr_raft_node_id_t leader_id = 0u;
     int elected = 0;
 
-    check_int_eq(0, m3_gateway_leader_v1(leader, &leader_id));
+    check_equal(0, m3_gateway_leader_v1(leader, &leader_id));
     check_true(leader_id != 0u);
     for (size_t i = 0u; i < 3u; i++) {
       if (all[i] == leader) {
@@ -475,14 +476,14 @@ static void test_leader_switch_reads_from_stores(void) {
         survivors[survivor_count++] = all[i];
       }
     }
-    check_size_eq(2u, survivor_count);
+    check_equal(2u, survivor_count);
     m3_gateway_destroy_v1(leader);
 
-    while (turbo_monotonic_ms() < deadline && !elected) {
+    while (monotonic_ms() < deadline && !elected) {
       drive_all(all, 3u);
       for (size_t i = 0u; i < survivor_count; i++) {
         int is_leader = 0;
-        if (m3_raft_node_is_leader(survivors[i]->node, &is_leader) == TURBO_OK &&
+        if (m3_raft_node_is_leader(survivors[i]->node, &is_leader) == SALTS_OK &&
             is_leader) {
           new_leader = survivors[i];
           elected = 1;
@@ -503,13 +504,13 @@ static void test_leader_switch_reads_from_stores(void) {
   /* The new leader must serve the pre-crash object from the replicated
    * stores: the committed V2 manifest survives the switch and the bytes are
    * reachable through the placement (no dependency on the dead leader's CAS). */
-  check_int_eq(0, gateway_read_manifest(new_leader, all, 3u, "bkt", "obj",
+  check_equal(0, gateway_read_manifest(new_leader, all, 3u, "bkt", "obj",
                                         manifest, sizeof(manifest),
                                         &manifest_size, &lookup));
-  check_int_eq(0, m3_gateway_read_object_v1(new_leader, manifest, manifest_size,
+  check_equal(0, m3_gateway_read_object_v1(new_leader, manifest, manifest_size,
                                             0u, sizeof(body) - 2u, &out, &out_len));
-  check_size_eq(out_len, sizeof(body) - 1u);
-  check_mem_eq(out, body, out_len);
+  check_equal(out_len, sizeof(body) - 1u);
+  check_equal(out, body, out_len);
   free(out);
 
   for (size_t i = 0u; i < 3u; i++) {
@@ -518,15 +519,28 @@ static void test_leader_switch_reads_from_stores(void) {
   }
   m3_store_node_destroy_v1(&store_b);
   m3_store_node_destroy_v1(&store_a);
+  check_equal(tt_remove_tree(gw_root3), 0);
+  check_equal(tt_remove_tree(gw_root2), 0);
+  check_equal(tt_remove_tree(gw_root1), 0);
+  check_equal(tt_remove_tree(store_b_root), 0);
+  check_equal(tt_remove_tree(store_a_root), 0);
+  free(gw_root3);
+  free(gw_root2);
+  free(gw_root1);
+  free(store_b_root);
+  free(store_a_root);
 }
+#endif
 
 spec("m3 gateway datapane") {
     describe("cross-node data plane") {
         it("replicates chunks to two stores and reads them back through placement") {
             test_two_store_put_get();
         }
+#ifdef TURBO_P2P_M3_RAFT_ENABLED
         it("serves object reads after a leader switch from the replicated stores") {
             test_leader_switch_reads_from_stores();
         }
+#endif
     }
 }

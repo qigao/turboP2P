@@ -125,25 +125,25 @@ static void test_accepts_bound_node_certificate(void) {
   p2p_authenticated_identity_v2_t remote_identity;
   uint8_t zero[P2P_SECURITY_ID_SIZE] = {0};
 
-  check_int_eq(0, fixture_issue_certificate(
+  check_equal(0, fixture_issue_certificate(
                       &fixture, MESH_MGMT_ROLE_OPERATOR, 7u, 5u));
-  check_int_eq(P2P_OK, fixture_init_provider(
+  check_equal(P2P_OK, fixture_init_provider(
                                &fixture, 5u, MESH_MGMT_ROLE_OPERATOR,
                                NULL, 0u));
   memset(&local_identity, 0, sizeof(local_identity));
   memset(&remote_identity, 0, sizeof(remote_identity));
-  check_int_eq(P2P_OK, fixture_build_local(&fixture, &local_identity));
-  check_int_eq(P2P_OK, fixture_verify_remote(
+  check_equal(P2P_OK, fixture_build_local(&fixture, &local_identity));
+  check_equal(P2P_OK, fixture_verify_remote(
                                &fixture, fixture.transport_key,
                                fixture.certificate,
                                sizeof(fixture.certificate),
                                &remote_identity));
-  check_mem_eq(fixture.management_key, remote_identity.principal_id,
+  check_equal(fixture.management_key, remote_identity.principal_id,
                sizeof(fixture.management_key));
-  check_mem_ne(remote_identity.routing_id, zero, sizeof(zero));
-  check_mem_ne(remote_identity.credential_digest, zero, sizeof(zero));
-  check_hex64_eq(remote_identity.trust_epoch, 5u);
-  check_int_eq((int)MESH_MGMT_ROLE_OPERATOR, (int)remote_identity.flags);
+  check_not_equal(remote_identity.routing_id, zero, sizeof(zero));
+  check_not_equal(remote_identity.credential_digest, zero, sizeof(zero));
+  check_equal(remote_identity.trust_epoch, 5u);
+  check_equal((int)MESH_MGMT_ROLE_OPERATOR, (int)remote_identity.flags);
   mesh_mgmt_p2p_security_provider_destroy_v2(&fixture.provider);
 }
 
@@ -153,20 +153,20 @@ static void test_rejects_transport_key_and_certificate_tampering(void) {
   uint8_t wrong_transport[P2P_KEY_SIZE];
   uint8_t tampered[MESH_MGMT_CERTIFICATE_V1_SIZE];
 
-  check_int_eq(0, fixture_issue_certificate(
+  check_equal(0, fixture_issue_certificate(
                       &fixture, MESH_MGMT_ROLE_OPERATOR, 8u, 5u));
-  check_int_eq(P2P_OK, fixture_init_provider(
+  check_equal(P2P_OK, fixture_init_provider(
                                &fixture, 5u, MESH_MGMT_ROLE_OPERATOR,
                                NULL, 0u));
   memcpy(wrong_transport, fixture.transport_key, sizeof(wrong_transport));
   wrong_transport[0] ^= 1u;
-  check_int_eq(P2P_ERR_UNTRUSTED_IDENTITY,
+  check_equal(P2P_ERR_UNTRUSTED_IDENTITY,
                fixture_verify_remote(&fixture, wrong_transport,
                                      fixture.certificate,
                                      sizeof(fixture.certificate), &identity));
   memcpy(tampered, fixture.certificate, sizeof(tampered));
   tampered[100] ^= 1u;
-  check_int_eq(P2P_ERR_UNTRUSTED_IDENTITY,
+  check_equal(P2P_ERR_UNTRUSTED_IDENTITY,
                fixture_verify_remote(&fixture, fixture.transport_key,
                                      tampered, sizeof(tampered), &identity));
   mesh_mgmt_p2p_security_provider_destroy_v2(&fixture.provider);
@@ -177,31 +177,31 @@ static void test_rejects_expired_revoked_and_stale_certificates(void) {
   p2p_authenticated_identity_v2_t identity;
   uint64_t revoked_serial = 9u;
 
-  check_int_eq(0, fixture_issue_certificate(
+  check_equal(0, fixture_issue_certificate(
                       &fixture, MESH_MGMT_ROLE_OPERATOR, revoked_serial, 5u));
-  check_int_eq(P2P_OK, fixture_init_provider(
+  check_equal(P2P_OK, fixture_init_provider(
                                &fixture, 5u, MESH_MGMT_ROLE_OPERATOR,
                                &revoked_serial, 1u));
-  check_int_eq(P2P_ERR_UNTRUSTED_IDENTITY,
+  check_equal(P2P_ERR_UNTRUSTED_IDENTITY,
                fixture_verify_remote(&fixture, fixture.transport_key,
                                      fixture.certificate,
                                      sizeof(fixture.certificate), &identity));
   mesh_mgmt_p2p_security_provider_destroy_v2(&fixture.provider);
 
-  check_int_eq(P2P_OK, fixture_init_provider(
+  check_equal(P2P_OK, fixture_init_provider(
                                &fixture, 6u, MESH_MGMT_ROLE_OPERATOR,
                                NULL, 0u));
-  check_int_eq(P2P_ERR_UNTRUSTED_IDENTITY,
+  check_equal(P2P_ERR_UNTRUSTED_IDENTITY,
                fixture_verify_remote(&fixture, fixture.transport_key,
                                      fixture.certificate,
                                      sizeof(fixture.certificate), &identity));
   mesh_mgmt_p2p_security_provider_destroy_v2(&fixture.provider);
 
-  check_int_eq(P2P_OK, fixture_init_provider(
+  check_equal(P2P_OK, fixture_init_provider(
                                &fixture, 5u, MESH_MGMT_ROLE_OPERATOR,
                                NULL, 0u));
   fixture.now_ms = TEST_NOW_MS + 100u;
-  check_int_eq(P2P_ERR_UNTRUSTED_IDENTITY,
+  check_equal(P2P_ERR_UNTRUSTED_IDENTITY,
                fixture_verify_remote(&fixture, fixture.transport_key,
                                      fixture.certificate,
                                      sizeof(fixture.certificate), &identity));
@@ -212,13 +212,13 @@ static void test_applies_remote_role_policy_without_rejecting_local_role(void) {
   security_fixture_t fixture;
   p2p_authenticated_identity_v2_t identity;
 
-  check_int_eq(0, fixture_issue_certificate(
+  check_equal(0, fixture_issue_certificate(
                       &fixture, MESH_MGMT_ROLE_OBSERVER, 10u, 5u));
-  check_int_eq(P2P_OK, fixture_init_provider(
+  check_equal(P2P_OK, fixture_init_provider(
                                &fixture, 5u, MESH_MGMT_ROLE_OPERATOR,
                                NULL, 0u));
-  check_int_eq(P2P_OK, fixture_build_local(&fixture, &identity));
-  check_int_eq(P2P_ERR_UNTRUSTED_IDENTITY,
+  check_equal(P2P_OK, fixture_build_local(&fixture, &identity));
+  check_equal(P2P_ERR_UNTRUSTED_IDENTITY,
                fixture_verify_remote(&fixture, fixture.transport_key,
                                      fixture.certificate,
                                      sizeof(fixture.certificate), &identity));
@@ -229,12 +229,12 @@ static void test_rejects_invalid_trust_policy(void) {
   security_fixture_t fixture;
   uint64_t duplicate_revocations[2] = {11u, 11u};
 
-  check_int_eq(0, fixture_issue_certificate(
+  check_equal(0, fixture_issue_certificate(
                       &fixture, MESH_MGMT_ROLE_OPERATOR, 11u, 5u));
-  check_int_eq(P2P_ERR_INVALID_ARG,
+  check_equal(P2P_ERR_INVALID_ARG,
                fixture_init_provider(&fixture, 5u, 1ull << 40u,
                                      NULL, 0u));
-  check_int_eq(P2P_ERR_INVALID_ARG,
+  check_equal(P2P_ERR_INVALID_ARG,
                fixture_init_provider(&fixture, 5u,
                                      MESH_MGMT_ROLE_OPERATOR,
                                      duplicate_revocations, 2u));
@@ -246,12 +246,12 @@ static void test_updates_remote_trust_before_session_revalidation(void) {
   mesh_mgmt_p2p_remote_trust_v2_t trust;
   uint64_t revoked_serial = 12u;
 
-  check_int_eq(0, fixture_issue_certificate(
+  check_equal(0, fixture_issue_certificate(
                       &fixture, MESH_MGMT_ROLE_OPERATOR, revoked_serial, 5u));
-  check_int_eq(P2P_OK, fixture_init_provider(
+  check_equal(P2P_OK, fixture_init_provider(
                                &fixture, 5u, MESH_MGMT_ROLE_OPERATOR,
                                NULL, 0u));
-  check_int_eq(P2P_OK, fixture_verify_remote(
+  check_equal(P2P_OK, fixture_verify_remote(
                                &fixture, fixture.transport_key,
                                fixture.certificate,
                                sizeof(fixture.certificate), &identity));
@@ -262,10 +262,10 @@ static void test_updates_remote_trust_before_session_revalidation(void) {
   trust.required_remote_roles = MESH_MGMT_ROLE_OPERATOR;
   trust.revoked_serials = &revoked_serial;
   trust.revoked_serial_count = 1u;
-  check_int_eq(P2P_OK,
+  check_equal(P2P_OK,
                mesh_mgmt_p2p_security_provider_update_remote_trust_v2(
                    &fixture.provider, &trust));
-  check_int_eq(P2P_ERR_UNTRUSTED_IDENTITY,
+  check_equal(P2P_ERR_UNTRUSTED_IDENTITY,
                fixture_verify_remote(&fixture, fixture.transport_key,
                                      fixture.certificate,
                                      sizeof(fixture.certificate), &identity));

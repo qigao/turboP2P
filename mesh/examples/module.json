@@ -1,0 +1,41 @@
+{
+  "targets": {
+    "mesh_demo": {
+      "kind": "executable",
+      "private": {
+        "defines": {
+          "USING_EXAMPLES": "1"
+        },
+        "deps": [
+          "mesh",
+          "p2p",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_demo.c"
+        ]
+      }
+    },
+    "mesh_vpn": {
+      "kind": "executable",
+      "private": {
+        "defines": {
+          "USING_EXAMPLES": "1"
+        },
+        "deps": [
+          "mesh",
+          "turbo_tunnel",
+          "p2p",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_vpn.c"
+        ]
+      }
+    }
+  }
+}

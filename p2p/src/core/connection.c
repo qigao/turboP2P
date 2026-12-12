@@ -4,7 +4,7 @@
  */
 
 #include "connection.h"
-#include <CoroNet/turbo_stream.h>
+#include "p2p_cnet_runtime.h"
 #include <stdlib.h>
 
 /* =============================================================================
@@ -12,15 +12,15 @@
  * ============================================================================= */
 
 static int outbound_send(void *handle, const void *data, size_t len) {
-    return turbo_stream_send((turbo_stream_t *)handle, (const char *)data, len);
+    return p2p_cnet_stream_send((p2p_cnet_stream_t *)handle, data, len);
 }
 
 static void outbound_close(void *handle) {
-    turbo_stream_t *stream = (turbo_stream_t *)handle;
+    p2p_cnet_stream_t *stream = (p2p_cnet_stream_t *)handle;
     if (stream) {
-        turbo_stream_set_user_data(stream, NULL);
-        turbo_stream_close(stream);
-        turbo_stream_destroy(stream);
+        p2p_cnet_stream_set_user_data(stream, NULL);
+        p2p_cnet_stream_close(stream);
+        p2p_cnet_stream_destroy(stream);
     }
 }
 
@@ -29,15 +29,15 @@ static void outbound_close(void *handle) {
  * ============================================================================= */
 
 static int inbound_send(void *handle, const void *data, size_t len) {
-    return turbo_stream_send((turbo_stream_t *)handle, (const char *)data, len);
+    return p2p_cnet_stream_send((p2p_cnet_stream_t *)handle, data, len);
 }
 
 static void inbound_close(void *handle) {
-    turbo_stream_t *stream = (turbo_stream_t *)handle;
+    p2p_cnet_stream_t *stream = (p2p_cnet_stream_t *)handle;
     if (stream) {
-        turbo_stream_set_user_data(stream, NULL);
-        turbo_stream_close(stream);
-        turbo_stream_destroy(stream);
+        p2p_cnet_stream_set_user_data(stream, NULL);
+        p2p_cnet_stream_close(stream);
+        p2p_cnet_stream_destroy(stream);
     }
 }
 

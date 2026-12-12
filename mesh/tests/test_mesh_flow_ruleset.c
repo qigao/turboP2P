@@ -51,30 +51,30 @@ static void test_first_match_and_default_decisions(void) {
   memset(&ruleset, 0, sizeof(ruleset));
   rules[0] = make_rule(101u, MESH_FLOW_ACTION_ALLOW, 443u);
   rules[1] = make_rule(102u, MESH_FLOW_ACTION_DENY, 22u);
-  check_int_eq(mesh_flow_ruleset_init_v1(&ruleset, 4u,
+  check_equal(mesh_flow_ruleset_init_v1(&ruleset, 4u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_apply_replace_v1(
+  check_equal(mesh_flow_ruleset_apply_replace_v1(
                    &ruleset, 7u, 3u, MESH_FLOW_ACTION_DENY, rules, 2u),
                MESH_FLOW_RULESET_OK);
 
   query = make_query(443u);
-  check_int_eq(mesh_flow_ruleset_evaluate_v1(&ruleset, &query, &decision),
+  check_equal(mesh_flow_ruleset_evaluate_v1(&ruleset, &query, &decision),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(decision.action, MESH_FLOW_ACTION_ALLOW);
-  check_int_eq(decision.reason, MESH_FLOW_REASON_RULE);
-  check_long_eq(decision.rule_id, 101u);
-  check_long_eq(decision.policy_epoch, 3u);
-  check_long_eq(decision.applied_index, 7u);
-  check_mem_eq(decision.peer_identity, query.peer_identity,
+  check_equal(decision.action, MESH_FLOW_ACTION_ALLOW);
+  check_equal(decision.reason, MESH_FLOW_REASON_RULE);
+  check_equal(decision.rule_id, 101u);
+  check_equal(decision.policy_epoch, 3u);
+  check_equal(decision.applied_index, 7u);
+  check_equal(decision.peer_identity, query.peer_identity,
                sizeof(query.peer_identity));
 
   query.dst_port = 80u;
-  check_int_eq(mesh_flow_ruleset_evaluate_v1(&ruleset, &query, &decision),
+  check_equal(mesh_flow_ruleset_evaluate_v1(&ruleset, &query, &decision),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(decision.action, MESH_FLOW_ACTION_DENY);
-  check_int_eq(decision.reason, MESH_FLOW_REASON_DEFAULT);
-  check_long_eq(decision.rule_id, 0u);
+  check_equal(decision.action, MESH_FLOW_ACTION_DENY);
+  check_equal(decision.reason, MESH_FLOW_REASON_DEFAULT);
+  check_equal(decision.rule_id, 0u);
   mesh_flow_ruleset_destroy_v1(&ruleset);
 }
 
@@ -89,30 +89,30 @@ static void test_replay_is_deterministic_and_fenced(void) {
 
   memset(&first, 0, sizeof(first));
   memset(&replay, 0, sizeof(replay));
-  check_int_eq(mesh_flow_ruleset_init_v1(&first, 2u,
+  check_equal(mesh_flow_ruleset_init_v1(&first, 2u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_init_v1(&replay, 2u,
+  check_equal(mesh_flow_ruleset_init_v1(&replay, 2u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_apply_replace_v1(
+  check_equal(mesh_flow_ruleset_apply_replace_v1(
                    &first, 11u, 5u, MESH_FLOW_ACTION_DENY, &rule, 1u),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_apply_replace_v1(
+  check_equal(mesh_flow_ruleset_apply_replace_v1(
                    &replay, 11u, 5u, MESH_FLOW_ACTION_DENY, &rule, 1u),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_apply_replace_v1(
+  check_equal(mesh_flow_ruleset_apply_replace_v1(
                    &first, 11u, 6u, MESH_FLOW_ACTION_ALLOW, NULL, 0u),
                MESH_FLOW_RULESET_OUT_OF_ORDER);
-  check_int_eq(mesh_flow_ruleset_apply_replace_v1(
+  check_equal(mesh_flow_ruleset_apply_replace_v1(
                    &first, 12u, 5u, MESH_FLOW_ACTION_ALLOW, NULL, 0u),
                MESH_FLOW_RULESET_OUT_OF_ORDER);
-  check_int_eq(mesh_flow_ruleset_evaluate_v1(&first, &query, &first_decision),
+  check_equal(mesh_flow_ruleset_evaluate_v1(&first, &query, &first_decision),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_evaluate_v1(&replay, &query,
+  check_equal(mesh_flow_ruleset_evaluate_v1(&replay, &query,
                                               &replay_decision),
                MESH_FLOW_RULESET_OK);
-  check_mem_eq(&first_decision, &replay_decision, sizeof(first_decision));
+  check_equal(&first_decision, &replay_decision, sizeof(first_decision));
   mesh_flow_ruleset_destroy_v1(&first);
   mesh_flow_ruleset_destroy_v1(&replay);
 }
@@ -126,26 +126,26 @@ static void test_invalid_replace_preserves_snapshot(void) {
 
   memset(&ruleset, 0, sizeof(ruleset));
   rules[0] = make_rule(301u, MESH_FLOW_ACTION_ALLOW, 443u);
-  check_int_eq(mesh_flow_ruleset_init_v1(&ruleset, 1u,
+  check_equal(mesh_flow_ruleset_init_v1(&ruleset, 1u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_apply_replace_v1(
+  check_equal(mesh_flow_ruleset_apply_replace_v1(
                    &ruleset, 1u, 1u, MESH_FLOW_ACTION_DENY, rules, 1u),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_evaluate_v1(&ruleset, &query, &before),
+  check_equal(mesh_flow_ruleset_evaluate_v1(&ruleset, &query, &before),
                MESH_FLOW_RULESET_OK);
 
   rules[1] = rules[0];
-  check_int_eq(mesh_flow_ruleset_apply_replace_v1(
+  check_equal(mesh_flow_ruleset_apply_replace_v1(
                    &ruleset, 2u, 2u, MESH_FLOW_ACTION_ALLOW, rules, 2u),
                MESH_FLOW_RULESET_RESOURCE_EXHAUSTED);
   rules[0].src_network_ip = IPV4(10, 42, 0, 1);
-  check_int_eq(mesh_flow_ruleset_apply_replace_v1(
+  check_equal(mesh_flow_ruleset_apply_replace_v1(
                    &ruleset, 2u, 2u, MESH_FLOW_ACTION_ALLOW, rules, 1u),
                MESH_FLOW_RULESET_INVALID_ARG);
-  check_int_eq(mesh_flow_ruleset_evaluate_v1(&ruleset, &query, &after),
+  check_equal(mesh_flow_ruleset_evaluate_v1(&ruleset, &query, &after),
                MESH_FLOW_RULESET_OK);
-  check_mem_eq(&before, &after, sizeof(before));
+  check_equal(&before, &after, sizeof(before));
   mesh_flow_ruleset_destroy_v1(&ruleset);
 }
 

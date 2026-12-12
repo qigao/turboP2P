@@ -3,7 +3,7 @@
 
 #include <p2p.h>
 #include <tinytest.h>
-#include <turbo_crypto.h>
+#include <crypto/sha256.h>
 
 #include <string.h>
 #include <time.h>
@@ -61,7 +61,7 @@ static void make_network_intent(
   memset(ticket.membership_id, uid_marker + 1u,
          sizeof(ticket.membership_id));
   memcpy(ticket.managed_node_id, node_id, sizeof(ticket.managed_node_id));
-  check_int_eq(MESH_OK, mesh_network_public_key_digest_v1(
+  check_equal(MESH_OK, mesh_network_public_key_digest_v1(
                                 node_id, ticket.node_public_key_digest));
   ticket.network_generation = generation;
   ticket.membership_generation = generation;
@@ -75,7 +75,7 @@ static void make_network_intent(
   ticket.not_after_unix_s = now + 3600u;
   memcpy(ticket.issuer_key_id, issuer->key_id,
          sizeof(ticket.issuer_key_id));
-  check_int_eq(MESH_OK, mesh_network_membership_ticket_sign_v1(
+  check_equal(MESH_OK, mesh_network_membership_ticket_sign_v1(
                                 &ticket, TEST_ISSUER_PRIVATE_KEY));
 
   document.schema_version = MESH_CONTROL_SCHEMA_V1;
@@ -101,23 +101,23 @@ static void make_network_intent(
   route.kind = MESH_CONTROL_NETWORK_ROUTE_SUBNET_V1;
   route.metric = 10u;
   memcpy(route.next_hop_node_id, node_id, MESH_CONTROL_NODE_ID_SIZE);
-  check_int_eq(MESH_CONTROL_OK, mesh_control_network_route_encode_v1(
+  check_equal(MESH_CONTROL_OK, mesh_control_network_route_encode_v1(
                                       &route, route_entry));
   document.route_entries = route_entry;
   document.route_count = 1u;
-  check_int_eq(MESH_CONTROL_OK, mesh_control_network_routes_digest_v1(
+  check_equal(MESH_CONTROL_OK, mesh_control_network_routes_digest_v1(
                                       route_entry, 1u,
                                       document.route_digest));
-  check_int_eq(MESH_OK, mesh_network_membership_ticket_encode_v1(
+  check_equal(MESH_OK, mesh_network_membership_ticket_encode_v1(
                                 &ticket, document.membership_ticket,
                                 sizeof(document.membership_ticket),
                                 &ticket_size));
-  check_uint_eq(MESH_CONTROL_NETWORK_TICKET_SIZE_V1, ticket_size);
-  check_int_eq(MESH_CONTROL_OK, mesh_control_network_document_encode_v1(
+  check_equal(MESH_CONTROL_NETWORK_TICKET_SIZE_V1, ticket_size);
+  check_equal(MESH_CONTROL_OK, mesh_control_network_document_encode_v1(
                                        &document, intent->wire,
                                        sizeof(intent->wire),
                                        &intent->wire_size));
-  check_int_eq(MESH_CONTROL_OK,
+  check_equal(MESH_CONTROL_OK,
                mesh_network_resource_id_v1(mesh_id, document.network_uid,
                                            intent->resource_id));
 }
@@ -147,12 +147,12 @@ static void test_reconciles_fenced_network_lifecycle(void) {
   memset(node_private, 0x44, sizeof(node_private));
   memset(&reconciler, 0, sizeof(reconciler));
   memset(&ipc_executor, 0, sizeof(ipc_executor));
-  check_int_eq(P2P_OK,
+  check_equal(P2P_OK,
                p2p_public_key_from_private_key(node_private, node_public));
   test_hex(node_public, node_public_hex);
   allowed_nodes[0] = node_public_hex;
-  check_int_eq(TURBO_CRYPTO_OK,
-               turbo_crypto_sha256(network_id, strlen(network_id), mesh_id));
+  check_equal(SALTS_CRYPTO_OK,
+               salts_crypto_sha256(network_id, strlen(network_id), mesh_id));
   memset(&issuer, 0, sizeof(issuer));
   memset(issuer.key_id, 0x61, sizeof(issuer.key_id));
   memcpy(issuer.public_key, TEST_ISSUER_PUBLIC_KEY,
@@ -169,12 +169,12 @@ static void test_reconciles_fenced_network_lifecycle(void) {
   fabric_config.underlay.peer_allow_node_id_count = 1u;
   fabric_config.trusted_issuers = &issuer;
   fabric_config.trusted_issuer_count = 1u;
-  check_int_eq(MESH_OK, mesh_fabric_create_v2(&fabric_config, &fabric));
-  check_int_eq(MESH_CONTROL_OK,
+  check_equal(MESH_OK, mesh_fabric_create_v2(&fabric_config, &fabric));
+  check_equal(MESH_CONTROL_OK,
                mesh_network_reconciler_init_v1(&reconciler, fabric, 1u));
-  check_int_eq(mesh_network_reconciler_init_v1(&reconciler, fabric, 1u),
+  check_equal(mesh_network_reconciler_init_v1(&reconciler, fabric, 1u),
                MESH_CONTROL_INVALID_ARG);
-  check_int_eq(MESH_CONTROL_OK, mesh_node_ipc_network_executor_init_v1(
+  check_equal(MESH_CONTROL_OK, mesh_node_ipc_network_executor_init_v1(
                                       &ipc_executor, &reconciler, mesh_id,
                                       100u));
 
@@ -188,29 +188,29 @@ static void test_reconciles_fenced_network_lifecycle(void) {
          sizeof(ipc_command.resource_id));
   ipc_command.document = generation_one.wire;
   ipc_command.document_size = generation_one.wire_size;
-  check_int_eq(TURBO_CRYPTO_OK,
-               turbo_crypto_sha256(ipc_command.document,
+  check_equal(SALTS_CRYPTO_OK,
+               salts_crypto_sha256(ipc_command.document,
                                    ipc_command.document_size,
                                    ipc_command.document_digest));
-  check_int_eq(MESH_CONTROL_OK, mesh_node_ipc_network_execute_v1(
+  check_equal(MESH_CONTROL_OK, mesh_node_ipc_network_execute_v1(
                                       &ipc_executor, &ipc_command, 1u,
                                       &ipc_execution));
-  check_uint_eq(1u, ipc_execution.applied_epoch);
-  check_mem_eq(ipc_execution.observed_digest, ipc_command.document_digest,
+  check_equal(1u, ipc_execution.applied_epoch);
+  check_equal(ipc_execution.observed_digest, ipc_command.document_digest,
                sizeof(ipc_execution.observed_digest));
   memset(&ipc_execution, 0, sizeof(ipc_execution));
-  check_int_eq(MESH_CONTROL_OK, mesh_node_ipc_network_execute_v1(
+  check_equal(MESH_CONTROL_OK, mesh_node_ipc_network_execute_v1(
                                       &ipc_executor, &ipc_command, 1u,
                                       &ipc_execution));
-  check_uint_eq(1u, ipc_execution.applied_epoch);
+  check_equal(1u, ipc_execution.applied_epoch);
   memset(&network_status, 0, sizeof(network_status));
   network_status.struct_size = sizeof(network_status);
-  check_int_eq(MESH_OK, mesh_network_get_status_v2(
+  check_equal(MESH_OK, mesh_network_get_status_v2(
                                 reconciler.records[0].network,
                                 &network_status));
-  check_uint_eq(1u, network_status.route_count);
-  check_uint_eq(1u, network_status.route_epoch);
-  check_int_eq(mesh_network_reconciler_submit_v1(
+  check_equal(1u, network_status.route_count);
+  check_equal(1u, network_status.route_epoch);
+  check_equal(mesh_network_reconciler_submit_v1(
                    &reconciler, generation_one.resource_id,
                    MESH_CONTROL_DESIRED_APPLY, 0u, generation_one.wire,
                    generation_one.wire_size, 0u, &result_generation),
@@ -219,7 +219,7 @@ static void test_reconciles_fenced_network_lifecycle(void) {
   make_network_intent(&generation_two, mesh_id, node_public, &issuer, 0x11u,
                       2u, MESH_CONTROL_NETWORK_ACTIVE_V1, "production");
   generation_two.wire[631u] = 1u; /* noncanonical reserved padding */
-  check_int_eq(mesh_network_reconciler_submit_v1(
+  check_equal(mesh_network_reconciler_submit_v1(
                    &reconciler, generation_two.resource_id,
                    MESH_CONTROL_DESIRED_APPLY, 1u, generation_two.wire,
                    generation_two.wire_size, 0u, &result_generation),
@@ -227,24 +227,24 @@ static void test_reconciles_fenced_network_lifecycle(void) {
   make_network_intent(&generation_two, mesh_id, node_public, &issuer, 0x11u,
                       2u, MESH_CONTROL_NETWORK_ACTIVE_V1, "production");
   generation_two.wire[536u] ^= 1u; /* signature byte; shape remains valid */
-  check_int_eq(mesh_network_reconciler_submit_v1(
+  check_equal(mesh_network_reconciler_submit_v1(
                    &reconciler, generation_two.resource_id,
                    MESH_CONTROL_DESIRED_APPLY, 1u, generation_two.wire,
                    generation_two.wire_size, 0u, &result_generation),
                MESH_CONTROL_UNAUTHORIZED);
   make_network_intent(&generation_two, mesh_id, node_public, &issuer, 0x11u,
                       2u, MESH_CONTROL_NETWORK_ACTIVE_V1, "production");
-  check_int_eq(MESH_CONTROL_OK, mesh_network_reconciler_submit_v1(
+  check_equal(MESH_CONTROL_OK, mesh_network_reconciler_submit_v1(
                                       &reconciler, generation_two.resource_id,
                                       MESH_CONTROL_DESIRED_APPLY, 1u,
                                       generation_two.wire,
                                       generation_two.wire_size, 0u,
                                       &result_generation));
-  check_uint_eq(2u, result_generation);
+  check_equal(2u, result_generation);
 
   make_network_intent(&draining, mesh_id, node_public, &issuer, 0x11u, 3u,
                       MESH_CONTROL_NETWORK_DRAINING_V1, "production");
-  check_int_eq(mesh_network_reconciler_submit_v1(
+  check_equal(mesh_network_reconciler_submit_v1(
                    &reconciler, draining.resource_id,
                    MESH_CONTROL_DESIRED_APPLY, 2u, draining.wire,
                    draining.wire_size, 0u, &result_generation),
@@ -252,7 +252,7 @@ static void test_reconciles_fenced_network_lifecycle(void) {
   make_network_intent(&draining, mesh_id, node_public, &issuer, 0x11u, 3u,
                       MESH_CONTROL_NETWORK_ACTIVE_V1, "production");
   draining.wire[236u] = 1u; /* DNS snapshot has no V2 executor yet */
-  check_int_eq(mesh_network_reconciler_submit_v1(
+  check_equal(mesh_network_reconciler_submit_v1(
                    &reconciler, draining.resource_id,
                    MESH_CONTROL_DESIRED_APPLY, 2u, draining.wire,
                    draining.wire_size, 0u, &result_generation),
@@ -260,24 +260,24 @@ static void test_reconciles_fenced_network_lifecycle(void) {
 
   make_network_intent(&second_network, mesh_id, node_public, &issuer, 0x22u,
                       1u, MESH_CONTROL_NETWORK_ACTIVE_V1, "backup");
-  check_int_eq(mesh_network_reconciler_submit_v1(
+  check_equal(mesh_network_reconciler_submit_v1(
                    &reconciler, second_network.resource_id,
                    MESH_CONTROL_DESIRED_APPLY, 0u, second_network.wire,
                    second_network.wire_size, 0u, &result_generation),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
-  check_int_eq(mesh_network_reconciler_submit_v1(
+  check_equal(mesh_network_reconciler_submit_v1(
                    &reconciler, generation_two.resource_id,
                    MESH_CONTROL_DESIRED_DELETE, 1u, NULL, 0u, 100u,
                    &result_generation),
                MESH_CONTROL_STALE_EPOCH);
-  check_int_eq(MESH_CONTROL_OK, mesh_network_reconciler_submit_v1(
+  check_equal(MESH_CONTROL_OK, mesh_network_reconciler_submit_v1(
                                       &reconciler,
                                       generation_two.resource_id,
                                       MESH_CONTROL_DESIRED_DELETE, 2u, NULL,
                                       0u, 100u, &result_generation));
-  check_uint_eq(2u, result_generation);
+  check_equal(2u, result_generation);
 
-  check_int_eq(MESH_CONTROL_OK, mesh_network_reconciler_submit_v1(
+  check_equal(MESH_CONTROL_OK, mesh_network_reconciler_submit_v1(
                                       &reconciler,
                                       second_network.resource_id,
                                       MESH_CONTROL_DESIRED_APPLY, 0u,
@@ -286,11 +286,11 @@ static void test_reconciles_fenced_network_lifecycle(void) {
                                       &result_generation));
   memset(&status, 0, sizeof(status));
   status.struct_size = sizeof(status);
-  check_int_eq(MESH_OK, mesh_fabric_get_status_v2(fabric, &status));
-  check_uint_eq(1u, status.attached_networks);
-  check_int_eq(MESH_CONTROL_OK,
+  check_equal(MESH_OK, mesh_fabric_get_status_v2(fabric, &status));
+  check_equal(1u, status.attached_networks);
+  check_equal(MESH_CONTROL_OK,
                mesh_network_reconciler_close_v1(&reconciler, 100u));
-  check_int_eq(mesh_network_reconciler_submit_v1(
+  check_equal(mesh_network_reconciler_submit_v1(
                    &reconciler, second_network.resource_id,
                    MESH_CONTROL_DESIRED_DELETE, 1u, NULL, 0u, 100u,
                    &result_generation),

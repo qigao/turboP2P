@@ -1,0 +1,22 @@
+{
+  "targets": {
+    "sqlite3": {
+      "provider": { "root": "$vcpkg", "port": "sqlite3" }
+    },
+    "xxhash": {
+      "provider": { "root": "$vcpkg", "port": "xxhash", "pc": "libxxhash" }
+    },
+    "zstd": {
+      "provider": { "root": "$vcpkg", "port": "zstd", "pc": "libzstd" }
+    },
+    "zlib": {
+      "provider": { "root": "$vcpkg", "port": "zlib" }
+    },
+    "llhttp": {
+      "provider": { "root": "$vcpkg", "port": "llhttp", "pc": "libllhttp", "static": true }
+    },
+    "gmssl": {
+      "provider": { "root": "$vcpkg", "port": "gmssl" }
+    }
+  }
+}

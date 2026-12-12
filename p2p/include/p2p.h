@@ -2,14 +2,24 @@
 #define P2P_H
 
 #include <stddef.h>
-#include "platform.h"
+#include <core/platform.h>
 #include "p2p_types.h"
+
+#ifndef CXX_C_API
+#if defined(_WIN32) && defined(P2P_BUILD_SHARED)
+#define CXX_C_API __declspec(dllexport)
+#elif defined(_WIN32) && defined(P2P_USE_SHARED)
+#define CXX_C_API __declspec(dllimport)
+#else
+#define CXX_C_API
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct coro_context_s coro_context_t;
+typedef struct p2p_loop_s p2p_loop_t;
 
 /* Opaque handles - forward declarations only */
 typedef struct p2p_node_s p2p_node_t;
@@ -344,14 +354,25 @@ CXX_C_API int p2p_start(p2p_node_t *node);
 
 /**
  * Start server and gossip (non-blocking)
- * Use this with p2p_get_loop() + coro_context_run() for custom event loop integration
+ * Use this with p2p_get_loop() + p2p_loop_poll() for custom event loop integration
  */
 CXX_C_API int p2p_start_nonblocking(p2p_node_t *node);
 
 /**
- * Get the CoroNet context for integration
+ * Get the CNet event loop handle for integration
  */
-CXX_C_API coro_context_t *p2p_get_loop(p2p_node_t *node);
+CXX_C_API p2p_loop_t *p2p_get_loop(p2p_node_t *node);
+
+/**
+ * Drive one non-blocking or bounded-timeout poll cycle on the node's CNet event loop.
+ */
+CXX_C_API int p2p_poll(p2p_node_t *node, uint32_t timeout_ms);
+CXX_C_API int p2p_loop_poll(p2p_loop_t *loop, uint32_t timeout_ms);
+CXX_C_API int p2p_loop_post(p2p_loop_t *loop,
+                            void (*cb)(void *, void *),
+                            void *arg1,
+                            void *arg2);
+CXX_C_API void p2p_loop_stop(p2p_loop_t *loop);
 
 /**
  * Copy this node's stable P2P id.

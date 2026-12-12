@@ -1,0 +1,47 @@
+{
+  "targets": {
+    "meshctl_sse": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "json_parser"
+        ]
+      },
+      "sources": {
+        "files": [
+          "meshctl_sse.c"
+        ]
+      }
+    },
+    "meshctl_product": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "selector"
+        ]
+      },
+      "private": {
+        "deps": [
+          "meshctl_sse",
+          "mesh_secure_file",
+          "chttp_client",
+          "cnet",
+          "json_parser",
+          "uri_parser",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "meshctl_product.c"
+        ]
+      }
+    }
+  }
+}

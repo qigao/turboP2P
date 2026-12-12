@@ -1,256 +1,356 @@
 #include <tinytest.h>
 
-#include <turboraft/raft_coronet_transport.h>
-
-#include <CoroNet/turbo_coro_context.h>
-#include <CoroNet/turbo_coro_socket.h>
-#include <turbo_error.h>
+#include <cnet/cnet.h>
+#include <core/clock.h>
+#include <core/error_codes.h>
+#include <memory/buffer.h>
+#include <native_io.h>
+#include <turboraft/raft_peer_handshake.h>
+#include <turboraft/raft_transport.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Phase 2b-ii step 2: single-process CoroNet TLS peer handshake.
- * mTLS (mutual certificate verification) is required so each side can read
- * the peer certificate fingerprint used by the raft identity registry. */
+/* Single-process CNet mTLS 1.3 peer handshake with TurboRaft HELLO/ACK:
+ * mutual certificate verification is required so both sides authenticate the
+ * peer leaf SHA-256 fingerprint before completing the Raft handshake exchange. */
 
 #ifndef M3_TEST_TLS_DIR
 #define M3_TEST_TLS_DIR "mesh/tests/data/m3tls"
 #endif
 
-#define M3TLS_DIR M3_TEST_TLS_DIR
+static const char k_node1_fp[] =
+    "sha256:290e39f6f252afda94ac4e7fecc9eea62771093e614c8c49a3aeb6180d5013d9";
+static const char k_node2_fp[] =
+    "sha256:23dff65c978254df149516a081250a6a9c8506358bd8cf9e1190bc1d87042368";
 
 typedef struct {
-  coro_context_t *ctx;
-  int port;
-  tr_raft_coronet_identity_registry_t *identity;
+  cnet_client *client;
+  cnet_connection conn;
+  int has_conn;
+  tr_raft_node_id_t local_node_id;
+  tr_raft_node_id_t expected_peer_node_id;
+  const char *expected_peer_fp;
+  tr_raft_handshake_exchange_t *exchange;
   tr_raft_handshake_result_t result;
-  coro_socket_t *listener;
   int done;
   int failed;
-} handshake_env_t;
+  int closed;
+} tls_hs_side_t;
 
-static void fill_cluster_id(tr_raft_cluster_id_t *id) { memset(id, 0x4d, sizeof(*id)); }
+static native_io_backend_kind default_io_backend(void) {
+#if defined(_WIN32)
+  return NATIVE_IO_BACKEND_IOCP;
+#elif defined(__APPLE__)
+  return NATIVE_IO_BACKEND_KQUEUE;
+#else
+  return NATIVE_IO_BACKEND_EPOLL;
+#endif
+}
+
+static void free_heap_bytes(void *data, void *user_data) {
+  (void)user_data;
+  free(data);
+}
+
+static int send_copied(cnet_client *client, cnet_connection conn,
+                       const uint8_t *data, size_t size) {
+  uint8_t *copy = (uint8_t *)malloc(size);
+  mem_buffer_t *buf;
+  int rc;
+  if (!copy) return SALTS_ENOMEM;
+  memcpy(copy, data, size);
+  buf = mem_wrap_external(copy, size, free_heap_bytes, NULL);
+  if (!buf) {
+    free(copy);
+    return SALTS_ENOMEM;
+  }
+  mem_set_used(buf, size);
+  rc = cnet_send_buffer(client, conn, buf);
+  mem_buffer_release(buf);
+  return rc;
+}
 
 static void fill_raft_handshake_config(tr_raft_handshake_config_t *config,
                                        tr_raft_node_id_t node_id) {
   memset(config, 0, sizeof(*config));
-  fill_cluster_id(&config->cluster_id);
+  memset(&config->cluster_id, 0x4d, sizeof(config->cluster_id));
   config->local_node_id = node_id;
-  memset(&config->process_incarnation, 0x33, sizeof(config->process_incarnation));
+  memset(&config->process_incarnation, (int)(0x30u + node_id),
+         sizeof(config->process_incarnation));
   config->config_epoch = 1u;
-  config->feature_bits = TR_RAFT_HANDSHAKE_FEATURE_CURRENT;
   config->wire_major_min = TR_RAFT_HANDSHAKE_WIRE_MAJOR;
   config->wire_major_max = TR_RAFT_HANDSHAKE_WIRE_MAJOR;
   config->wire_minor_min = TR_RAFT_HANDSHAKE_WIRE_MINOR;
   config->wire_minor_max = TR_RAFT_HANDSHAKE_WIRE_MINOR;
-  config->max_frame_size = TR_RAFT_HANDSHAKE_MIN_FRAME_SIZE;
-  config->max_snapshot_chunk_size = TR_RAFT_HANDSHAKE_MIN_SNAPSHOT_CHUNK_SIZE;
+  config->max_frame_size = TR_RAFT_WIRE_MAX_FRAME_SIZE;
+  config->max_snapshot_chunk_size = TR_RAFT_WIRE_MAX_SNAPSHOT_CHUNK_BYTES;
 }
 
-static int resolve_identity(void *context, const char *fingerprint,
-                            tr_raft_node_id_t *out_node_id) {
-  return tr_raft_coronet_identity_registry_resolve((tr_raft_coronet_identity_registry_t *)context,
-                                                   fingerprint, out_node_id);
+static void side_on_send(void *user, cnet_connection conn, size_t size) {
+  (void)user;
+  (void)conn;
+  (void)size;
 }
 
-static void run_server_handshake(handshake_env_t *env, coro_socket_t *accepted) {
-  tr_raft_coronet_handshake_config_t handshake;
-  tr_raft_handshake_config_t raft_config;
-  tr_raft_coronet_receive_remainder_t remainder;
-  char peer_fingerprint[CORO_TLS_PEER_CERT_SHA256_CAPACITY];
-  tr_raft_node_id_t peer_node_id = 0u;
+static void side_on_state(void *user, cnet_connection conn,
+                          cnet_connection_state state,
+                          const cnet_error *error) {
+  tls_hs_side_t *side = (tls_hs_side_t *)user;
+  (void)error;
+  if (!side) return;
+  side->conn = conn;
+  side->has_conn = 1;
 
-  memset(&remainder, 0, sizeof(remainder));
-  if (coro_socket_tls_get_verified_peer_certificate_sha256(accepted, peer_fingerprint) != 0 ||
-      resolve_identity(env->identity, peer_fingerprint, &peer_node_id) != TURBO_OK) {
-    env->failed = 1;
-    env->done = 1;
-    coro_socket_destroy(accepted);
-    return;
+  if (state == CNET_CONNECTION_CONNECTED) {
+    char hex_buf[CNET_TLS_PEER_CERTIFICATE_SHA256_CAPACITY];
+    char fp_buf[96];
+    tr_raft_handshake_config_t hs_cfg;
+    uint8_t hello[TR_RAFT_HANDSHAKE_PACKET_SIZE];
+    size_t hello_size = 0u;
+
+    memset(hex_buf, 0, sizeof(hex_buf));
+    if (cnet_tls_peer_certificate_sha256(side->client, conn, hex_buf) != SALTS_OK) {
+      side->failed = 1;
+      side->done = 1;
+      (void)cnet_close(side->client, conn);
+      return;
+    }
+    snprintf(fp_buf, sizeof(fp_buf), "sha256:%s", hex_buf);
+    if (strcmp(fp_buf, side->expected_peer_fp) != 0) {
+      side->failed = 1;
+      side->done = 1;
+      (void)cnet_close(side->client, conn);
+      return;
+    }
+
+    fill_raft_handshake_config(&hs_cfg, side->local_node_id);
+    if (tr_raft_handshake_exchange_create(&hs_cfg, side->expected_peer_node_id,
+                                          &side->exchange) != SALTS_OK ||
+        tr_raft_handshake_exchange_start(side->exchange, hello, sizeof(hello),
+                                         &hello_size) != SALTS_OK ||
+        send_copied(side->client, conn, hello, hello_size) != SALTS_OK ||
+        cnet_receive(side->client, conn, 8u) != SALTS_OK) {
+      side->failed = 1;
+      side->done = 1;
+      (void)cnet_close(side->client, conn);
+      return;
+    }
+  } else if (state == CNET_CONNECTION_CLOSED ||
+             state == CNET_CONNECTION_FAILED) {
+    side->closed = 1;
+    if (!side->done) {
+      side->failed = 1;
+      side->done = 1;
+    }
   }
-  memset(&handshake, 0, sizeof(handshake));
-  fill_raft_handshake_config(&raft_config, 1u);
-  handshake.handshake = &raft_config;
-  handshake.timeout_ms = 5000u;
-  handshake.resolve_peer_identity = resolve_identity;
-  handshake.identity_context = env->identity;
-  if (tr_raft_coronet_handshake_exchange(accepted, &handshake, &env->result, &remainder) !=
-          TURBO_OK ||
-      !env->result.complete) {
-    env->failed = 1;
-  }
-  tr_raft_coronet_receive_remainder_release(&remainder);
-  coro_socket_destroy(accepted);
-  env->done = 1;
 }
 
-static void server_handler(coro_socket_t *client, void *arg) {
-  run_server_handshake((handshake_env_t *)arg, client);
-}
+static void side_on_receive(void *user, cnet_connection conn,
+                            const cnet_receive_view *view) {
+  tls_hs_side_t *side = (tls_hs_side_t *)user;
+  size_t consumed = 0u;
+  uint8_t reply[TR_RAFT_HANDSHAKE_PACKET_SIZE];
+  size_t reply_size = 0u;
+  tr_raft_handshake_exchange_state_t ex_state = TR_RAFT_HANDSHAKE_EXCHANGE_NEW;
 
-static void server_coro(coro_t *co, void *arg) {
-  handshake_env_t *env = (handshake_env_t *)arg;
-  coro_socket_t *listener = NULL;
-  turbo_tls_server_config_t tls;
-  char cert_path[256];
-  char key_path[256];
-  char ca_path[256];
-
-  listener = coro_socket_create(env->ctx, CORO_SOCKET_TLS);
-  if (!listener) {
-    env->failed = 1;
-    env->done = 1;
+  if (!side || !side->exchange || !view || side->done) return;
+  if (tr_raft_handshake_exchange_feed(side->exchange,
+                                      (const uint8_t *)view->data, view->size,
+                                      &consumed, reply, sizeof(reply),
+                                      &reply_size) != SALTS_OK) {
+    side->failed = 1;
+    side->done = 1;
+    (void)cnet_close(side->client, conn);
     return;
   }
-  memset(&tls, 0, sizeof(tls));
-  tls.size = sizeof(tls);
-  snprintf(cert_path, sizeof(cert_path), "%s/node1.crt", M3TLS_DIR);
-  tls.cert_file = cert_path;
-  snprintf(key_path, sizeof(key_path), "%s/node1.key", M3TLS_DIR);
-  tls.key_file = key_path;
-  snprintf(ca_path, sizeof(ca_path), "%s/m3ca.crt", M3TLS_DIR);
-  tls.ca_file = ca_path;
-  tls.client_auth = TURBO_TLS_CLIENT_AUTH_REQUIRED;
-  if (coro_socket_set_tls_server_config(listener, &tls) != 0 ||
-      coro_socket_listen_on(listener, "127.0.0.1", env->port, server_handler, env) != 0) {
-    env->failed = 1;
-    env->done = 1;
-    coro_socket_destroy(listener);
-    return;
+  if (reply_size > 0u) {
+    if (send_copied(side->client, conn, reply, reply_size) != SALTS_OK) {
+      side->failed = 1;
+      side->done = 1;
+      (void)cnet_close(side->client, conn);
+      return;
+    }
   }
-  env->listener = listener;
-  /* keep the listener alive; accept happens via the handler */
-}
-
-static void client_coro(coro_t *co, void *arg) {
-  handshake_env_t *env = (handshake_env_t *)arg;
-  coro_socket_t *socket = NULL;
-  turbo_tls_client_config_t tls;
-  tr_raft_coronet_handshake_config_t handshake;
-  tr_raft_handshake_config_t raft_config;
-  tr_raft_coronet_receive_remainder_t remainder;
-  char peer_fingerprint[CORO_TLS_PEER_CERT_SHA256_CAPACITY];
-  tr_raft_node_id_t peer_node_id = 0u;
-  char cert_path[256];
-  char key_path[256];
-  char ca_path[256];
-
-  memset(&remainder, 0, sizeof(remainder));
-  socket = coro_socket_create(env->ctx, CORO_SOCKET_TLS);
-  if (!socket) {
-    env->failed = 1;
-    env->done = 1;
-    return;
+  (void)tr_raft_handshake_exchange_get_state(side->exchange, &ex_state);
+  if (ex_state == TR_RAFT_HANDSHAKE_EXCHANGE_COMPLETE) {
+    if (tr_raft_handshake_exchange_get_result(side->exchange, &side->result) != SALTS_OK ||
+        !side->result.complete) {
+      side->failed = 1;
+    }
+    side->done = 1;
+  } else if (ex_state == TR_RAFT_HANDSHAKE_EXCHANGE_FAULTED) {
+    side->failed = 1;
+    side->done = 1;
+    (void)cnet_close(side->client, conn);
   }
-  memset(&tls, 0, sizeof(tls));
-  snprintf(cert_path, sizeof(cert_path), "%s/node2.crt", M3TLS_DIR);
-  tls.cert_file = cert_path;
-  snprintf(key_path, sizeof(key_path), "%s/node2.key", M3TLS_DIR);
-  tls.key_file = key_path;
-  snprintf(ca_path, sizeof(ca_path), "%s/m3ca.crt", M3TLS_DIR);
-  tls.ca_file = ca_path;
-  tls.verify_peer = 1;
-  if (coro_socket_set_tls_client_config(socket, &tls) != 0 ||
-      coro_socket_connect(socket, "127.0.0.1", env->port) != 0) {
-    env->failed = 1;
-    env->done = 1;
-    coro_socket_destroy(socket);
-    return;
+  if (!side->done) {
+    (void)cnet_receive(side->client, conn, 1u);
   }
-  if (coro_socket_tls_get_verified_peer_certificate_sha256(socket, peer_fingerprint) != 0 ||
-      resolve_identity(env->identity, peer_fingerprint, &peer_node_id) != TURBO_OK) {
-    env->failed = 1;
-    env->done = 1;
-    coro_socket_destroy(socket);
-    return;
-  }
-  memset(&handshake, 0, sizeof(handshake));
-  fill_raft_handshake_config(&raft_config, 2u);
-  handshake.handshake = &raft_config;
-  handshake.timeout_ms = 5000u;
-  handshake.resolve_peer_identity = resolve_identity;
-  handshake.identity_context = env->identity;
-  if (tr_raft_coronet_handshake_exchange(socket, &handshake, &env->result, &remainder) !=
-          TURBO_OK ||
-      !env->result.complete) {
-    env->failed = 1;
-  }
-  tr_raft_coronet_receive_remainder_release(&remainder);
-  coro_socket_destroy(socket);
-  env->done = 1;
 }
 
 static void test_tls_handshake_completes(void) {
   char ca_path[256];
-  char cert_path[256];
-  char key_path[256];
-  tr_raft_coronet_identity_entry_t entries[2];
-  tr_raft_coronet_identity_registry_t *identity = NULL;
-  handshake_env_t server_env;
-  handshake_env_t client_env;
-  coro_context_t *ctx = NULL;
+  char node1_cert[256];
+  char node1_key[256];
+  char node2_cert[256];
+  char node2_key[256];
+  cnet_client_config cnet_cfg;
+  cnet_client server_cnet;
+  cnet_client client_cnet;
+  cnet_listener_config l_cfg;
+  cnet_listener listener;
+  cnet_tls_server_config server_tls_cfg;
+  cnet_tls_server server_tls;
+  cnet_tls_client_config client_tls_cfg;
+  cnet_tls_client client_tls;
+  cnet_connect_options connect_opts;
+  cnet_observer server_obs;
+  cnet_observer client_obs;
+  tls_hs_side_t server_side;
+  tls_hs_side_t client_side;
+  cnet_connection client_conn = {0};
+  int accepted = 0;
+  uint64_t deadline;
 
-  snprintf(ca_path, sizeof(ca_path), "%s/m3ca.crt", M3TLS_DIR);
-  snprintf(cert_path, sizeof(cert_path), "%s/node1.crt", M3TLS_DIR);
-  snprintf(key_path, sizeof(key_path), "%s/node1.key", M3TLS_DIR);
-  (void)_putenv_s("TURBONET_TLS_CA_FILE", ca_path);
-  (void)_putenv_s("TURBONET_TLS_CERT_FILE", cert_path);
-  (void)_putenv_s("TURBONET_TLS_KEY_FILE", key_path);
+  snprintf(ca_path, sizeof(ca_path), "%s/m3ca.crt", M3_TEST_TLS_DIR);
+  snprintf(node1_cert, sizeof(node1_cert), "%s/node1.crt", M3_TEST_TLS_DIR);
+  snprintf(node1_key, sizeof(node1_key), "%s/node1.key", M3_TEST_TLS_DIR);
+  snprintf(node2_cert, sizeof(node2_cert), "%s/node2.crt", M3_TEST_TLS_DIR);
+  snprintf(node2_key, sizeof(node2_key), "%s/node2.key", M3_TEST_TLS_DIR);
 
-  memset(entries, 0, sizeof(entries));
-  strcpy(entries[0].certificate_sha256,
-         "sha256:a9a12784e612bd3ced3dbc4ec6b9f1f58b84a4592650fda8be88f5d777f49800");
-  entries[0].node_id = 1u;
-  strcpy(entries[1].certificate_sha256,
-         "sha256:66a4ee96d3c72dacc600ecda40ff0d3a308e2bf06a1ff2d45e74d36d88e7f465");
-  entries[1].node_id = 2u;
-  check_int_eq(TURBO_OK, tr_raft_coronet_identity_registry_create(entries, 2u, &identity));
+  memset(&server_cnet, 0, sizeof(server_cnet));
+  memset(&client_cnet, 0, sizeof(client_cnet));
+  memset(&listener, 0, sizeof(listener));
+  memset(&server_tls, 0, sizeof(server_tls));
+  memset(&client_tls, 0, sizeof(client_tls));
+  memset(&cnet_cfg, 0, sizeof(cnet_cfg));
+  cnet_cfg.backend = default_io_backend();
+  cnet_cfg.connection_capacity = 8u;
+  cnet_cfg.command_capacity = 64u;
+  cnet_cfg.request_capacity = 64u;
+  cnet_cfg.completion_batch_capacity = 32u;
+  cnet_cfg.event_capacity = 64u;
+  cnet_cfg.max_send_bytes = TR_RAFT_TRANSPORT_MAX_PACKET_SIZE;
+  cnet_cfg.receive_buffer_bytes = 65536u;
+  cnet_cfg.tls_io_buffer_bytes = 65536u;
+  cnet_cfg.connect_timeout_ms = 5000u;
+  cnet_cfg.write_timeout_ms = 5000u;
+  cnet_cfg.tls_handshake_timeout_ms = 5000u;
+  check_equal(SALTS_OK, cnet_client_init(&server_cnet, &cnet_cfg));
+  check_equal(SALTS_OK, cnet_client_init(&client_cnet, &cnet_cfg));
 
-  memset(&server_env, 0, sizeof(server_env));
-  memset(&client_env, 0, sizeof(client_env));
-  ctx = coro_context_create(NULL);
-  check_not_null(ctx);
-  server_env.ctx = ctx;
-  client_env.ctx = ctx;
-  server_env.port = 18443;
-  client_env.port = 18443;
-  server_env.identity = identity;
-  client_env.identity = identity;
+  memset(&server_tls_cfg, 0, sizeof(server_tls_cfg));
+  server_tls_cfg.size = sizeof(server_tls_cfg);
+  server_tls_cfg.cert_file = node1_cert;
+  server_tls_cfg.key_file = node1_key;
+  server_tls_cfg.ca_file = ca_path;
+  server_tls_cfg.client_auth = CNET_TLS_CLIENT_AUTH_REQUIRED;
+  server_tls_cfg.security_profile = CNET_TLS_SECURITY_PROFILE_STANDARD;
+  server_tls_cfg.minimum_version = CNET_TLS_PROTOCOL_VERSION_1_3;
+  server_tls_cfg.maximum_version = CNET_TLS_PROTOCOL_VERSION_1_3;
+  check_equal(SALTS_OK, cnet_tls_server_init(&server_tls, &server_tls_cfg));
 
-  {
-    int ss = coro_context_spawn(ctx, server_coro, &server_env);
-    int cs = coro_context_spawn(ctx, client_coro, &client_env);
-    check_int_eq(0, ss);
-    check_int_eq(0, cs);
+  memset(&client_tls_cfg, 0, sizeof(client_tls_cfg));
+  client_tls_cfg.size = sizeof(client_tls_cfg);
+  client_tls_cfg.cert_file = node2_cert;
+  client_tls_cfg.key_file = node2_key;
+  client_tls_cfg.ca_file = ca_path;
+  client_tls_cfg.server_name = "localhost";
+  client_tls_cfg.security_profile = CNET_TLS_SECURITY_PROFILE_STANDARD;
+  client_tls_cfg.minimum_version = CNET_TLS_PROTOCOL_VERSION_1_3;
+  client_tls_cfg.maximum_version = CNET_TLS_PROTOCOL_VERSION_1_3;
+  check_equal(SALTS_OK, cnet_tls_client_init(&client_tls, &client_tls_cfg));
+
+  memset(&l_cfg, 0, sizeof(l_cfg));
+  l_cfg.backend = default_io_backend();
+  l_cfg.host = "127.0.0.1";
+  l_cfg.port = 18443u;
+  l_cfg.backlog = 8u;
+  check_equal(SALTS_OK, cnet_listener_init(&listener, &l_cfg));
+
+  memset(&server_side, 0, sizeof(server_side));
+  server_side.client = &server_cnet;
+  server_side.local_node_id = 1u;
+  server_side.expected_peer_node_id = 2u;
+  server_side.expected_peer_fp = k_node2_fp;
+
+  memset(&client_side, 0, sizeof(client_side));
+  client_side.client = &client_cnet;
+  client_side.local_node_id = 2u;
+  client_side.expected_peer_node_id = 1u;
+  client_side.expected_peer_fp = k_node1_fp;
+
+  memset(&server_obs, 0, sizeof(server_obs));
+  server_obs.user = &server_side;
+  server_obs.on_state = side_on_state;
+  server_obs.on_receive = side_on_receive;
+  server_obs.on_send = side_on_send;
+
+  memset(&client_obs, 0, sizeof(client_obs));
+  client_obs.user = &client_side;
+  client_obs.on_state = side_on_state;
+  client_obs.on_receive = side_on_receive;
+  client_obs.on_send = side_on_send;
+
+  memset(&connect_opts, 0, sizeof(connect_opts));
+  connect_opts.uri = "tls://127.0.0.1:18443";
+  connect_opts.observer = client_obs;
+  connect_opts.tls_client = &client_tls;
+  check_equal(SALTS_OK, cnet_connect(&client_cnet, &connect_opts, &client_conn));
+
+  deadline = monotonic_ms() + 10000u;
+  while (monotonic_ms() < deadline && (!server_side.done || !client_side.done)) {
+    size_t events = 0u;
+    (void)cnet_client_poll(&client_cnet, 1u, &events);
+    if (!accepted) {
+      cnet_connection server_conn = {0};
+      int rc = cnet_listener_accept_tls(&listener, &server_cnet, &server_tls,
+                                        &server_obs, &server_conn);
+      if (rc == SALTS_OK) {
+        accepted = 1;
+      }
+    }
+    (void)cnet_client_poll(&server_cnet, 5u, &events);
   }
-  for (int i = 0; i < 200000 && (!server_env.done || !client_env.done); i++) {
-    coro_context_run(ctx, TURBO_RUN_NOWAIT);
-  }
-  check_int_eq(0, server_env.failed);
-  check_int_eq(0, client_env.failed);
-  check_int_eq(1, server_env.done);
-  check_int_eq(1, client_env.done);
-  check_int_eq(1, server_env.result.complete);
-  check_int_eq(1, client_env.result.complete);
-  check_int_eq(2u, server_env.result.peer_node_id);
-  check_int_eq(1u, client_env.result.peer_node_id);
 
-  /* Stop the listener and drain the accept loop so context teardown is clean
-   * (otherwise destroy waits for the full shutdown drain window). */
-  if (server_env.listener) {
-    coro_socket_destroy(server_env.listener);
+  check_equal(1, accepted);
+  check_equal(0, server_side.failed);
+  check_equal(0, client_side.failed);
+  check_equal(1, server_side.done);
+  check_equal(1, client_side.done);
+  check_equal(1, server_side.result.complete);
+  check_equal(1, client_side.result.complete);
+  check_equal(2u, server_side.result.peer_node_id);
+  check_equal(1u, client_side.result.peer_node_id);
+
+  if (server_side.has_conn && !server_side.closed) {
+    (void)cnet_close(&server_cnet, server_side.conn);
   }
-  for (int i = 0; i < 100 && coro_context_alive(ctx); i++) {
-    coro_context_run(ctx, TURBO_RUN_NOWAIT);
+  if (client_side.has_conn && !client_side.closed) {
+    (void)cnet_close(&client_cnet, client_side.conn);
   }
-  coro_context_destroy(ctx);
-  tr_raft_coronet_identity_registry_destroy(identity);
+  deadline = monotonic_ms() + 2000u;
+  while (monotonic_ms() < deadline && (!server_side.closed || !client_side.closed)) {
+    size_t events = 0u;
+    (void)cnet_client_poll(&server_cnet, 5u, &events);
+    (void)cnet_client_poll(&client_cnet, 5u, &events);
+  }
+
+  if (server_side.exchange) tr_raft_handshake_exchange_destroy(server_side.exchange);
+  if (client_side.exchange) tr_raft_handshake_exchange_destroy(client_side.exchange);
+  (void)cnet_listener_close(&listener);
+  cnet_listener_destroy(&listener);
+  cnet_tls_client_destroy(&client_tls);
+  cnet_tls_server_destroy(&server_tls);
+  cnet_client_destroy(&client_cnet);
+  cnet_client_destroy(&server_cnet);
 }
 
 spec("m3 raft tls handshake") {
-  describe("CoroNet TLS peer handshake") {
-    it("completes HELLO/ACK with fingerprint-based identity (mTLS)") {
+  describe("CNet mTLS 1.3 + TurboRaft peer handshake") {
+    it("completes HELLO/ACK with verified leaf SHA-256 fingerprint pinning (mTLS)") {
       test_tls_handshake_completes();
     }
   }

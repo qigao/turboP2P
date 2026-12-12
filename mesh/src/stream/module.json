@@ -1,0 +1,321 @@
+{
+  "targets": {
+    "mesh_stream_codec": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_codec.c"
+        ]
+      }
+    },
+    "mesh_stream_session": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_codec"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_session.c"
+        ]
+      }
+    },
+    "mesh_stream_transport": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_session"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_transport.c"
+        ]
+      }
+    },
+    "mesh_stream_channel": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_transport"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_channel.c"
+        ]
+      }
+    },
+    "mesh_stream_registry": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_channel"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_registry.c"
+        ]
+      }
+    },
+    "mesh_stream_bind": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_crypto",
+          "mesh_stream_codec"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_bind.c"
+        ]
+      }
+    },
+    "mesh_stream_mgmt_ticket": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_dispatch",
+          "mesh_stream_bind"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_mgmt_ticket.c"
+        ]
+      }
+    },
+    "mesh_stream_data": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_data.c"
+        ]
+      }
+    },
+    "mesh_stream_live": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_live.c"
+        ]
+      }
+    },
+    "mesh_stream_live_hls": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_live_hls.c"
+        ]
+      }
+    },
+    "mesh_stream_media_pull": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_media_index"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_media_pull.c"
+        ]
+      }
+    },
+    "mesh_stream_source_selector": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_data"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_source_selector.c"
+        ]
+      }
+    },
+    "mesh_stream_multisource": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_source_selector"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_multisource.c"
+        ]
+      }
+    },
+    "mesh_stream_media_pull_multisource": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_media_pull",
+          "mesh_stream_multisource"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_media_pull_multisource.c"
+        ]
+      }
+    },
+    "mesh_stream_discovery": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_service_record"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_discovery.c"
+        ]
+      }
+    },
+    "mesh_stream_qos": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_flow_ruleset"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_qos.c"
+        ]
+      }
+    },
+    "mesh_stream_coronet_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_cnet_conn",
+          "mesh_stream_bind",
+          "mesh_stream_registry"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_coronet_adapter.c"
+        ]
+      }
+    },
+    "mesh_stream_kcp_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_live",
+          "cnet",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_kcp_adapter.c"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,354 @@
+{
+  "targets": {
+    "salts_ice": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../salts-net/ice/include"
+        ],
+        "deps": [
+          "cnet",
+          "cmeta_cmeta",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": ["windows"]
+          },
+          "public": {
+            "libs": ["ws2_32", "iphlpapi", "psapi"]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "../../salts-net/ice/src/ice_cnet_datagram.c",
+          "../../salts-net/ice/src/salts_stun.c",
+          "../../salts-net/ice/src/stun_request.c",
+          "../../salts-net/ice/src/salts_ice.c",
+          "../../salts-net/ice/src/salts_turn.c"
+        ]
+      }
+    },
+    "flowmq": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../flowmq/flowmq/include",
+          "$builddir/generated/flowmq"
+        ],
+        "deps": [
+          "salts",
+          "data_bind"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "../../flowmq/flowmq/src/protocol",
+          "../../flowmq/flowmq/src/protocol/stream",
+          "../../flowmq/flowmq/src/core/pattern",
+          "../../flowmq/flowmq/src/core/session",
+          "../../flowmq/flowmq/src/transport/cnet",
+          "../../flowmq/flowmq/src/runtime"
+        ],
+        "deps": [
+          "cmeta_cstl",
+          "cmeta_cmeta",
+          "cnet",
+          "native_io",
+          "llhttp",
+          "gmssl"
+        ]
+      },
+      "preTasks": [
+        {
+          "name": "flowmq_media_provider_schema",
+          "tool": "salts-idlc",
+          "inputs": [
+            "../../flowmq/flowmq/extensions/media_provider/schema/flowmq_media_provider_v1.schema",
+            "${envPath:SALTS_UTILS_ROOT}/bin/salts-idlc${host:exe}"
+          ],
+          "outputs": [
+            "$builddir/generated/flowmq/flowmq_media_provider_v1.h"
+          ],
+          "args": [
+            "$root/../flowmq/flowmq/extensions/media_provider/schema/flowmq_media_provider_v1.schema",
+            "--lang",
+            "c",
+            "--binary-codec",
+            "--output",
+            "$builddir/generated/flowmq/flowmq_media_provider_v1.h"
+          ]
+        }
+      ],
+      "sources": {
+        "files": [
+          "../../flowmq/flowmq/src/protocol/flowmq_esb.c",
+          "../../flowmq/flowmq/src/protocol/flowmq_protocol.c",
+          "../../flowmq/flowmq/src/protocol/flowmq_protocol_catalog.c",
+          "../../flowmq/flowmq/src/protocol/flowmq_security.c",
+          "../../flowmq/flowmq/src/protocol/stream/flowmq_stream_decoder.c",
+          "../../flowmq/flowmq/src/core/flowmq_core.c",
+          "../../flowmq/flowmq/src/core/pattern/flowmq_pattern.c",
+          "../../flowmq/flowmq/src/core/pattern/flowmq_pattern_state.c",
+          "../../flowmq/flowmq/src/core/pattern/flowmq_subscription_set.c",
+          "../../flowmq/flowmq/src/core/session/flowmq_flow_control.c",
+          "../../flowmq/flowmq/src/security/flowmq_tls_identity_map.c",
+          "../../flowmq/flowmq/src/transport/flowmq_transport.c",
+          "../../flowmq/flowmq/src/transport/cnet/flowmq_cnet_transport.c",
+          "../../flowmq/flowmq/src/transport/cnet/flowmq_cnet_websocket.c",
+          "../../flowmq/flowmq/src/transport/cnet/flowmq_destination.c",
+          "../../flowmq/flowmq/src/runtime/flowmq_owner.c",
+          "../../flowmq/flowmq/src/runtime/flowmq_owner_batch.c",
+          "../../flowmq/flowmq/src/runtime/flowmq_peer_state.c",
+          "../../flowmq/flowmq/src/runtime/flowmq_socket.c",
+          "../../flowmq/flowmq/src/runtime/flowmq_socket_option.c",
+          "../../flowmq/flowmq/extensions/media_provider/src/flowmq_media_provider.c"
+        ]
+      }
+    },
+    "turboraft_core": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "salts"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "../../turboraft/raft/src/core",
+          "$builddir/generated/turboraft/wire"
+        ],
+        "deps": [
+          "cmeta_cstl",
+          "cserde",
+          "data_bind"
+        ]
+      },
+      "preTasks": [
+        {
+          "name": "turboraft_wire_schema",
+          "tool": "salts-idlc",
+          "inputs": [
+            "../../turboraft/schema/turboraft_wire.schema",
+            "${envPath:SALTS_UTILS_ROOT}/bin/salts-idlc${host:exe}"
+          ],
+          "outputs": [
+            "$builddir/generated/turboraft/wire/turboraft_wire_tbe.h",
+            "$builddir/generated/turboraft/wire/turboraft_wire_tbe.c"
+          ],
+          "args": [
+            "$root/../turboraft/schema/turboraft_wire.schema",
+            "--lang",
+            "c",
+            "--binary-codec",
+            "--output",
+            "$builddir/generated/turboraft/wire/turboraft_wire_tbe.h",
+            "--source-output",
+            "$builddir/generated/turboraft/wire/turboraft_wire_tbe.c"
+          ]
+        }
+      ],
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/core/raft_core.c",
+          "../../turboraft/raft/src/core/raft_configuration.c",
+          "../../turboraft/raft/src/core/raft_membership.c",
+          "../../turboraft/raft/src/core/raft_membership_transition.c",
+          "../../turboraft/raft/src/core/raft_peer_set.c",
+          "../../turboraft/raft/src/core/raft_log.c",
+          "../../turboraft/raft/src/runtime/raft_runtime.c",
+          "../../turboraft/raft/src/runtime/raft_apply_runtime.c",
+          "../../turboraft/raft/src/wire/raft_wire_codec.c",
+          "$builddir/generated/turboraft/wire/turboraft_wire_tbe.c"
+        ]
+      }
+    },
+    "turboraft_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "turboraft_core"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/service/raft_service.c"
+        ]
+      }
+    },
+    "turboraft_wal_storage": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "turboraft_core"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts",
+          "salts_crypto",
+          "xxhash"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/storage/raft_wal_storage.c"
+        ]
+      }
+    },
+    "turboraft_cnet": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "turboraft_core",
+          "cnet"
+        ]
+      },
+      "private": {
+        "deps": [
+          "cmeta_cstl",
+          "cmeta_cmeta"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/transport/raft_cnet_peer.c",
+          "../../turboraft/raft/src/transport/raft_group_queue.c",
+          "../../turboraft/raft/src/transport/raft_transport.c",
+          "../../turboraft/raft/src/transport/raft_peer_handshake.c"
+        ]
+      }
+    },
+    "turboraft_snapshot_sender": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "turboraft_core"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/snapshot/raft_snapshot_sender.c"
+        ]
+      }
+    },
+    "turboraft_snapshot_receiver": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "turboraft_core"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/snapshot/raft_snapshot_receiver.c"
+        ]
+      }
+    },
+    "turboraft_snapshot_manager": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "turboraft_cnet",
+          "turboraft_snapshot_sender"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "../../turboraft/raft/src/service"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/service/raft_snapshot_manager.c",
+          "../../turboraft/raft/src/service/raft_snapshot_peer.c",
+          "../../turboraft/raft/src/service/raft_snapshot_coordinator.c"
+        ]
+      }
+    },
+    "turboraft_data_stream": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "turboraft_core"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/stream/raft_data_stream.c"
+        ]
+      }
+    },
+    "turboraft_multicore": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../turboraft/raft/include"
+        ],
+        "deps": [
+          "turboraft_service"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../../turboraft/raft/src/runtime/raft_multicore.c"
+        ]
+      }
+    }
+  }
+}

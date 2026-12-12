@@ -7,7 +7,7 @@
 #define P2P_PEER_H
 
 #include "types.h"
-#include <CoroNet/turbo_callbacks.h>
+#include "p2p_cnet_runtime.h"
 #include <stdbool.h>
 
 typedef struct p2p_private_key_operation_s p2p_private_key_operation_t;
@@ -78,7 +78,7 @@ int p2p_peer_id_cmp(const p2p_peer_t *a, const p2p_peer_t *b);
  */
 int p2p_peer_start_handshake(p2p_peer_t *peer);
 
-int p2p_peer_stream_recv(void *handle, const mem_slice_t *slice, void *peer_ctx);
+int p2p_peer_stream_recv(void *handle, const p2p_stream_slice_t *slice, void *peer_ctx);
 void p2p_peer_stream_close(void *handle);
 void p2p_peer_stream_connect(void *handle, int status, void *arg);
 

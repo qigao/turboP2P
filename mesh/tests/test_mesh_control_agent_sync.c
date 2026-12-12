@@ -1,4 +1,5 @@
 #include "mesh_control_agent_sync.h"
+#include "mesh_control_observation.h"
 #include "tinytest.h"
 
 #include <string.h>
@@ -34,18 +35,18 @@ static void make_hello(mesh_control_agent_sync_message_v1_t *message,
   fill_bytes(hello->nonce, sizeof(hello->nonce), 0x50u);
   fill_bytes(hello->tls_certificate_sha256,
              sizeof(hello->tls_certificate_sha256), 0x70u);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
+  check_equal(mesh_mgmt_ed25519_public_from_private(
                    TEST_PRIVATE_KEY, hello->management_public_key),
                MESH_MGMT_CRYPTO_OK);
-  check_int_eq(mesh_control_agent_sync_hello_sign_v1(
+  check_equal(mesh_control_agent_sync_hello_sign_v1(
                    message, TEST_PRIVATE_KEY, hello),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_int_eq(mesh_control_agent_sync_hello_encode_v1(
+  check_equal(mesh_control_agent_sync_hello_encode_v1(
                    hello, payload,
                    MESH_CONTROL_AGENT_SYNC_HELLO_PAYLOAD_SIZE_V1,
                    &payload_size),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_uint_eq(payload_size, MESH_CONTROL_AGENT_SYNC_HELLO_PAYLOAD_SIZE_V1);
+  check_equal(payload_size, MESH_CONTROL_AGENT_SYNC_HELLO_PAYLOAD_SIZE_V1);
 }
 
 static void make_policy(
@@ -81,20 +82,20 @@ static void test_signed_hello_round_trips_and_verifies(void) {
   size_t frame_size = 0u;
 
   make_hello(&message, &hello, payload);
-  check_int_eq(mesh_control_agent_sync_encode_v1(
+  check_equal(mesh_control_agent_sync_encode_v1(
                    &message, frame, sizeof(frame), &frame_size),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_uint_eq(frame_size, sizeof(frame));
-  check_int_eq(mesh_control_agent_sync_decode_v1(frame, frame_size, &decoded),
+  check_equal(frame_size, sizeof(frame));
+  check_equal(mesh_control_agent_sync_decode_v1(frame, frame_size, &decoded),
                MESH_CONTROL_AGENT_SYNC_OK);
-  check_mem_eq(decoded.node_id, message.node_id, sizeof(message.node_id));
-  check_mem_eq(decoded.session_id, message.session_id,
+  check_equal(decoded.node_id, message.node_id, sizeof(message.node_id));
+  check_equal(decoded.session_id, message.session_id,
                sizeof(message.session_id));
-  check_int_eq(mesh_control_agent_sync_hello_decode_v1(
+  check_equal(mesh_control_agent_sync_hello_decode_v1(
                    decoded.payload, decoded.payload_size, &decoded_hello),
                MESH_CONTROL_AGENT_SYNC_OK);
   make_policy(&policy, &decoded, &decoded_hello);
-  check_int_eq(mesh_control_agent_sync_hello_verify_v1(
+  check_equal(mesh_control_agent_sync_hello_verify_v1(
                    &decoded, &decoded_hello, &policy),
                MESH_CONTROL_AGENT_SYNC_OK);
 }
@@ -108,17 +109,17 @@ static void test_hello_rejects_tls_identity_and_registry_mismatch(void) {
   make_hello(&message, &hello, payload);
   make_policy(&policy, &message, &hello);
   policy.actual_tls_certificate_sha256[0] ^= 1u;
-  check_int_eq(mesh_control_agent_sync_hello_verify_v1(
+  check_equal(mesh_control_agent_sync_hello_verify_v1(
                    &message, &hello, &policy),
                MESH_CONTROL_AGENT_SYNC_AUTH_FAILED);
   make_policy(&policy, &message, &hello);
   policy.expected_node_id[0] ^= 1u;
-  check_int_eq(mesh_control_agent_sync_hello_verify_v1(
+  check_equal(mesh_control_agent_sync_hello_verify_v1(
                    &message, &hello, &policy),
                MESH_CONTROL_AGENT_SYNC_AUTH_FAILED);
   make_policy(&policy, &message, &hello);
   policy.minimum_certificate_serial = 8u;
-  check_int_eq(mesh_control_agent_sync_hello_verify_v1(
+  check_equal(mesh_control_agent_sync_hello_verify_v1(
                    &message, &hello, &policy),
                MESH_CONTROL_AGENT_SYNC_AUTH_FAILED);
 }
@@ -132,12 +133,12 @@ static void test_hello_rejects_expiry_and_signature_tampering(void) {
   make_hello(&message, &hello, payload);
   make_policy(&policy, &message, &hello);
   policy.now_ms = hello.expires_at_ms;
-  check_int_eq(mesh_control_agent_sync_hello_verify_v1(
+  check_equal(mesh_control_agent_sync_hello_verify_v1(
                    &message, &hello, &policy),
                MESH_CONTROL_AGENT_SYNC_EXPIRED);
   make_policy(&policy, &message, &hello);
   hello.signature[0] ^= 1u;
-  check_int_eq(mesh_control_agent_sync_hello_verify_v1(
+  check_equal(mesh_control_agent_sync_hello_verify_v1(
                    &message, &hello, &policy),
                MESH_CONTROL_AGENT_SYNC_AUTH_FAILED);
 }
@@ -159,16 +160,16 @@ static void test_command_requires_both_fencing_generations(void) {
   fill_bytes(message.node_id, sizeof(message.node_id), 0x10u);
   fill_bytes(message.session_id, sizeof(message.session_id), 0x40u);
   fill_bytes(message.message_id, sizeof(message.message_id), 0x60u);
-  check_int_eq(mesh_control_agent_sync_encode_v1(
+  check_equal(mesh_control_agent_sync_encode_v1(
                    &message, output, sizeof(output), &output_size),
                MESH_CONTROL_AGENT_SYNC_OK);
   message.session_generation = 0u;
-  check_int_eq(mesh_control_agent_sync_encode_v1(
+  check_equal(mesh_control_agent_sync_encode_v1(
                    &message, output, sizeof(output), &output_size),
                MESH_CONTROL_AGENT_SYNC_INVALID_ARG);
   message.session_generation = 4u;
   message.lease_generation = 0u;
-  check_int_eq(mesh_control_agent_sync_encode_v1(
+  check_equal(mesh_control_agent_sync_encode_v1(
                    &message, output, sizeof(output), &output_size),
                MESH_CONTROL_AGENT_SYNC_INVALID_ARG);
 }
@@ -183,12 +184,78 @@ static void test_frame_tampering_is_detected(void) {
   size_t frame_size = 0u;
 
   make_hello(&message, &hello, payload);
-  check_int_eq(mesh_control_agent_sync_encode_v1(
+  check_equal(mesh_control_agent_sync_encode_v1(
                    &message, frame, sizeof(frame), &frame_size),
                MESH_CONTROL_AGENT_SYNC_OK);
   frame[frame_size - 1u] ^= 1u;
-  check_int_eq(mesh_control_agent_sync_decode_v1(frame, frame_size, &decoded),
+  check_equal(mesh_control_agent_sync_decode_v1(frame, frame_size, &decoded),
                MESH_CONTROL_AGENT_SYNC_DIGEST_MISMATCH);
+}
+
+static void test_observations_are_canonical_and_sync_fenced(void) {
+  mesh_control_observation_v1_t observation;
+  mesh_control_observation_v1_t decoded_observation;
+  mesh_control_agent_sync_message_v1_t message;
+  mesh_control_agent_sync_message_v1_t decoded_message;
+  uint8_t payload[MESH_CONTROL_TERMINAL_OBSERVATION_SIZE_V1];
+  uint8_t frame[MESH_CONTROL_AGENT_SYNC_HEADER_SIZE_V1 +
+                MESH_CONTROL_TERMINAL_OBSERVATION_SIZE_V1];
+  size_t payload_size = 0u;
+  size_t frame_size = 0u;
+
+  memset(&observation, 0, sizeof(observation));
+  observation.kind = MESH_CONTROL_OBSERVATION_EXECUTION_TERMINAL;
+  observation.value.terminal.generation = 11u;
+  observation.value.terminal.observed_at_ms = 1200u;
+  fill_bytes(observation.value.terminal.operation.operation_id,
+             MESH_CONTROL_ID_SIZE, 0x10u);
+  fill_bytes(observation.value.terminal.operation.request_id,
+             MESH_CONTROL_ID_SIZE, 0x20u);
+  fill_bytes(observation.value.terminal.operation.message_id,
+             MESH_CONTROL_ID_SIZE, 0x30u);
+  fill_bytes(observation.value.terminal.operation.resource_id,
+             MESH_CONTROL_DIGEST_SIZE, 0x40u);
+  fill_bytes(observation.value.terminal.operation.desired_digest,
+             MESH_CONTROL_DIGEST_SIZE, 0x60u);
+  observation.value.terminal.operation.resource_kind =
+      MESH_CONTROL_RESOURCE_FUNCTION;
+  observation.value.terminal.operation.action = MESH_CONTROL_DESIRED_APPLY;
+  observation.value.terminal.operation.state = MESH_CONTROL_OPERATION_SUCCEEDED;
+  observation.value.terminal.operation.desired_epoch = 7u;
+  check_equal(mesh_control_observation_encode_v1(
+                   &observation, payload, sizeof(payload), &payload_size),
+               MESH_CONTROL_OK);
+  check_equal(payload_size, sizeof(payload));
+  check_equal(mesh_control_observation_decode_v1(
+                   payload, payload_size, &decoded_observation),
+               MESH_CONTROL_OK);
+  check_equal(decoded_observation.value.terminal.operation.message_id,
+               observation.value.terminal.operation.message_id,
+               MESH_CONTROL_ID_SIZE);
+
+  memset(&message, 0, sizeof(message));
+  message.kind = MESH_CONTROL_AGENT_SYNC_OBSERVATION;
+  message.session_generation = 4u;
+  message.request_token = 5u;
+  message.sent_at_ms = 6u;
+  message.payload = payload;
+  message.payload_size = payload_size;
+  fill_bytes(message.node_id, sizeof(message.node_id), 0x80u);
+  fill_bytes(message.session_id, sizeof(message.session_id), 0xa0u);
+  memcpy(message.message_id,
+         observation.value.terminal.operation.message_id,
+         sizeof(message.message_id));
+  check_equal(mesh_control_agent_sync_encode_v1(
+                   &message, frame, sizeof(frame), &frame_size),
+               MESH_CONTROL_AGENT_SYNC_OK);
+  check_equal(mesh_control_agent_sync_decode_v1(
+                   frame, frame_size, &decoded_message),
+               MESH_CONTROL_AGENT_SYNC_OK);
+  check_equal(decoded_message.kind, MESH_CONTROL_AGENT_SYNC_OBSERVATION);
+  message.session_generation = 0u;
+  check_equal(mesh_control_agent_sync_encode_v1(
+                   &message, frame, sizeof(frame), &frame_size),
+               MESH_CONTROL_AGENT_SYNC_INVALID_ARG);
 }
 
 spec("mesh agent Controller sync protocol") {
@@ -207,6 +274,9 @@ spec("mesh agent Controller sync protocol") {
     }
     it("detects frame payload tampering") {
       test_frame_tampering_is_detected();
+    }
+    it("encodes typed observations with online session fencing") {
+      test_observations_are_canonical_and_sync_fenced();
     }
   }
 }

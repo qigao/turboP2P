@@ -51,7 +51,7 @@ static void test_registry_and_digest_binding(void) {
   uint8_t digest[MESH_MGMT_EXECUTION_DIGEST_SIZE];
   uint8_t other_digest[MESH_MGMT_EXECUTION_DIGEST_SIZE];
 
-  check_int_eq(mesh_mgmt_execution_runner_module_digest_v1(
+  check_equal(mesh_mgmt_execution_runner_module_digest_v1(
                    MESH_TEST_EXECUTION_WASM, 1024u * 1024u, digest, NULL),
                MESH_MGMT_EXECUTION_RUNNER_OK);
   memset(&deployment, 0, sizeof(deployment));
@@ -60,16 +60,16 @@ static void test_registry_and_digest_binding(void) {
   memcpy(deployment.module_digest, digest, sizeof(digest));
   deployment.module_path = MESH_TEST_EXECUTION_WASM;
 
-  check_int_eq(mesh_mgmt_execution_runner_init_v1(&runner, 2u),
+  check_equal(mesh_mgmt_execution_runner_init_v1(&runner, 2u),
                MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_int_eq(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
+  check_equal(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
                MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_int_eq(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
+  check_equal(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
                MESH_MGMT_EXECUTION_RUNNER_OK);
   memcpy(other_digest, digest, sizeof(digest));
   other_digest[0] ^= 0xffu;
   memcpy(deployment.module_digest, other_digest, sizeof(other_digest));
-  check_int_eq(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
+  check_equal(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
                MESH_MGMT_EXECUTION_RUNNER_CONFLICT);
   mesh_mgmt_execution_runner_destroy_v1(&runner);
 }
@@ -82,7 +82,7 @@ static void test_runs_only_the_registered_digest(void) {
   mesh_mgmt_execution_runner_output_v1_t output;
   uint8_t digest[MESH_MGMT_EXECUTION_DIGEST_SIZE];
 
-  check_int_eq(mesh_mgmt_execution_runner_module_digest_v1(
+  check_equal(mesh_mgmt_execution_runner_module_digest_v1(
                    MESH_TEST_EXECUTION_WASM, 1024u * 1024u, digest, NULL),
                MESH_MGMT_EXECUTION_RUNNER_OK);
   memset(&deployment, 0, sizeof(deployment));
@@ -93,21 +93,21 @@ static void test_runs_only_the_registered_digest(void) {
   make_request(&request, deployment.deployment_id, digest);
   make_policy(&policy);
 
-  check_int_eq(mesh_mgmt_execution_runner_init_v1(&runner, 1u),
+  check_equal(mesh_mgmt_execution_runner_init_v1(&runner, 1u),
                MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_int_eq(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
+  check_equal(mesh_mgmt_execution_runner_register_v1(&runner, &deployment),
                MESH_MGMT_EXECUTION_RUNNER_OK);
   request.package_digest[0] ^= 0xffu;
-  check_int_eq(mesh_mgmt_execution_runner_run_v1(
+  check_equal(mesh_mgmt_execution_runner_run_v1(
                    &runner, &request, &policy, 1000u, NULL, &output),
                MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH);
   request.package_digest[0] ^= 0xffu;
-  check_int_eq(mesh_mgmt_execution_runner_run_v1(
+  check_equal(mesh_mgmt_execution_runner_run_v1(
                    &runner, &request, &policy, 1000u, NULL, &output),
                MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_int_eq(output.runtime_code, 0);
-  check_int_eq(output.guest_exit_code, 7);
-  check_uint_eq(output.invocations, 1u);
+  check_equal(output.runtime_code, 0);
+  check_equal(output.guest_exit_code, 7);
+  check_equal(output.invocations, 1u);
   mesh_mgmt_execution_runner_destroy_v1(&runner);
 }
 
@@ -124,9 +124,9 @@ static void test_rejects_capability_semantic_drift(void) {
   make_request(&request, deployment_id, digest);
   make_policy(&policy);
   policy.capabilities |= MESH_MGMT_EXECUTION_CAP_HTTP;
-  check_int_eq(mesh_mgmt_execution_runner_init_v1(&runner, 1u),
+  check_equal(mesh_mgmt_execution_runner_init_v1(&runner, 1u),
                MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_int_eq(mesh_mgmt_execution_runner_run_v1(
+  check_equal(mesh_mgmt_execution_runner_run_v1(
                    &runner, &request, &policy, 1000u, NULL, &output),
                MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
   mesh_mgmt_execution_runner_destroy_v1(&runner);

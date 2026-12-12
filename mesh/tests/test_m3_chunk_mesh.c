@@ -2,16 +2,17 @@
 
 #include "m3_chunk_mesh.h"
 #include "m3_store_node.h"
+#include <p2p.h>
 
-#include <CoroNet/turbo_coro_context.h>
-#include <turbo_thread.h>
+#include <core/clock.h>
+#include <threads/threads.h>
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
 #include <direct.h>
-#include <windows.h>
 #endif
 
 /* P4: authenticated chunk transport over p2p nodes. The gateway signs a
@@ -40,35 +41,79 @@ static const m3_chunk_capability_policy_v1_t TEST_POLICY = {
 static uint64_t g_now_ms(void) { return (uint64_t)time(NULL) * 1000u; }
 
 typedef struct {
-  p2p_node_t *node;
-  volatile LONG running;
-  HANDLE thread;
-} pump_ctx_t;
+  m3_store_node_v1_t *store;
+  const uint8_t *network_id;
+  const uint8_t *trusted_keys;
+  size_t trusted_key_count;
+  const uint8_t *gateway_public_key;
+  int port;
+  sync_mutex_t mutex;
+  sync_cond_t cond;
+  int ready;
+  int init_ok;
+  atomic_int stop;
+  sync_thread_t thread;
+} store_thread_ctx_t;
 
-static DWORD WINAPI pump_loop(LPVOID arg) {
-  pump_ctx_t *ctx = (pump_ctx_t *)arg;
-  while (InterlockedCompareExchange(&ctx->running, 0, 0) != 0) {
-    coro_context_run(p2p_get_loop(ctx->node), TURBO_RUN_NOWAIT);
-    turbo_sleep_ms(2);
+static void store_thread_entry(void *arg) {
+  store_thread_ctx_t *ctx = (store_thread_ctx_t *)arg;
+  p2p_node_t *store_node = NULL;
+  m3_chunk_mesh_service_v1_t service;
+  int ok = 0;
+
+  memset(&service, 0, sizeof(service));
+  store_node = p2p_create("127.0.0.1", ctx->port);
+  if (store_node &&
+      p2p_node_set_private_key(store_node, STORE_KEY) == P2P_OK &&
+      p2p_node_configure_pinned_security_v2(
+          store_node, ctx->network_id, ctx->trusted_keys,
+          ctx->trusted_key_count) == P2P_OK &&
+      m3_chunk_mesh_service_init_v1(&service, store_node, ctx->store) ==
+          M3_CHUNK_MESH_OK &&
+      m3_chunk_mesh_service_add_trusted_key_v1(
+          &service, ctx->gateway_public_key) == M3_CHUNK_MESH_OK &&
+      p2p_start_nonblocking(store_node) == P2P_OK) {
+    ok = 1;
   }
-  return 0;
+
+  sync_mutex_lock(&ctx->mutex);
+  ctx->init_ok = ok;
+  ctx->ready = 1;
+  sync_cond_broadcast(&ctx->cond);
+  sync_mutex_unlock(&ctx->mutex);
+
+  if (ok) {
+    while (atomic_load_explicit(&ctx->stop, memory_order_acquire) == 0) {
+      (void)p2p_poll(store_node, 2u);
+      sleep_ms(1u);
+    }
+  }
+
+  m3_chunk_mesh_service_destroy_v1(&service);
+  if (store_node) {
+    p2p_destroy(store_node);
+  }
 }
 
-static void pump_start(pump_ctx_t *ctx, p2p_node_t *node) {
-  memset(ctx, 0, sizeof(*ctx));
-  ctx->node = node;
-  InterlockedExchange(&ctx->running, 1);
-  ctx->thread = CreateThread(NULL, 0, pump_loop, ctx, 0, NULL);
-  check_true(ctx->thread != NULL);
+static void store_thread_start(store_thread_ctx_t *ctx) {
+  sync_mutex_init(&ctx->mutex);
+  sync_cond_init(&ctx->cond);
+  atomic_init(&ctx->stop, 0);
+  check_equal(0, sync_thread_create(&ctx->thread, store_thread_entry, ctx));
+  sync_mutex_lock(&ctx->mutex);
+  while (!ctx->ready) {
+    sync_cond_wait(&ctx->cond, &ctx->mutex);
+  }
+  sync_mutex_unlock(&ctx->mutex);
+  check_true(ctx->init_ok != 0);
 }
 
-static void pump_stop(pump_ctx_t *ctx) {
-  if (ctx->thread == NULL)
-    return;
-  InterlockedExchange(&ctx->running, 0);
-  WaitForSingleObject(ctx->thread, 5000);
-  CloseHandle(ctx->thread);
-  ctx->thread = NULL;
+static void store_thread_stop(store_thread_ctx_t *ctx) {
+  atomic_store_explicit(&ctx->stop, 1, memory_order_release);
+  (void)sync_thread_join(&ctx->thread);
+  sync_thread_destroy(&ctx->thread);
+  sync_cond_destroy(&ctx->cond);
+  sync_mutex_destroy(&ctx->mutex);
 }
 
 static void make_store_node(m3_store_node_v1_t *node, char *root, size_t root_cap,
@@ -94,7 +139,7 @@ static void make_store_node(m3_store_node_v1_t *node, char *root, size_t root_ca
   snprintf(config.failure_domain, sizeof(config.failure_domain), "dc-a");
   config.policy = TEST_POLICY;
   memset(node, 0, sizeof(*node));
-  check_int_eq(m3_store_node_init_v1(node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_store_node_init_v1(node, &config), M3_STORE_NODE_OK);
 }
 
 static void make_claims(m3_chunk_capability_claims_v1_t *claims,
@@ -144,60 +189,60 @@ static void test_wire_codec(void) {
   memset(claims.cid.digest, 0x5a, sizeof(claims.cid.digest));
   memset(claims.audience_node_id, 0x40, sizeof(claims.audience_node_id));
 
-  check_int_eq(M3_CHUNK_MESH_OK,
+  check_equal(M3_CHUNK_MESH_OK,
                m3_chunk_mesh_claims_encode_v1(&claims, encoded));
-  check_int_eq(M3_CHUNK_MESH_OK,
+  check_equal(M3_CHUNK_MESH_OK,
                m3_chunk_mesh_claims_decode_v1(encoded, &decoded));
-  check_mem_eq(&claims, &decoded, sizeof(claims));
+  check_equal(&claims, &decoded, sizeof(claims));
   encoded[10] ^= 0x01u;
-  check_int_eq(M3_CHUNK_MESH_OK,
+  check_equal(M3_CHUNK_MESH_OK,
                m3_chunk_mesh_claims_decode_v1(encoded, &decoded));
-  check_int_ne(decoded.tenant_id[10], claims.tenant_id[10]);
+  check_not_equal(decoded.tenant_id[10], claims.tenant_id[10]);
 
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(GATEWAY_KEY, public_key),
+  check_equal(mesh_mgmt_ed25519_public_from_private(GATEWAY_KEY, public_key),
                MESH_MGMT_CRYPTO_OK);
   memset(channel_key, 0x22, sizeof(channel_key));
   memcpy(signer_key, public_key, sizeof(signer_key));
-  check_int_eq(M3_CHUNK_MESH_OK,
+  check_equal(M3_CHUNK_MESH_OK,
                m3_chunk_mesh_claims_sign_v1(GATEWAY_KEY, &claims, signature));
-  check_int_eq(M3_CHUNK_MESH_OK,
+  check_equal(M3_CHUNK_MESH_OK,
                m3_chunk_mesh_claims_verify_v1(public_key, &claims, signature));
   signature[0] ^= 0x01u;
-  check_int_eq(M3_CHUNK_MESH_AUTH_FAILED,
+  check_equal(M3_CHUNK_MESH_AUTH_FAILED,
                m3_chunk_mesh_claims_verify_v1(public_key, &claims, signature));
   signature[0] ^= 0x01u;
 
   memset(corr_src, 0x33, sizeof(corr_src));
-  check_int_eq(M3_CHUNK_MESH_OK,
+  check_equal(M3_CHUNK_MESH_OK,
                m3_chunk_mesh_frame_encode_v1(
                    M3_CHUNK_MESH_FRAME_REQUEST, M3_CHUNK_MESH_OP_PUT, 0,
                    corr_src, encoded, signature, channel_key, signer_key,
                    payload, sizeof(payload), frame, sizeof(frame), &frame_size));
-  check_int_eq(M3_CHUNK_MESH_OK,
+  check_equal(M3_CHUNK_MESH_OK,
                m3_chunk_mesh_frame_decode_v1(frame, frame_size, &type, &op,
                                              &status, corr, &claims_view,
                                              &sig_view, &channel_view,
                                              &signer_view, &payload_view,
                                              &payload_len));
-  check_int_eq((int)M3_CHUNK_MESH_FRAME_REQUEST, (int)type);
-  check_int_eq((int)M3_CHUNK_MESH_OP_PUT, (int)op);
-  check_int_eq(0, status);
-  check_mem_eq(corr, corr_src, sizeof(corr));
-  check_mem_eq(claims_view, encoded, M3_CHUNK_MESH_CLAIMS_SIZE);
-  check_mem_eq(sig_view, signature, M3_CHUNK_MESH_SIGNATURE_SIZE);
-  check_mem_eq(channel_view, channel_key, M3_CHUNK_MESH_CHANNEL_KEY_SIZE);
-  check_mem_eq(signer_view, signer_key, M3_CHUNK_MESH_SIGNER_KEY_SIZE);
-  check_size_eq(payload_len, sizeof(payload));
-  check_mem_eq(payload_view, payload, sizeof(payload));
+  check_equal((int)M3_CHUNK_MESH_FRAME_REQUEST, (int)type);
+  check_equal((int)M3_CHUNK_MESH_OP_PUT, (int)op);
+  check_equal(0, status);
+  check_equal(corr, corr_src, sizeof(corr));
+  check_equal(claims_view, encoded, M3_CHUNK_MESH_CLAIMS_SIZE);
+  check_equal(sig_view, signature, M3_CHUNK_MESH_SIGNATURE_SIZE);
+  check_equal(channel_view, channel_key, M3_CHUNK_MESH_CHANNEL_KEY_SIZE);
+  check_equal(signer_view, signer_key, M3_CHUNK_MESH_SIGNER_KEY_SIZE);
+  check_equal(payload_len, sizeof(payload));
+  check_equal(payload_view, payload, sizeof(payload));
 
-  check_int_eq(M3_CHUNK_MESH_OVERFLOW,
+  check_equal(M3_CHUNK_MESH_OVERFLOW,
                m3_chunk_mesh_frame_encode_v1(
                    M3_CHUNK_MESH_FRAME_REQUEST, M3_CHUNK_MESH_OP_PUT, 0,
                    corr_src, encoded, signature, channel_key, signer_key,
                    payload, M3_CHUNK_MESH_MAX_PAYLOAD + 1u, frame,
                    sizeof(frame), &frame_size));
   frame[0] ^= 0xffu;
-  check_int_eq(M3_CHUNK_MESH_CORRUPT,
+  check_equal(M3_CHUNK_MESH_CORRUPT,
                m3_chunk_mesh_frame_decode_v1(frame, frame_size, &type, &op,
                                              &status, corr, &claims_view,
                                              &sig_view, &channel_view,
@@ -208,13 +253,10 @@ static void test_wire_codec(void) {
 static void test_store_service_over_p2p(void) {
   m3_store_node_v1_t store;
   char root[512];
-  p2p_node_t *store_node = NULL;
   p2p_node_t *gateway_node = NULL;
-  m3_chunk_mesh_service_v1_t service;
   m3_chunk_mesh_router_v1_t router;
   m3_chunk_mesh_client_v1_t client;
-  pump_ctx_t store_pump;
-  pump_ctx_t gateway_pump;
+  store_thread_ctx_t store_ctx;
   uint8_t store_public_key[MESH_MGMT_ED25519_PUBLIC_KEY_SIZE];
   uint8_t gateway_public_key[MESH_MGMT_ED25519_PUBLIC_KEY_SIZE];
   uint8_t p2p_trusted_keys[2 * P2P_KEY_SIZE];
@@ -236,106 +278,94 @@ static void test_store_service_over_p2p(void) {
   make_store_node(&store, root, sizeof(root), "m3-mesh-store");
   for (int i = 0; i < 32; i++)
     store_node_id[i] = (uint8_t)(0x30u + i);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(STORE_KEY, store_public_key),
-               MESH_MGMT_CRYPTO_OK);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(GATEWAY_KEY,
-                                                     gateway_public_key),
-               MESH_MGMT_CRYPTO_OK);
-  check_int_eq(m3_chunk_cid_calculate_v1(body, sizeof(body) - 1u, &cid),
-               M3_CHUNK_STORE_OK);
+  check_equal(mesh_mgmt_ed25519_public_from_private(STORE_KEY, store_public_key),
+              MESH_MGMT_CRYPTO_OK);
+  check_equal(mesh_mgmt_ed25519_public_from_private(GATEWAY_KEY,
+                                                    gateway_public_key),
+              MESH_MGMT_CRYPTO_OK);
+  check_equal(m3_chunk_cid_calculate_v1(body, sizeof(body) - 1u, &cid),
+              M3_CHUNK_STORE_OK);
 
-  store_node = p2p_create("127.0.0.1", 20401);
+  check_equal(P2P_OK, p2p_public_key_from_private_key(STORE_KEY, p2p_trusted_keys));
+  check_equal(P2P_OK, p2p_public_key_from_private_key(GATEWAY_KEY,
+                                                      p2p_trusted_keys + P2P_KEY_SIZE));
+
+  memset(&store_ctx, 0, sizeof(store_ctx));
+  store_ctx.store = &store;
+  store_ctx.network_id = p2p_network_id;
+  store_ctx.trusted_keys = p2p_trusted_keys;
+  store_ctx.trusted_key_count = 2u;
+  store_ctx.gateway_public_key = gateway_public_key;
+  store_ctx.port = 20401;
+  store_thread_start(&store_ctx);
+
   gateway_node = p2p_create("127.0.0.1", 20402);
-  check_not_null(store_node);
   check_not_null(gateway_node);
-  check_int_eq(P2P_OK, p2p_node_set_private_key(gateway_node, GATEWAY_KEY));
-  check_int_eq(P2P_OK, p2p_node_get_public_key(store_node, p2p_trusted_keys));
-  check_int_eq(P2P_OK,
-               p2p_node_get_public_key(gateway_node,
-                                       p2p_trusted_keys + P2P_KEY_SIZE));
-  check_int_eq(P2P_OK, p2p_node_configure_pinned_security_v2(
-                            store_node, p2p_network_id, p2p_trusted_keys, 2u));
-  check_int_eq(P2P_OK, p2p_node_configure_pinned_security_v2(
-                            gateway_node, p2p_network_id, p2p_trusted_keys, 2u));
-  memset(p2p_trusted_keys, 0, sizeof(p2p_trusted_keys));
+  check_equal(P2P_OK, p2p_node_set_private_key(gateway_node, GATEWAY_KEY));
+  check_equal(P2P_OK, p2p_node_configure_pinned_security_v2(
+                          gateway_node, p2p_network_id, p2p_trusted_keys, 2u));
 
-  memset(&service, 0, sizeof(service));
   memset(&router, 0, sizeof(router));
   memset(&client, 0, sizeof(client));
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_service_init_v1(&service, store_node, &store));
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_service_add_trusted_key_v1(&service,
-                                                        gateway_public_key));
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_router_init_v1(&router, gateway_node));
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_client_connect_v1(&client, gateway_node,
-                                               store_node_id, store_public_key,
-                                               "127.0.0.1", 20401));
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_router_add_client_v1(&router, &client));
+  check_equal(M3_CHUNK_MESH_OK,
+              m3_chunk_mesh_router_init_v1(&router, gateway_node));
+  check_equal(M3_CHUNK_MESH_OK,
+              m3_chunk_mesh_client_connect_v1(&client, gateway_node,
+                                              store_node_id, store_public_key,
+                                              "127.0.0.1", 20401));
+  check_equal(M3_CHUNK_MESH_OK,
+              m3_chunk_mesh_router_add_client_v1(&router, &client));
 
-  /* Establish the connection by pumping both loops in this thread (the
-   * known-good p2p pattern), then hand the loops to background pumps for the
-   * blocking chunk calls. */
-  check_int_eq(P2P_OK, p2p_start_nonblocking(store_node));
-  check_int_eq(P2P_OK, p2p_start_nonblocking(gateway_node));
+  check_equal(P2P_OK, p2p_start_nonblocking(gateway_node));
   {
-    uint64_t deadline = turbo_monotonic_ms() + 10000u;
-    while (turbo_monotonic_ms() < deadline && !client.peer) {
-      coro_context_run(p2p_get_loop(store_node), TURBO_RUN_NOWAIT);
-      coro_context_run(p2p_get_loop(gateway_node), TURBO_RUN_NOWAIT);
-      turbo_sleep_ms(5);
+    uint64_t deadline = monotonic_ms() + 10000u;
+    while (monotonic_ms() < deadline && !client.peer) {
+      (void)p2p_poll(gateway_node, 2u);
+      sleep_ms(2u);
     }
     check_true(client.peer != NULL);
   }
-  pump_start(&store_pump, store_node);
-  pump_start(&gateway_pump, gateway_node);
 
   /* PUT over the authenticated channel; the store signs a durable receipt. */
-  /* PUT over the authenticated channel; the store signs a durable receipt. */
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, store_node_id);
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_claims_sign_v1(GATEWAY_KEY, &claims, signature));
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_client_put_v1(&client, &claims, signature,
-                                           gateway_public_key, body,
-                                           sizeof(body) - 1u, 15000u, &receipt));
-  check_int_eq(M3_CHUNK_RECEIPT_OK,
-               m3_chunk_receipt_verify_v1(store_public_key, &receipt));
-  check_int_eq(M3_CHUNK_RECEIPT_OK,
-               m3_chunk_receipt_check_binding_v1(&receipt, store_node_id, &cid,
-                                                 &claims.request_id, g_now_ms(),
-                                                 TEST_POLICY.max_ttl_ms));
+  check_equal(M3_CHUNK_MESH_OK,
+              m3_chunk_mesh_claims_sign_v1(GATEWAY_KEY, &claims, signature));
+  check_equal(M3_CHUNK_MESH_OK,
+              m3_chunk_mesh_client_put_v1(&client, &claims, signature,
+                                          gateway_public_key, body,
+                                          sizeof(body) - 1u, 15000u, &receipt));
+  check_equal(M3_CHUNK_RECEIPT_OK,
+              m3_chunk_receipt_verify_v1(store_public_key, &receipt));
+  check_equal(M3_CHUNK_RECEIPT_OK,
+              m3_chunk_receipt_check_binding_v1(&receipt, store_node_id, &cid,
+                                                &claims.request_id, g_now_ms(),
+                                                TEST_POLICY.max_ttl_ms));
 
   /* GET returns the range bytes with full chunk verification on the store. */
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_READ, store_node_id);
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_claims_sign_v1(GATEWAY_KEY, &claims, signature));
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_client_get_v1(&client, &claims, signature,
-                                           gateway_public_key, buffer,
-                                           sizeof(buffer), &read, 15000u));
-  check_size_eq(read, sizeof(body) - 1u);
-  check_mem_eq(buffer, body, read);
+  check_equal(M3_CHUNK_MESH_OK,
+              m3_chunk_mesh_claims_sign_v1(GATEWAY_KEY, &claims, signature));
+  check_equal(M3_CHUNK_MESH_OK,
+              m3_chunk_mesh_client_get_v1(&client, &claims, signature,
+                                          gateway_public_key, buffer,
+                                          sizeof(buffer), &read, 15000u));
+  check_equal(read, sizeof(body) - 1u);
+  check_equal(buffer, body, read);
 
   /* A capability signed by a different identity is rejected. */
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, store_node_id);
-  check_int_eq(M3_CHUNK_MESH_OK,
-               m3_chunk_mesh_claims_sign_v1(STORE_KEY, &claims, signature));
-  check_int_eq(M3_CHUNK_MESH_AUTH_FAILED,
-               m3_chunk_mesh_client_put_v1(&client, &claims, signature,
-                                           gateway_public_key, body,
-                                           sizeof(body) - 1u, 15000u, &receipt));
+  check_equal(M3_CHUNK_MESH_OK,
+              m3_chunk_mesh_claims_sign_v1(STORE_KEY, &claims, signature));
+  check_equal(M3_CHUNK_MESH_AUTH_FAILED,
+              m3_chunk_mesh_client_put_v1(&client, &claims, signature,
+                                          gateway_public_key, body,
+                                          sizeof(body) - 1u, 15000u, &receipt));
 
-  pump_stop(&gateway_pump);
-  pump_stop(&store_pump);
   m3_chunk_mesh_client_destroy_v1(&client);
   m3_chunk_mesh_router_destroy_v1(&router);
-  m3_chunk_mesh_service_destroy_v1(&service);
   p2p_destroy(gateway_node);
-  p2p_destroy(store_node);
+  store_thread_stop(&store_ctx);
+  memset(p2p_trusted_keys, 0, sizeof(p2p_trusted_keys));
   m3_store_node_destroy_v1(&store);
 }
 

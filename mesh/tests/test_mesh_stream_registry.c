@@ -95,8 +95,8 @@ static void prepare_open(mesh_stream_registry_open_v1_t *request, fake_io_t *fak
 
 static void close_and_release(mesh_stream_registry_v1_t *registry,
                               mesh_stream_channel_handle_v1_t handle) {
-  check_int_eq(mesh_stream_registry_close_v1(registry, handle), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_release_v1(registry, handle), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_close_v1(registry, handle), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_release_v1(registry, handle), MESH_STREAM_REGISTRY_OK);
 }
 
 static void test_rejects_invalid_capacity_policy(void) {
@@ -104,10 +104,10 @@ static void test_rejects_invalid_capacity_policy(void) {
   mesh_stream_registry_config_v1_t config = registry_config(0u, 1u);
 
   memset(&registry, 0, sizeof(registry));
-  check_int_eq(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_INVALID_ARG);
+  check_equal(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_INVALID_ARG);
   check_null(registry.slots);
   config = registry_config(2u, 3u);
-  check_int_eq(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_INVALID_ARG);
+  check_equal(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_INVALID_ARG);
   check_null(registry.slots);
 }
 
@@ -124,20 +124,20 @@ static void test_rejects_duplicate_and_peer_quota_without_mutation(void) {
   memset(&registry, 0, sizeof(registry));
   memset(&fake, 0, sizeof(fake));
   prepare_open(&request, &fake, 0x31u, TEST_ADMISSION_GENERATION, 0x41u, TEST_STREAM_EPOCH);
-  check_int_eq(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &request, &handle), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &request, &rejected),
+  check_equal(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_open_v1(&registry, &request, &handle), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_open_v1(&registry, &request, &rejected),
                MESH_STREAM_REGISTRY_DUPLICATE);
-  check_hex64_eq(rejected.generation, 0u);
+  check_equal(rejected.generation, 0u);
   second = request;
   memset(second.admission.stream_id, 0x42, sizeof(second.admission.stream_id));
   memcpy(second.transport.receiver.stream_id, second.admission.stream_id,
          sizeof(second.admission.stream_id));
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &second, &rejected),
+  check_equal(mesh_stream_registry_open_v1(&registry, &second, &rejected),
                MESH_STREAM_REGISTRY_PEER_LIMIT);
-  check_int_eq(mesh_stream_registry_query_stats_v1(&registry, &stats), MESH_STREAM_REGISTRY_OK);
-  check_size_eq(stats.occupied_channels, 1u);
-  check_size_eq(stats.peak_occupied_channels, 1u);
+  check_equal(mesh_stream_registry_query_stats_v1(&registry, &stats), MESH_STREAM_REGISTRY_OK);
+  check_equal(stats.occupied_channels, 1u);
+  check_equal(stats.peak_occupied_channels, 1u);
   close_and_release(&registry, handle);
   mesh_stream_registry_destroy_v1(&registry);
 }
@@ -159,19 +159,19 @@ static void test_fails_closed_at_capacity_and_preserves_peak(void) {
   prepare_open(&first, &fake, 0x31u, TEST_ADMISSION_GENERATION, 0x41u, TEST_STREAM_EPOCH);
   prepare_open(&second, &fake, 0x32u, TEST_ADMISSION_GENERATION, 0x42u, TEST_STREAM_EPOCH);
   prepare_open(&third, &fake, 0x33u, TEST_ADMISSION_GENERATION, 0x43u, TEST_STREAM_EPOCH);
-  check_int_eq(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &first, &first_handle),
+  check_equal(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_open_v1(&registry, &first, &first_handle),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &second, &second_handle),
+  check_equal(mesh_stream_registry_open_v1(&registry, &second, &second_handle),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &third, &rejected),
+  check_equal(mesh_stream_registry_open_v1(&registry, &third, &rejected),
                MESH_STREAM_REGISTRY_CAPACITY_EXHAUSTED);
-  check_int_eq(mesh_stream_registry_query_stats_v1(&registry, &stats), MESH_STREAM_REGISTRY_OK);
-  check_size_eq(stats.capacity, 2u);
-  check_hex64_eq(stats.owner_generation, TEST_REGISTRY_GENERATION);
-  check_size_eq(stats.occupied_channels, 2u);
-  check_size_eq(stats.peak_occupied_channels, 2u);
-  check_size_eq(stats.ready_channels, 2u);
+  check_equal(mesh_stream_registry_query_stats_v1(&registry, &stats), MESH_STREAM_REGISTRY_OK);
+  check_equal(stats.capacity, 2u);
+  check_equal(stats.owner_generation, TEST_REGISTRY_GENERATION);
+  check_equal(stats.occupied_channels, 2u);
+  check_equal(stats.peak_occupied_channels, 2u);
+  check_equal(stats.ready_channels, 2u);
   close_and_release(&registry, first_handle);
   close_and_release(&registry, second_handle);
   mesh_stream_registry_destroy_v1(&registry);
@@ -194,35 +194,35 @@ static void test_reused_slot_rejects_stale_handle(void) {
   memset(&fake, 0, sizeof(fake));
   prepare_open(&first, &fake, 0x31u, TEST_ADMISSION_GENERATION, 0x41u, TEST_STREAM_EPOCH);
   prepare_open(&second, &fake, 0x32u, TEST_ADMISSION_GENERATION, 0x42u, TEST_STREAM_EPOCH);
-  check_int_eq(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &first, &old_handle),
+  check_equal(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_open_v1(&registry, &first, &old_handle),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_init_v1(&other_registry, &config), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&other_registry, old_handle, &info),
+  check_equal(mesh_stream_registry_init_v1(&other_registry, &config), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_query_channel_v1(&other_registry, old_handle, &info),
                MESH_STREAM_REGISTRY_STALE_HANDLE);
   mesh_stream_registry_destroy_v1(&other_registry);
   close_and_release(&registry, old_handle);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &second, &new_handle),
+  check_equal(mesh_stream_registry_open_v1(&registry, &second, &new_handle),
                MESH_STREAM_REGISTRY_OK);
-  check_size_eq(new_handle.slot, old_handle.slot);
-  check_hex64_eq(new_handle.generation, old_handle.generation + 1u);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&registry, old_handle, &info),
+  check_equal(new_handle.slot, old_handle.slot);
+  check_equal(new_handle.generation, old_handle.generation + 1u);
+  check_equal(mesh_stream_registry_query_channel_v1(&registry, old_handle, &info),
                MESH_STREAM_REGISTRY_STALE_HANDLE);
-  check_int_eq(mesh_stream_registry_close_v1(&registry, old_handle),
+  check_equal(mesh_stream_registry_close_v1(&registry, old_handle),
                MESH_STREAM_REGISTRY_STALE_HANDLE);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&registry, new_handle, &info),
+  check_equal(mesh_stream_registry_query_channel_v1(&registry, new_handle, &info),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(info.state, MESH_STREAM_CHANNEL_READY);
+  check_equal(info.state, MESH_STREAM_CHANNEL_READY);
   close_and_release(&registry, new_handle);
   mesh_stream_registry_destroy_v1(&registry);
 
   config.owner_generation++;
-  check_int_eq(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &first, &reincarnated_handle),
+  check_equal(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_open_v1(&registry, &first, &reincarnated_handle),
                MESH_STREAM_REGISTRY_OK);
-  check_size_eq(reincarnated_handle.slot, old_handle.slot);
-  check_hex64_eq(reincarnated_handle.generation, old_handle.generation);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&registry, old_handle, &info),
+  check_equal(reincarnated_handle.slot, old_handle.slot);
+  check_equal(reincarnated_handle.generation, old_handle.generation);
+  check_equal(mesh_stream_registry_query_channel_v1(&registry, old_handle, &info),
                MESH_STREAM_REGISTRY_STALE_HANDLE);
   close_and_release(&registry, reincarnated_handle);
   mesh_stream_registry_destroy_v1(&registry);
@@ -248,34 +248,34 @@ static void test_revoke_matches_peer_and_admission_generation(void) {
   prepare_open(&new_peer_generation, &fake, 0x31u, TEST_ADMISSION_GENERATION + 1u, 0x42u,
                TEST_STREAM_EPOCH + 1u);
   prepare_open(&other_peer, &fake, 0x32u, TEST_ADMISSION_GENERATION, 0x43u, TEST_STREAM_EPOCH);
-  check_int_eq(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &old_peer, &old_handle),
+  check_equal(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_open_v1(&registry, &old_peer, &old_handle),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &new_peer_generation, &new_handle),
+  check_equal(mesh_stream_registry_open_v1(&registry, &new_peer_generation, &new_handle),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &other_peer, &other_handle),
+  check_equal(mesh_stream_registry_open_v1(&registry, &other_peer, &other_handle),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_revoke_peer_v1(&registry, old_peer.admission.remote_peer_id,
+  check_equal(mesh_stream_registry_revoke_peer_v1(&registry, old_peer.admission.remote_peer_id,
                                                    TEST_ADMISSION_GENERATION, &revoked),
                MESH_STREAM_REGISTRY_OK);
-  check_size_eq(revoked, 1u);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&registry, old_handle, &info),
+  check_equal(revoked, 1u);
+  check_equal(mesh_stream_registry_query_channel_v1(&registry, old_handle, &info),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(info.state, MESH_STREAM_CHANNEL_REVOKED);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&registry, new_handle, &info),
+  check_equal(info.state, MESH_STREAM_CHANNEL_REVOKED);
+  check_equal(mesh_stream_registry_query_channel_v1(&registry, new_handle, &info),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(info.state, MESH_STREAM_CHANNEL_READY);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&registry, other_handle, &info),
+  check_equal(info.state, MESH_STREAM_CHANNEL_READY);
+  check_equal(mesh_stream_registry_query_channel_v1(&registry, other_handle, &info),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(info.state, MESH_STREAM_CHANNEL_READY);
-  check_int_eq(mesh_stream_registry_revoke_peer_v1(&registry, old_peer.admission.remote_peer_id,
+  check_equal(info.state, MESH_STREAM_CHANNEL_READY);
+  check_equal(mesh_stream_registry_revoke_peer_v1(&registry, old_peer.admission.remote_peer_id,
                                                    TEST_ADMISSION_GENERATION, &revoked),
                MESH_STREAM_REGISTRY_OK);
-  check_size_eq(revoked, 0u);
-  check_int_eq(mesh_stream_registry_query_stats_v1(&registry, &stats), MESH_STREAM_REGISTRY_OK);
-  check_size_eq(stats.ready_channels, 2u);
-  check_size_eq(stats.terminal_channels, 1u);
-  check_int_eq(mesh_stream_registry_release_v1(&registry, old_handle), MESH_STREAM_REGISTRY_OK);
+  check_equal(revoked, 0u);
+  check_equal(mesh_stream_registry_query_stats_v1(&registry, &stats), MESH_STREAM_REGISTRY_OK);
+  check_equal(stats.ready_channels, 2u);
+  check_equal(stats.terminal_channels, 1u);
+  check_equal(mesh_stream_registry_release_v1(&registry, old_handle), MESH_STREAM_REGISTRY_OK);
   close_and_release(&registry, new_handle);
   close_and_release(&registry, other_handle);
   mesh_stream_registry_destroy_v1(&registry);
@@ -296,25 +296,25 @@ static void test_terminal_failure_remains_queryable_until_release(void) {
   memset(&fake, 0, sizeof(fake));
   memset(invalid_frame, 0, sizeof(invalid_frame));
   prepare_open(&request, &fake, 0x31u, TEST_ADMISSION_GENERATION, 0x41u, TEST_STREAM_EPOCH);
-  check_int_eq(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &request, &handle), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_release_v1(&registry, handle),
+  check_equal(mesh_stream_registry_init_v1(&registry, &config), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_open_v1(&registry, &request, &handle), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_release_v1(&registry, handle),
                MESH_STREAM_REGISTRY_INVALID_STATE);
-  check_int_eq(mesh_stream_registry_feed_v1(&registry, handle, invalid_frame, sizeof(invalid_frame),
+  check_equal(mesh_stream_registry_feed_v1(&registry, handle, invalid_frame, sizeof(invalid_frame),
                                             &frames),
                MESH_STREAM_REGISTRY_CHANNEL_ERROR);
-  check_size_eq(frames, 0u);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&registry, handle, &info),
+  check_equal(frames, 0u);
+  check_equal(mesh_stream_registry_query_channel_v1(&registry, handle, &info),
                MESH_STREAM_REGISTRY_OK);
-  check_int_eq(info.state, MESH_STREAM_CHANNEL_FAILED);
-  check_int_eq(info.last_transport_result, MESH_STREAM_TRANSPORT_SESSION_ERROR);
-  check_int_eq(info.last_session_result, MESH_STREAM_SESSION_INVALID_FRAME);
-  check_size_eq(info.received_bytes, sizeof(invalid_frame));
-  check_int_eq(mesh_stream_registry_open_v1(&registry, &request, &rejected),
+  check_equal(info.state, MESH_STREAM_CHANNEL_FAILED);
+  check_equal(info.last_transport_result, MESH_STREAM_TRANSPORT_SESSION_ERROR);
+  check_equal(info.last_session_result, MESH_STREAM_SESSION_INVALID_FRAME);
+  check_equal(info.received_bytes, sizeof(invalid_frame));
+  check_equal(mesh_stream_registry_open_v1(&registry, &request, &rejected),
                MESH_STREAM_REGISTRY_DUPLICATE);
-  check_hex64_eq(rejected.generation, 0u);
-  check_int_eq(mesh_stream_registry_release_v1(&registry, handle), MESH_STREAM_REGISTRY_OK);
-  check_int_eq(mesh_stream_registry_query_channel_v1(&registry, handle, &info),
+  check_equal(rejected.generation, 0u);
+  check_equal(mesh_stream_registry_release_v1(&registry, handle), MESH_STREAM_REGISTRY_OK);
+  check_equal(mesh_stream_registry_query_channel_v1(&registry, handle, &info),
                MESH_STREAM_REGISTRY_STALE_HANDLE);
   mesh_stream_registry_destroy_v1(&registry);
 }

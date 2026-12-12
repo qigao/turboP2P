@@ -215,7 +215,7 @@ static void test_multi_hop_route_learning_four_nodes_isolated(void) {
 
     node1 = mesh_create(&node1_cfg);
     check_not_null(node1);
-    check_int_eq(MESH_OK, mesh_start(node1));
+    check_equal(MESH_OK, mesh_start(node1));
     sleep_ms(1000);
 
     mesh_config_t node2_cfg;
@@ -229,7 +229,7 @@ static void test_multi_hop_route_learning_four_nodes_isolated(void) {
 
     node2 = mesh_create(&node2_cfg);
     check_not_null(node2);
-    check_int_eq(MESH_OK, mesh_start(node2));
+    check_equal(MESH_OK, mesh_start(node2));
     sleep_ms(500);
     nodes[0] = node1;
     nodes[1] = node2;
@@ -246,7 +246,7 @@ static void test_multi_hop_route_learning_four_nodes_isolated(void) {
 
     node3 = mesh_create(&node3_cfg);
     check_not_null(node3);
-    check_int_eq(MESH_OK, mesh_start(node3));
+    check_equal(MESH_OK, mesh_start(node3));
     nodes[2] = node3;
     check(mesh_test_wait_for_min_peers(nodes, 3, 1, 80));
 
@@ -262,7 +262,7 @@ static void test_multi_hop_route_learning_four_nodes_isolated(void) {
 
     node4 = mesh_create(&node4_cfg);
     check_not_null(node4);
-    check_int_eq(MESH_OK, mesh_start(node4));
+    check_equal(MESH_OK, mesh_start(node4));
     nodes[3] = node4;
     check(mesh_test_wait_for_min_peers(&nodes[2], 2, 1, 80));
 
@@ -288,16 +288,16 @@ static void test_multi_hop_route_learning_four_nodes_isolated(void) {
     check(node1_forwards_node4);
 
     check(mesh_test_find_route(node2, "10.42.8.3", &route_info));
-    check_str_eq("10.42.8.1", route_info.next_hop_virtual_ip);
-    check_int_eq(1, route_info.hop_count);
+    check_equal("10.42.8.1", route_info.next_hop_virtual_ip);
+    check_equal(1, route_info.hop_count);
 
     check(mesh_test_find_route(node2, "10.42.8.4", &route_info));
-    check_str_eq("10.42.8.1", route_info.next_hop_virtual_ip);
+    check_equal("10.42.8.1", route_info.next_hop_virtual_ip);
     check(route_info.hop_count >= 1);
 
     check(mesh_test_find_route(node3, "10.42.8.2", &route_info));
-    check_str_eq("10.42.8.1", route_info.next_hop_virtual_ip);
-    check_int_eq(1, route_info.hop_count);
+    check_equal("10.42.8.1", route_info.next_hop_virtual_ip);
+    check_equal(1, route_info.hop_count);
 
     check(mesh_test_find_route(node4, "10.42.8.2", &route_info));
     check(strcmp(route_info.next_hop_virtual_ip, "10.42.8.1") == 0 ||
@@ -324,7 +324,7 @@ static void test_multi_hop_route_learning_four_nodes_isolated(void) {
     }
 
     check(packet_delivered);
-    check_int_eq(1, g_node4_packet_count);
+    check_equal(1, g_node4_packet_count);
     check(g_node4_last_ttl < 64);
 
     mesh_test_stop_destroy(&node4);

@@ -67,27 +67,27 @@ static void test_signed_result_binds_every_field(void) {
   size_t canonical_size = 0u;
 
   make_result(&result);
-  check_int_eq(mesh_mgmt_execution_result_sign_v1(&result, test_private_key),
+  check_equal(mesh_mgmt_execution_result_sign_v1(&result, test_private_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(test_private_key,
+  check_equal(mesh_mgmt_ed25519_public_from_private(test_private_key,
                                                      public_key),
                MESH_MGMT_CRYPTO_OK);
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(&result, public_key),
+  check_equal(mesh_mgmt_execution_result_verify_v1(&result, public_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_int_eq(mesh_mgmt_execution_result_encode_canonical_v1(
+  check_equal(mesh_mgmt_execution_result_encode_canonical_v1(
                    &result, canonical, sizeof(canonical), &canonical_size),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_size_eq(canonical_size,
+  check_equal(canonical_size,
                 MESH_MGMT_EXECUTION_RESULT_CANONICAL_SIZE_V1);
-  check_int_eq(mesh_mgmt_execution_result_decode_canonical_v1(
+  check_equal(mesh_mgmt_execution_result_decode_canonical_v1(
                    canonical, canonical_size, &decoded),
                MESH_MGMT_EXECUTION_RESULT_OK);
   memcpy(decoded.signature, result.signature, sizeof(decoded.signature));
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(&decoded, public_key),
+  check_equal(mesh_mgmt_execution_result_verify_v1(&decoded, public_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
 
   result.usage.host_calls++;
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(&result, public_key),
+  check_equal(mesh_mgmt_execution_result_verify_v1(&result, public_key),
                MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED);
 }
 
@@ -96,14 +96,14 @@ static void test_result_rejects_wrong_signer_and_ambiguous_artifact(void) {
   uint8_t wrong_public_key[32];
 
   make_result(&result);
-  check_int_eq(mesh_mgmt_execution_result_sign_v1(&result, test_private_key),
+  check_equal(mesh_mgmt_execution_result_sign_v1(&result, test_private_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
   fill_bytes(wrong_public_key, sizeof(wrong_public_key), 0xa5u);
-  check_int_eq(
+  check_equal(
       mesh_mgmt_execution_result_verify_v1(&result, wrong_public_key),
       MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED);
   result.output_artifact_digest[0] = 1u;
-  check_int_eq(mesh_mgmt_execution_result_validate_v1(&result),
+  check_equal(mesh_mgmt_execution_result_validate_v1(&result),
                MESH_MGMT_EXECUTION_RESULT_INVALID_SCHEMA);
 }
 
@@ -113,13 +113,13 @@ static void test_request_digest_is_deterministic_and_payload_bound(void) {
   uint8_t second[32];
 
   make_request(&request);
-  check_int_eq(mesh_mgmt_execution_request_digest_v1(&request, first),
+  check_equal(mesh_mgmt_execution_request_digest_v1(&request, first),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_int_eq(mesh_mgmt_execution_request_digest_v1(&request, second),
+  check_equal(mesh_mgmt_execution_request_digest_v1(&request, second),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_mem_eq(first, second, sizeof(first));
+  check_equal(first, second, sizeof(first));
   request.inline_input[1] ^= 1u;
-  check_int_eq(mesh_mgmt_execution_request_digest_v1(&request, second),
+  check_equal(mesh_mgmt_execution_request_digest_v1(&request, second),
                MESH_MGMT_EXECUTION_RESULT_OK);
   check_true(memcmp(first, second, sizeof(first)) != 0);
 }

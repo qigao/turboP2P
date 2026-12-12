@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
-#include <openssl/sha.h>
+#include <crypto/symmetric.h>
 
 /* =============================================================================
  * ID Operations
@@ -16,7 +16,12 @@
 
 void kad_id_from_data(const void *data, size_t len, kad_id_t *out) {
     if (!data || !out) return;
-    SHA1((const unsigned char *)data, len, out->bytes);
+    size_t digest_len = 0u;
+    if (salts_crypto_digest(SALTS_CRYPTO_SHA1, data, len, out->bytes,
+                            KADEMLIA_ID_BYTES, &digest_len) != SALTS_CRYPTO_OK ||
+        digest_len != KADEMLIA_ID_BYTES) {
+        memset(out->bytes, 0, KADEMLIA_ID_BYTES);
+    }
 }
 
 /* XOR distance between two IDs */

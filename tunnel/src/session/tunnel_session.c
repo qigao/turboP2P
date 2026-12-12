@@ -17,7 +17,8 @@
 #include <string.h>
 #include <time.h>
 #include <stdio.h>
-#include <tlog.h>
+#include <core/clock.h>
+#include <core/tlog.h>
 
 /* =============================================================================
  * Time Utilities
@@ -26,7 +27,7 @@
 static uint64_t get_time_ms(void)
 {
 #ifdef _WIN32
-    return GetTickCount64();
+    return monotonic_ms();
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -195,7 +196,7 @@ static void on_proxy_connect(tunnel_proxy_conn_t *conn, int status, void *user_d
     if (!session || !session->tunnel) return;
 
     if (status != TUNNEL_OK) {
-        TLOG_DEBUG("Proxy connect failed for session, status={}", status);
+        TLOG_DEBUGF("Proxy connect failed for session, status={}", status);
         session->state = TUNNEL_SESSION_ERROR;
         session->tcp.state = TUNNEL_TCP_CLOSED;
 
@@ -368,7 +369,7 @@ tunnel_session_t* tunnel_session_tcp_syn(tunnel_t *tunnel,
         tunnel_endpoint_to_string(dst, target_host, sizeof(target_host));
     }
 
-    TLOG_DEBUG("TCP SYN: connecting to {}:{} via proxy", target_host, target_port);
+    TLOG_DEBUGF("TCP SYN: connecting to {}:{} via proxy", target_host, target_port);
 
     /* Create proxy connection */
     session->proxy_conn = tunnel_proxy_connect_tcp(

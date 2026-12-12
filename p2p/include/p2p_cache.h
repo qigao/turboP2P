@@ -7,7 +7,17 @@
 
 #include "p2p_types.h"
 #include <time.h>
-#include "platform.h"
+#include <core/platform.h>
+
+#ifndef CXX_C_API
+#if defined(_WIN32) && defined(P2P_BUILD_SHARED)
+#define CXX_C_API __declspec(dllexport)
+#elif defined(_WIN32) && defined(P2P_USE_SHARED)
+#define CXX_C_API __declspec(dllimport)
+#else
+#define CXX_C_API
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {

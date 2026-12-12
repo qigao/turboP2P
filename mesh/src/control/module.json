@@ -1,0 +1,737 @@
+{
+  "targets": {
+    "mesh_control_primitives": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_primitives.c"
+        ]
+      }
+    },
+    "mesh_control_state": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_state.c"
+        ]
+      }
+    },
+    "mesh_control_status": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_state",
+          "mesh_mgmt_codec"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_status.c"
+        ]
+      }
+    },
+    "mesh_control_agent_sync": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "mesh_mgmt_crypto",
+          "mesh_mgmt_identity"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_agent_sync.c",
+          "mesh_control_observation.c"
+        ]
+      }
+    },
+    "mesh_control_mmp": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "mesh_mgmt_envelope"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_mmp.c"
+        ]
+      }
+    },
+    "mesh_control_document": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_mmp",
+          "mesh_mgmt_codec"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_document.c"
+        ]
+      }
+    },
+    "mesh_control_artifact": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "mesh_mgmt_crypto",
+          "mesh_mgmt_codec"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_artifact.c"
+        ]
+      }
+    },
+    "mesh_control_artifact_registry": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_artifact",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_artifact_registry.c"
+        ]
+      }
+    },
+    "mesh_control_intent_author": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_document",
+          "mesh_control_artifact",
+          "mesh_network_resource_id",
+          "mesh_mgmt_envelope"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_intent_author.c"
+        ]
+      }
+    },
+    "mesh_control_durable_outbox": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_durable_outbox.c"
+        ]
+      }
+    },
+    "mesh_control_durable_outbox_worker": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_durable_outbox",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_durable_outbox_worker.c"
+        ]
+      }
+    },
+    "mesh_control_controller_session": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_agent_sync",
+          "mesh_control_durable_outbox_worker",
+          "mesh_control_status",
+          "mesh_control_mmp",
+          "mesh_mgmt_envelope"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_controller_session.c"
+        ]
+      }
+    },
+    "mesh_control_controller_identity": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_certificate_lifecycle",
+          "mesh_control_controller_session"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_controller_identity.c"
+        ]
+      }
+    },
+    "mesh_control_controller_iris": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_controller_session",
+          "mesh_control_mmp",
+          "chttp_app",
+          "chttp_server",
+          "cmeta_cmeta",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_controller_iris.c"
+        ]
+      }
+    },
+    "mesh_control_controller_runtime": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_controller_identity",
+          "mesh_control_controller_iris",
+          "mesh_control_intent_author",
+          "cmeta_ace"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_controller_runtime.c"
+        ]
+      }
+    },
+    "mesh_control_channel": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_channel.c"
+        ]
+      }
+    },
+    "mesh_control_owner": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_channel",
+          "mesh_control_document",
+          "mesh_control_mmp",
+          "mesh_control_state",
+          "mesh_mgmt_replay"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_owner.c"
+        ]
+      }
+    },
+    "mesh_control_checkpoint": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_owner"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_checkpoint.c"
+        ]
+      }
+    },
+    "mesh_control_checkpoint_store": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_checkpoint",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_checkpoint_store.c"
+        ]
+      }
+    },
+    "mesh_control_wal": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_owner",
+          "mesh_mgmt_codec",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_control_mmp",
+          "mesh_mgmt_crypto",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_wal.c"
+        ]
+      }
+    },
+    "mesh_control_wal_worker": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_checkpoint_store",
+          "mesh_control_wal",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_wal_worker.c"
+        ]
+      }
+    },
+    "mesh_control_policy": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_document",
+          "mesh_control_primitives"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_policy.c"
+        ]
+      }
+    },
+    "mesh_control_reconciler": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_document",
+          "mesh_control_state"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_reconciler.c"
+        ]
+      }
+    },
+    "mesh_control_iris": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_channel",
+          "mesh_control_mmp",
+          "chttp_app",
+          "chttp_server",
+          "cmeta_cmeta",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_iris.c"
+        ]
+      }
+    },
+    "mesh_control_agent": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_iris",
+          "mesh_control_owner",
+          "mesh_control_policy",
+          "mesh_control_reconciler",
+          "mesh_control_status",
+          "mesh_control_agent_sync",
+          "mesh_control_artifact",
+          "m3_object_resolver",
+          "mesh_control_wal_worker",
+          "mesh_network_resource_id",
+          "chttp_app",
+          "cmeta_ace",
+          "cnet",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_agent.c"
+        ]
+      }
+    },
+    "mesh_control_agent_http_client": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_agent_sync",
+          "chttp_client",
+          "cnet"
+        ]
+      },
+      "private": {
+        "deps": [
+          "uri_parser",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_agent_http_client.c"
+        ]
+      }
+    },
+    "mesh_control_agent_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_agent",
+          "mesh_control_agent_http_client",
+          "mesh_certificate_lifecycle"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_agent_service.c"
+        ]
+      }
+    },
+    "mesh_control_agent_runtime": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_certificate_lifecycle",
+          "mesh_control_agent_service",
+          "mesh_mgmt_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_agent_runtime.c"
+        ]
+      }
+    },
+    "mesh_control_execution_provider": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_artifact_registry",
+          "mesh_control_reconciler",
+          "mesh_mgmt_execution_process",
+          "mesh_mgmt_execution_store"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_execution_provider.c"
+        ]
+      }
+    },
+    "mesh_control_artifact_provider": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_object_resolver",
+          "mesh_control_artifact_registry",
+          "mesh_control_reconciler",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_artifact_provider.c"
+        ]
+      }
+    },
+    "mesh_control_outbox": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "cmeta_cstl"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_outbox.c"
+        ]
+      }
+    },
+    "mesh_control_observation": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_document",
+          "mesh_control_state"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_observation.c"
+        ]
+      }
+    },
+    "mesh_control_raft": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_flow_ruleset_raft_adapter",
+          "mesh_task_lease_raft_adapter",
+          "turboraft_service"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_raft.c"
+        ]
+      }
+    },
+    "mesh_control_raft_mesh_bridge": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_raft",
+          "mesh"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_raft_mesh_bridge.c"
+        ]
+      }
+    },
+    "mesh_control_raft_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_raft",
+          "turboraft_service",
+          "turboraft_wal_storage"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_control_raft_service.c"
+        ]
+      }
+    }
+  }
+}

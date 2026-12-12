@@ -37,37 +37,37 @@ static void test_codec_round_trips_canonical_frame(void) {
     size_t output_len = 0;
 
     mesh_mgmt_test_fill_input(&input, signature);
-    check_int_eq(mesh_mgmt_frame_encode(&input, output, sizeof(output),
+    check_equal(mesh_mgmt_frame_encode(&input, output, sizeof(output),
                                         &output_len),
                  MESH_MGMT_CODEC_OK);
-    check_size_eq(output_len, MESH_MGMT_PREFIX_SIZE + sizeof(VALID_HEADER) +
+    check_equal(output_len, MESH_MGMT_PREFIX_SIZE + sizeof(VALID_HEADER) +
                                   sizeof(VALID_PAYLOAD) +
                                   MESH_MGMT_SIGNATURE_SIZE);
-    check_mem_eq(output, "TMGM\x01\x01\x01\x00\x00\x0b\x00\x00\x00\x07",
+    check_equal(output, "TMGM\x01\x01\x01\x00\x00\x0b\x00\x00\x00\x07",
                  MESH_MGMT_PREFIX_SIZE);
-    check_mem_eq(output + MESH_MGMT_PREFIX_SIZE, VALID_HEADER,
+    check_equal(output + MESH_MGMT_PREFIX_SIZE, VALID_HEADER,
                  sizeof(VALID_HEADER));
-    check_mem_eq(output + MESH_MGMT_PREFIX_SIZE + sizeof(VALID_HEADER),
+    check_equal(output + MESH_MGMT_PREFIX_SIZE + sizeof(VALID_HEADER),
                  VALID_PAYLOAD, sizeof(VALID_PAYLOAD));
 
-    check_int_eq(mesh_mgmt_frame_decode(output, output_len, &view),
+    check_equal(mesh_mgmt_frame_decode(output, output_len, &view),
                  MESH_MGMT_CODEC_OK);
-    check_uint_eq(view.major, MESH_MGMT_MAJOR_V1);
-    check_uint_eq(view.minor, MESH_MGMT_MINOR_V1);
-    check_uint_eq(view.kind, MESH_MGMT_KIND_HELLO);
-    check_size_eq(view.header_len, sizeof(VALID_HEADER));
-    check_size_eq(view.payload_len, sizeof(VALID_PAYLOAD));
-    check_mem_eq(view.signature, signature, sizeof(signature));
+    check_equal(view.major, MESH_MGMT_MAJOR_V1);
+    check_equal(view.minor, MESH_MGMT_MINOR_V1);
+    check_equal(view.kind, MESH_MGMT_KIND_HELLO);
+    check_equal(view.header_len, sizeof(VALID_HEADER));
+    check_equal(view.payload_len, sizeof(VALID_PAYLOAD));
+    check_equal(view.signature, signature, sizeof(signature));
 
     mesh_mgmt_tlv_reader_init(&reader, view.header, view.header_len);
-    check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
-    check_uint_eq(field.field_id, 1);
-    check_size_eq(field.value_len, 1);
-    check_uint_eq(field.value[0], 0xaa);
-    check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
-    check_uint_eq(field.field_id, 3);
-    check_size_eq(field.value_len, 2);
-    check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), 0);
+    check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
+    check_equal(field.field_id, 1);
+    check_equal(field.value_len, 1);
+    check_equal(field.value[0], 0xaa);
+    check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
+    check_equal(field.field_id, 3);
+    check_equal(field.value_len, 2);
+    check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), 0);
 }
 
 static void test_codec_rejects_noncanonical_tlv_order(void) {
@@ -83,10 +83,10 @@ static void test_codec_rejects_noncanonical_tlv_order(void) {
     mesh_mgmt_test_fill_input(&input, signature);
     input.header = unordered_header;
     input.header_len = sizeof(unordered_header);
-    check_int_eq(mesh_mgmt_frame_encode(&input, output, sizeof(output),
+    check_equal(mesh_mgmt_frame_encode(&input, output, sizeof(output),
                                         &output_len),
                  MESH_MGMT_CODEC_INVALID_FRAME);
-    check_size_eq(output_len, 0);
+    check_equal(output_len, 0);
 }
 
 static void test_codec_rejects_duplicate_and_truncated_tlvs(void) {
@@ -101,11 +101,11 @@ static void test_codec_rejects_duplicate_and_truncated_tlvs(void) {
     mesh_mgmt_tlv_view_t field;
 
     mesh_mgmt_tlv_reader_init(&reader, duplicate_tlv, sizeof(duplicate_tlv));
-    check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
-    check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), -1);
+    check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
+    check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), -1);
 
     mesh_mgmt_tlv_reader_init(&reader, truncated_tlv, sizeof(truncated_tlv));
-    check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), -1);
+    check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), -1);
 }
 
 static void test_codec_rejects_invalid_envelope_fields(void) {
@@ -116,24 +116,24 @@ static void test_codec_rejects_invalid_envelope_fields(void) {
     size_t output_len = 0;
 
     mesh_mgmt_test_fill_input(&input, signature);
-    check_int_eq(mesh_mgmt_frame_encode(&input, output, sizeof(output),
+    check_equal(mesh_mgmt_frame_encode(&input, output, sizeof(output),
                                         &output_len),
                  MESH_MGMT_CODEC_OK);
 
     output[0] = 'X';
-    check_int_eq(mesh_mgmt_frame_decode(output, output_len, &view),
+    check_equal(mesh_mgmt_frame_decode(output, output_len, &view),
                  MESH_MGMT_CODEC_INVALID_FRAME);
     output[0] = 'T';
     output[4] = 2;
-    check_int_eq(mesh_mgmt_frame_decode(output, output_len, &view),
+    check_equal(mesh_mgmt_frame_decode(output, output_len, &view),
                  MESH_MGMT_CODEC_UNSUPPORTED_VERSION);
     output[4] = MESH_MGMT_MAJOR_V1;
     output[6] = 0xff;
-    check_int_eq(mesh_mgmt_frame_decode(output, output_len, &view),
+    check_equal(mesh_mgmt_frame_decode(output, output_len, &view),
                  MESH_MGMT_CODEC_INVALID_FRAME);
     output[6] = MESH_MGMT_KIND_HELLO;
     output[7] = 1;
-    check_int_eq(mesh_mgmt_frame_decode(output, output_len, &view),
+    check_equal(mesh_mgmt_frame_decode(output, output_len, &view),
                  MESH_MGMT_CODEC_INVALID_FRAME);
 }
 
@@ -145,21 +145,21 @@ static void test_codec_rejects_length_mismatch(void) {
     size_t output_len = 0;
 
     mesh_mgmt_test_fill_input(&input, signature);
-    check_int_eq(mesh_mgmt_frame_encode(&input, output, sizeof(output),
+    check_equal(mesh_mgmt_frame_encode(&input, output, sizeof(output),
                                         &output_len),
                  MESH_MGMT_CODEC_OK);
     for (size_t truncated_len = 0; truncated_len < output_len;
          truncated_len++) {
-        check_int_ne(mesh_mgmt_frame_decode(output, truncated_len, &view),
+        check_not_equal(mesh_mgmt_frame_decode(output, truncated_len, &view),
                      MESH_MGMT_CODEC_OK);
     }
     output[output_len] = 0;
-    check_int_eq(mesh_mgmt_frame_decode(output, output_len + 1u, &view),
+    check_equal(mesh_mgmt_frame_decode(output, output_len + 1u, &view),
                  MESH_MGMT_CODEC_INVALID_FRAME);
 
     output[8] = 0x02;
     output[9] = 0x01;
-    check_int_eq(mesh_mgmt_frame_decode(output, output_len, &view),
+    check_equal(mesh_mgmt_frame_decode(output, output_len, &view),
                  MESH_MGMT_CODEC_RESOURCE_EXHAUSTED);
     output[8] = 0x00;
     output[9] = (uint8_t)sizeof(VALID_HEADER);
@@ -167,7 +167,7 @@ static void test_codec_rejects_length_mismatch(void) {
     output[11] = 0xff;
     output[12] = 0xff;
     output[13] = 0xff;
-    check_int_eq(mesh_mgmt_frame_decode(output, output_len, &view),
+    check_equal(mesh_mgmt_frame_decode(output, output_len, &view),
                  MESH_MGMT_CODEC_RESOURCE_EXHAUSTED);
 }
 
@@ -183,19 +183,19 @@ static void test_codec_reports_required_capacity_without_partial_write(void) {
     mesh_mgmt_test_fill_input(&input, signature);
     memset(output, 0xa5, sizeof(output));
     memcpy(unchanged, output, sizeof(output));
-    check_int_eq(mesh_mgmt_frame_encode(&input, output, sizeof(output),
+    check_equal(mesh_mgmt_frame_encode(&input, output, sizeof(output),
                                         &output_len),
                  MESH_MGMT_CODEC_RESOURCE_EXHAUSTED);
-    check_size_eq(output_len, MESH_MGMT_PREFIX_SIZE + sizeof(VALID_HEADER) +
+    check_equal(output_len, MESH_MGMT_PREFIX_SIZE + sizeof(VALID_HEADER) +
                                   sizeof(VALID_PAYLOAD) +
                                   MESH_MGMT_SIGNATURE_SIZE);
-    check_mem_eq(output, unchanged, sizeof(output));
+    check_equal(output, unchanged, sizeof(output));
 
     input.payload_len = MESH_MGMT_FRAME_MAX;
-    check_int_eq(mesh_mgmt_frame_encode(&input, output, sizeof(output),
+    check_equal(mesh_mgmt_frame_encode(&input, output, sizeof(output),
                                         &output_len),
                  MESH_MGMT_CODEC_RESOURCE_EXHAUSTED);
-    check_int_eq(mesh_mgmt_frame_decode(oversized, sizeof(oversized), &view),
+    check_equal(mesh_mgmt_frame_decode(oversized, sizeof(oversized), &view),
                  MESH_MGMT_CODEC_RESOURCE_EXHAUSTED);
 }
 

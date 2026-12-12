@@ -2,10 +2,21 @@
 
 #include "m3_gateway_sigv4.h"
 
-#include <turbo_crypto.h>
+#include <crypto/sha256.h>
+#include <crypto/symmetric.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+static void test_hmac_sha256(const void *key, size_t key_len, const void *data,
+                             size_t data_len, uint8_t out[32]) {
+  size_t out_len = 0u;
+  check_equal(salts_crypto_hmac(SALTS_CRYPTO_SHA256, key, key_len, data,
+                                data_len, out, 32u, &out_len),
+              SALTS_CRYPTO_OK);
+  check_equal(out_len, (size_t)32u);
+}
 
 /* Test-side independent SigV4 client signing helper. It shares only the
  * cryptographic primitives (turbo_crypto) with the implementation under test,
@@ -42,7 +53,7 @@ static void client_sign(const char *method, const char *uri, const char *query, 
            "%s\n%s\n%s\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n"
            "host;x-amz-content-sha256;x-amz-date\n%s",
            method, uri, query ? query : "", host, payload_hash, amzdate, payload_hash);
-  turbo_crypto_sha256(canonical_request, strlen(canonical_request), cr_digest);
+  salts_crypto_sha256(canonical_request, strlen(canonical_request), cr_digest);
   to_hex(cr_digest, sizeof(cr_digest), cr_hex);
 
   snprintf(scope, sizeof(scope), "%s/%s/%s/aws4_request", date, region, service);
@@ -53,12 +64,12 @@ static void client_sign(const char *method, const char *uri, const char *query, 
     uint8_t buf[36];
     memcpy(buf, "AWS4", 4);
     memcpy(buf + 4, secret, 32);
-    turbo_crypto_hmac_sha256(buf, sizeof(buf), date, 8, k1);
-    turbo_crypto_hmac_sha256(k1, 32, region, strlen(region), k2);
-    turbo_crypto_hmac_sha256(k2, 32, service, strlen(service), k3);
-    turbo_crypto_hmac_sha256(k3, 32, "aws4_request", 12, k4);
+    test_hmac_sha256(buf, sizeof(buf), date, 8, k1);
+    test_hmac_sha256(k1, 32, region, strlen(region), k2);
+    test_hmac_sha256(k2, 32, service, strlen(service), k3);
+    test_hmac_sha256(k3, 32, "aws4_request", 12, k4);
   }
-  turbo_crypto_hmac_sha256(k4, 32, string_to_sign, strlen(string_to_sign), sig);
+  test_hmac_sha256(k4, 32, string_to_sign, strlen(string_to_sign), sig);
   to_hex(sig, sizeof(sig), sig_hex);
 
   snprintf(authorization_out, cap,
@@ -210,7 +221,7 @@ static void client_sign_presigned(const char *method, const char *uri, const cha
 
   snprintf(canonical_request, sizeof(canonical_request),
            "%s\n%s\n%s\nhost:%s\nhost\nUNSIGNED-PAYLOAD", method, uri, canonical_query, host);
-  turbo_crypto_sha256(canonical_request, strlen(canonical_request), cr_digest);
+  salts_crypto_sha256(canonical_request, strlen(canonical_request), cr_digest);
   to_hex(cr_digest, sizeof(cr_digest), cr_hex);
 
   snprintf(scope, sizeof(scope), "%s/%s/%s/aws4_request", date, region, service);
@@ -221,12 +232,12 @@ static void client_sign_presigned(const char *method, const char *uri, const cha
     uint8_t buf[36];
     memcpy(buf, "AWS4", 4);
     memcpy(buf + 4, secret, 32);
-    turbo_crypto_hmac_sha256(buf, sizeof(buf), date, 8, k1);
-    turbo_crypto_hmac_sha256(k1, 32, region, strlen(region), k2);
-    turbo_crypto_hmac_sha256(k2, 32, service, strlen(service), k3);
-    turbo_crypto_hmac_sha256(k3, 32, "aws4_request", 12, k4);
+    test_hmac_sha256(buf, sizeof(buf), date, 8, k1);
+    test_hmac_sha256(k1, 32, region, strlen(region), k2);
+    test_hmac_sha256(k2, 32, service, strlen(service), k3);
+    test_hmac_sha256(k3, 32, "aws4_request", 12, k4);
   }
-  turbo_crypto_hmac_sha256(k4, 32, string_to_sign, strlen(string_to_sign), sig);
+  test_hmac_sha256(k4, 32, string_to_sign, strlen(string_to_sign), sig);
   to_hex(sig, sizeof(sig), sig_hex);
 
   snprintf(url_out, cap, "%s&X-Amz-Signature=%s", canonical_query, sig_hex);
@@ -311,7 +322,7 @@ static void test_valid_request_passes(void) {
               TEST_ACCESS_KEY, TEST_REGION, TEST_SERVICE, TEST_HOST, authorization,
               sizeof(authorization));
 
-  check_int_eq(M3_SIGV4_OK,
+  check_equal(M3_SIGV4_OK,
                m3_sigv4_verify_request_v1(&cred, "PUT", "/demo-bucket/hello.txt", NULL,
                                           authorization, TEST_AMZDATE, NULL, test_header_lookup,
                                           &headers, 1785844800 /* == 2026-08-04T12:00:00Z */));
@@ -334,7 +345,7 @@ static void test_tampered_payload_hash_rejected(void) {
 
   /* Attacker changes the payload hash header after signing. */
   headers.x_amz_content_sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
-  check_int_eq(M3_SIGV4_BAD_SIGNATURE,
+  check_equal(M3_SIGV4_BAD_SIGNATURE,
                m3_sigv4_verify_request_v1(&cred, "PUT", "/demo-bucket/hello.txt", NULL,
                                           authorization, TEST_AMZDATE, NULL, test_header_lookup,
                                           &headers, 1785844800));
@@ -356,7 +367,7 @@ static void test_tampered_query_rejected(void) {
               sizeof(authorization));
 
   /* Verify against a different query than the one signed. */
-  check_int_eq(M3_SIGV4_BAD_SIGNATURE,
+  check_equal(M3_SIGV4_BAD_SIGNATURE,
                m3_sigv4_verify_request_v1(&cred, "GET", "/demo-bucket/hello.txt", "uploadId=def",
                                           authorization, TEST_AMZDATE, NULL, test_header_lookup,
                                           &headers, 1785844800));
@@ -378,7 +389,7 @@ static void test_expired_rejected(void) {
               sizeof(authorization));
 
   /* now_seconds is 2 hours after the signed timestamp. */
-  check_int_eq(M3_SIGV4_EXPIRED,
+  check_equal(M3_SIGV4_EXPIRED,
                m3_sigv4_verify_request_v1(&cred, "PUT", "/demo-bucket/hello.txt", NULL,
                                           authorization, TEST_AMZDATE, NULL, test_header_lookup,
                                           &headers, 1785844800 + 7200));
@@ -399,7 +410,7 @@ static void test_wrong_access_key_rejected(void) {
               TEST_ACCESS_KEY, TEST_REGION, TEST_SERVICE, TEST_HOST, authorization,
               sizeof(authorization));
 
-  check_int_eq(M3_SIGV4_UNKNOWN_ACCESS_KEY,
+  check_equal(M3_SIGV4_UNKNOWN_ACCESS_KEY,
                m3_sigv4_verify_request_v1(&cred, "PUT", "/demo-bucket/hello.txt", NULL,
                                           authorization, TEST_AMZDATE, NULL, test_header_lookup,
                                           &headers, 1785844800));
@@ -415,11 +426,11 @@ static void test_malformed_authorization_rejected(void) {
   cred.service = TEST_SERVICE;
   cred.clock_skew_seconds = 900;
 
-  check_int_eq(M3_SIGV4_MALFORMED_AUTH,
+  check_equal(M3_SIGV4_MALFORMED_AUTH,
                m3_sigv4_verify_request_v1(&cred, "PUT", "/demo-bucket/hello.txt", NULL,
                                           "not-an-authorization", TEST_AMZDATE, NULL,
                                           test_header_lookup, &headers, 1785844800));
-  check_int_eq(M3_SIGV4_UNSUPPORTED_ALGORITHM,
+  check_equal(M3_SIGV4_UNSUPPORTED_ALGORITHM,
                m3_sigv4_verify_request_v1(&cred, "PUT", "/demo-bucket/hello.txt", NULL,
                                           "HMAC-SHA256 Credential=x/y/z/a/aws4_request, "
                                           "SignedHeaders=host, Signature=00",
@@ -441,7 +452,7 @@ static void test_presigned_valid_passes(void) {
   client_sign_presigned("GET", "/demo-bucket/hello.txt", "uploadId=abc", TEST_AMZDATE, 300,
                         TEST_SECRET, TEST_ACCESS_KEY, TEST_REGION, TEST_SERVICE, TEST_HOST, url,
                         sizeof(url));
-  check_int_eq(M3_SIGV4_OK,
+  check_equal(M3_SIGV4_OK,
                m3_sigv4_verify_presigned_v1(&cred, NULL, NULL, "GET", "/demo-bucket/hello.txt", url,
                                             test_header_lookup, &headers, 1785844800));
 }
@@ -464,7 +475,7 @@ static void test_presigned_tampered_signature_rejected(void) {
   /* Flip the final X-Amz-Signature hex digit to a different valid hex digit. */
   len = strlen(url);
   url[len - 1u] = (url[len - 1u] == '0') ? '1' : '0';
-  check_int_eq(M3_SIGV4_BAD_SIGNATURE,
+  check_equal(M3_SIGV4_BAD_SIGNATURE,
                m3_sigv4_verify_presigned_v1(&cred, NULL, NULL, "GET", "/demo-bucket/hello.txt", url,
                                             test_header_lookup, &headers, 1785844800));
 }
@@ -484,11 +495,11 @@ static void test_presigned_expired_rejected(void) {
                         TEST_SECRET, TEST_ACCESS_KEY, TEST_REGION, TEST_SERVICE, TEST_HOST, url,
                         sizeof(url));
   /* now is 301s after X-Amz-Date: past the 300s expiry. */
-  check_int_eq(M3_SIGV4_EXPIRED,
+  check_equal(M3_SIGV4_EXPIRED,
                m3_sigv4_verify_presigned_v1(&cred, NULL, NULL, "GET", "/demo-bucket/hello.txt", url,
                                             test_header_lookup, &headers, 1785844800 + 301));
   /* now is 901s before X-Amz-Date: outside the 900s skew window. */
-  check_int_eq(M3_SIGV4_EXPIRED,
+  check_equal(M3_SIGV4_EXPIRED,
                m3_sigv4_verify_presigned_v1(&cred, NULL, NULL, "GET", "/demo-bucket/hello.txt", url,
                                             test_header_lookup, &headers, 1785844800 - 901));
 }
@@ -507,7 +518,7 @@ static void test_presigned_wrong_method_rejected(void) {
   client_sign_presigned("GET", "/demo-bucket/hello.txt", "uploadId=abc", TEST_AMZDATE, 300,
                         TEST_SECRET, TEST_ACCESS_KEY, TEST_REGION, TEST_SERVICE, TEST_HOST, url,
                         sizeof(url));
-  check_int_eq(M3_SIGV4_BAD_SIGNATURE,
+  check_equal(M3_SIGV4_BAD_SIGNATURE,
                m3_sigv4_verify_presigned_v1(&cred, NULL, NULL, "PUT", "/demo-bucket/hello.txt", url,
                                             test_header_lookup, &headers, 1785844800));
 }
@@ -519,7 +530,7 @@ static void test_presigned_resolver_passes(void) {
   client_sign_presigned("GET", "/demo-bucket/hello.txt", "uploadId=abc", TEST_AMZDATE, 300,
                         SECRET_ONE, "AKIDONE", TEST_REGION, TEST_SERVICE, TEST_HOST, url,
                         sizeof(url));
-  check_int_eq(M3_SIGV4_OK, m3_sigv4_verify_presigned_v1(NULL, test_credential_resolver, NULL,
+  check_equal(M3_SIGV4_OK, m3_sigv4_verify_presigned_v1(NULL, test_credential_resolver, NULL,
                                                          "GET", "/demo-bucket/hello.txt", url,
                                                          test_header_lookup, &headers, 1785844800));
 }
@@ -531,7 +542,7 @@ static void test_resolver_multi_credential_ok(void) {
   client_sign("PUT", "/demo-bucket/hello.txt", NULL, TEST_AMZDATE, TEST_PAYLOAD_HASH, SECRET_ONE,
               "AKIDONE", TEST_REGION, TEST_SERVICE, TEST_HOST, authorization,
               sizeof(authorization));
-  check_int_eq(M3_SIGV4_OK,
+  check_equal(M3_SIGV4_OK,
                m3_sigv4_verify_request_ex_v1(
                    NULL, test_credential_resolver, NULL, "PUT", "/demo-bucket/hello.txt", NULL,
                    authorization, TEST_AMZDATE, NULL, test_header_lookup, &headers, 1785844800));
@@ -539,7 +550,7 @@ static void test_resolver_multi_credential_ok(void) {
   client_sign("PUT", "/demo-bucket/hello.txt", NULL, TEST_AMZDATE, TEST_PAYLOAD_HASH, SECRET_TWO,
               "AKIDTWO", TEST_REGION, TEST_SERVICE, TEST_HOST, authorization,
               sizeof(authorization));
-  check_int_eq(M3_SIGV4_OK,
+  check_equal(M3_SIGV4_OK,
                m3_sigv4_verify_request_ex_v1(
                    NULL, test_credential_resolver, NULL, "PUT", "/demo-bucket/hello.txt", NULL,
                    authorization, TEST_AMZDATE, NULL, test_header_lookup, &headers, 1785844800));
@@ -552,7 +563,7 @@ static void test_resolver_unknown_key_rejected(void) {
   client_sign("PUT", "/demo-bucket/hello.txt", NULL, TEST_AMZDATE, TEST_PAYLOAD_HASH, TEST_SECRET,
               "AKIDUNKNOWN", TEST_REGION, TEST_SERVICE, TEST_HOST, authorization,
               sizeof(authorization));
-  check_int_eq(M3_SIGV4_UNKNOWN_ACCESS_KEY,
+  check_equal(M3_SIGV4_UNKNOWN_ACCESS_KEY,
                m3_sigv4_verify_request_ex_v1(
                    NULL, test_credential_resolver, NULL, "PUT", "/demo-bucket/hello.txt", NULL,
                    authorization, TEST_AMZDATE, NULL, test_header_lookup, &headers, 1785844800));
@@ -570,23 +581,23 @@ static void test_public_signer_round_trip(void) {
   cred.clock_skew_seconds = 900;
 
   /* The public signer must produce what the verifier accepts. */
-  check_int_eq(M3_SIGV4_OK,
+  check_equal(M3_SIGV4_OK,
                m3_sigv4_sign_request_v1("PUT", "/demo-bucket/hello.txt", NULL,
                                         TEST_PAYLOAD_HASH, TEST_SECRET, TEST_ACCESS_KEY,
                                         TEST_REGION, TEST_SERVICE, TEST_HOST, TEST_AMZDATE,
                                         authorization, sizeof(authorization)));
-  check_int_eq(M3_SIGV4_OK,
+  check_equal(M3_SIGV4_OK,
                m3_sigv4_verify_request_v1(&cred, "PUT", "/demo-bucket/hello.txt", NULL,
                                           authorization, TEST_AMZDATE, NULL, test_header_lookup,
                                           &headers, 1785844800));
 
   /* The same signature fails under a different method (tamper). */
-  check_int_eq(M3_SIGV4_BAD_SIGNATURE,
+  check_equal(M3_SIGV4_BAD_SIGNATURE,
                m3_sigv4_verify_request_v1(&cred, "GET", "/demo-bucket/hello.txt", NULL,
                                           authorization, TEST_AMZDATE, NULL, test_header_lookup,
                                           &headers, 1785844800));
 
-  check_int_eq(M3_SIGV4_INVALID_ARG,
+  check_equal(M3_SIGV4_INVALID_ARG,
                m3_sigv4_sign_request_v1(NULL, "/x", NULL, TEST_PAYLOAD_HASH, TEST_SECRET,
                                         TEST_ACCESS_KEY, TEST_REGION, TEST_SERVICE, TEST_HOST,
                                         TEST_AMZDATE, authorization, sizeof(authorization)));

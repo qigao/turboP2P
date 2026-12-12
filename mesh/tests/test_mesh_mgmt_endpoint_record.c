@@ -50,7 +50,7 @@ static void sign_fixture(endpoint_fixture_t *fixture, uint8_t kind) {
   mesh_mgmt_sign_input_v1_t input;
 
   fixture->payload_len = 0u;
-  check_int_eq(mesh_mgmt_endpoint_record_encode_v1(&fixture->announcement, fixture->payload,
+  check_equal(mesh_mgmt_endpoint_record_encode_v1(&fixture->announcement, fixture->payload,
                                                    sizeof(fixture->payload), &fixture->payload_len),
                MESH_MGMT_ENDPOINT_RECORD_OK);
   memset(&input, 0, sizeof(input));
@@ -70,7 +70,7 @@ static void sign_fixture(endpoint_fixture_t *fixture, uint8_t kind) {
   input.header.expires_at_ms = fixture->announcement.expires_at_ms;
   input.header.certificate_serial = TEST_CERT_SERIAL;
   fixture->frame_len = 0u;
-  check_int_eq(mesh_mgmt_envelope_sign_v1(&input, fixture->frame, sizeof(fixture->frame),
+  check_equal(mesh_mgmt_envelope_sign_v1(&input, fixture->frame, sizeof(fixture->frame),
                                           &fixture->frame_len),
                MESH_MGMT_ENVELOPE_OK);
   fixture->verify.frame = fixture->frame;
@@ -81,9 +81,9 @@ static void prepare_fixture(endpoint_fixture_t *fixture) {
   mesh_mgmt_certificate_claims_v1_t claims;
 
   memset(fixture, 0, sizeof(*fixture));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(ROOT_PRIVATE_KEY, fixture->root_public_key),
+  check_equal(mesh_mgmt_ed25519_public_from_private(ROOT_PRIVATE_KEY, fixture->root_public_key),
                MESH_MGMT_CRYPTO_OK);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(NODE_PRIVATE_KEY, fixture->node_public_key),
+  check_equal(mesh_mgmt_ed25519_public_from_private(NODE_PRIVATE_KEY, fixture->node_public_key),
                MESH_MGMT_CRYPTO_OK);
   fill_bytes(fixture->mesh_id_hash, 32u, 0x20u);
   fill_bytes(fixture->node_id, 32u, 0x70u);
@@ -100,7 +100,7 @@ static void prepare_fixture(endpoint_fixture_t *fixture) {
   claims.expires_at_ms = TEST_CERT_EXPIRES_AT_MS;
   claims.serial = TEST_CERT_SERIAL;
   claims.principal_epoch = TEST_PRINCIPAL_EPOCH;
-  check_int_eq(mesh_mgmt_certificate_issue_v1(&claims, ROOT_PRIVATE_KEY, fixture->certificate,
+  check_equal(mesh_mgmt_certificate_issue_v1(&claims, ROOT_PRIVATE_KEY, fixture->certificate,
                                               sizeof(fixture->certificate),
                                               &fixture->certificate_len),
                MESH_MGMT_IDENTITY_OK);
@@ -136,15 +136,15 @@ static void test_canonical_ipv4_and_ipv6_payloads(void) {
   prepare_fixture(&fixture);
   memset(output, 0xa5, sizeof(output));
   memcpy(unchanged, output, sizeof(output));
-  check_int_eq(mesh_mgmt_endpoint_record_encode_v1(&fixture.announcement, output,
+  check_equal(mesh_mgmt_endpoint_record_encode_v1(&fixture.announcement, output,
                                                    MESH_MGMT_ENDPOINT_RECORD_IPV4_V1_SIZE - 1u,
                                                    &output_len),
                MESH_MGMT_ENDPOINT_RECORD_RESOURCE_EXHAUSTED);
-  check_size_eq(output_len, MESH_MGMT_ENDPOINT_RECORD_IPV4_V1_SIZE);
-  check_mem_eq(output, unchanged, sizeof(output));
-  check_int_eq(mesh_mgmt_endpoint_record_decode_v1(fixture.payload, fixture.payload_len, &decoded),
+  check_equal(output_len, MESH_MGMT_ENDPOINT_RECORD_IPV4_V1_SIZE);
+  check_equal(output, unchanged, sizeof(output));
+  check_equal(mesh_mgmt_endpoint_record_decode_v1(fixture.payload, fixture.payload_len, &decoded),
                MESH_MGMT_ENDPOINT_RECORD_OK);
-  check_mem_eq(&decoded, &fixture.announcement, sizeof(decoded));
+  check_equal(&decoded, &fixture.announcement, sizeof(decoded));
 
   fixture.announcement.address_family = MESH_MGMT_ENDPOINT_ADDRESS_IPV6;
   memset(fixture.announcement.address, 0, sizeof(fixture.announcement.address));
@@ -153,13 +153,13 @@ static void test_canonical_ipv4_and_ipv6_payloads(void) {
   fixture.announcement.address[2] = 0x0du;
   fixture.announcement.address[3] = 0xb8u;
   fixture.announcement.address[15] = 1u;
-  check_int_eq(mesh_mgmt_endpoint_record_encode_v1(&fixture.announcement, output, sizeof(output),
+  check_equal(mesh_mgmt_endpoint_record_encode_v1(&fixture.announcement, output, sizeof(output),
                                                    &output_len),
                MESH_MGMT_ENDPOINT_RECORD_OK);
-  check_size_eq(output_len, MESH_MGMT_ENDPOINT_RECORD_IPV6_V1_SIZE);
-  check_int_eq(mesh_mgmt_endpoint_record_decode_v1(output, output_len, &decoded),
+  check_equal(output_len, MESH_MGMT_ENDPOINT_RECORD_IPV6_V1_SIZE);
+  check_equal(mesh_mgmt_endpoint_record_decode_v1(output, output_len, &decoded),
                MESH_MGMT_ENDPOINT_RECORD_OK);
-  check_mem_eq(&decoded, &fixture.announcement, sizeof(decoded));
+  check_equal(&decoded, &fixture.announcement, sizeof(decoded));
 
   fixture.announcement.address[0] = 0u;
   fixture.announcement.address[1] = 0u;
@@ -169,26 +169,26 @@ static void test_canonical_ipv4_and_ipv6_payloads(void) {
   fixture.announcement.address[11] = 0xffu;
   fixture.announcement.address[12] = 127u;
   fixture.announcement.address[15] = 1u;
-  check_int_eq(mesh_mgmt_endpoint_record_encode_v1(&fixture.announcement, output, sizeof(output),
+  check_equal(mesh_mgmt_endpoint_record_encode_v1(&fixture.announcement, output, sizeof(output),
                                                    &output_len),
                MESH_MGMT_ENDPOINT_RECORD_INVALID_SCHEMA);
   fixture.announcement.address_family = MESH_MGMT_ENDPOINT_ADDRESS_IPV4;
   memset(fixture.announcement.address, 0, sizeof(fixture.announcement.address));
   fixture.announcement.address[0] = 224u;
   fixture.announcement.address[3] = 1u;
-  check_int_eq(mesh_mgmt_endpoint_record_encode_v1(&fixture.announcement, output, sizeof(output),
+  check_equal(mesh_mgmt_endpoint_record_encode_v1(&fixture.announcement, output, sizeof(output),
                                                    &output_len),
                MESH_MGMT_ENDPOINT_RECORD_INVALID_SCHEMA);
 
   mesh_mgmt_tlv_reader_init(&reader, fixture.payload, fixture.payload_len);
-  check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
-  check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
-  check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
-  check_int_eq(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
+  check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
+  check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
+  check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
+  check_equal(mesh_mgmt_tlv_reader_next(&reader, &field), 1);
   ((uint8_t *)field.value)[0] = MESH_MGMT_ENDPOINT_ADDRESS_IPV6;
-  check_int_eq(mesh_mgmt_endpoint_record_decode_v1(fixture.payload, fixture.payload_len, &decoded),
+  check_equal(mesh_mgmt_endpoint_record_decode_v1(fixture.payload, fixture.payload_len, &decoded),
                MESH_MGMT_ENDPOINT_RECORD_INVALID_SCHEMA);
-  check_mem_eq(&decoded, &(mesh_mgmt_endpoint_announcement_v1_t){0}, sizeof(decoded));
+  check_equal(&decoded, &(mesh_mgmt_endpoint_announcement_v1_t){0}, sizeof(decoded));
 }
 
 static void test_canonical_dht_key_round_trip(void) {
@@ -206,43 +206,43 @@ static void test_canonical_dht_key_round_trip(void) {
   prepare_fixture(&fixture);
   memset(key, 0xa5, sizeof(key));
   memcpy(unchanged, key, sizeof(key));
-  check_int_eq(mesh_mgmt_endpoint_dht_key_build_v1(fixture.mesh_id_hash, fixture.node_id, key,
+  check_equal(mesh_mgmt_endpoint_dht_key_build_v1(fixture.mesh_id_hash, fixture.node_id, key,
                                                    sizeof(key) - 1u, &key_len),
                MESH_MGMT_ENDPOINT_RECORD_RESOURCE_EXHAUSTED);
-  check_size_eq(key_len, MESH_MGMT_ENDPOINT_DHT_KEY_V1_LENGTH);
-  check_mem_eq(key, unchanged, sizeof(key));
-  check_int_eq(mesh_mgmt_endpoint_dht_key_build_v1(fixture.mesh_id_hash, fixture.node_id, key,
+  check_equal(key_len, MESH_MGMT_ENDPOINT_DHT_KEY_V1_LENGTH);
+  check_equal(key, unchanged, sizeof(key));
+  check_equal(mesh_mgmt_endpoint_dht_key_build_v1(fixture.mesh_id_hash, fixture.node_id, key,
                                                    sizeof(key), &key_len),
                MESH_MGMT_ENDPOINT_RECORD_OK);
-  check_size_eq(key_len, MESH_MGMT_ENDPOINT_DHT_KEY_V1_LENGTH);
-  check_str_eq(key, EXPECTED_KEY);
-  check_int_eq(
+  check_equal(key_len, MESH_MGMT_ENDPOINT_DHT_KEY_V1_LENGTH);
+  check_equal(key, EXPECTED_KEY);
+  check_equal(
       mesh_mgmt_endpoint_dht_key_parse_v1(key, key_len, parsed_mesh_id_hash, parsed_node_id),
       MESH_MGMT_ENDPOINT_RECORD_OK);
-  check_mem_eq(parsed_mesh_id_hash, fixture.mesh_id_hash, sizeof(parsed_mesh_id_hash));
-  check_mem_eq(parsed_node_id, fixture.node_id, sizeof(parsed_node_id));
+  check_equal(parsed_mesh_id_hash, fixture.mesh_id_hash, sizeof(parsed_mesh_id_hash));
+  check_equal(parsed_node_id, fixture.node_id, sizeof(parsed_node_id));
 
   key[5] = 'A';
   memset(parsed_mesh_id_hash, 0xa5, sizeof(parsed_mesh_id_hash));
   memset(parsed_node_id, 0xa5, sizeof(parsed_node_id));
-  check_int_eq(
+  check_equal(
       mesh_mgmt_endpoint_dht_key_parse_v1(key, key_len, parsed_mesh_id_hash, parsed_node_id),
       MESH_MGMT_ENDPOINT_RECORD_INVALID_SCHEMA);
-  check_mem_eq(parsed_mesh_id_hash, zero_id, sizeof(parsed_mesh_id_hash));
-  check_mem_eq(parsed_node_id, zero_id, sizeof(parsed_node_id));
+  check_equal(parsed_mesh_id_hash, zero_id, sizeof(parsed_mesh_id_hash));
+  check_equal(parsed_node_id, zero_id, sizeof(parsed_node_id));
   key[5] = EXPECTED_KEY[5];
   key[0] = 'M';
-  check_int_eq(
+  check_equal(
       mesh_mgmt_endpoint_dht_key_parse_v1(key, key_len, parsed_mesh_id_hash, parsed_node_id),
       MESH_MGMT_ENDPOINT_RECORD_INVALID_SCHEMA);
   key[0] = EXPECTED_KEY[0];
-  check_int_eq(
+  check_equal(
       mesh_mgmt_endpoint_dht_key_parse_v1(key, key_len - 1u, parsed_mesh_id_hash, parsed_node_id),
       MESH_MGMT_ENDPOINT_RECORD_INVALID_SCHEMA);
-  check_int_eq(
+  check_equal(
       mesh_mgmt_endpoint_dht_key_build_v1(zero_id, fixture.node_id, key, sizeof(key), &key_len),
       MESH_MGMT_ENDPOINT_RECORD_INVALID_SCHEMA);
-  check_size_eq(key_len, 0u);
+  check_equal(key_len, 0u);
 }
 
 static void test_signed_record_verification_is_fail_closed(void) {
@@ -251,13 +251,13 @@ static void test_signed_record_verification_is_fail_closed(void) {
   uint8_t wrong_node[32];
 
   prepare_fixture(&fixture);
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_OK);
-  check_mem_eq(record.transport_peer_id, fixture.transport_peer_id, P2P_KEY_SIZE);
-  check_str_eq(record.host, "127.0.0.1");
-  check_uint_eq(record.port, 8443u);
-  check_uint_eq(record.record_epoch, 1u);
-  check_uint_eq(record.expires_at_ms, TEST_EXPIRES_AT_MS);
+  check_equal(record.transport_peer_id, fixture.transport_peer_id, P2P_KEY_SIZE);
+  check_equal(record.host, "127.0.0.1");
+  check_equal(record.port, 8443u);
+  check_equal(record.record_epoch, 1u);
+  check_equal(record.expires_at_ms, TEST_EXPIRES_AT_MS);
 
   fixture.announcement.address_family = MESH_MGMT_ENDPOINT_ADDRESS_IPV6;
   memset(fixture.announcement.address, 0, sizeof(fixture.announcement.address));
@@ -267,43 +267,43 @@ static void test_signed_record_verification_is_fail_closed(void) {
   fixture.announcement.address[3] = 0xb8u;
   fixture.announcement.address[15] = 1u;
   sign_fixture(&fixture, MESH_MGMT_KIND_MEMBERSHIP_DELTA);
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_OK);
-  check_str_eq(record.host, "2001:db8::1");
+  check_equal(record.host, "2001:db8::1");
 
   prepare_fixture(&fixture);
 
   fixture.frame[fixture.frame_len - 1u] ^= 1u;
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_AUTH_FAILED);
-  check_mem_eq(&record, &(mesh_mgmt_endpoint_record_v1_t){0}, sizeof(record));
+  check_equal(&record, &(mesh_mgmt_endpoint_record_v1_t){0}, sizeof(record));
   fixture.frame[fixture.frame_len - 1u] ^= 1u;
 
   fill_bytes(wrong_node, sizeof(wrong_node), 0xc0u);
   fixture.verify.expected_owner_node_id = wrong_node;
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_AUTH_FAILED);
   fixture.verify.expected_owner_node_id = fixture.node_id;
   fixture.verify.trusted_issuer_key = fixture.node_public_key;
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_AUTH_FAILED);
   fixture.verify.trusted_issuer_key = fixture.root_public_key;
   fixture.verify.now_ms = TEST_EXPIRES_AT_MS;
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_EXPIRED);
   fixture.verify.now_ms = TEST_NOW_MS;
   fixture.verify.max_ttl_ms = 1000u;
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_EXPIRED);
   fixture.verify.max_ttl_ms = 2000u;
 
   fixture.announcement.transport_peer_id[0] ^= 1u;
   sign_fixture(&fixture, MESH_MGMT_KIND_MEMBERSHIP_DELTA);
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_AUTH_FAILED);
   fixture.announcement.transport_peer_id[0] ^= 1u;
   sign_fixture(&fixture, MESH_MGMT_KIND_PROBE);
-  check_int_eq(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_endpoint_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_ENDPOINT_RECORD_INVALID_SCHEMA);
 }
 
@@ -323,26 +323,26 @@ static void test_runtime_accepts_only_verified_endpoint_frames(void) {
   config.retry_max_ms = 800u;
   config.connect_timeout_ms = 50u;
   config.protocol_failure_limit = 2u;
-  check_int_eq(mesh_mgmt_endpoint_pool_init_v1(&runtime.endpoint_pool, &config),
+  check_equal(mesh_mgmt_endpoint_pool_init_v1(&runtime.endpoint_pool, &config),
                MESH_MGMT_ENDPOINT_POOL_OK);
   runtime.state = MESH_MGMT_AGENT_RUNTIME_READY;
 
-  check_int_eq(mesh_mgmt_agent_runtime_apply_endpoint_frame_v1(&runtime, &fixture.verify),
+  check_equal(mesh_mgmt_agent_runtime_apply_endpoint_frame_v1(&runtime, &fixture.verify),
                MESH_MGMT_AGENT_RUNTIME_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&runtime.endpoint_pool,
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&runtime.endpoint_pool,
                                                    fixture.transport_peer_id, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_str_eq(snapshot.record.host, "127.0.0.1");
-  check_uint_eq(snapshot.record.port, 8443u);
+  check_equal(snapshot.record.host, "127.0.0.1");
+  check_equal(snapshot.record.port, 8443u);
 
   fixture.frame[fixture.frame_len - 1u] ^= 1u;
-  check_int_eq(mesh_mgmt_agent_runtime_apply_endpoint_frame_v1(&runtime, &fixture.verify),
+  check_equal(mesh_mgmt_agent_runtime_apply_endpoint_frame_v1(&runtime, &fixture.verify),
                MESH_MGMT_AGENT_RUNTIME_ENDPOINT_RECORD_FAILED);
-  check_int_eq(runtime.last_endpoint_record_result, MESH_MGMT_ENDPOINT_RECORD_AUTH_FAILED);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&runtime.endpoint_pool,
+  check_equal(runtime.last_endpoint_record_result, MESH_MGMT_ENDPOINT_RECORD_AUTH_FAILED);
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&runtime.endpoint_pool,
                                                    fixture.transport_peer_id, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_uint_eq(snapshot.record.record_epoch, 1u);
+  check_equal(snapshot.record.record_epoch, 1u);
 
   runtime.node = NULL;
   mesh_mgmt_endpoint_pool_destroy_v1(&runtime.endpoint_pool);
@@ -371,7 +371,7 @@ static void test_runtime_consumes_only_verified_cached_dht_frames(void) {
   config.retry_max_ms = 800u;
   config.connect_timeout_ms = 50u;
   config.protocol_failure_limit = 2u;
-  check_int_eq(mesh_mgmt_endpoint_pool_init_v1(&runtime.endpoint_pool, &config),
+  check_equal(mesh_mgmt_endpoint_pool_init_v1(&runtime.endpoint_pool, &config),
                MESH_MGMT_ENDPOINT_POOL_OK);
   runtime.state = MESH_MGMT_AGENT_RUNTIME_READY;
 
@@ -382,32 +382,32 @@ static void test_runtime_consumes_only_verified_cached_dht_frames(void) {
   cached_input.trusted_issuer_key = fixture.root_public_key;
   cached_input.now_ms = TEST_NOW_MS;
   cached_input.max_ttl_ms = 2000u;
-  check_int_eq(mesh_mgmt_agent_runtime_apply_cached_endpoint_v1(&runtime, &cached_input),
+  check_equal(mesh_mgmt_agent_runtime_apply_cached_endpoint_v1(&runtime, &cached_input),
                MESH_MGMT_AGENT_RUNTIME_DISCOVERY_FAILED);
-  check_int_eq(runtime.last_p2p_result, P2P_ERR_NOT_FOUND);
-  check_size_eq(runtime.endpoint_pool.count, 0u);
+  check_equal(runtime.last_p2p_result, P2P_ERR_NOT_FOUND);
+  check_equal(runtime.endpoint_pool.count, 0u);
 
-  check_int_eq(mesh_mgmt_endpoint_dht_key_build_v1(fixture.mesh_id_hash, fixture.node_id, key,
+  check_equal(mesh_mgmt_endpoint_dht_key_build_v1(fixture.mesh_id_hash, fixture.node_id, key,
                                                    sizeof(key), &key_len),
                MESH_MGMT_ENDPOINT_RECORD_OK);
-  check_int_eq(p2p_dht_put_cached(runtime.node, key, fixture.frame, fixture.frame_len), P2P_OK);
-  check_int_eq(mesh_mgmt_agent_runtime_apply_cached_endpoint_v1(&runtime, &cached_input),
+  check_equal(p2p_dht_put_cached(runtime.node, key, fixture.frame, fixture.frame_len), P2P_OK);
+  check_equal(mesh_mgmt_agent_runtime_apply_cached_endpoint_v1(&runtime, &cached_input),
                MESH_MGMT_AGENT_RUNTIME_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&runtime.endpoint_pool,
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&runtime.endpoint_pool,
                                                    fixture.transport_peer_id, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_str_eq(snapshot.record.host, "127.0.0.1");
-  check_uint_eq(snapshot.record.record_epoch, 1u);
+  check_equal(snapshot.record.host, "127.0.0.1");
+  check_equal(snapshot.record.record_epoch, 1u);
 
   fixture.frame[fixture.frame_len - 1u] ^= 1u;
-  check_int_eq(p2p_dht_put_cached(runtime.node, key, fixture.frame, fixture.frame_len), P2P_OK);
-  check_int_eq(mesh_mgmt_agent_runtime_apply_cached_endpoint_v1(&runtime, &cached_input),
+  check_equal(p2p_dht_put_cached(runtime.node, key, fixture.frame, fixture.frame_len), P2P_OK);
+  check_equal(mesh_mgmt_agent_runtime_apply_cached_endpoint_v1(&runtime, &cached_input),
                MESH_MGMT_AGENT_RUNTIME_ENDPOINT_RECORD_FAILED);
-  check_int_eq(runtime.last_endpoint_record_result, MESH_MGMT_ENDPOINT_RECORD_AUTH_FAILED);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&runtime.endpoint_pool,
+  check_equal(runtime.last_endpoint_record_result, MESH_MGMT_ENDPOINT_RECORD_AUTH_FAILED);
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&runtime.endpoint_pool,
                                                    fixture.transport_peer_id, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_uint_eq(snapshot.record.record_epoch, 1u);
+  check_equal(snapshot.record.record_epoch, 1u);
 
   mesh_mgmt_endpoint_pool_destroy_v1(&runtime.endpoint_pool);
   p2p_destroy(runtime.node);

@@ -3,10 +3,11 @@
 #include "m3_namespace_raft_adapter.h"
 #include "m3_object_manifest.h"
 
-#include <turbo_error.h>
-#include <turboraft/raft_sqlite_storage.h>
+#include <core/error_codes.h>
+#include <turboraft/raft_wal_storage.h>
 #include <turboraft/raft_wire_codec.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,7 +24,8 @@ typedef struct {
 
 typedef struct {
   m3_namespace_local_store_v1_t store;
-  tr_raft_sqlite_storage_t *storage;
+  tr_raft_wal_storage_t *storage;
+  char *temp_dir;
   m3_namespace_raft_adapter_v1_t *adapter;
   tr_raft_service_t *service;
   wire_frame_t *inbox;
@@ -50,17 +52,17 @@ static int inbox_push(cluster_node_t *node, const uint8_t *frame, size_t frame_s
     size_t new_capacity = node->inbox_capacity == 0u ? 16u : node->inbox_capacity * 2u;
     grown = (wire_frame_t *)realloc(node->inbox, new_capacity * sizeof(*node->inbox));
     if (!grown)
-      return TURBO_ENOMEM;
+      return SALTS_ENOMEM;
     node->inbox = grown;
     node->inbox_capacity = new_capacity;
   }
   node->inbox[node->inbox_count].frame = (uint8_t *)malloc(frame_size);
   if (!node->inbox[node->inbox_count].frame)
-    return TURBO_ENOMEM;
+    return SALTS_ENOMEM;
   memcpy(node->inbox[node->inbox_count].frame, frame, frame_size);
   node->inbox[node->inbox_count].frame_size = frame_size;
   node->inbox_count++;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static int cluster_enqueue(void *context, const tr_raft_message_t *message) {
@@ -71,14 +73,14 @@ static int cluster_enqueue(void *context, const tr_raft_message_t *message) {
   int result;
 
   if (!cluster || !message)
-    return TURBO_EINVAL;
+    return SALTS_EINVAL;
   index = (size_t)(message->to - 1u);
   if (index >= CLUSTER_NODE_COUNT)
-    return TURBO_EINVAL;
+    return SALTS_EINVAL;
   cluster->metadata.message_id++;
   result = tr_raft_wire_encode(cluster->codec, &cluster->metadata, message, frame, sizeof(frame),
                                &frame_size);
-  if (result != TURBO_OK)
+  if (result != SALTS_OK)
     return result;
   return inbox_push(&cluster->nodes[index], frame, frame_size);
 }
@@ -101,37 +103,45 @@ static int make_manifest(uint8_t **out_bytes, size_t *out_size) {
 
 static int node_open(cluster_t *cluster, size_t index, tr_raft_node_id_t self_id) {
   cluster_node_t *node = &cluster->nodes[index];
-  tr_raft_sqlite_storage_config_t storage_config;
-  tr_raft_sqlite_recovery_t recovery;
+  tr_raft_wal_storage_config_t storage_config;
+  tr_raft_wal_recovery_t recovery;
   tr_raft_storage_t storage_adapter;
   tr_raft_service_config_t service_config;
   tr_raft_transport_t transport;
+  char wal_prefix[512];
   int result;
 
   memset(&node->store, 0, sizeof(node->store));
   result = m3_namespace_local_store_init_v1(&node->store, 64u, 128u, 1024u, 65536u,
                                             UINT64_C(1) << 30, 4096u);
   if (result != M3_NAMESPACE_LOCAL_OK)
-    return TURBO_EINVAL;
+    return SALTS_EINVAL;
   result = m3_namespace_raft_adapter_create_v1(&node->store, 64u, &node->adapter);
-  if (result != TURBO_OK)
+  if (result != SALTS_OK)
     return result;
 
+  node->temp_dir = tt_make_temp_dir("m3-raft-wire-");
+  if (!node->temp_dir ||
+      snprintf(wal_prefix, sizeof(wal_prefix), "%s/wal", node->temp_dir) <= 0)
+    return SALTS_ENOMEM;
   memset(&storage_config, 0, sizeof(storage_config));
-  storage_config.path = ":memory:";
-  storage_config.busy_timeout_ms = 1000;
-  storage_config.create_if_missing = 1;
+  storage_config.path_prefix = wal_prefix;
+  storage_config.segment_bytes = 1024u * 1024u;
+  storage_config.max_transaction_bytes = TR_RAFT_WAL_DEFAULT_TRANSACTION_BYTES;
+  storage_config.max_live_segments = 16u;
+  storage_config.max_log_entries = 64u;
+  storage_config.create_if_missing = true;
   storage_config.max_snapshot_bytes = 4u * 1024 * 1024;
-  result = tr_raft_sqlite_storage_open(&storage_config, &node->storage);
-  if (result != TURBO_OK)
+  result = tr_raft_wal_storage_open(&storage_config, &node->storage);
+  if (result != SALTS_OK)
     return result;
   memset(&storage_adapter, 0, sizeof(storage_adapter));
-  result = tr_raft_sqlite_storage_bind(node->storage, &storage_adapter);
-  if (result != TURBO_OK)
+  result = tr_raft_wal_storage_bind(node->storage, &storage_adapter);
+  if (result != SALTS_OK)
     return result;
   memset(&recovery, 0, sizeof(recovery));
-  result = tr_raft_sqlite_storage_load(node->storage, &recovery);
-  if (result != TURBO_OK)
+  result = tr_raft_wal_storage_load(node->storage, &recovery);
+  if (result != SALTS_OK)
     return result;
 
   memset(&service_config, 0, sizeof(service_config));
@@ -147,7 +157,8 @@ static int node_open(cluster_t *cluster, size_t index, tr_raft_node_id_t self_id
   service_config.core.initial_vote = recovery.voted_for;
   service_config.core.initial_last_log_index = recovery.snapshot_index;
   service_config.core.initial_last_log_term = recovery.snapshot_term;
-  service_config.core.initial_log_entries = recovery.entries;
+  service_config.core.initial_log_entries =
+      recovery.entry_count != 0u ? recovery.entries : NULL;
   service_config.core.initial_log_entry_count = recovery.entry_count;
   service_config.core.initial_commit_index = recovery.commit_index;
   service_config.core.initial_applied_index = recovery.snapshot_index;
@@ -158,21 +169,23 @@ static int node_open(cluster_t *cluster, size_t index, tr_raft_node_id_t self_id
   service_config.transport = transport;
   service_config.state_machine = m3_namespace_raft_state_machine_v1(node->adapter);
   result = tr_raft_service_create(&service_config, &node->service);
-  tr_raft_sqlite_recovery_destroy(&recovery);
-  if (result != TURBO_OK)
+  tr_raft_wal_recovery_destroy(&recovery);
+  if (result != SALTS_OK)
     return result;
   result = m3_namespace_raft_adapter_bind_service_v1(node->adapter, node->service);
-  if (result != TURBO_OK)
+  if (result != SALTS_OK)
     return result;
   node->open = 1u;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static void node_close(cluster_node_t *node) {
   if (node->service)
     tr_raft_service_destroy(node->service);
   if (node->storage)
-    (void)tr_raft_sqlite_storage_close(node->storage);
+    (void)tr_raft_wal_storage_close(node->storage);
+  if (node->temp_dir)
+    (void)tt_remove_tree(node->temp_dir);
   if (node->adapter)
     m3_namespace_raft_adapter_destroy_v1(node->adapter);
   if (node->store.open)
@@ -208,7 +221,7 @@ static void cluster_drive(cluster_t *cluster, size_t rounds) {
         node->inbox_count--;
         memset(&message, 0, sizeof(message));
         if (tr_raft_wire_decode(cluster->codec, head.frame, head.frame_size, &metadata, &message) ==
-            TURBO_OK) {
+            SALTS_OK) {
           (void)tr_raft_service_step(node->service, &message);
           (void)tr_raft_service_poll(node->service);
         }
@@ -263,11 +276,12 @@ static void test_wire_codec_cluster_commits(void) {
 
   memset(&cluster, 0, sizeof(cluster));
   memset(&cluster.metadata.cluster_id, 0x5a, sizeof(cluster.metadata.cluster_id));
-  check_int_eq(TURBO_OK, tr_raft_wire_codec_create(&cluster.codec));
-  check_int_eq(TURBO_OK, node_open(&cluster, 0u, 1u));
-  check_int_eq(TURBO_OK, node_open(&cluster, 1u, 2u));
-  check_int_eq(TURBO_OK, node_open(&cluster, 2u, 3u));
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
+  cluster.metadata.group_id = 1u;
+  check_equal(SALTS_OK, tr_raft_wire_codec_create(&cluster.codec));
+  check_equal(SALTS_OK, node_open(&cluster, 0u, 1u));
+  check_equal(SALTS_OK, node_open(&cluster, 1u, 2u));
+  check_equal(SALTS_OK, node_open(&cluster, 2u, 3u));
+  check_equal(0, make_manifest(&manifest, &manifest_size));
 
   for (size_t attempt = 0u; attempt < 300u && !committed; attempt++) {
     cluster_drive(&cluster, 4u);
@@ -286,7 +300,7 @@ static void test_wire_codec_cluster_commits(void) {
       command.manifest_bytes = manifest;
       command.manifest_size = manifest_size;
       if (m3_namespace_raft_propose_v1(cluster.nodes[i].adapter, command_id, &command, &receipt) ==
-          TURBO_OK) {
+          SALTS_OK) {
         for (size_t wait = 0u; wait < 300u; wait++) {
           cluster_drive(&cluster, 1u);
           if (cluster.nodes[0].store.applied_index > before &&
@@ -299,10 +313,10 @@ static void test_wire_codec_cluster_commits(void) {
       }
     }
   }
-  check_int_eq(1, committed);
-  check_int_eq(1, store_has_key(&cluster.nodes[0].store, "bucket", "key"));
-  check_int_eq(1, store_has_key(&cluster.nodes[1].store, "bucket", "key"));
-  check_int_eq(1, store_has_key(&cluster.nodes[2].store, "bucket", "key"));
+  check_equal(1, committed);
+  check_equal(1, store_has_key(&cluster.nodes[0].store, "bucket", "key"));
+  check_equal(1, store_has_key(&cluster.nodes[1].store, "bucket", "key"));
+  check_equal(1, store_has_key(&cluster.nodes[2].store, "bucket", "key"));
 
   m3_object_manifest_bytes_free_v1(manifest);
   for (size_t i = 0u; i < CLUSTER_NODE_COUNT; i++) {

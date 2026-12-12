@@ -53,7 +53,27 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <platform.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
+#ifndef CXX_C_API
+#if defined(_WIN32) && defined(TUNNEL_BUILD_SHARED)
+#define CXX_C_API __declspec(dllexport)
+#elif defined(_WIN32) && defined(TUNNEL_USE_SHARED)
+#define CXX_C_API __declspec(dllimport)
+#else
+#define CXX_C_API
+#endif
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif

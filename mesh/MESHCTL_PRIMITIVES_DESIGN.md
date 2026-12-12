@@ -2,9 +2,12 @@
 
 ## 文档状态
 
-本文定义目标产品中的 `meshctl`。递归命令树、三个只读 Controller 查询以及 placement plan 的
-Selector V1 语法/适配链路已经进入 Phase 1；其余 Controller mutation、watch 和 transfer 不描述为
-已经可用。实现成熟度仍以
+本文定义目标产品中的 `meshctl`。递归命令树、类型化资源命令、Controller route adapter、签名 MMP
+authoring、durable outbox 提交与有界 SSE watch 已进入实现；权威 Product Controller transaction store
+及其 strict resource mutation backend、在线感知 dispatcher 和有界 owner/worker service 已由一个
+runtime composition component 连接到同一 Iris app；Controller-authored immutable inventory 与
+Selector placement adapter 也已有受测实现。仓库仍没有可部署的 Product Controller 进程入口，transfer
+也不描述为已经可用。实现成熟度仍以
 [`MESH_STATUS.md`](MESH_STATUS.md) 为准；控制面状态、身份与
 南向协议以 [`MESH_PRODUCT_CONTROL_PLANE.md`](MESH_PRODUCT_CONTROL_PLANE.md) 为准；节点本地
 执行边界以 [`MESH_LOCAL_IPC_DESIGN.md`](MESH_LOCAL_IPC_DESIGN.md) 为准。
@@ -18,17 +21,17 @@ Selector V1 语法/适配链路已经进入 Phase 1；其余 Controller mutation
 
 本文同时记录目标设计和已实现切片；已实现范围在下节单独列出。
 
-## 实现状态（2026-08-13）
+## 实现状态（2026-08-14）
 
 `事实`：Phase 1 已实现：
 
 - TurboParser 已增加 additive recursive command node、结构化 `parse_ex` 和 sink-based help；旧解析 API
   保持兼容，并有递归、错误、help 与 freeze 测试。
-- `meshctl nodes list`、`meshctl nodes get`、`meshctl operations get` 使用 owned bounded command，
+- `meshctl nodes list/get`、`operations list/get/cancel/watch` 使用 owned bounded command，
   复用一个单调时钟 deadline，并通过显式 HTTP/2 + mTLS 发起无重试、无 redirect 的只读查询。
 - client 只接受 HTTPS origin、现存 credential regular file、受限 identifier 和类型化 `/v1/meshes/...`
   route；响应体上限 1 MiB、header 上限 32 KiB，JSON 校验通过后才输出。
-- Iris northbound adapter 注册对应三个 GET route，从已验证的 mTLS peer 提取 CoroNet
+- Iris northbound adapter 注册对应的 query 与 watch route，从已验证的 mTLS peer 提取 CoroNet
   `sha256:<64-lower-hex>` 身份，先调用授权接口，再调用只读 query source；page 和 response 均有硬上限。
 - TurboParser `Selector` 使用 re2c lexer + Lemon parser 实现 V1 allowlist DSL，生成 owned immutable
   program 和 deterministic canonical form；支持三值缺失语义、同步无分配求值和结构化位置诊断。
@@ -36,13 +39,103 @@ Selector V1 语法/适配链路已经进入 Phase 1；其余 Controller mutation
   通过 H2+mTLS POST 到 `/v1/meshes/{mesh}/placements:plan`。Iris adapter 在 mTLS/RBAC 后权威重解析，
   计算 canonical selector SHA-256，再把 digest、canonical selector 与仅在回调期间有效的 immutable
   program 交给有单调时钟 deadline 的 inventory planner。
+- `mesh_product_inventory` 会复制并冻结 Controller-authored node ID/name、region、role、platform、arch、
+  tag、capability 与 identity policy generation；HELLO 不能自报这些授权字段。节点按 ID 排序，selector
+  在一个 inventory generation 上同步求值，输出确定性 target/selection digest。节点在线状态是加锁的
+  派生 session snapshot，不进入选择摘要；节点、字符串、tag、capability、plan target 和输出都有硬上限。
 - 新命令在独立 `meshctl_product` 模块中，legacy `genkey/init/doctor/up/rpc/cluster` 分派未改语义。
+- `meshctl networks list/get/plan/apply/delete`、`artifacts list/get/validate/apply/delete`、
+  `deployments list/get/plan/apply/delete` 和 `functions catalog/get/plan/apply/status/stop/delete` 已进入
+  owned bounded 命令树，并映射到固定 H2 resource routes。JSON document 上限为 64 KiB；action body 是
+  exact versioned object，不接受任意远程 path、shell 或 argv。
+- Iris adapter 已为上述 query/plan/mutation 注册 mTLS 授权边界；mutation callback 必须返回 durable
+  operation receipt。Controller intent author 会重新解码 canonical Network/Function/Artifact/Deployment
+  文档，绑定 resource ID、target、mesh、epoch/precondition，再生成签名 MMP frame；runtime 会把 frame
+  复制到 durable outbox worker，并通过持久 completion 区分接受与失败。
+- `operations watch` 使用显式 H2 SSE；服务端按绝对 deadline 拉取事件，限制单事件 64 KiB、单连接事件数
+  和最长 30 秒，客户端只同步消费借用 chunk。协议要求 cursor 严格递增且必须收到显式 `end` 帧；CLI
+  输出带 cursor 的完整 NDJSON，截断、回放、损坏 JSON 和 sink 失败都会终止流并报告最后 cursor。
+- Product Controller SQLite store 已把 desired resource、operation/event cursor、audit、每目标节点
+  sequence 和待发送 intent job 放入同一事务。POST 使用规范 UUID `Idempotency-Key`；同一 request ID
+  与相同 mutation 返回原 operation，不同 mutation 返回 conflict。任务领取使用持久 lease generation
+  fencing；未开始的 ACCEPTED operation 可原子取消，已领取或 RUNNING 的操作不会被伪报为已中断。
+- store backend 已把 `operations list/get/cancel/watch` callback 接到该 journal。mTLS leaf digest 被复制进
+  mutation request 并写入审计；watch 在 CoroNet owner coroutine 中有界轮询并用 `coro_sleep` 让出事件
+  循环，不使用阻塞 sleep 或无界内存队列。
+- strict resource compiler 已定义 V1 JSON adapter：资源别名、目标 node ID、generation 与 canonical
+  document hex。它重新解码 Network/Function/Artifact/Deployment 文档，并核对 typed resource digest、
+  generation 和 Network managed target；未知字段、非小写 hex、全零目标或包装字段不一致均 fail fast。
+- backend 已把 Network PLAN/APPLY，以及 Artifact/Deployment/Function 的 validate/plan/apply/stop/delete
+  接到同一 transaction store；mutation 会原子提交 desired resource、operation/event/audit、目标 sequence
+  与 session-independent intent job。Network DELETE 因 `drain_timeout_ms` 尚未进入版本化南向 intent，
+  当前明确返回 `UNSUPPORTED`，不会改用节点本地默认值伪装成功。
+- intent dispatcher 只在目标节点存在 policy-current 在线 session 时生成短时效签名 frame；离线 job
+  保持 unsigned。exact frame 必须先写 Product SQLite PREPARED delivery，随后才能提交 durable outbox；
+  达到签名 expiry 后由仍持有效 fence 的 owner 原子标记 EXPIRED 并释放 job，重新签发必须使用新 message ID。
+  Controller session 提供 owner-thread 在线查询和单槽 durable receipt，旧 identity policy 会立即使在线
+  查询返回 offline/fenced。
+- Product intent service 用一个固定容量 worker 隔离同步 SQLite：worker 独占 store/dispatcher，Controller
+  owner 独占 session、签名和 outbox。跨线程最多保留一个复制后的 bounded author request 和一个
+  completion；满槽显式背压，stop 先停止新 claim，再 drain 已接受的 durable submit。
+- Product API backend worker 使用独立、线程归属明确的 SQLite connection；Iris/CoroNet callback 在挂起前
+  复制 mesh、身份、request/resource ID 和有界 document，单槽繁忙返回 `RESOURCE_EXHAUSTED`。调用超时只
+  放弃 owner 侧等待，worker 继续持有副本直到同步数据库调用结束，避免超时后的 use-after-free。
+- Product Controller composition component 已把 Controller runtime、Product Iris routes、API SQLite
+  worker、dispatcher SQLite worker、intent signer/durable outbox 和 placement 装配到同一生命周期。
+  集成测试已覆盖认证 HELLO、Function APPLY、exact-frame delivery、agent claim、durable receipt 写回 SQLite、
+  operation cursor 推进后 ACK，以及重启查回 operation；API 与 dispatcher 使用两个 connection，但不维护
+  两份业务真相。
+- Product Iris adapter 记录 active callback，close 后拒绝新 admission；service stop 必须等待 callback、
+  intent submit 和 pending receipt 排空。destroy 会解绑全部已注册 route context，避免同一 app 重装配时
+  留下悬空 adapter 指针。
 
-`事实`：Phase 1 尚未提供可部署 Product Controller 或权威 inventory/journal source；Iris adapter 只定义
-授权、查询和只读 planner 回调边界。因此 placement plan 目前是可集成接口，尚不能独立产生真实 inventory
-结果。mutation/apply、request-ID 去重、UNKNOWN_COMMIT、SSE watch、显式取消、context/OS key store 和
-数据 transfer 均未实现。当前同步 TurboHTTP 请求有单次 bounded timeout，但还没有 Ctrl-C 到 request
-cancellation token 的闭环。
+`事实`：当前仍未提供完整可部署 Product Controller。资源编译、事务提交、unsigned job、在线 session
+快照、签名/outbox adapter、两个隔离 worker、共享 runtime composition，以及权威 inventory/placement
+adapter 已形成受测组件，但还没有 production executable/config/service-manager；inventory snapshot 尚无
+持久化更新源，也未自动镜像 Controller session。durable agent receipt 与单节点 terminal execution
+result 已经过严格 resource/message binding 写回 Product SQLite V3（含 `provider_observations` 与
+`execution_observations`），但 multi-node parent/child operation、运行中任务的 cancel
+acknowledgement、context/OS key store 和 data transfer 仍未实现。因此目前可以把 DSL 描述为已实现的
+类型化 desired-state/control primitives 和统一控制入口，不能描述为已经完成全网收敛闭环。当前同步
+TurboHTTP 请求有单次 bounded timeout，但还没有 Ctrl-C 到 request cancellation token 的闭环；nodes
+list V1 也只有 page limit，没有可回传的 cursor 输入。
+
+`事实`：receipt 与 observation 回写已采用
+[`MESH_PRODUCT_RECEIPT_BINDING_DESIGN.md`](MESH_PRODUCT_RECEIPT_BINDING_DESIGN.md) 的 V2/V3
+prepared-delivery 屏障。不能只在 outbox 成功后补写 message ID；Product DB 必须先保存 exact signed frame
+和 resource binding，随后才能幂等提交 durable outbox。schema V1→V3、重启 exact replay、expiry/re-author、
+receipt-before-ACK 与 observation fencing 已有测试；发布级备份恢复与逐阶段 crash injection 仍是门槛。
+
+## 当前 DSL 闭环覆盖审计
+
+下表中的“已接通”只表示仓库内存在同一条受测调用链，不代表生产部署、跨进程故障恢复或全网终态已经
+完成。
+
+| 领域 | CLI / northbound | 权威 desired state | southbound / agent | 当前闭环结论 |
+|------|------------------|--------------------|-------------------|--------------|
+| Nodes | `list/get` | immutable Controller inventory adapter | session online 是派生快照 | 可查询、可供 Selector 使用；不能 enroll/update/revoke，且无持久 inventory source |
+| Placement | `plan` | inventory generation + selection digest | 无 placement APPLY/assignment | 只能确定性预演，不能据此触发多节点分发 |
+| Network | `list/get/plan/apply/delete` | SQLite resource/operation/job | signed MMP 到 agent，再到 Network provider | 单节点 APPLY 已接通（DELETE 因 `drain_timeout_ms` 尚未进入版本化南向 intent 当前明确返回 `UNSUPPORTED`）；durable acceptance 与 terminal result 可回写；尚无多节点聚合 |
+| Artifact | `list/get/validate/apply/delete` | SQLite resource/operation/job | Artifact provider 与 staging/registry 组件 | 单节点 intent 已接通；M3 生产传输、跨节点 placement 和终态聚合未闭环 |
+| Deployment | `list/get/plan/apply/delete` | SQLite resource/operation/job | Deployment provider | 单节点 intent 已接通；隔离策略和终态聚合仍不构成全网发布 |
+| Function | `catalog/get/plan/apply/status/stop/delete` | assignment、认证 provider/terminal observation 存于 SQLite V3 | 预注册 Native/TurboWASM provider | apply/stop/delete intent 可生成；catalog/status 只读 observation；尚无多节点聚合 |
+| Operation | `list/get/cancel/watch` | SQLite operation/event/delivery/observation journal | dispatcher/outbox/session | request-ID、lease、watch、exact-frame delivery、durable receipt 与 terminal result binding 已接通；运行中 cancel ACK 和 parent/child aggregation 未完成 |
+| Release / file / object / stream | 尚无统一 Product command tree | 分散在 M3/release/media 组件 | 分散示例或内部数据面 | 尚不能通过本 DSL 管理 |
+
+- `事实`：`functions catalog` 已从 desired Function resource 查询路径移除。agent-sync 通过 canonical
+  `OBSERVATION` 上报预注册 provider snapshot，Controller 在认证 session 与 generation fencing 后写入
+  Product SQLite V3；backend 的 catalog/status 只读取这些已提交 observation，不再调用外部 callback，
+  也不把 desired assignment 当作运行事实。
+- `事实`：agent durable receipt 已按 authenticated node、message/request/resource、kind/action/epoch
+  严格绑定到 SQLite delivery，并在同一事务追加 `node_durable_accepted` operation event。session 只有在
+  该事务成功后才生成 agent 成功响应；这证明节点已持久接受，不等于 provider 已执行成功。
+- `MED 事实`：Placement 只有 plan，没有 apply；Selector target digest 尚未成为 multi-node child operation
+  的提交前置条件。
+- `MED 事实`：Nodes list API 只有 page limit，没有 cursor 输入；大 inventory 当前不能完成稳定翻页。
+
+下一实现顺序必须按事实源依赖推进：增加 digest-bound placement APPLY 和 parent/child operation，
+再实现多节点 terminal observation 聚合，
+最后把 Release/M3 数据动作接成 provider。否则扩充更多 CLI 动词只会产生无法证明收敛的表面接口。
 
 ## 决策摘要
 
@@ -59,6 +152,12 @@ argv
   -> immutable query/plan response，或 mutation 的 durable operation ID
   -> render，或 operation status/SSE watch
 ```
+
+因此，“DSL 管理整个网络及其运行能力”的精确定义是：命令树、Selector DSL 和版本化资源文档共同描述
+Network、Artifact、Deployment、Function、placement 与 operation 的期望状态；Controller 负责授权、
+固化目标快照和提交 operation；agent 只执行已签名、已授权、已预注册的能力。DSL 不直接执行 native/WASM，
+不传输 M3 bytes，也不是远程 shell。只有当每节点 durable receipt、terminal result、聚合状态和 rollback
+均可从事实源复验时，才可把某次操作报告为“全网已收敛”。
 
 核心决策如下：
 
@@ -114,7 +213,7 @@ required argument、environment、group、choices、validator 和一层 subcomma
 sink-based `turbo_cmd_render_help()`；命令树首次解析后冻结。旧 `turbo_cmd_parse*()` 仍保留既有打印/
 退出兼容行为，因此嵌入式调用方必须使用新 API，不能把旧 API 当作结构化错误接口。
 
-`推论（MED）`：parser 基础边界已补齐，但目前只有三个只读 leaf 接入 typed command；继续扩展时仍应
+`推论（MED）`：parser 基础边界已补齐，产品命令树已覆盖 nodes/placements/networks/artifacts/deployments/functions/operations；继续扩展时仍应
 按领域模块注册 handler，不能重新退回 argv pre-scan 或大量 `strcmp`。
 
 ### HTTP 与控制面
@@ -128,8 +227,8 @@ extended CONNECT，但 TurboHTTP facade 当前没有 facade 级 WebSocket client
 
 `事实`：当前 Mesh control core 已有 node/network/function/service/route/release、operation journal、
 request ID、epoch/precondition、generation-consistent status page、event cursor 和 durable receipt。
-另有 Phase 1 `meshctl` H2+mTLS read-only client 与 Iris northbound adapter，但尚无把它们接到全局权威
-状态、持久化 journal 和部署生命周期的 Product Controller runtime。
+Product Controller composition、SQLite V3 store、intent dispatcher 与 agent-sync 已形成受测组件，
+但尚无独立生产 executable、持久化 inventory source 与多节点编排闭环（详见顶部"当前实现状态"）。
 
 ## 目标与非目标
 
@@ -227,6 +326,7 @@ meshctl [global-options] <resource> <verb> [arguments] [options]
 - `--request-id` 供 CI 恢复未知提交；未提供时由 secure UUID 生成。
 - `--wait` 等待 operation terminal；默认 mutation 在 Controller durable accept 后返回 operation ID。
 - `--yes` 只跳过本地确认，不能跳过 server-side plan、RBAC、epoch 或审批。
+- `事实`：当前已实现的 V1 `meshctl` product 子命令使用显式 mTLS 与请求参数（`--endpoint`/`--mesh`/`--ca-file`/`--cert-file`/`--key-file`/`--timeout-ms`/`--limit`/`--request-id`/`--file`/`--selector`/`--cursor`/`--drain-timeout-ms`），并包含 `artifacts`/`deployments`/`functions` 的 `get` 等基础读命令；`--context`、`--output`、`--base-epoch`、`--reason`、`--wait`、`--yes` 仍属于目标演进面。
 
 ### V1 command surface
 
@@ -241,7 +341,7 @@ meshctl [global-options] <resource> <verb> [arguments] [options]
 | `objects` | `put/get/stat/list/delete` | M3 数据 API；delete 先提交 namespace tombstone |
 | `releases` | `publish/list/get/status/withdraw/revoke/purge` | manifest/CID、分发和 retention 分离 |
 | `placements` | `plan/apply/list/get/status/cancel/evict` | selector 展开后成为明确 per-node assignment |
-| `functions` | `catalog/plan/apply/status/stop/delete` | 仅 catalog 中的 builtin/Native；WASM V1 unavailable |
+| `functions` | `catalog/plan/apply/status/stop/delete` | 仅节点预注册并经认证上报的 Native/WASM provider |
 | `operations` | `list/get/watch/cancel` | 所有异步 mutation 的统一观察入口 |
 | `audit` | `list/watch/export` | append-only 审计视图；export 本身是 operation |
 | `diagnostics` | `run/get/cancel` | allowlisted profile；不接受 shell/argv |
@@ -449,12 +549,15 @@ POST   /v1/meshes/{mesh}/placements/{placement}:cancel
 DELETE /v1/meshes/{mesh}/objects/{namespace}/{key}?version=...
 GET    /v1/meshes/{mesh}/operations/{operation}
 POST   /v1/meshes/{mesh}/operations/{operation}:cancel
+GET    /v1/meshes/{mesh}/operations/{operation}:watch?from_cursor=...
 GET    /v1/meshes/{mesh}/events?cursor=...
 ```
 
 外部媒体类型使用明确版本，例如
 `application/vnd.turbop2p.control+json;version=1`。URL/JSON 只在 Iris/Controller adapter 中解析；
 领域 core 使用类型化 command 和 immutable result。
+
+- `事实`：当前 V1 `selection_digest` 绑定 `mesh`、`subject`、`selector_language_version`、`inventory_generation`、`selector_digest` 与排序后的 `target_digest`；`base_epoch` 绑定将随 placement APPLY 一并接入。
 
 mutation body 至少包含：
 
@@ -573,8 +676,8 @@ meshctl flowmq publish arbitrary-topic ...
 ```
 
 Native assignment 只包含 exact provider ID、artifact/config digest、typed input、resource limits、network
-policy digest 和 generation；worker 必须是预部署、低权限、进程外且本机显式启用。WASM schema/permission
-可以保留，但 V1 catalog 不返回 available WASM provider。CLI 不根据 runtime 类型绕过统一 plan、RBAC、
+policy digest 和 generation；worker 必须是预部署、低权限、进程外且本机显式启用。WASM 仅在对应
+provider 已预注册并通过本机 policy 时出现在 catalog。CLI 不根据 runtime 类型绕过统一 plan、RBAC、
 operation 或 audit。
 
 ## 状态归属、所有权与线程模型
@@ -940,7 +1043,7 @@ rate limit。deadline 指标按有限 stage/reason 聚合，不把 request ID �
 - selector plan 到明确 per-node assignment，离线/重启/重复 delivery 后收敛。
 - content pull 的 CID、manifest signature、quota、receipt 和聚合状态。
 - object tombstone、withdraw/revoke、cancel/evict、snapshot/pin 与 GC 不删除可达 chunk。
-- Native catalog/permissions/provider digest；任意 path/argv/WASM 在 V1 固定拒绝。
+- Native/TurboWASM catalog/permissions/provider digest；任意 path/argv 与第三方未预注册 WASM 在 V1 固定拒绝。
 - FlowMQ backpressure 只影响本地 provider stage，不让 CLI/Controller 误报执行成功。
 
 ## 迁移、兼容与回滚

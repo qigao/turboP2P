@@ -1,0 +1,154 @@
+{
+  "schema": 1,
+  "default_profile": {
+    "windows": "windows-llvm-mingw-x64",
+    "linux": "linux-clang-x64",
+    "macos": "macos-clang-arm64"
+  },
+  "salts": {
+    "salts-base": {
+      "repository": "qigao/salts-base",
+      "version": "0.1.17",
+      "environment": "SALTS_BASE_ROOT",
+      "extension": "tar",
+      "sha256": {
+        "linux-clang-x64": "423f31875b71daa7285ac18de85d9543dee1aa23961436bc96cafe31208fe437",
+        "linux-clang-arm64": "515d51d53cf9379e0b630a5e2889c881bf70c73b894a3dbd6793cbb7b20589ed",
+        "macos-clang-arm64": "dc1f0b11091c665907f1c92fe00f04473e5fce5f2e1b9196c289c2d777839cae",
+        "windows-llvm-mingw-x64": "3ae8f64c08afc8367fc4da9b3da2d688796857264fe688387b5bf6ffcffc1d37",
+        "windows-msvc-x64": "2a58b5a9e027bbddd2cc9cebe3104747c32636598f345cec2c0fed58498c34a7",
+        "android-x64": "bd360cafcb972518cd38554a1886298f48ea4030969d78c89d4c9f217553b4bf",
+        "android-arm64": "2722d53e30c536b02fb4519481e584120423e4db19602442752729134401a658"
+      }
+    },
+    "cmeta": {
+      "repository": "qigao/cmeta",
+      "version": "0.1.16",
+      "environment": "CMETA_ROOT",
+      "extension": "tar",
+      "sha256": {
+        "linux-clang-x64": "182a118aa214af77a7eef6216e98d8ab3855896699dd6a7e91226341854c9973",
+        "linux-clang-arm64": "a5003e865652284fa4135e51b72a382e748a53cf89e0e603d705638e74cb18df",
+        "macos-clang-arm64": "b6ebb43cd60b505c32b009bd91bf856440b34e42b02f8c9f636cee651919cd79",
+        "windows-llvm-mingw-x64": "41574a074b88f55d605ea55bbc3c4647a9c73bd145607d06ed9634486a74f66b",
+        "windows-msvc-x64": "377ee1fd63513833ff2613ec187cfcec75f365c629da32ca6ddf1c1ca8218c55",
+        "android-x64": "46c10f5ff9bfc71a0a88a30ea5aa79462478622c5bbb95733a0ec8301989b113",
+        "android-arm64": "be39844aea7d701a91f3b4d6ea76e9be2e51f958ef0a968d9cbd1a0d604465ec"
+      }
+    },
+    "salts-utils": {
+      "repository": "qigao/salts-utils",
+      "version": "0.1.17",
+      "environment": "SALTS_UTILS_ROOT",
+      "extension": "tar",
+      "sha256": {
+        "linux-clang-x64": "58f9f366f70e5620192f7d160fb61270baaae360951b0e01920d0cb2662507d6",
+        "linux-clang-arm64": "1aca1b809934a674413fad6f8a7f3a6718da2eb2812436694fbf74f099fa2f43",
+        "macos-clang-arm64": "ffcb0d505df4626787885fd5e41ec1c3478404e7a85bce86f259b40866f34014",
+        "windows-llvm-mingw-x64": "2edf6b9e7cc785697183f9d8b102a318c0d5342bea483ca58fd94cbc271e03f7",
+        "windows-msvc-x64": "0e16521f445fd284cca2377c3277bfbe14bc5715054b3e974de77f8799129e78",
+        "android-x64": "dfbfd09841830a627a56f0c41cdb7550e1a47b8011cabea1be4bc55869073b12",
+        "android-arm64": "5e78aebbba84b1105a2e5786eda1c32fec8a8c43f89445fb6e71241e534b66f7"
+      }
+    },
+    "salts-cnet": {
+      "repository": "qigao/salts-cnet",
+      "version": "0.1.30",
+      "environment": "SALTS_CNET_ROOT",
+      "extension": "tar",
+      "asset_profiles": {
+        "windows-llvm-mingw-x64": "windows-x64",
+        "linux-clang-x64": "linux-x64",
+        "linux-clang-arm64": "linux-arm64",
+        "macos-clang-arm64": "macos-arm64"
+      },
+      "sha256": {
+        "linux-clang-x64": "de03a4f83511c66bde69684e206d3face372805b625edaec5351f2e3187bcb9a",
+        "linux-clang-arm64": "79331e487fb24d59ceed454d41958257201cefa7a27221260c4dee8e8fe30fb4",
+        "macos-clang-arm64": "e17487c1fe8dfe808219aa6244f4c4c615c732195540e6d6afd6159b0fd06b97",
+        "windows-llvm-mingw-x64": "fd18532fd6566b80451cb4660aeede78cd02fb73b81c7d74bf419b9ba3be0f19",
+        "windows-msvc-x64": "c6cd8c8d566dadbbb44449be5ad3e8e7b17bc641dd31b557f50e39e18cd2ca04",
+        "android-x64": "d36275235811a8a439d403d54141df2bdd713dce81927412e1d98a14bc2760ff",
+        "android-arm64": "35877d092cbb35a66147d97f844aeaf1af0c0a9ddf3d310c2f98909c637c56e4"
+      }
+    },
+    "salts-net": {
+      "repository": "qigao/salts-net",
+      "version": "0.1.8",
+      "asset_prefix": "salts-netutils",
+      "environment": "SALTS_NET_ROOT",
+      "extension": "tar",
+      "sha256": {
+        "linux-clang-x64": "0eab68890ed783a014a1686a06435a071b3f3fdc8b931e93f5893a61749061b7",
+        "linux-clang-arm64": "69729df0e565cd04c04a25227bf72f01ce8a1a7439c0f70c46df13c4d4731d9d",
+        "macos-clang-arm64": "5a661540a4378835386a156206e881eaddf9b6f979b3c359208f9c0318e9b846",
+        "windows-llvm-mingw-x64": "2bbf3027eaf597d33ea24802f1fcc11c80ebf980467c598efd5d44addd5d89c0",
+        "android-x64": "c0feec507d07ecdaebd0573a050dc65fc2ca50f0a78af6367d5610e8a751c436",
+        "android-arm64": "e969cac266b5ca4eecb7f59438a967da4f59df34ccbe62e741957d723105da30"
+      }
+    },
+    "chttp": {
+      "repository": "qigao/chttp",
+      "version": "0.2.5",
+      "environment": "CHTTP_ROOT",
+      "extension": "tar",
+      "sha256": {
+        "linux-clang-x64": "b813817b70b98d87c56020982149b6c6a8db254fccafd852ef42076f5cf9b3cd",
+        "linux-clang-arm64": "905ed73d5b69f03bbed5916c42843fc188d029c5385cd1f584c427978632ae92",
+        "macos-clang-arm64": "204a3f33e4425bccef366910ee93f824ccc795781dac6f81a99570fff0d18c22",
+        "windows-llvm-mingw-x64": "84779280541937203e2148cfb4cdca0d474e6e5fab3c270712faf525e8f2fa62",
+        "windows-msvc-x64": "3d6d624dd1c73f72af0c60111c6b2c13d7d95629735df8bf0122de779a182cf7",
+        "android-x64": "a08eb46be7893f620791dab032a46ad25ec7ed0f7f2e13fd6c5e4fc2b607149c",
+        "android-arm64": "bb12ccd2a873c8fe373299c41b2cf9072323767b22e9f45031865b5ddd609793"
+      }
+    },
+    "flowmq": {
+      "repository": "qigao/flowmq",
+      "version": "1.5.0",
+      "environment": "FLOWMQ_ROOT",
+      "extension": "tar.gz",
+      "optional": true,
+      "nested_profile_root": true,
+      "asset_profiles": {
+        "windows-llvm-mingw-x64": "windows-x64",
+        "linux-clang-x64": "linux-x64",
+        "macos-clang-arm64": "macos-arm64",
+        "android-arm64": "android-arm64-v8a"
+      },
+      "sha256": {
+        "linux-clang-x64": "a7f9aacb5b705089098534b63d85172ec327cae8c0e7f6e7123e3b347d609739",
+        "macos-clang-arm64": "f4dda8893a458387d5f44bff8c7813947a521735087711678aeea1efdc820f2e",
+        "windows-llvm-mingw-x64": "1e757ffb3cacac531c3ac1e850c54283cdafd89add467152eeeb8bfc9c6b4c04",
+        "android-arm64": "8779da9bc95f50ba4787891cee7d27f37fd949bafb14127cda1f6737f146da1c"
+      }
+    },
+    "turbowasm": {
+      "repository": "qigao/turbowasm",
+      "version": "0.5.1",
+      "asset_prefix": "TurboWasm",
+      "environment": "TURBOWASM_ROOT",
+      "extension": "zip",
+      "optional": true,
+      "sha256": {
+        "linux-clang-x64": "454230fc8c9703a3762566cfee18c6cca2479036e02adc6a93d505143d7f11d8",
+        "linux-clang-arm64": "3d02e6131dd8a024d64776cc80314b9e910889e58e3044997e0532e3f7ed45bc",
+        "macos-clang-arm64": "25a8bd8a3b0a20d1b1726d03d1d115f2e51961b5278717f2525bcffb7f77b406",
+        "windows-llvm-mingw-x64": "4a3aea7215192a689eb472c2c7303140b309d8098bc47f5b596b31f2aa73143c",
+        "android-x64": "4065facd7538f184cbf869b63d667e86b4ef9ff5ffe1d8a717a833e03c8d5d25",
+        "android-arm64": "de5d44dd36485eac938a2abf23706018f488cd260cd068a0d9971ddb8e0eae51"
+      }
+    },
+    "turboraft": {
+      "repository": "qigao/turboraft",
+      "version": "0.3.4",
+      "environment": "TURBO_RAFT_ROOT",
+      "extension": "tar.gz",
+      "optional": true,
+      "sha256": {
+        "linux-clang-arm64": "41235f21af7363c817fbc5a68e89a33b99408652dfb6dc27a5bed27226148676",
+        "macos-clang-arm64": "cffde90821fd55ed378c51b3d904e654c170b0c07cc4e1a6a0eafe6d6b0843f7",
+        "windows-msvc-x64": "2a5b44aa93506ddbf896d49722039ade8df88d040aec1b13315da1bee9b83df9"
+      }
+    }
+  }
+}

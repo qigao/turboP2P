@@ -40,15 +40,15 @@ static void test_crypto_matches_rfc8032_empty_message_vector(void) {
     uint8_t public_key[MESH_MGMT_ED25519_PUBLIC_KEY_SIZE] = {0};
     uint8_t signature[MESH_MGMT_ED25519_SIGNATURE_SIZE] = {0};
 
-    check_int_eq(mesh_mgmt_ed25519_public_from_private(
+    check_equal(mesh_mgmt_ed25519_public_from_private(
                      RFC8032_PRIVATE_KEY, public_key),
                  MESH_MGMT_CRYPTO_OK);
-    check_mem_eq(public_key, RFC8032_PUBLIC_KEY, sizeof(public_key));
-    check_int_eq(mesh_mgmt_ed25519_sign(RFC8032_PRIVATE_KEY, NULL, 0,
+    check_equal(public_key, RFC8032_PUBLIC_KEY, sizeof(public_key));
+    check_equal(mesh_mgmt_ed25519_sign(RFC8032_PRIVATE_KEY, NULL, 0,
                                         signature),
                  MESH_MGMT_CRYPTO_OK);
-    check_mem_eq(signature, RFC8032_SIGNATURE, sizeof(signature));
-    check_int_eq(mesh_mgmt_ed25519_verify(RFC8032_PUBLIC_KEY, NULL, 0,
+    check_equal(signature, RFC8032_SIGNATURE, sizeof(signature));
+    check_equal(mesh_mgmt_ed25519_verify(RFC8032_PUBLIC_KEY, NULL, 0,
                                           RFC8032_SIGNATURE),
                  MESH_MGMT_CRYPTO_OK);
 }
@@ -58,7 +58,7 @@ static void test_crypto_rejects_modified_signature(void) {
 
     memcpy(signature, RFC8032_SIGNATURE, sizeof(signature));
     signature[0] ^= 0x01u;
-    check_int_eq(mesh_mgmt_ed25519_verify(RFC8032_PUBLIC_KEY, NULL, 0,
+    check_equal(mesh_mgmt_ed25519_verify(RFC8032_PUBLIC_KEY, NULL, 0,
                                           signature),
                  MESH_MGMT_CRYPTO_AUTH_FAILED);
 }
@@ -66,40 +66,40 @@ static void test_crypto_rejects_modified_signature(void) {
 static void test_crypto_matches_blake2b_256_empty_vector(void) {
     uint8_t digest[MESH_MGMT_BLAKE2B_256_SIZE] = {0};
 
-    check_int_eq(mesh_mgmt_blake2b_256(NULL, 0, digest),
+    check_equal(mesh_mgmt_blake2b_256(NULL, 0, digest),
                  MESH_MGMT_CRYPTO_OK);
-    check_mem_eq(digest, BLAKE2B_256_EMPTY, sizeof(digest));
-    check_int_eq(mesh_mgmt_crypto_equal_32(digest, BLAKE2B_256_EMPTY), 1);
+    check_equal(digest, BLAKE2B_256_EMPTY, sizeof(digest));
+    check_equal(mesh_mgmt_crypto_equal_32(digest, BLAKE2B_256_EMPTY), 1);
     digest[0] ^= 0x01u;
-    check_int_eq(mesh_mgmt_crypto_equal_32(digest, BLAKE2B_256_EMPTY), 0);
-    check_int_eq(mesh_mgmt_crypto_equal_32(NULL, BLAKE2B_256_EMPTY), 0);
+    check_equal(mesh_mgmt_crypto_equal_32(digest, BLAKE2B_256_EMPTY), 0);
+    check_equal(mesh_mgmt_crypto_equal_32(NULL, BLAKE2B_256_EMPTY), 0);
     digest[0] ^= 0x01u;
-    check_int_eq(mesh_mgmt_crypto_equal_16(digest, BLAKE2B_256_EMPTY), 1);
+    check_equal(mesh_mgmt_crypto_equal_16(digest, BLAKE2B_256_EMPTY), 1);
     digest[0] ^= 0x01u;
-    check_int_eq(mesh_mgmt_crypto_equal_16(digest, BLAKE2B_256_EMPTY), 0);
-    check_int_eq(mesh_mgmt_crypto_equal_16(NULL, BLAKE2B_256_EMPTY), 0);
+    check_equal(mesh_mgmt_crypto_equal_16(digest, BLAKE2B_256_EMPTY), 0);
+    check_equal(mesh_mgmt_crypto_equal_16(NULL, BLAKE2B_256_EMPTY), 0);
 }
 
 static void test_crypto_rejects_invalid_arguments(void) {
     uint8_t output[MESH_MGMT_ED25519_SIGNATURE_SIZE] = {0};
 
     memset(output, 0xa5, sizeof(output));
-    check_int_eq(mesh_mgmt_ed25519_public_from_private(NULL, output),
+    check_equal(mesh_mgmt_ed25519_public_from_private(NULL, output),
                  MESH_MGMT_CRYPTO_INVALID_ARG);
-    check_mem_eq(output, (uint8_t[MESH_MGMT_ED25519_PUBLIC_KEY_SIZE]){0},
+    check_equal(output, (uint8_t[MESH_MGMT_ED25519_PUBLIC_KEY_SIZE]){0},
                  MESH_MGMT_ED25519_PUBLIC_KEY_SIZE);
     memset(output, 0xa5, sizeof(output));
-    check_int_eq(mesh_mgmt_ed25519_sign(RFC8032_PRIVATE_KEY, NULL, 1, output),
+    check_equal(mesh_mgmt_ed25519_sign(RFC8032_PRIVATE_KEY, NULL, 1, output),
                  MESH_MGMT_CRYPTO_INVALID_ARG);
-    check_mem_eq(output, (uint8_t[MESH_MGMT_ED25519_SIGNATURE_SIZE]){0},
+    check_equal(output, (uint8_t[MESH_MGMT_ED25519_SIGNATURE_SIZE]){0},
                  MESH_MGMT_ED25519_SIGNATURE_SIZE);
-    check_int_eq(mesh_mgmt_ed25519_verify(RFC8032_PUBLIC_KEY, NULL, 1,
+    check_equal(mesh_mgmt_ed25519_verify(RFC8032_PUBLIC_KEY, NULL, 1,
                                           RFC8032_SIGNATURE),
                  MESH_MGMT_CRYPTO_INVALID_ARG);
     memset(output, 0xa5, sizeof(output));
-    check_int_eq(mesh_mgmt_blake2b_256(NULL, 1, output),
+    check_equal(mesh_mgmt_blake2b_256(NULL, 1, output),
                  MESH_MGMT_CRYPTO_INVALID_ARG);
-    check_mem_eq(output, (uint8_t[MESH_MGMT_BLAKE2B_256_SIZE]){0},
+    check_equal(output, (uint8_t[MESH_MGMT_BLAKE2B_256_SIZE]){0},
                  MESH_MGMT_BLAKE2B_256_SIZE);
 }
 

@@ -3,7 +3,7 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <turbo_error.h>
+#include <core/error_codes.h>
 
 typedef struct {
   size_t calls;
@@ -15,7 +15,7 @@ typedef struct {
 static int discard_message(void *context, const tr_raft_message_t *message) {
   (void)context;
   (void)message;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static void capture_read(int result, uint64_t safe_index,
@@ -67,9 +67,9 @@ static void test_sqlite_service_applies_and_fences_linearizable_read(void) {
   memset(&capture, 0, sizeof(capture));
   init_single_node_config(&config, ":memory:");
 
-  check_int_eq(mesh_control_raft_service_open_v1(&config, &runtime),
-               TURBO_OK);
-  check_int_eq(mesh_control_raft_service_tick_v1(runtime, &tick), TURBO_OK);
+  check_equal(mesh_control_raft_service_open_v1(&config, &runtime),
+               SALTS_OK);
+  check_equal(mesh_control_raft_service_tick_v1(runtime, &tick), SALTS_OK);
   control = mesh_control_raft_service_control_v1(runtime);
   check_not_null(control);
 
@@ -78,24 +78,24 @@ static void test_sqlite_service_applies_and_fences_linearizable_read(void) {
   memset(command.command_id, 0x51, sizeof(command.command_id));
   memset(command.request_digest, 0x61, sizeof(command.request_digest));
   command.task_deadline_ms = 1000u;
-  check_int_eq(mesh_control_raft_propose_task_v1(control, 901u, &command,
+  check_equal(mesh_control_raft_propose_task_v1(control, 901u, &command,
                                                  &receipt),
-               TURBO_OK);
-  check_int_eq(mesh_task_lease_get_v1(
+               SALTS_OK);
+  check_equal(mesh_task_lease_get_v1(
                    mesh_control_raft_service_tasks_v1(runtime),
                    command.command_id, &stored),
                MESH_TASK_LEASE_OK);
-  check_uint_eq(stored.registered_index, receipt.index);
+  check_equal(stored.registered_index, receipt.index);
 
-  check_int_eq(mesh_control_raft_read_index_v1(
+  check_equal(mesh_control_raft_read_index_v1(
                    control, capture_read, &capture, &read_context),
-               TURBO_OK);
+               SALTS_OK);
   check_true(read_context != 0u);
-  check_int_eq(mesh_control_raft_service_poll_v1(runtime, &reads, &published),
-               TURBO_OK);
-  check_uint_eq(reads, 1u);
-  check_uint_eq(capture.calls, 1u);
-  check_int_eq(capture.result, TURBO_OK);
+  check_equal(mesh_control_raft_service_poll_v1(runtime, &reads, &published),
+               SALTS_OK);
+  check_equal(reads, 1u);
+  check_equal(capture.calls, 1u);
+  check_equal(capture.result, SALTS_OK);
   check_true(capture.safe_index >= receipt.index);
   check_true(capture.local_index >= capture.safe_index);
 
@@ -117,19 +117,19 @@ static void test_sqlite_service_replays_committed_tasks_after_restart(void) {
   check_true(snprintf(database_path, sizeof(database_path), "%s/control.db",
                       temp_dir) > 0);
   init_single_node_config(&config, database_path);
-  check_int_eq(mesh_control_raft_service_open_v1(&config, &runtime),
-               TURBO_OK);
-  check_int_eq(mesh_control_raft_service_tick_v1(runtime, &tick), TURBO_OK);
+  check_equal(mesh_control_raft_service_open_v1(&config, &runtime),
+               SALTS_OK);
+  check_equal(mesh_control_raft_service_tick_v1(runtime, &tick), SALTS_OK);
 
   memset(&command, 0, sizeof(command));
   command.operation = MESH_TASK_LEASE_RAFT_REGISTER;
   memset(command.command_id, 0x71, sizeof(command.command_id));
   memset(command.request_digest, 0x81, sizeof(command.request_digest));
   command.task_deadline_ms = 5000u;
-  check_int_eq(mesh_control_raft_propose_task_v1(
+  check_equal(mesh_control_raft_propose_task_v1(
                    mesh_control_raft_service_control_v1(runtime), 1901u,
                    &command, &register_receipt),
-               TURBO_OK);
+               SALTS_OK);
   check_true(register_receipt.index != 0u);
 
   command.operation = MESH_TASK_LEASE_RAFT_ACQUIRE;
@@ -137,33 +137,33 @@ static void test_sqlite_service_replays_committed_tasks_after_restart(void) {
   command.task_deadline_ms = 0u;
   command.observed_now_ms = 100u;
   command.lease_expires_at_ms = 150u;
-  check_int_eq(mesh_control_raft_propose_task_v1(
+  check_equal(mesh_control_raft_propose_task_v1(
                    mesh_control_raft_service_control_v1(runtime), 1902u,
                    &command, &acquire_receipt),
-               TURBO_OK);
+               SALTS_OK);
   check_true(acquire_receipt.index > register_receipt.index);
   mesh_control_raft_service_close_v1(runtime);
   runtime = NULL;
 
-  check_int_eq(mesh_control_raft_service_open_v1(&config, &runtime),
-               TURBO_OK);
-  check_int_eq(mesh_task_lease_get_v1(
+  check_equal(mesh_control_raft_service_open_v1(&config, &runtime),
+               SALTS_OK);
+  check_equal(mesh_task_lease_get_v1(
                    mesh_control_raft_service_tasks_v1(runtime),
                    command.command_id, &stored),
                MESH_TASK_LEASE_OK);
-  check_int_eq(stored.state, MESH_TASK_STATE_LEASED);
-  check_uint_eq(stored.registered_index, register_receipt.index);
-  check_uint_eq(stored.mutation_index, acquire_receipt.index);
-  check_uint_eq(stored.fencing_token, acquire_receipt.index);
-  check_uint_eq(stored.lease_generation, 1u);
-  check_uint_eq(stored.lease_expires_at_ms, command.lease_expires_at_ms);
-  check_mem_eq(stored.request_digest, command.request_digest,
+  check_equal(stored.state, MESH_TASK_STATE_LEASED);
+  check_equal(stored.registered_index, register_receipt.index);
+  check_equal(stored.mutation_index, acquire_receipt.index);
+  check_equal(stored.fencing_token, acquire_receipt.index);
+  check_equal(stored.lease_generation, 1u);
+  check_equal(stored.lease_expires_at_ms, command.lease_expires_at_ms);
+  check_equal(stored.request_digest, command.request_digest,
                sizeof(stored.request_digest));
-  check_mem_eq(stored.holder_node_id, command.holder_node_id,
+  check_equal(stored.holder_node_id, command.holder_node_id,
                sizeof(stored.holder_node_id));
 
   mesh_control_raft_service_close_v1(runtime);
-  check_int_eq(tt_remove_tree(temp_dir), 0);
+  check_equal(tt_remove_tree(temp_dir), 0);
   free(temp_dir);
 }
 

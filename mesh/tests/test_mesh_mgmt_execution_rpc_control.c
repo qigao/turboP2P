@@ -77,7 +77,7 @@ static size_t make_request(
   grant.max_limits.stderr_bytes = 64u;
   grant.not_before_ms = TEST_NOW_MS - 1u;
   grant.expires_at_ms = TEST_DEADLINE_MS + 100u;
-  check_int_eq(mesh_mgmt_execution_grant_sign_v1(
+  check_equal(mesh_mgmt_execution_grant_sign_v1(
                    &grant, issuer_private_key),
                MESH_MGMT_EXECUTION_WIRE_OK);
 
@@ -100,7 +100,7 @@ static size_t make_request(
   request.deadline_ms = TEST_DEADLINE_MS;
   fill_bytes(request.request_nonce, sizeof(request.request_nonce), 0x61u);
   fill_bytes(request.correlation_id, sizeof(request.correlation_id), 0x71u);
-  check_int_eq(mesh_mgmt_execution_command_request_encode_v1(
+  check_equal(mesh_mgmt_execution_command_request_encode_v1(
                    &grant, &request, output,
                    MESH_MGMT_EXECUTION_COMMAND_REQUEST_MAX_SIZE_V1,
                    &output_size),
@@ -118,7 +118,7 @@ static void init_fixture(
   memset(fixture, 0, sizeof(*fixture));
   fixture->now_ms = TEST_NOW_MS;
   fixture->send_result = MESH_MGMT_EXECUTION_RPC_TRANSPORT_SENT;
-  check_int_eq(mesh_mgmt_execution_rpc_registry_init_v1(
+  check_equal(mesh_mgmt_execution_rpc_registry_init_v1(
                    &fixture->registry, 1u, TEST_RETENTION_MS),
                MESH_MGMT_EXECUTION_RPC_REGISTRY_OK);
   memset(&config, 0, sizeof(config));
@@ -133,7 +133,7 @@ static void init_fixture(
   config.clock_context = fixture;
   config.send = fixture_send;
   config.send_context = fixture;
-  check_int_eq(mesh_mgmt_execution_rpc_control_init_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_init_v1(
                    &fixture->control, &config),
                MESH_MGMT_EXECUTION_RPC_CONTROL_OK);
 }
@@ -145,10 +145,10 @@ static void make_keys(uint8_t issuer_private_key[32],
 
   fill_bytes(issuer_private_key, 32u, 0x81u);
   fill_bytes(subject_private_key, 32u, 0x91u);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
+  check_equal(mesh_mgmt_ed25519_public_from_private(
                    issuer_private_key, issuer_public_key),
                MESH_MGMT_CRYPTO_OK);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
+  check_equal(mesh_mgmt_ed25519_public_from_private(
                    subject_private_key, subject_public_key),
                MESH_MGMT_CRYPTO_OK);
 }
@@ -174,23 +174,23 @@ static void test_submit_is_bound_and_idempotent(void) {
                               target_node_id, payload);
   init_fixture(&fixture, mesh_id, subject_public, issuer_public);
 
-  check_int_eq(mesh_mgmt_execution_rpc_control_submit_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_submit_v1(
                    &fixture.control, payload, payload_size, &binding),
                MESH_MGMT_EXECUTION_RPC_CONTROL_OK);
-  check_int_eq(fixture.send_count, 1u);
-  check_int_eq(fixture.last_payload_size, payload_size);
-  check_int_eq(memcmp(fixture.last_target, target_node_id,
+  check_equal(fixture.send_count, 1u);
+  check_equal(fixture.last_payload_size, payload_size);
+  check_equal(memcmp(fixture.last_target, target_node_id,
                       sizeof(target_node_id)),
                0);
-  check_int_eq(mesh_mgmt_execution_rpc_control_submit_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_submit_v1(
                    &fixture.control, payload, payload_size,
                    &duplicate_binding),
                MESH_MGMT_EXECUTION_RPC_CONTROL_ALREADY_EXISTS);
-  check_int_eq(fixture.send_count, 1u);
-  check_int_eq(mesh_mgmt_execution_rpc_control_get_v1(
+  check_equal(fixture.send_count, 1u);
+  check_equal(mesh_mgmt_execution_rpc_control_get_v1(
                    &fixture.control, binding.correlation_id, &completion),
                MESH_MGMT_EXECUTION_RPC_CONTROL_OK);
-  check_int_eq(completion.state, MESH_MGMT_EXECUTION_RPC_PENDING);
+  check_equal(completion.state, MESH_MGMT_EXECUTION_RPC_PENDING);
 
   memset(&response, 0, sizeof(response));
   response.kind = MESH_MGMT_KIND_COMMAND_STATUS;
@@ -204,13 +204,13 @@ static void test_submit_is_bound_and_idempotent(void) {
          sizeof(response.status.request_digest));
   memcpy(response.status.responder_node_id, binding.target_node_id,
          sizeof(response.status.responder_node_id));
-  check_int_eq(mesh_mgmt_execution_rpc_control_complete_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_complete_v1(
                    &fixture.control, &response),
                MESH_MGMT_EXECUTION_RPC_CONTROL_OK);
-  check_int_eq(mesh_mgmt_execution_rpc_control_get_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_get_v1(
                    &fixture.control, binding.correlation_id, &completion),
                MESH_MGMT_EXECUTION_RPC_CONTROL_OK);
-  check_int_eq(completion.state, MESH_MGMT_EXECUTION_RPC_STATUS);
+  check_equal(completion.state, MESH_MGMT_EXECUTION_RPC_STATUS);
   mesh_mgmt_execution_rpc_registry_destroy_v1(&fixture.registry);
 }
 
@@ -236,17 +236,17 @@ static void test_authority_and_scope_fail_before_send(void) {
                               target_node_id, payload);
 
   init_fixture(&fixture, wrong_mesh_id, subject_public, issuer_public);
-  check_int_eq(mesh_mgmt_execution_rpc_control_submit_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_submit_v1(
                    &fixture.control, payload, payload_size, &binding),
                MESH_MGMT_EXECUTION_RPC_CONTROL_SCOPE_MISMATCH);
-  check_int_eq(fixture.send_count, 0u);
+  check_equal(fixture.send_count, 0u);
   mesh_mgmt_execution_rpc_registry_destroy_v1(&fixture.registry);
 
   init_fixture(&fixture, mesh_id, subject_public, wrong_issuer_public);
-  check_int_eq(mesh_mgmt_execution_rpc_control_submit_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_submit_v1(
                    &fixture.control, payload, payload_size, &binding),
                MESH_MGMT_EXECUTION_RPC_CONTROL_AUTH_FAILED);
-  check_int_eq(fixture.send_count, 0u);
+  check_equal(fixture.send_count, 0u);
   mesh_mgmt_execution_rpc_registry_destroy_v1(&fixture.registry);
 }
 
@@ -270,22 +270,22 @@ static void test_send_failure_preserves_only_ambiguous_work(void) {
   init_fixture(&fixture, mesh_id, subject_public, issuer_public);
 
   fixture.send_result = MESH_MGMT_EXECUTION_RPC_TRANSPORT_UNAVAILABLE;
-  check_int_eq(mesh_mgmt_execution_rpc_control_submit_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_submit_v1(
                    &fixture.control, payload, payload_size, &binding),
                MESH_MGMT_EXECUTION_RPC_CONTROL_SEND_UNAVAILABLE);
-  check_int_eq(mesh_mgmt_execution_rpc_control_get_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_get_v1(
                    &fixture.control, binding.correlation_id, &completion),
                MESH_MGMT_EXECUTION_RPC_CONTROL_NOT_FOUND);
 
   fixture.send_result = MESH_MGMT_EXECUTION_RPC_TRANSPORT_AMBIGUOUS;
-  check_int_eq(mesh_mgmt_execution_rpc_control_submit_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_submit_v1(
                    &fixture.control, payload, payload_size, &binding),
                MESH_MGMT_EXECUTION_RPC_CONTROL_SEND_AMBIGUOUS);
-  check_int_eq(mesh_mgmt_execution_rpc_control_get_v1(
+  check_equal(mesh_mgmt_execution_rpc_control_get_v1(
                    &fixture.control, binding.correlation_id, &completion),
                MESH_MGMT_EXECUTION_RPC_CONTROL_OK);
-  check_int_eq(completion.state, MESH_MGMT_EXECUTION_RPC_PENDING);
-  check_int_eq(fixture.send_count, 2u);
+  check_equal(completion.state, MESH_MGMT_EXECUTION_RPC_PENDING);
+  check_equal(fixture.send_count, 2u);
   mesh_mgmt_execution_rpc_registry_destroy_v1(&fixture.registry);
 }
 

@@ -7,6 +7,10 @@
  */
  
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
 #include <Windows.h>
 #include "tunnel_tun.h"
 #include "../core/tunnel_types.h"
@@ -15,8 +19,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <objbase.h>
-#include <fmt.h>
-#include <turbo_thread.h>
+#include <core/fmt.h>
 
 /* Wintun API typedefs */
 typedef void *WINTUN_ADAPTER_HANDLE;

@@ -10,7 +10,7 @@ static void fill(uint8_t *bytes, size_t size, uint8_t value) {
 
 static void init_store(mesh_task_lease_store_v1_t *store, size_t capacity) {
   memset(store, 0, sizeof(*store));
-  check_int_eq(mesh_task_lease_store_init_v1(store, capacity, 100u),
+  check_equal(mesh_task_lease_store_init_v1(store, capacity, 100u),
                MESH_TASK_LEASE_OK);
 }
 
@@ -26,30 +26,30 @@ static void test_renewal_fences_old_worker(void) {
   fill(digest, sizeof(digest), 0x22u);
   fill(worker, sizeof(worker), 0x33u);
   init_store(&store, 2u);
-  check_int_eq(mesh_task_lease_register_v1(&store, 1u, command_id, digest,
+  check_equal(mesh_task_lease_register_v1(&store, 1u, command_id, digest,
                                             1000u, &entry),
                MESH_TASK_LEASE_OK);
-  check_int_eq(mesh_task_lease_acquire_v1(&store, 2u, command_id, digest,
+  check_equal(mesh_task_lease_acquire_v1(&store, 2u, command_id, digest,
                                            worker, 100u, 150u, &entry),
                MESH_TASK_LEASE_OK);
   first_token = entry.fencing_token;
-  check_long_eq(first_token, 2u);
-  check_int_eq(mesh_task_lease_renew_v1(&store, 3u, command_id, digest,
+  check_equal(first_token, 2u);
+  check_equal(mesh_task_lease_renew_v1(&store, 3u, command_id, digest,
                                          worker, first_token, 120u, 200u,
                                          &entry),
                MESH_TASK_LEASE_OK);
-  check_long_eq(entry.fencing_token, 3u);
-  check_int_eq(mesh_task_lease_complete_v1(
+  check_equal(entry.fencing_token, 3u);
+  check_equal(mesh_task_lease_complete_v1(
                    &store, 4u, command_id, digest, worker, first_token, 130u,
                    MESH_TASK_STATE_SUCCEEDED, 0, &entry),
                MESH_TASK_LEASE_FENCED);
-  check_long_eq(store.applied_index, 3u);
-  check_int_eq(mesh_task_lease_complete_v1(
+  check_equal(store.applied_index, 3u);
+  check_equal(mesh_task_lease_complete_v1(
                    &store, 4u, command_id, digest, worker, 3u, 130u,
                    MESH_TASK_STATE_SUCCEEDED, 0, &entry),
                MESH_TASK_LEASE_OK);
-  check_int_eq(entry.state, MESH_TASK_STATE_SUCCEEDED);
-  check_long_eq(entry.mutation_index, 4u);
+  check_equal(entry.state, MESH_TASK_STATE_SUCCEEDED);
+  check_equal(entry.mutation_index, 4u);
   mesh_task_lease_store_destroy_v1(&store);
 }
 
@@ -59,17 +59,17 @@ static void apply_replay(mesh_task_lease_store_v1_t *store,
                          const uint8_t *second_worker) {
   mesh_task_lease_entry_v1_t entry;
 
-  check_int_eq(mesh_task_lease_register_v1(store, 10u, command_id, digest,
+  check_equal(mesh_task_lease_register_v1(store, 10u, command_id, digest,
                                             1000u, &entry),
                MESH_TASK_LEASE_OK);
-  check_int_eq(mesh_task_lease_acquire_v1(store, 11u, command_id, digest,
+  check_equal(mesh_task_lease_acquire_v1(store, 11u, command_id, digest,
                                            first_worker, 100u, 150u, &entry),
                MESH_TASK_LEASE_OK);
-  check_int_eq(mesh_task_lease_expire_v1(store, 12u, command_id, digest, 11u,
+  check_equal(mesh_task_lease_expire_v1(store, 12u, command_id, digest, 11u,
                                           150u, &entry),
                MESH_TASK_LEASE_OK);
-  check_int_eq(entry.state, MESH_TASK_STATE_READY);
-  check_int_eq(mesh_task_lease_acquire_v1(store, 13u, command_id, digest,
+  check_equal(entry.state, MESH_TASK_STATE_READY);
+  check_equal(mesh_task_lease_acquire_v1(store, 13u, command_id, digest,
                                            second_worker, 160u, 220u, &entry),
                MESH_TASK_LEASE_OK);
 }
@@ -92,16 +92,16 @@ static void test_expiry_reassignment_replays_deterministically(void) {
   init_store(&replay, 1u);
   apply_replay(&first, command_id, digest, first_worker, second_worker);
   apply_replay(&replay, command_id, digest, first_worker, second_worker);
-  check_int_eq(mesh_task_lease_get_v1(&first, command_id, &first_entry),
+  check_equal(mesh_task_lease_get_v1(&first, command_id, &first_entry),
                MESH_TASK_LEASE_OK);
-  check_int_eq(mesh_task_lease_get_v1(&replay, command_id, &replay_entry),
+  check_equal(mesh_task_lease_get_v1(&replay, command_id, &replay_entry),
                MESH_TASK_LEASE_OK);
-  check_mem_eq(&first_entry, &replay_entry, sizeof(first_entry));
-  check_long_eq(first_entry.lease_generation, 2u);
-  check_long_eq(first_entry.fencing_token, 13u);
-  check_mem_eq(first_entry.holder_node_id, second_worker,
+  check_equal(&first_entry, &replay_entry, sizeof(first_entry));
+  check_equal(first_entry.lease_generation, 2u);
+  check_equal(first_entry.fencing_token, 13u);
+  check_equal(first_entry.holder_node_id, second_worker,
                sizeof(first_entry.holder_node_id));
-  check_int_eq(mesh_task_lease_complete_v1(
+  check_equal(mesh_task_lease_complete_v1(
                    &first, 14u, command_id, digest, first_worker, 11u, 170u,
                    MESH_TASK_STATE_SUCCEEDED, 0, &first_entry),
                MESH_TASK_LEASE_FENCED);
@@ -124,23 +124,23 @@ static void test_identity_conflict_deadline_and_capacity_fail_closed(void) {
   fill(other_digest, sizeof(other_digest), 0x64u);
   fill(worker, sizeof(worker), 0x65u);
   init_store(&store, 1u);
-  check_int_eq(mesh_task_lease_register_v1(&store, 1u, command_id, digest,
+  check_equal(mesh_task_lease_register_v1(&store, 1u, command_id, digest,
                                             200u, &entry),
                MESH_TASK_LEASE_OK);
-  check_int_eq(mesh_task_lease_register_v1(&store, 2u, command_id,
+  check_equal(mesh_task_lease_register_v1(&store, 2u, command_id,
                                             other_digest, 200u, &entry),
                MESH_TASK_LEASE_CONFLICT);
-  check_int_eq(mesh_task_lease_register_v1(&store, 2u, second_id, digest,
+  check_equal(mesh_task_lease_register_v1(&store, 2u, second_id, digest,
                                             200u, &entry),
                MESH_TASK_LEASE_RESOURCE_EXHAUSTED);
-  check_int_eq(mesh_task_lease_acquire_v1(&store, 2u, command_id, digest,
+  check_equal(mesh_task_lease_acquire_v1(&store, 2u, command_id, digest,
                                            worker, 190u, 210u, &entry),
                MESH_TASK_LEASE_INVALID_ARG);
-  check_int_eq(mesh_task_lease_expire_v1(&store, 2u, command_id, digest, 0u,
+  check_equal(mesh_task_lease_expire_v1(&store, 2u, command_id, digest, 0u,
                                           200u, &entry),
                MESH_TASK_LEASE_OK);
-  check_int_eq(entry.state, MESH_TASK_STATE_EXPIRED);
-  check_long_eq(store.applied_index, 2u);
+  check_equal(entry.state, MESH_TASK_STATE_EXPIRED);
+  check_equal(store.applied_index, 2u);
   mesh_task_lease_store_destroy_v1(&store);
 }
 

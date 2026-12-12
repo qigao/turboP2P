@@ -5,7 +5,8 @@
 #include "sha256.h"
 #include "bitmap.h"
 
-#include <platform.h>
+#include <core/platform.h>
+#include <threads/threads.h>
 #include <stdio.h>
 
 /* Compatibility defines for transfer state */
@@ -107,7 +108,7 @@ typedef struct p2p_transfer_s {
     uint8_t parallel_enabled;                 /* Enable parallel requests */
     uint8_t destroying;
     uint32_t ref_count;
-    turbo_mutex_t mutex;
+    sync_mutex_t mutex;
 
     struct p2p_transfer_s *next;
 } p2p_transfer_t;
@@ -116,7 +117,7 @@ struct p2p_transfer_manager_s {
     p2p_transfer_t *active;
     uint32_t count;
     uint32_t next_id;
-    turbo_mutex_t mutex;
+    sync_mutex_t mutex;
 };
 
 void p2p_transfer_manager_init(p2p_transfer_manager_t *mgr);

@@ -41,32 +41,32 @@ static void test_receipt_sign_verify_round_trip(void) {
   uint8_t digest_b[M3_CHUNK_RECEIPT_DIGEST_SIZE];
 
   make_receipt(&receipt);
-  check_int_eq(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
-               M3_CHUNK_RECEIPT_OK);
-  check_int_eq(m3_chunk_receipt_verify_v1(STORE_PUBLIC_KEY, &receipt),
-               M3_CHUNK_RECEIPT_OK);
-  check_int_eq(m3_chunk_receipt_digest_v1(&receipt, digest_a),
-               M3_CHUNK_RECEIPT_OK);
-  check_int_eq(m3_chunk_receipt_digest_v1(&receipt, digest_b),
-               M3_CHUNK_RECEIPT_OK);
-  check_mem_eq(digest_a, digest_b, sizeof(digest_a));
+  check_equal(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
+              M3_CHUNK_RECEIPT_OK);
+  check_equal(m3_chunk_receipt_verify_v1(STORE_PUBLIC_KEY, &receipt),
+              M3_CHUNK_RECEIPT_OK);
+  check_equal(m3_chunk_receipt_digest_v1(&receipt, digest_a),
+              M3_CHUNK_RECEIPT_OK);
+  check_equal(m3_chunk_receipt_digest_v1(&receipt, digest_b),
+              M3_CHUNK_RECEIPT_OK);
+  check_equal(digest_a, digest_b, sizeof(digest_a));
 }
 
 static void test_receipt_rejects_tampered_signature_and_body(void) {
   m3_chunk_receipt_v1_t receipt;
 
   make_receipt(&receipt);
-  check_int_eq(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
-               M3_CHUNK_RECEIPT_OK);
+  check_equal(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
+              M3_CHUNK_RECEIPT_OK);
   receipt.signature[0] ^= 0x01u;
-  check_int_eq(m3_chunk_receipt_verify_v1(STORE_PUBLIC_KEY, &receipt),
-               M3_CHUNK_RECEIPT_AUTH_FAILED);
+  check_equal(m3_chunk_receipt_verify_v1(STORE_PUBLIC_KEY, &receipt),
+              M3_CHUNK_RECEIPT_AUTH_FAILED);
   receipt.signature[0] ^= 0x01u;
   receipt.cid.digest[5] ^= 0x02u;
-  check_int_eq(m3_chunk_receipt_verify_v1(STORE_PUBLIC_KEY, &receipt),
-               M3_CHUNK_RECEIPT_AUTH_FAILED);
-  check_int_eq(m3_chunk_receipt_verify_v1(STORE_PUBLIC_KEY, NULL),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_verify_v1(STORE_PUBLIC_KEY, &receipt),
+              M3_CHUNK_RECEIPT_AUTH_FAILED);
+  check_equal(m3_chunk_receipt_verify_v1(STORE_PUBLIC_KEY, NULL),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
 }
 
 static void test_receipt_encode_decode_round_trip(void) {
@@ -76,67 +76,67 @@ static void test_receipt_encode_decode_round_trip(void) {
   size_t encoded_size = 0u;
 
   make_receipt(&receipt);
-  check_int_eq(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
-               M3_CHUNK_RECEIPT_OK);
-  check_int_eq(m3_chunk_receipt_encode_v1(&receipt, encoded, &encoded_size),
-               M3_CHUNK_RECEIPT_OK);
-  check_size_eq(encoded_size, M3_CHUNK_RECEIPT_ENCODED_SIZE);
-  check_int_eq(m3_chunk_receipt_decode_v1(encoded, encoded_size, &decoded),
-               M3_CHUNK_RECEIPT_OK);
-  check_mem_eq(&decoded, &receipt, sizeof(decoded));
+  check_equal(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
+              M3_CHUNK_RECEIPT_OK);
+  check_equal(m3_chunk_receipt_encode_v1(&receipt, encoded, &encoded_size),
+              M3_CHUNK_RECEIPT_OK);
+  check_equal(encoded_size, M3_CHUNK_RECEIPT_ENCODED_SIZE);
+  check_equal(m3_chunk_receipt_decode_v1(encoded, encoded_size, &decoded),
+              M3_CHUNK_RECEIPT_OK);
+  check_equal(&decoded, &receipt, sizeof(decoded));
 
-  check_int_eq(m3_chunk_receipt_decode_v1(encoded, encoded_size - 1u, &decoded),
-               M3_CHUNK_RECEIPT_CORRUPT);
+  check_equal(m3_chunk_receipt_decode_v1(encoded, encoded_size - 1u, &decoded),
+              M3_CHUNK_RECEIPT_CORRUPT);
   encoded[1] ^= 0xffu;
-  check_int_eq(m3_chunk_receipt_decode_v1(encoded, encoded_size, &decoded),
-               M3_CHUNK_RECEIPT_CORRUPT);
+  check_equal(m3_chunk_receipt_decode_v1(encoded, encoded_size, &decoded),
+              M3_CHUNK_RECEIPT_CORRUPT);
 }
 
 static void test_receipt_check_binding(void) {
   m3_chunk_receipt_v1_t receipt;
   uint8_t other_store[32];
   m3_chunk_cid_v1_t other_cid;
-  turbo_uuid_t other_request;
+  m3_uuid_v1_t other_request;
   uint64_t now_ms;
 
   make_receipt(&receipt);
   now_ms = receipt.issued_at_ms;
-  check_int_eq(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
-               M3_CHUNK_RECEIPT_OK);
+  check_equal(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
+              M3_CHUNK_RECEIPT_OK);
 
-  check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   &receipt, receipt.store_node_id, &receipt.cid,
-                   &receipt.request_id, now_ms, 1000u * 1000u),
-               M3_CHUNK_RECEIPT_OK);
+  check_equal(m3_chunk_receipt_check_binding_v1(
+                  &receipt, receipt.store_node_id, &receipt.cid,
+                  &receipt.request_id, now_ms, 1000u * 1000u),
+              M3_CHUNK_RECEIPT_OK);
 
   fill_store_node_id(other_store, 0x40u);
-  check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   &receipt, other_store, &receipt.cid, &receipt.request_id,
-                   now_ms, 1000u * 1000u),
-               M3_CHUNK_RECEIPT_STORE_MISMATCH);
+  check_equal(m3_chunk_receipt_check_binding_v1(
+                  &receipt, other_store, &receipt.cid, &receipt.request_id,
+                  now_ms, 1000u * 1000u),
+              M3_CHUNK_RECEIPT_STORE_MISMATCH);
 
   other_cid = receipt.cid;
   other_cid.digest[3] ^= 0x40u;
-  check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   &receipt, receipt.store_node_id, &other_cid,
-                   &receipt.request_id, now_ms, 1000u * 1000u),
-               M3_CHUNK_RECEIPT_CID_MISMATCH);
+  check_equal(m3_chunk_receipt_check_binding_v1(
+                  &receipt, receipt.store_node_id, &other_cid,
+                  &receipt.request_id, now_ms, 1000u * 1000u),
+              M3_CHUNK_RECEIPT_CID_MISMATCH);
 
   other_request = receipt.request_id;
   other_request.bytes[2] ^= 0x10u;
-  check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   &receipt, receipt.store_node_id, &receipt.cid,
-                   &other_request, now_ms, 1000u * 1000u),
-               M3_CHUNK_RECEIPT_REQUEST_MISMATCH);
+  check_equal(m3_chunk_receipt_check_binding_v1(
+                  &receipt, receipt.store_node_id, &receipt.cid,
+                  &other_request, now_ms, 1000u * 1000u),
+              M3_CHUNK_RECEIPT_REQUEST_MISMATCH);
 
-  check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   &receipt, receipt.store_node_id, &receipt.cid,
-                   &receipt.request_id, now_ms + 2000u * 1000u, 1000u * 1000u),
-               M3_CHUNK_RECEIPT_EXPIRED);
-  check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   &receipt, receipt.store_node_id, &receipt.cid,
-                   &receipt.request_id, now_ms, 0u),
-               M3_CHUNK_RECEIPT_OK);
+  check_equal(m3_chunk_receipt_check_binding_v1(
+                  &receipt, receipt.store_node_id, &receipt.cid,
+                  &receipt.request_id, now_ms + 2000u * 1000u, 1000u * 1000u),
+              M3_CHUNK_RECEIPT_EXPIRED);
+  check_equal(m3_chunk_receipt_check_binding_v1(
+                  &receipt, receipt.store_node_id, &receipt.cid,
+                  &receipt.request_id, now_ms, 0u),
+              M3_CHUNK_RECEIPT_OK);
 }
 
 static void test_receipt_invalid_arguments(void) {
@@ -146,32 +146,32 @@ static void test_receipt_invalid_arguments(void) {
   uint8_t digest[M3_CHUNK_RECEIPT_DIGEST_SIZE];
 
   make_receipt(&receipt);
-  check_int_eq(m3_chunk_receipt_validate_v1(NULL),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
-  check_int_eq(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, NULL),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
-  check_int_eq(m3_chunk_receipt_sign_v1(NULL, &receipt),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
-  check_int_eq(m3_chunk_receipt_encode_v1(&receipt, NULL, NULL),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
-  check_int_eq(m3_chunk_receipt_decode_v1(NULL, 0u, &receipt),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
-  check_int_eq(m3_chunk_receipt_digest_v1(&receipt, NULL),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
-  check_int_eq(m3_chunk_receipt_check_binding_v1(
-                   NULL, node_id, &cid, &receipt.request_id, 1u, 1u),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_validate_v1(NULL),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, NULL),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_sign_v1(NULL, &receipt),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_encode_v1(&receipt, NULL, NULL),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_decode_v1(NULL, 0u, &receipt),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_digest_v1(&receipt, NULL),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_check_binding_v1(
+                  NULL, node_id, &cid, &receipt.request_id, 1u, 1u),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
 
   memset(receipt.store_node_id, 0, sizeof(receipt.store_node_id));
-  check_int_eq(m3_chunk_receipt_validate_v1(&receipt),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
-  check_int_eq(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_validate_v1(&receipt),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(m3_chunk_receipt_sign_v1(STORE_PRIVATE_KEY, &receipt),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
   memset(digest, 0xa5, sizeof(digest));
-  check_int_eq(m3_chunk_receipt_digest_v1(&receipt, digest),
-               M3_CHUNK_RECEIPT_INVALID_ARG);
-  check_mem_eq(digest, (uint8_t[M3_CHUNK_RECEIPT_DIGEST_SIZE]){0},
-               sizeof(digest));
+  check_equal(m3_chunk_receipt_digest_v1(&receipt, digest),
+              M3_CHUNK_RECEIPT_INVALID_ARG);
+  check_equal(digest, (uint8_t[M3_CHUNK_RECEIPT_DIGEST_SIZE]){0},
+              sizeof(digest));
 }
 
 spec("m3 chunk receipt") {

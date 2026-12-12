@@ -6,7 +6,7 @@
 #ifndef P2P_INTERNAL_H
 #define P2P_INTERNAL_H
 
-#include <platform.h>
+#include <core/platform.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -18,7 +18,11 @@
 #ifdef SHARED_CXX
 #define CXX_C_API __declspec(dllexport)
 #else
+#ifdef P2P_USE_SHARED
 #define CXX_C_API __declspec(dllimport)
+#else
+#define CXX_C_API
+#endif
 #endif
 #else
 #define CXX_C_API
@@ -37,8 +41,8 @@
 #include "uthash.h"
 #include "crypto/p2p_crypto.h"
 #include "dht/kademlia.h"
-#include <turbo_thread.h>
-typedef struct turbo_stream_listener_s turbo_stream_listener_t;
+#include <threads/threads.h>
+#include "core/p2p_cnet_runtime.h"
 typedef struct p2p_private_key_executor_s p2p_private_key_executor_t;
 typedef struct p2p_private_key_operation_s p2p_private_key_operation_t;
 
@@ -426,8 +430,8 @@ struct p2p_node_s {
   char ip[P2P_MAX_IP];
   int port;
   uint8_t id[P2P_DHT_KEY_SIZE];
-  coro_context_t *ctx;
-  turbo_stream_listener_t *server;
+  p2p_loop_t *ctx;
+  p2p_cnet_listener_t *server;
   p2p_peer_entry_t *peers_table;
   int peer_count;
 
@@ -469,12 +473,12 @@ struct p2p_node_s {
   p2p_topic_t *topics;
   p2p_download_t *downloads;
   p2p_transfer_manager_t *transfers;
-  turbo_timer_t *gossip_timer;
+  p2p_cnet_timer_t *gossip_timer;
   kademlia_dht_t *kad_dht;
   p2p_dht_lookup_t *dht_lookups;
   p2p_connect_suppression_t *connect_suppressions;
   vivaldi_coord_t coord;
-  turbo_mutex_t mutex;
+  sync_mutex_t mutex;
 };
 
 /* =============================================================================
@@ -542,7 +546,7 @@ p2p_topic_t *p2p_node_detach_topics(p2p_node_t *node);
 CXX_C_API int p2p_node_start_server(p2p_node_t *node);
 void p2p_node_stop_server(p2p_node_t *node);
 void p2p_gossip_start(p2p_node_t *node);
-void node_maintenance_cb(turbo_timer_t *timer);
+void node_maintenance_cb(p2p_cnet_timer_t *timer);
 
 /* Lifecycle and Events */
 void p2p_node_on_peer_connected(p2p_node_t *node, p2p_peer_t *peer);

@@ -23,6 +23,10 @@ typedef struct {
   size_t exchanges;
   size_t local_polls;
   size_t ingested;
+  size_t observation_payload_size;
+  uint8_t observation_message_id[MESH_CONTROL_ID_SIZE];
+  uint8_t observation_payload[MESH_CONTROL_TERMINAL_OBSERVATION_SIZE_V1];
+  unsigned observation_failures_remaining;
   uint8_t durable;
   uint8_t delivered;
 } fixture_t;
@@ -111,6 +115,38 @@ static mesh_control_result_t test_exchange(
                         fixture->command, fixture->command_size, response,
                         response_capacity, out_response_size);
   }
+  if (request.kind == MESH_CONTROL_AGENT_SYNC_OBSERVATION) {
+    mesh_control_observation_v1_t observation;
+    if (mesh_control_observation_decode_v1(
+            request.payload, request.payload_size, &observation) !=
+            MESH_CONTROL_OK ||
+        observation.kind != MESH_CONTROL_OBSERVATION_PROVIDER_SNAPSHOT ||
+        observation.value.provider.generation != 1u)
+      return MESH_CONTROL_INVALID_STATE;
+    if (fixture->observation_payload_size == 0u) {
+      if (request.payload_size > sizeof(fixture->observation_payload))
+        return MESH_CONTROL_INVALID_STATE;
+      fixture->observation_payload_size = request.payload_size;
+      memcpy(fixture->observation_message_id, request.message_id,
+             sizeof(fixture->observation_message_id));
+      memcpy(fixture->observation_payload, request.payload,
+             request.payload_size);
+    } else if (request.payload_size != fixture->observation_payload_size ||
+               !mesh_mgmt_crypto_equal_16(
+                   request.message_id, fixture->observation_message_id) ||
+               memcmp(request.payload, fixture->observation_payload,
+                      request.payload_size) != 0) {
+      return MESH_CONTROL_INVALID_STATE;
+    }
+    if (fixture->observation_failures_remaining != 0u) {
+      fixture->observation_failures_remaining--;
+      return MESH_CONTROL_TIMEOUT;
+    }
+    return encode_reply(&request, MESH_CONTROL_AGENT_SYNC_HEARTBEAT,
+                        MESH_CONTROL_OK, request.session_generation, 0u, NULL,
+                        NULL, 0u, response, response_capacity,
+                        out_response_size);
+  }
   if (request.kind != MESH_CONTROL_AGENT_SYNC_RECEIPT || !fixture->durable ||
       request.lease_generation != fixture->lease_generation ||
       mesh_control_receipt_decode_v1(request.payload, request.payload_size,
@@ -174,6 +210,27 @@ static mesh_control_result_t test_receipt(
                                         out_size);
 }
 
+static mesh_control_result_t test_observation(
+    void *context, mesh_control_agent_observation_cursor_v1_t *cursor,
+    uint64_t provider_generation, uint64_t observed_at_ms,
+    mesh_control_observation_v1_t *out_observation) {
+  (void)context;
+  if (!cursor || !out_observation) return MESH_CONTROL_INVALID_ARG;
+  if (cursor->provider_offset != 0u) return MESH_CONTROL_EMPTY;
+  memset(out_observation, 0, sizeof(*out_observation));
+  out_observation->kind = MESH_CONTROL_OBSERVATION_PROVIDER_SNAPSHOT;
+  out_observation->value.provider.generation = provider_generation;
+  out_observation->value.provider.observed_at_ms = observed_at_ms;
+  fill(out_observation->value.provider.provider_id,
+       sizeof(out_observation->value.provider.provider_id), 0x18u);
+  out_observation->value.provider.runtime = MESH_CONTROL_FUNCTION_WASM;
+  out_observation->value.provider.availability =
+      MESH_CONTROL_PROVIDER_AVAILABLE_V1;
+  out_observation->value.provider.capabilities = 3u;
+  cursor->provider_offset++;
+  return MESH_CONTROL_OK;
+}
+
 static void test_command_waits_for_durable_receipt(void) {
   fixture_t fixture;
   mesh_control_agent_service_config_v1_t config;
@@ -183,14 +240,15 @@ static void test_command_waits_for_durable_receipt(void) {
   memset(&fixture, 0, sizeof(fixture));
   memset(&config, 0, sizeof(config));
   fixture.now_ms = 1000u;
+  fixture.observation_failures_remaining = 1u;
   fixture.command_size = sizeof(fixture.command);
   fill(fixture.command, sizeof(fixture.command), 0x90u);
   fill(fixture.node_id, sizeof(fixture.node_id), 0x20u);
   fill(fixture.message_id, sizeof(fixture.message_id), 0x50u);
   memcpy(config.node_id, fixture.node_id, sizeof(config.node_id));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
-                   TEST_PRIVATE_KEY, config.management_public_key),
-               MESH_MGMT_CRYPTO_OK);
+  check_equal(mesh_mgmt_ed25519_public_from_private(
+                  TEST_PRIVATE_KEY, config.management_public_key),
+              MESH_MGMT_CRYPTO_OK);
   config.management_private_key = TEST_PRIVATE_KEY;
   memcpy(config.tls_certificate_sha256, fixture.command,
          sizeof(config.tls_certificate_sha256));
@@ -207,28 +265,45 @@ static void test_command_waits_for_durable_receipt(void) {
   config.poll_local = test_poll_local;
   config.ingest = test_ingest;
   config.receipt = test_receipt;
+  config.next_observation = test_observation;
   config.local_context = &fixture;
-  check_int_eq(mesh_control_agent_service_init_v1(&service, &config),
-               MESH_CONTROL_OK);
-  check_int_eq(mesh_control_agent_service_poll_v1(&service, &progress),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_agent_service_init_v1(&service, &config),
+              MESH_CONTROL_OK);
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
+              MESH_CONTROL_OK);
   fixture.now_ms++;
-  check_int_eq(mesh_control_agent_service_poll_v1(&service, &progress),
-               MESH_CONTROL_OK);
-  check_uint_eq(fixture.ingested, 1u);
-  check_uint_eq(fixture.exchanges, 2u);
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
+              MESH_CONTROL_TIMEOUT);
+  check_equal(fixture.ingested, 0u);
+  check_equal(fixture.exchanges, 2u);
   fixture.now_ms++;
-  check_int_eq(mesh_control_agent_service_poll_v1(&service, &progress),
-               MESH_CONTROL_OK);
-  check_uint_eq(fixture.exchanges, 3u);
-  check_int_eq(mesh_control_agent_service_get_stats_v1(&service, &stats),
-               MESH_CONTROL_OK);
-  check_uint_eq(stats.hellos, 1u);
-  check_uint_eq(stats.commands, 1u);
-  check_uint_eq(stats.receipts, 1u);
-  check_int_eq(stats.state, MESH_CONTROL_AGENT_SERVICE_READY);
-  check_int_eq(mesh_control_agent_service_close_v1(&service),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
+              MESH_CONTROL_OK);
+  check_equal(fixture.ingested, 0u);
+  check_equal(fixture.exchanges, 3u);
+  fixture.now_ms++;
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
+              MESH_CONTROL_OK);
+  check_equal(fixture.exchanges, 4u);
+  fixture.now_ms++;
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
+              MESH_CONTROL_OK);
+  check_equal(fixture.ingested, 1u);
+  check_equal(fixture.exchanges, 5u);
+  fixture.now_ms++;
+  check_equal(mesh_control_agent_service_poll_v1(&service, &progress),
+              MESH_CONTROL_OK);
+  check_equal(fixture.exchanges, 6u);
+  check_equal(mesh_control_agent_service_get_stats_v1(&service, &stats),
+              MESH_CONTROL_OK);
+  check_equal(stats.hellos, 2u);
+  check_equal(stats.commands, 1u);
+  check_equal(stats.receipts, 1u);
+  check_equal(stats.observations, 1u);
+  check_equal(stats.observation_replays, 1u);
+  check_equal(stats.transport_failures, 1u);
+  check_equal(stats.state, MESH_CONTROL_AGENT_SERVICE_READY);
+  check_equal(mesh_control_agent_service_close_v1(&service), MESH_CONTROL_OK);
   mesh_control_agent_service_destroy_v1(&service);
 }
 

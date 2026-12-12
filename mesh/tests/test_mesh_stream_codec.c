@@ -37,7 +37,7 @@ static size_t encode_valid_data(uint8_t *output, size_t capacity) {
     size_t output_len = 0u;
 
     prepare_data_input(&input);
-    check_int_eq(mesh_stream_frame_encode(
+    check_equal(mesh_stream_frame_encode(
                      &input, TEST_FRAME_MAX, output, capacity, &output_len),
                  MESH_STREAM_CODEC_OK);
     return output_len;
@@ -50,29 +50,31 @@ static void test_round_trips_ltv_frame_with_borrowed_views(void) {
     size_t consumed = 0u;
     size_t required = 0u;
 
-    check_size_eq(output_len, MESH_STREAM_FIXED_HEADER_SIZE +
+    check_equal(output_len, MESH_STREAM_FIXED_HEADER_SIZE +
                                   sizeof(VALID_METADATA) +
                                   sizeof(VALID_PAYLOAD));
-    check_mem_eq(output, "\x00\x00\x00\x3c\x03\x00\x00\x37", 8u);
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(output, "\x00\x00\x00\x3c\x03\x00\x00\x37", 8u);
+    check_equal(mesh_stream_frame_decode(
                      output, output_len, TEST_FRAME_MAX, &view, &consumed,
                      &required),
                  MESH_STREAM_CODEC_OK);
-    check_size_eq(consumed, output_len);
-    check_size_eq(required, output_len);
-    check_size_eq(view.frame_size, output_len);
-    check_int_eq(view.type, MESH_STREAM_FRAME_DATA);
-    check_int_eq(view.flags, 0);
-    check_hex64_eq(view.stream_epoch, 7u);
-    check_hex64_eq(view.sequence, 9u);
-    check_hex64_eq(view.offset, 1024u);
-    check_ptr_eq(view.metadata, output + MESH_STREAM_FIXED_HEADER_SIZE);
-    check_size_eq(view.metadata_len, sizeof(VALID_METADATA));
-    check_mem_eq(view.metadata, VALID_METADATA, sizeof(VALID_METADATA));
-    check_ptr_eq(view.payload, output + MESH_STREAM_FIXED_HEADER_SIZE +
-                                   sizeof(VALID_METADATA));
-    check_size_eq(view.payload_len, sizeof(VALID_PAYLOAD));
-    check_mem_eq(view.payload, VALID_PAYLOAD, sizeof(VALID_PAYLOAD));
+    check_equal(consumed, output_len);
+    check_equal(required, output_len);
+    check_equal(view.frame_size, output_len);
+    check_equal(view.type, MESH_STREAM_FRAME_DATA);
+    check_equal(view.flags, 0);
+    check_equal(view.stream_epoch, 7u);
+    check_equal(view.sequence, 9u);
+    check_equal(view.offset, 1024u);
+    check_equal((const void *)view.metadata,
+                (const void *)(output + MESH_STREAM_FIXED_HEADER_SIZE));
+    check_equal(view.metadata_len, sizeof(VALID_METADATA));
+    check_equal(view.metadata, VALID_METADATA, sizeof(VALID_METADATA));
+    check_equal((const void *)view.payload,
+                (const void *)(output + MESH_STREAM_FIXED_HEADER_SIZE +
+                               sizeof(VALID_METADATA)));
+    check_equal(view.payload_len, sizeof(VALID_PAYLOAD));
+    check_equal(view.payload, VALID_PAYLOAD, sizeof(VALID_PAYLOAD));
 }
 
 static void test_reports_exact_requirement_for_fragmented_input(void) {
@@ -83,18 +85,18 @@ static void test_reports_exact_requirement_for_fragmented_input(void) {
     size_t required = 99u;
     size_t available = 0u;
 
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(mesh_stream_frame_decode(
                      NULL, 0u, TEST_FRAME_MAX, &view, &consumed, &required),
                  MESH_STREAM_CODEC_NEED_MORE);
-    check_size_eq(consumed, 0u);
-    check_size_eq(required, MESH_STREAM_LENGTH_PREFIX_SIZE);
+    check_equal(consumed, 0u);
+    check_equal(required, MESH_STREAM_LENGTH_PREFIX_SIZE);
     for (available = 1u; available < output_len; available++) {
-        check_int_eq(mesh_stream_frame_decode(
+        check_equal(mesh_stream_frame_decode(
                          output, available, TEST_FRAME_MAX, &view, &consumed,
                          &required),
                      MESH_STREAM_CODEC_NEED_MORE);
-        check_size_eq(consumed, 0u);
-        check_size_eq(required,
+        check_equal(consumed, 0u);
+        check_equal(required,
                       available < MESH_STREAM_LENGTH_PREFIX_SIZE
                           ? MESH_STREAM_LENGTH_PREFIX_SIZE
                           : output_len);
@@ -118,24 +120,24 @@ static void test_consumes_one_frame_from_a_multi_frame_window(void) {
     input.metadata_len = 0u;
     input.payload = NULL;
     input.payload_len = 0u;
-    check_int_eq(mesh_stream_frame_encode(
+    check_equal(mesh_stream_frame_encode(
                      &input, TEST_FRAME_MAX, output + first_len,
                      sizeof(output) - first_len, &second_len),
                  MESH_STREAM_CODEC_OK);
 
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(mesh_stream_frame_decode(
                      output, first_len + second_len, TEST_FRAME_MAX, &view,
                      &consumed, &required),
                  MESH_STREAM_CODEC_OK);
-    check_size_eq(consumed, first_len);
-    check_int_eq(view.flags, 0);
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(consumed, first_len);
+    check_equal(view.flags, 0);
+    check_equal(mesh_stream_frame_decode(
                      output + consumed, second_len, TEST_FRAME_MAX, &view,
                      &consumed, &required),
                  MESH_STREAM_CODEC_OK);
-    check_size_eq(consumed, second_len);
-    check_int_eq(view.flags, MESH_STREAM_FLAG_END_STREAM);
-    check_size_eq(view.payload_len, 0u);
+    check_equal(consumed, second_len);
+    check_equal(view.flags, MESH_STREAM_FLAG_END_STREAM);
+    check_equal(view.payload_len, 0u);
 }
 
 static void test_control_frame_carries_only_canonical_metadata(void) {
@@ -152,17 +154,17 @@ static void test_control_frame_carries_only_canonical_metadata(void) {
     input.offset = 0u;
     input.payload = NULL;
     input.payload_len = 0u;
-    check_int_eq(mesh_stream_frame_encode(
+    check_equal(mesh_stream_frame_encode(
                      &input, TEST_FRAME_MAX, output, sizeof(output),
                      &output_len),
                  MESH_STREAM_CODEC_OK);
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(mesh_stream_frame_decode(
                      output, output_len, TEST_FRAME_MAX, &view, &consumed,
                      &required),
                  MESH_STREAM_CODEC_OK);
-    check_int_eq(view.type, MESH_STREAM_FRAME_OPEN);
-    check_size_eq(view.metadata_len, sizeof(VALID_METADATA));
-    check_size_eq(view.payload_len, 0u);
+    check_equal(view.type, MESH_STREAM_FRAME_OPEN);
+    check_equal(view.metadata_len, sizeof(VALID_METADATA));
+    check_equal(view.payload_len, 0u);
 }
 
 static void test_rejects_malformed_lengths_before_payload_access(void) {
@@ -176,7 +178,7 @@ static void test_rejects_malformed_lengths_before_payload_access(void) {
     output[1] = 0u;
     output[2] = 0u;
     output[3] = MESH_STREAM_HEADER_AFTER_LENGTH_SIZE - 1u;
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(mesh_stream_frame_decode(
                      output, output_len, TEST_FRAME_MAX, &view, &consumed,
                      &required),
                  MESH_STREAM_CODEC_INVALID_FRAME);
@@ -185,7 +187,7 @@ static void test_rejects_malformed_lengths_before_payload_access(void) {
     output[1] = 0u;
     output[2] = 4u;
     output[3] = 0u;
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(mesh_stream_frame_decode(
                      output, output_len, TEST_FRAME_MAX, &view, &consumed,
                      &required),
                  MESH_STREAM_CODEC_RESOURCE_EXHAUSTED);
@@ -193,7 +195,7 @@ static void test_rejects_malformed_lengths_before_payload_access(void) {
     output_len = encode_valid_data(output, sizeof(output));
     output[6] = 0u;
     output[7] = MESH_STREAM_HEADER_AFTER_LENGTH_SIZE - 1u;
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(mesh_stream_frame_decode(
                      output, output_len, TEST_FRAME_MAX, &view, &consumed,
                      &required),
                  MESH_STREAM_CODEC_INVALID_FRAME);
@@ -214,27 +216,27 @@ static void test_rejects_noncanonical_metadata_and_invalid_type_semantics(void) 
     prepare_data_input(&input);
     input.metadata = unordered_metadata;
     input.metadata_len = sizeof(unordered_metadata);
-    check_int_eq(mesh_stream_frame_encode(
+    check_equal(mesh_stream_frame_encode(
                      &input, TEST_FRAME_MAX, output, sizeof(output),
                      &output_len),
                  MESH_STREAM_CODEC_INVALID_FRAME);
 
     prepare_data_input(&input);
     input.type = MESH_STREAM_FRAME_OPEN;
-    check_int_eq(mesh_stream_frame_encode(
+    check_equal(mesh_stream_frame_encode(
                      &input, TEST_FRAME_MAX, output, sizeof(output),
                      &output_len),
                  MESH_STREAM_CODEC_INVALID_FRAME);
 
     output_len = encode_valid_data(output, sizeof(output));
     output[4] = MESH_STREAM_FRAME_OPEN;
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(mesh_stream_frame_decode(
                      output, MESH_STREAM_FIXED_HEADER_SIZE, TEST_FRAME_MAX,
                      &view, &consumed, &required),
                  MESH_STREAM_CODEC_INVALID_FRAME);
     output[4] = MESH_STREAM_FRAME_DATA;
     output[5] = 0x80u;
-    check_int_eq(mesh_stream_frame_decode(
+    check_equal(mesh_stream_frame_decode(
                      output, MESH_STREAM_FIXED_HEADER_SIZE, TEST_FRAME_MAX,
                      &view, &consumed, &required),
                  MESH_STREAM_CODEC_INVALID_FRAME);
@@ -249,17 +251,17 @@ static void test_reports_capacity_without_partial_output(void) {
     prepare_data_input(&input);
     memset(output, 0xa5, sizeof(output));
     memcpy(unchanged, output, sizeof(output));
-    check_int_eq(mesh_stream_frame_encode(
+    check_equal(mesh_stream_frame_encode(
                      &input, TEST_FRAME_MAX, output, sizeof(output),
                      &output_len),
                  MESH_STREAM_CODEC_RESOURCE_EXHAUSTED);
-    check_size_eq(output_len, MESH_STREAM_FIXED_HEADER_SIZE +
+    check_equal(output_len, MESH_STREAM_FIXED_HEADER_SIZE +
                                   sizeof(VALID_METADATA) +
                                   sizeof(VALID_PAYLOAD));
-    check_mem_eq(output, unchanged, sizeof(output));
+    check_equal(output, unchanged, sizeof(output));
 
     memset(input.stream_id, 0, sizeof(input.stream_id));
-    check_int_eq(mesh_stream_frame_encode(
+    check_equal(mesh_stream_frame_encode(
                      &input, TEST_FRAME_MAX, output, sizeof(output),
                      &output_len),
                  MESH_STREAM_CODEC_INVALID_FRAME);
@@ -304,7 +306,7 @@ spec("mesh length-first stream codec") {
         input.metadata_len = 0u;
         input.payload = payload;
         input.payload_len = sizeof(payload);
-        check_int_eq(mesh_stream_frame_encode(
+        check_equal(mesh_stream_frame_encode(
                          &input, MESH_STREAM_FRAME_MAX, frame, sizeof(frame),
                          &frame_len),
                      MESH_STREAM_CODEC_OK);
@@ -314,13 +316,13 @@ spec("mesh length-first stream codec") {
                 &input, MESH_STREAM_FRAME_MAX, frame, sizeof(frame),
                 &frame_len);
         }
-        check_int_eq(result, MESH_STREAM_CODEC_OK);
+        check_equal(result, MESH_STREAM_CODEC_OK);
         benchmark("decode 64 KiB borrowed frame", 10000u, 1.0) {
             result = mesh_stream_frame_decode(
                 frame, frame_len, MESH_STREAM_FRAME_MAX, &view, &consumed,
                 &required);
         }
-        check_int_eq(result, MESH_STREAM_CODEC_OK);
-        check_size_eq(consumed, frame_len);
+        check_equal(result, MESH_STREAM_CODEC_OK);
+        check_equal(consumed, frame_len);
     }
 }

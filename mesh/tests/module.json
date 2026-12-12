@@ -1,0 +1,2935 @@
+{
+  "targets": {
+    "mesh_native_test_worker": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "mesh_native_test_worker_main.c"
+        ]
+      }
+    }
+  },
+  "tests": {
+    "test_meshctl_sse": {
+      "name": "test_meshctl_sse",
+      "labels": [
+        "mesh",
+        "stage2",
+        "json"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "meshctl_sse",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_meshctl_sse.c"
+        ]
+      }
+    },
+    "test_mesh_control_artifact": {
+      "name": "test_mesh_control_artifact",
+      "labels": [
+        "mesh",
+        "stage2",
+        "artifact"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_artifact",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_artifact.c"
+        ]
+      }
+    },
+    "test_mesh_control_artifact_registry": {
+      "name": "test_mesh_control_artifact_registry",
+      "labels": [
+        "mesh",
+        "stage2",
+        "artifact"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_artifact_registry",
+          "salts",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_artifact_registry.c"
+        ]
+      }
+    },
+    "test_mesh_control_intent_author": {
+      "name": "test_mesh_control_intent_author",
+      "labels": [
+        "mesh",
+        "stage2",
+        "control"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_intent_author",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_intent_author.c"
+        ]
+      }
+    },
+    "test_mesh_product_intent_job": {
+      "name": "test_mesh_product_intent_job",
+      "labels": [
+        "mesh",
+        "stage2",
+        "control"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_product_intent_job",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_intent_job.c"
+        ]
+      }
+    },
+    "test_mesh_product_resource_compiler": {
+      "name": "test_mesh_product_resource_compiler",
+      "labels": [
+        "mesh",
+        "stage2",
+        "json"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_product_resource_compiler",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_resource_compiler.c"
+        ]
+      }
+    },
+    "test_mesh_product_controller_store": {
+      "name": "test_mesh_product_controller_store",
+      "labels": [
+        "mesh",
+        "stage2",
+        "store",
+        "json"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_product_controller_store",
+          "mesh_product_intent_job",
+          "mesh_control_mmp",
+          "salts",
+          "salts_crypto",
+          "sqlite3",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_controller_store.c"
+        ]
+      }
+    },
+    "test_mesh_control_durable_outbox": {
+      "name": "test_mesh_control_durable_outbox",
+      "labels": [
+        "mesh",
+        "stage3a",
+        "control"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_durable_outbox",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_durable_outbox.c"
+        ]
+      }
+    },
+    "test_mesh_control_durable_outbox_worker": {
+      "name": "test_mesh_control_durable_outbox_worker",
+      "labels": [
+        "mesh",
+        "stage3a",
+        "control"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_durable_outbox_worker",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_durable_outbox_worker.c"
+        ]
+      }
+    },
+    "test_mesh_control_controller_session": {
+      "name": "test_mesh_control_controller_session",
+      "labels": [
+        "mesh",
+        "stage3a",
+        "control"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_control_controller_session",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_controller_session.c"
+        ]
+      }
+    },
+    "test_mesh_product_intent_dispatcher": {
+      "name": "test_mesh_product_intent_dispatcher",
+      "labels": [
+        "mesh",
+        "stage3a",
+        "control"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_product_intent_dispatcher",
+          "mesh_control_document",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_intent_dispatcher.c"
+        ]
+      }
+    },
+    "test_mesh_product_intent_service": {
+      "name": "test_mesh_product_intent_service",
+      "labels": [
+        "mesh",
+        "stage3a",
+        "control"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_product_intent_service",
+          "mesh_control_document",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_intent_service.c"
+        ]
+      }
+    },
+    "test_mesh_product_controller_iris": {
+      "name": "test_mesh_product_controller_iris",
+      "labels": [
+        "mesh",
+        "stage3",
+        "chttp"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_product_controller_iris",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_controller_iris.c"
+        ]
+      }
+    },
+    "test_mesh_product_inventory": {
+      "name": "test_mesh_product_inventory",
+      "labels": [
+        "mesh",
+        "stage3",
+        "chttp"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_product_inventory",
+          "json_parser",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_inventory.c"
+        ]
+      }
+    },
+    "test_mesh_product_controller_backend": {
+      "name": "test_mesh_product_controller_backend",
+      "labels": [
+        "mesh",
+        "stage3",
+        "chttp"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_product_controller_backend",
+          "mesh_control_document",
+          "mesh_product_intent_job",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_controller_backend.c"
+        ]
+      }
+    },
+    "test_meshctl_product": {
+      "name": "test_meshctl_product",
+      "labels": [
+        "mesh",
+        "stage3",
+        "chttp"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "meshctl_product",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "advapi32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_meshctl_product.c"
+        ]
+      }
+    },
+    "test_mesh_certificate_lifecycle": {
+      "name": "test_mesh_certificate_lifecycle",
+      "labels": [
+        "mesh",
+        "stage3c",
+        "crypto"
+      ],
+      "timeout": 30,
+      "private": {
+        "defines": {
+          "MESH_TEST_CERTIFICATE_DIR": "\"$root/mesh/tests/data/flowmq_tls\""
+        },
+        "deps": [
+          "mesh_certificate_lifecycle",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "advapi32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_certificate_lifecycle.c"
+        ]
+      }
+    },
+    "test_mesh_control_controller_runtime": {
+      "name": "test_mesh_control_controller_runtime",
+      "labels": [
+        "mesh",
+        "stage3c",
+        "chttp"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_CERTIFICATE_DIR": "\"$root/mesh/tests/data/flowmq_tls\""
+        },
+        "deps": [
+          "mesh_control_controller_runtime",
+          "mesh_control_document",
+          "mesh_product_intent_runtime_adapter",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_controller_runtime.c"
+        ]
+      }
+    },
+    "test_mesh_product_controller_service": {
+      "name": "test_mesh_product_controller_service",
+      "labels": [
+        "mesh",
+        "stage3c",
+        "chttp"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_CERTIFICATE_DIR": "\"$root/mesh/tests/data/flowmq_tls\""
+        },
+        "deps": [
+          "mesh_product_controller_service",
+          "mesh_control_document",
+          "mesh_control_mmp",
+          "mesh_mgmt_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_product_controller_service.c"
+        ]
+      }
+    },
+    "test_mesh_control_checkpoint_store": {
+      "name": "test_mesh_control_checkpoint_store",
+      "labels": [
+        "mesh",
+        "stage3c",
+        "storage"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_checkpoint_store",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_checkpoint_store.c"
+        ]
+      }
+    },
+    "test_mesh_control_wal": {
+      "name": "test_mesh_control_wal",
+      "labels": [
+        "mesh",
+        "stage3c",
+        "storage"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_wal",
+          "mesh_control_mmp",
+          "mesh_mgmt_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_wal.c"
+        ]
+      }
+    },
+    "test_mesh_control_wal_worker": {
+      "name": "test_mesh_control_wal_worker",
+      "labels": [
+        "mesh",
+        "stage3c",
+        "storage"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_control_wal_worker",
+          "mesh_control_mmp",
+          "mesh_mgmt_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_wal_worker.c"
+        ]
+      }
+    },
+    "test_mesh_control_iris": {
+      "name": "test_mesh_control_iris",
+      "labels": [
+        "mesh",
+        "stage4",
+        "agent"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_iris",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_iris.c"
+        ]
+      }
+    },
+    "test_mesh_control_agent_service": {
+      "name": "test_mesh_control_agent_service",
+      "labels": [
+        "mesh",
+        "stage4",
+        "agent"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_agent_service",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_agent_service.c"
+        ]
+      }
+    },
+    "test_mesh_control_agent_runtime": {
+      "name": "test_mesh_control_agent_runtime",
+      "labels": [
+        "mesh",
+        "stage4",
+        "agent"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_CERTIFICATE_DIR": "\"$root/mesh/tests/data/flowmq_tls\""
+        },
+        "deps": [
+          "mesh_control_agent_runtime",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_agent_runtime.c"
+        ]
+      }
+    },
+    "test_mesh_control_agent_controller_e2e": {
+      "name": "test_mesh_control_agent_controller_e2e",
+      "labels": [
+        "mesh",
+        "stage4",
+        "agent",
+        "e2e"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_CERTIFICATE_DIR": "\"$root/mesh/tests/data/flowmq_tls\""
+        },
+        "deps": [
+          "mesh_control_agent_runtime",
+          "mesh_control_controller_runtime",
+          "mesh_control_document",
+          "mesh_control_mmp",
+          "chttp_client",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_agent_controller_e2e.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution": {
+      "name": "test_mesh_mgmt_execution",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_result": {
+      "name": "test_mesh_mgmt_execution_result",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution_result",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_result.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_wire": {
+      "name": "test_mesh_mgmt_execution_wire",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution_wire",
+          "mesh_mgmt_dispatch",
+          "mesh_mgmt_crypto",
+          "mesh_mgmt_session",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_wire.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_store": {
+      "name": "test_mesh_mgmt_execution_store",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution_store",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_store.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_runner": {
+      "name": "test_mesh_mgmt_execution_runner",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution",
+        "wasm"
+      ],
+      "timeout": 30,
+      "private": {
+        "defines": {
+          "MESH_TEST_EXECUTION_WASM": "\"$root/mesh/tests/data/execution_guest.wasm\""
+        },
+        "deps": [
+          "mesh_mgmt_execution_runner",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_runner.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_process": {
+      "name": "test_mesh_mgmt_execution_process",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution",
+        "wasm"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_EXECUTION_WASM": "\"$root/mesh/tests/data/execution_guest.wasm\""
+        },
+        "deps": [
+          "mesh_mgmt_execution_process",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_process.c"
+        ]
+      }
+    },
+    "test_mesh_control_execution_provider": {
+      "name": "test_mesh_control_execution_provider",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution",
+        "wasm"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_EXECUTION_SUCCESS_WASM": "\"$root/mesh/tests/data/execution_success_guest.wasm\""
+        },
+        "deps": [
+          "mesh_control_execution_provider",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_execution_provider.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_rpc_registry": {
+      "name": "test_mesh_mgmt_execution_rpc_registry",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution_rpc_registry",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_rpc_registry.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_rpc_control": {
+      "name": "test_mesh_mgmt_execution_rpc_control",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution_rpc_control",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_rpc_control.c"
+        ]
+      }
+    },
+    "test_mesh_task_execution_guard": {
+      "name": "test_mesh_task_execution_guard",
+      "labels": [
+        "mesh",
+        "stage4",
+        "execution"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_task_execution_guard",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_task_execution_guard.c"
+        ]
+      }
+    },
+    "test_m3_chunk_receipt": {
+      "name": "test_m3_chunk_receipt",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "m3_chunk_receipt",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_chunk_receipt.c"
+        ]
+      }
+    },
+    "test_m3_store_node": {
+      "name": "test_m3_store_node",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "m3_store_node",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_store_node.c"
+        ]
+      }
+    },
+    "test_m3_object_manifest_v2": {
+      "name": "test_m3_object_manifest_v2",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "m3_object_manifest",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_object_manifest_v2.c"
+        ]
+      }
+    },
+    "test_m3_namespace_local_store": {
+      "name": "test_m3_namespace_local_store",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "m3_namespace_local_store",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_namespace_local_store.c"
+        ]
+      }
+    },
+    "test_m3_gateway_sigv4": {
+      "name": "test_m3_gateway_sigv4",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "m3_gateway_sigv4",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_gateway_sigv4.c"
+        ]
+      }
+    },
+    "test_m3_gc": {
+      "name": "test_m3_gc",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "m3_store_node",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_gc.c"
+        ]
+      }
+    },
+    "test_m3_repair": {
+      "name": "test_m3_repair",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stage10",
+        "m3",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "defines": {
+          "TURBO_P2P_M3_RAFT_ENABLED": "1"
+        },
+        "deps": [
+          "m3_repair",
+          "m3_namespace_local_store",
+          "m3_namespace_raft_adapter",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_repair.c"
+        ]
+      }
+    },
+    "test_m3_gateway_datapane": {
+      "name": "test_m3_gateway_datapane",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stage10",
+        "m3",
+        "raft"
+      ],
+      "timeout": 120,
+      "private": {
+        "defines": {
+          "M3_TEST_TLS_DIR": "\"$root/mesh/tests/data/m3tls\""
+        },
+        "deps": [
+          "m3_gateway",
+          "m3_raft_node",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_gateway_datapane.c"
+        ]
+      }
+    },
+    "test_m3_gateway_http": {
+      "name": "test_m3_gateway_http",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3",
+        "chttp"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "m3_gateway",
+          "mesh_release",
+          "chttp_client",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_gateway_http.c"
+        ]
+      }
+    },
+    "test_mesh_control_artifact_provider": {
+      "name": "test_mesh_control_artifact_provider",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3",
+        "artifact"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_artifact_provider",
+          "salts_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_artifact_provider.c"
+        ]
+      }
+    },
+    "test_mesh_media_index": {
+      "name": "test_mesh_media_index",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3",
+        "media"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_media_index",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_media_index.c"
+        ]
+      }
+    },
+    "test_mesh_media_playlist": {
+      "name": "test_mesh_media_playlist",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3",
+        "media"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_media_playlist",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_media_playlist.c"
+        ]
+      }
+    },
+    "test_mesh_release": {
+      "name": "test_mesh_release",
+      "labels": [
+        "mesh",
+        "stage4",
+        "m3",
+        "release"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_release",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_release.c"
+        ]
+      }
+    },
+    "test_mesh_stream_codec": {
+      "name": "test_mesh_stream_codec",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_codec",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_codec.c"
+        ]
+      }
+    },
+    "test_mesh_stream_session": {
+      "name": "test_mesh_stream_session",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_session",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_session.c"
+        ]
+      }
+    },
+    "test_mesh_stream_channel": {
+      "name": "test_mesh_stream_channel",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_channel",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_channel.c"
+        ]
+      }
+    },
+    "test_mesh_stream_registry": {
+      "name": "test_mesh_stream_registry",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_registry",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_registry.c"
+        ]
+      }
+    },
+    "test_mesh_stream_bind": {
+      "name": "test_mesh_stream_bind",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_bind",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_bind.c"
+        ]
+      }
+    },
+    "test_mesh_stream_mgmt_ticket": {
+      "name": "test_mesh_stream_mgmt_ticket",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_mgmt_ticket",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_mgmt_ticket.c"
+        ]
+      }
+    },
+    "test_mesh_stream_data": {
+      "name": "test_mesh_stream_data",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_data",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_data.c"
+        ]
+      }
+    },
+    "test_mesh_stream_live": {
+      "name": "test_mesh_stream_live",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_live",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_live.c"
+        ]
+      }
+    },
+    "test_mesh_stream_live_hls": {
+      "name": "test_mesh_stream_live_hls",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_live",
+          "mesh_stream_live_hls",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_live_hls.c"
+        ]
+      }
+    },
+    "test_mesh_stream_media_pull": {
+      "name": "test_mesh_stream_media_pull",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_media_pull",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_media_pull.c"
+        ]
+      }
+    },
+    "test_mesh_stream_source_selector": {
+      "name": "test_mesh_stream_source_selector",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_multisource",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_source_selector.c"
+        ]
+      }
+    },
+    "test_mesh_stream_media_pull_multisource": {
+      "name": "test_mesh_stream_media_pull_multisource",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_media_pull_multisource",
+          "salts_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_media_pull_multisource.c"
+        ]
+      }
+    },
+    "test_mesh_sync_engine": {
+      "name": "test_mesh_sync_engine",
+      "labels": [
+        "mesh",
+        "stage4",
+        "stream",
+        "sync"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_sync_engine",
+          "salts_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_sync_engine.c"
+        ]
+      }
+    },
+    "test_mesh_control_primitives": {
+      "name": "test_mesh_control_primitives",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_primitives",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_primitives.c"
+        ]
+      }
+    },
+    "test_mesh_control_document": {
+      "name": "test_mesh_control_document",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_document",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_document.c"
+        ]
+      }
+    },
+    "test_mesh_control_mmp": {
+      "name": "test_mesh_control_mmp",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_mmp",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_mmp.c"
+        ]
+      }
+    },
+    "test_mesh_control_owner": {
+      "name": "test_mesh_control_owner",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_owner",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_owner.c"
+        ]
+      }
+    },
+    "test_mesh_control_channel": {
+      "name": "test_mesh_control_channel",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_channel",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_channel.c"
+        ]
+      }
+    },
+    "test_mesh_control_state": {
+      "name": "test_mesh_control_state",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_state",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_state.c"
+        ]
+      }
+    },
+    "test_mesh_control_policy": {
+      "name": "test_mesh_control_policy",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_policy",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_policy.c"
+        ]
+      }
+    },
+    "test_mesh_control_reconciler": {
+      "name": "test_mesh_control_reconciler",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_reconciler",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_reconciler.c"
+        ]
+      }
+    },
+    "test_mesh_control_checkpoint": {
+      "name": "test_mesh_control_checkpoint",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_checkpoint",
+          "mesh_control_mmp",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_checkpoint.c"
+        ]
+      }
+    },
+    "test_mesh_control_status": {
+      "name": "test_mesh_control_status",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_status",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_status.c"
+        ]
+      }
+    },
+    "test_mesh_control_controller_identity": {
+      "name": "test_mesh_control_controller_identity",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "defines": {
+          "MESH_TEST_CERTIFICATE_DIR": "\"$root/mesh/tests/data/flowmq_tls\""
+        },
+        "deps": [
+          "mesh_control_controller_identity",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_controller_identity.c"
+        ]
+      }
+    },
+    "test_mesh_control_outbox": {
+      "name": "test_mesh_control_outbox",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_outbox",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_outbox.c"
+        ]
+      }
+    },
+    "test_mesh_control_agent_sync": {
+      "name": "test_mesh_control_agent_sync",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_agent_sync",
+          "mesh_control_observation",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_agent_sync.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_codec": {
+      "name": "test_mesh_mgmt_codec",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_codec",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_codec.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_crypto": {
+      "name": "test_mesh_mgmt_crypto",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_crypto.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_envelope": {
+      "name": "test_mesh_mgmt_envelope",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_envelope",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_envelope.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_replay": {
+      "name": "test_mesh_mgmt_replay",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_replay",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_replay.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_transport": {
+      "name": "test_mesh_mgmt_transport",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_transport",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_transport.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_peer_signer": {
+      "name": "test_mesh_mgmt_peer_signer",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_peer_signer",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_peer_signer.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_session": {
+      "name": "test_mesh_mgmt_session",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_peer_signer",
+          "mesh_mgmt_execution_consumer",
+          "mesh_mgmt_execution_response_consumer",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_session.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_service_record": {
+      "name": "test_mesh_mgmt_service_record",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_service_record",
+          "mesh_mgmt_crypto",
+          "mesh_mgmt_envelope",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_service_record.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_disabled_responder": {
+      "name": "test_mesh_mgmt_execution_disabled_responder",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution_disabled_responder",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_disabled_responder.c"
+        ]
+      }
+    },
+    "test_mesh_flow_ruleset": {
+      "name": "test_mesh_flow_ruleset",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_flow_ruleset",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_flow_ruleset.c"
+        ]
+      }
+    },
+    "test_mesh_flow_runtime": {
+      "name": "test_mesh_flow_runtime",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_flow_runtime",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_flow_runtime.c"
+        ]
+      }
+    },
+    "test_mesh_task_lease": {
+      "name": "test_mesh_task_lease",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_task_lease",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_task_lease.c"
+        ]
+      }
+    },
+    "test_mesh_node_ipc": {
+      "name": "test_mesh_node_ipc",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_node_ipc_client",
+          "mesh_node_ipc_owner",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_node_ipc.c"
+        ]
+      }
+    },
+    "test_mesh_stream_cluster": {
+      "name": "test_mesh_stream_cluster",
+      "labels": [
+        "mesh",
+        "stage4",
+        "core",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_discovery",
+          "mesh_stream_qos",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_cluster.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_coronet_transport": {
+      "name": "test_mesh_mgmt_coronet_transport",
+      "labels": [
+        "mesh",
+        "stage4",
+        "cnet"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_CERTIFICATE_DIR": "\"$root/mesh/tests/data/flowmq_tls\""
+        },
+        "deps": [
+          "mesh_mgmt_coronet_adapter",
+          "cnet",
+          "native_io",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_coronet_transport.c"
+        ]
+      }
+    },
+    "test_mesh_stream_transport": {
+      "name": "test_mesh_stream_transport",
+      "labels": [
+        "mesh",
+        "stage4",
+        "cnet",
+        "stream"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_stream_coronet_adapter",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_transport.c"
+        ]
+      }
+    },
+    "test_mesh_stream_coronet": {
+      "name": "test_mesh_stream_coronet",
+      "labels": [
+        "mesh",
+        "stage4",
+        "cnet",
+        "stream"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_CERTIFICATE_DIR": "\"$root/mesh/tests/data/flowmq_tls\""
+        },
+        "deps": [
+          "mesh_stream_coronet_adapter",
+          "cnet",
+          "native_io",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_coronet.c"
+        ]
+      }
+    },
+    "test_mesh_stream_kcp": {
+      "name": "test_mesh_stream_kcp",
+      "labels": [
+        "mesh",
+        "stage4",
+        "cnet",
+        "stream"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_stream_kcp_adapter",
+          "cnet",
+          "native_io",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_kcp.c"
+        ]
+      }
+    },
+    "test_meshd_key_file": {
+      "name": "test_meshd_key_file",
+      "labels": [
+        "mesh",
+        "stage4",
+        "daemon"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "meshd_key_file",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_meshd_key_file.c"
+        ]
+      }
+    },
+    "test_meshd_execution_config": {
+      "name": "test_meshd_execution_config",
+      "labels": [
+        "mesh",
+        "stage4",
+        "daemon"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "meshd_execution_config",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_meshd_execution_config.c"
+        ]
+      }
+    },
+    "test_m3_chunk_mesh": {
+      "name": "test_m3_chunk_mesh",
+      "labels": [
+        "mesh",
+        "stage6",
+        "p2p",
+        "m3"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "m3_chunk_mesh",
+          "m3_store_node",
+          "p2p",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_chunk_mesh.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_p2p_security": {
+      "name": "test_mesh_mgmt_p2p_security",
+      "labels": [
+        "mesh",
+        "stage6",
+        "p2p"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_p2p_security",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_p2p_security.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_endpoint_pool": {
+      "name": "test_mesh_mgmt_endpoint_pool",
+      "labels": [
+        "mesh",
+        "stage6",
+        "p2p"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_endpoint_pool",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_endpoint_pool.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_endpoint_record": {
+      "name": "test_mesh_mgmt_endpoint_record",
+      "labels": [
+        "mesh",
+        "stage6",
+        "p2p"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_mgmt_agent_runtime",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_endpoint_record.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_node": {
+      "name": "test_mesh_mgmt_execution_node",
+      "labels": [
+        "mesh",
+        "stage6",
+        "p2p",
+        "execution"
+      ],
+      "timeout": 30,
+      "private": {
+        "defines": {
+          "MESH_TEST_EXECUTION_WASM": "\"$root/mesh/tests/data/execution_guest.wasm\""
+        },
+        "deps": [
+          "mesh_mgmt_execution_node",
+          "mesh_mgmt_crypto",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_node.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_execution_orchestrator": {
+      "name": "test_mesh_mgmt_execution_orchestrator",
+      "labels": [
+        "mesh",
+        "stage6",
+        "p2p",
+        "execution"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_EXECUTION_WASM": "\"$root/mesh/tests/data/execution_guest.wasm\""
+        },
+        "deps": [
+          "mesh_mgmt_execution_sender",
+          "mesh_mgmt_execution_egress",
+          "mesh_mgmt_execution_orchestrator",
+          "mesh_mgmt_execution_service",
+          "mesh_mgmt_execution_worker",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_execution_orchestrator.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_p2p_adapter": {
+      "name": "test_mesh_mgmt_p2p_adapter",
+      "labels": [
+        "mesh",
+        "stage6",
+        "p2p"
+      ],
+      "timeout": 90,
+      "private": {
+        "deps": [
+          "mesh_mgmt_agent_runtime",
+          "mesh_mgmt_execution_wire",
+          "mesh_mgmt_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_p2p_adapter.c"
+        ]
+      }
+    },
+    "test_mesh": {
+      "name": "test_mesh",
+      "labels": [
+        "mesh",
+        "stage8",
+        "ice"
+      ],
+      "timeout": 120,
+      "private": {
+        "deps": [
+          "mesh",
+          "p2p",
+          "monocypher",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh.c"
+        ]
+      }
+    },
+    "test_mesh_faults": {
+      "name": "test_mesh_faults",
+      "labels": [
+        "mesh",
+        "stage8",
+        "ice"
+      ],
+      "timeout": 120,
+      "private": {
+        "deps": [
+          "mesh",
+          "p2p",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_faults.c"
+        ]
+      }
+    },
+    "test_mesh_multihop": {
+      "name": "test_mesh_multihop",
+      "labels": [
+        "mesh",
+        "stage8",
+        "ice"
+      ],
+      "timeout": 120,
+      "private": {
+        "deps": [
+          "mesh",
+          "p2p",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_multihop.c"
+        ]
+      }
+    },
+    "test_mesh_multi_network": {
+      "name": "test_mesh_multi_network",
+      "labels": [
+        "mesh",
+        "stage8",
+        "ice"
+      ],
+      "timeout": 120,
+      "private": {
+        "deps": [
+          "mesh",
+          "p2p",
+          "salts_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_multi_network.c"
+        ]
+      }
+    },
+    "test_mesh_network_reconciler": {
+      "name": "test_mesh_network_reconciler",
+      "labels": [
+        "mesh",
+        "stage8",
+        "ice"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_network_reconciler",
+          "mesh_node_ipc_network_executor",
+          "mesh_control_intent_author",
+          "p2p",
+          "salts_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_network_reconciler.c"
+        ]
+      }
+    },
+    "test_mesh_paths": {
+      "name": "test_mesh_paths",
+      "labels": [
+        "mesh",
+        "stage8",
+        "ice"
+      ],
+      "timeout": 120,
+      "private": {
+        "includeDirs": [
+          "../src/core"
+        ],
+        "deps": [
+          "mesh",
+          "p2p",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_paths.c"
+        ]
+      }
+    },
+    "test_meshctl_rpc": {
+      "name": "test_meshctl_rpc",
+      "labels": [
+        "mesh",
+        "stage8",
+        "cli"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh",
+          "mesh_config",
+          "mesh_runtime_health",
+          "meshctl_product",
+          "p2p",
+          "chttp_client",
+          "native_io",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_meshctl_rpc.c"
+        ]
+      }
+    },
+    "test_meshd_runtime": {
+      "name": "test_meshd_runtime",
+      "labels": [
+        "mesh",
+        "stage8",
+        "stage9",
+        "cli"
+      ],
+      "timeout": 90,
+      "private": {
+        "defines": {
+          "TURBO_P2P_ENABLE_NODE_EXECUTION": "1",
+          "TURBOP2P_ENABLE_FLOWMQ_IPC": "1",
+          "MESH_TEST_EXECUTION_WASM": "\"$root/mesh/tests/data/execution_guest.wasm\""
+        },
+        "deps": [
+          "mesh",
+          "turbo_tunnel",
+          "mesh_config",
+          "mesh_runtime_health",
+          "mesh_mgmt_agent_runtime",
+          "mesh_mgmt_execution_rpc_control",
+          "mesh_mgmt_execution_node",
+          "mesh_mgmt_execution_process",
+          "meshd_execution_config",
+          "meshd_network_control",
+          "meshd_key_file",
+          "p2p",
+          "salts_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32",
+              "advapi32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_meshd_runtime.c"
+        ]
+      }
+    },
+    "test_mesh_node_ipc_flowmq": {
+      "name": "test_mesh_node_ipc_flowmq",
+      "labels": [
+        "mesh",
+        "stage9",
+        "flowmq"
+      ],
+      "timeout": 120,
+      "private": {
+        "defines": {
+          "MESH_TEST_FLOWMQ_CA_FILE": "\"$root/mesh/tests/data/flowmq_tls/ca.pem\"",
+          "MESH_TEST_FLOWMQ_SERVER_CERT_FILE": "\"$root/mesh/tests/data/flowmq_tls/server-current-cert.pem\"",
+          "MESH_TEST_FLOWMQ_SERVER_KEY_FILE": "\"$root/mesh/tests/data/flowmq_tls/server-current-key.pem\"",
+          "MESH_TEST_FLOWMQ_SERVER_NEXT_CERT_FILE": "\"$root/mesh/tests/data/flowmq_tls/server-next-cert.pem\"",
+          "MESH_TEST_FLOWMQ_SERVER_NEXT_KEY_FILE": "\"$root/mesh/tests/data/flowmq_tls/server-next-key.pem\"",
+          "MESH_TEST_FLOWMQ_SERVER_CLIENT_AUTH_ONLY_CERT_FILE": "\"$root/mesh/tests/data/flowmq_tls/server-client-auth-only-cert.pem\"",
+          "MESH_TEST_FLOWMQ_SERVER_CLIENT_AUTH_ONLY_KEY_FILE": "\"$root/mesh/tests/data/flowmq_tls/server-client-auth-only-key.pem\"",
+          "MESH_TEST_FLOWMQ_CLIENT_CERT_FILE": "\"$root/mesh/tests/data/flowmq_tls/client-current-cert.pem\"",
+          "MESH_TEST_FLOWMQ_CLIENT_KEY_FILE": "\"$root/mesh/tests/data/flowmq_tls/client-current-key.pem\"",
+          "MESH_TEST_FLOWMQ_CLIENT_NEXT_CERT_FILE": "\"$root/mesh/tests/data/flowmq_tls/client-next-cert.pem\"",
+          "MESH_TEST_FLOWMQ_CLIENT_NEXT_KEY_FILE": "\"$root/mesh/tests/data/flowmq_tls/client-next-key.pem\""
+        },
+        "deps": [
+          "mesh_node_ipc_flowmq",
+          "mesh_node_control_runtime",
+          "mesh_node_control_client_runtime",
+          "mesh_node_control_flowmq_provider",
+          "mesh_node_control_flowmq_network_provider",
+          "mesh_node_network_control_service",
+          "meshd_network_control",
+          "mesh_config",
+          "p2p",
+          "salts_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_node_ipc_flowmq.c"
+        ]
+      }
+    },
+    "test_mesh_node_ipc_flowmq_process": {
+      "name": "test_mesh_node_ipc_flowmq_process",
+      "labels": [
+        "mesh",
+        "stage9",
+        "flowmq"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_FLOWMQ_CA_FILE": "\"$root/mesh/tests/data/flowmq_tls/ca.pem\"",
+          "MESH_TEST_FLOWMQ_SERVER_CERT_FILE": "\"$root/mesh/tests/data/flowmq_tls/server-current-cert.pem\"",
+          "MESH_TEST_FLOWMQ_SERVER_KEY_FILE": "\"$root/mesh/tests/data/flowmq_tls/server-current-key.pem\"",
+          "MESH_TEST_FLOWMQ_CLIENT_CERT_FILE": "\"$root/mesh/tests/data/flowmq_tls/client-current-cert.pem\"",
+          "MESH_TEST_FLOWMQ_CLIENT_KEY_FILE": "\"$root/mesh/tests/data/flowmq_tls/client-current-key.pem\""
+        },
+        "deps": [
+          "mesh_node_ipc_flowmq",
+          "salts"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_node_ipc_flowmq_process.c"
+        ]
+      }
+    },
+    "test_mesh_flow_ruleset_raft": {
+      "name": "test_mesh_flow_ruleset_raft",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_flow_ruleset_raft",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_flow_ruleset_raft.c"
+        ]
+      }
+    },
+    "test_mesh_flow_ruleset_raft_adapter": {
+      "name": "test_mesh_flow_ruleset_raft_adapter",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_flow_ruleset_raft_adapter",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_flow_ruleset_raft_adapter.c"
+        ]
+      }
+    },
+    "test_mesh_task_lease_raft": {
+      "name": "test_mesh_task_lease_raft",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_task_lease_raft",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_task_lease_raft.c"
+        ]
+      }
+    },
+    "test_mesh_task_lease_raft_adapter": {
+      "name": "test_mesh_task_lease_raft_adapter",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_task_lease_raft_adapter",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_task_lease_raft_adapter.c"
+        ]
+      }
+    },
+    "test_mesh_control_raft": {
+      "name": "test_mesh_control_raft",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "mesh_control_raft",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_raft.c"
+        ]
+      }
+    },
+    "test_mesh_control_raft_service": {
+      "name": "test_mesh_control_raft_service",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_control_raft_service",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_control_raft_service.c"
+        ]
+      }
+    },
+    "test_m3_namespace_raft_adapter": {
+      "name": "test_m3_namespace_raft_adapter",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "m3_namespace_raft_adapter",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_namespace_raft_adapter.c"
+        ]
+      }
+    },
+    "test_m3_gateway_raft": {
+      "name": "test_m3_gateway_raft",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "m3_gateway_raft",
+          "m3_object_manifest",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_gateway_raft.c"
+        ]
+      }
+    },
+    "test_m3_raft_cluster": {
+      "name": "test_m3_raft_cluster",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "m3_namespace_raft_adapter",
+          "m3_object_manifest",
+          "turboraft_wal_storage",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_raft_cluster.c"
+        ]
+      }
+    },
+    "test_m3_raft_wirecodec": {
+      "name": "test_m3_raft_wirecodec",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10a",
+        "raft"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "m3_namespace_raft_adapter",
+          "m3_object_manifest",
+          "turboraft_wal_storage",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_raft_wirecodec.c"
+        ]
+      }
+    },
+    "test_m3_raft_coronet_node": {
+      "name": "test_m3_raft_coronet_node",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10b",
+        "raft"
+      ],
+      "timeout": 120,
+      "private": {
+        "defines": {
+          "M3_TEST_TLS_DIR": "\"$root/mesh/tests/data/m3tls\""
+        },
+        "deps": [
+          "m3_raft_node",
+          "m3_object_manifest",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_raft_coronet_node.c"
+        ]
+      }
+    },
+    "test_m3_gateway_raft_node": {
+      "name": "test_m3_gateway_raft_node",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10b",
+        "raft"
+      ],
+      "timeout": 120,
+      "private": {
+        "defines": {
+          "M3_TEST_TLS_DIR": "\"$root/mesh/tests/data/m3tls\""
+        },
+        "deps": [
+          "m3_gateway",
+          "m3_raft_node",
+          "m3_object_manifest",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_gateway_raft_node.c"
+        ]
+      }
+    },
+    "test_m3_raft_coronet_session": {
+      "name": "test_m3_raft_coronet_session",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10b",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "turboraft_cnet",
+          "turboraft_core",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_raft_coronet_session.c"
+        ]
+      }
+    },
+    "test_m3_raft_coronet_transport": {
+      "name": "test_m3_raft_coronet_transport",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10b",
+        "raft"
+      ],
+      "timeout": 30,
+      "private": {
+        "deps": [
+          "turboraft_cnet",
+          "turboraft_core",
+          "cnet",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_raft_coronet_transport.c"
+        ]
+      }
+    },
+    "test_m3_raft_tls_handshake": {
+      "name": "test_m3_raft_tls_handshake",
+      "labels": [
+        "mesh",
+        "stage10",
+        "stage10b",
+        "raft"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "M3_TEST_TLS_DIR": "\"$root/mesh/tests/data/m3tls\""
+        },
+        "deps": [
+          "turboraft_cnet",
+          "turboraft_core",
+          "cnet",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_m3_raft_tls_handshake.c"
+        ]
+      }
+    }
+  }
+}

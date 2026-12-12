@@ -14,10 +14,6 @@
       "name": "boringssl" 
     },
     {
-      "name": "cjson",
-      "version>=": "1.7.16"
-    },
-    {
       "name": "zstd"
     },
     {

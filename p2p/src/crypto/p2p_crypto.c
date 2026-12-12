@@ -5,12 +5,22 @@
 
 #include "p2p_crypto.h"
 #include "../internal.h"
-#include <turbo_crypto.h>
-#include <platform.h>
+#include <crypto/symmetric.h>
+#include <monocypher.h>
 #include <string.h>
 
+static int p2p_bytes_are_zero(const uint8_t *bytes, size_t len) {
+    uint8_t acc = 0u;
+    for (size_t i = 0u; i < len; ++i) {
+        acc |= bytes[i];
+    }
+    return acc == 0u;
+}
+
+#ifndef P2P_WITHOUT_NOISE_C
 static const uint8_t P2P_NOISE_PROLOGUE[] =
     "TurboP2P secure wire v2\0Noise_XX_25519_ChaChaPoly_BLAKE2s";
+#endif
 
 /* =============================================================================
  * Random Number Generation
@@ -21,9 +31,9 @@ int p2p_crypto_random(uint8_t *buf, size_t len) {
         return P2P_ERR_INVALID_ARG;
     }
 
-    if (turbo_crypto_random(buf, len) != TURBO_CRYPTO_OK) {
+    if (salts_crypto_random(buf, len) != SALTS_CRYPTO_OK) {
         if (buf && len > 0) {
-            turbo_crypto_wipe(buf, len);
+            salts_crypto_clear(buf, len);
         }
         return P2P_ERR_CRYPTO;
     }
@@ -34,11 +44,14 @@ int p2p_crypto_random(uint8_t *buf, size_t len) {
 int p2p_crypto_hmac_sha256(const uint8_t *key, size_t key_len,
                            const uint8_t *data, size_t data_len,
                            uint8_t output[32]) {
+    size_t out_len = 0u;
+
     if ((!key && key_len != 0) || (!data && data_len != 0) || !output) {
         return P2P_ERR_INVALID_ARG;
     }
-    if (turbo_crypto_hmac_sha256(key, key_len, data, data_len, output) !=
-        TURBO_CRYPTO_OK) {
+    if (salts_crypto_hmac(SALTS_CRYPTO_SHA256, key, key_len, data, data_len,
+                          output, 32u, &out_len) != SALTS_CRYPTO_OK ||
+        out_len != 32u) {
         p2p_crypto_wipe(output, 32);
         return P2P_ERR_CRYPTO;
     }
@@ -50,7 +63,10 @@ int p2p_crypto_verify(const uint8_t *expected, const uint8_t *actual,
     if ((!expected || !actual) && len != 0) {
         return 0;
     }
-    return turbo_crypto_verify(expected, actual, len) == TURBO_CRYPTO_OK;
+    if (len == 0) {
+        return 1;
+    }
+    return salts_crypto_equal(expected, actual, len) == SALTS_CRYPTO_OK;
 }
 
 /* =============================================================================
@@ -65,19 +81,18 @@ int p2p_crypto_generate_identity(p2p_identity_t *identity) {
 
     ret = p2p_crypto_random(generated.secret_key, P2P_KEY_SIZE);
     if (ret != P2P_OK) {
-        turbo_crypto_wipe(&generated, sizeof(generated));
+        salts_crypto_clear(&generated, sizeof(generated));
         return ret;
     }
 
-    if (turbo_crypto_x25519_public_key(generated.public_key,
-                                      generated.secret_key) !=
-        TURBO_CRYPTO_OK) {
-        turbo_crypto_wipe(&generated, sizeof(generated));
+    crypto_x25519_public_key(generated.public_key, generated.secret_key);
+    if (p2p_bytes_are_zero(generated.public_key, P2P_KEY_SIZE)) {
+        salts_crypto_clear(&generated, sizeof(generated));
         return P2P_ERR_CRYPTO;
     }
     p2p_crypto_wipe(identity, sizeof(*identity));
     memcpy(identity, &generated, sizeof(*identity));
-    turbo_crypto_wipe(&generated, sizeof(generated));
+    salts_crypto_clear(&generated, sizeof(generated));
 
     return P2P_OK;
 }
@@ -89,8 +104,8 @@ int p2p_crypto_identity_from_secret(p2p_identity_t *identity,
     if (!identity || !secret_key) return P2P_ERR_INVALID_ARG;
 
     memcpy(loaded.secret_key, secret_key, P2P_KEY_SIZE);
-    if (turbo_crypto_x25519_public_key(loaded.public_key, loaded.secret_key) !=
-        TURBO_CRYPTO_OK) {
+    crypto_x25519_public_key(loaded.public_key, loaded.secret_key);
+    if (p2p_bytes_are_zero(loaded.public_key, P2P_KEY_SIZE)) {
         p2p_crypto_wipe(&loaded, sizeof(loaded));
         return P2P_ERR_CRYPTO;
     }
@@ -145,9 +160,10 @@ int p2p_crypto_identity_from_blocking_provider(
  * ============================================================================= */
 
 void p2p_crypto_wipe(void *data, size_t len) {
-    turbo_crypto_wipe(data, len);
+    salts_crypto_clear(data, len);
 }
 
+#ifndef P2P_WITHOUT_NOISE_C
 /* =============================================================================
  * Session Management
  * ============================================================================= */
@@ -275,6 +291,7 @@ int p2p_noise_split(const p2p_noise_handshake_t *hs,
 void p2p_noise_handshake_destroy(p2p_noise_handshake_t *hs) {
     p2p_noise_backend_handshake_destroy(hs);
 }
+#endif /* !P2P_WITHOUT_NOISE_C */
 
 /* =============================================================================
  * SHA-256 (using BLAKE2b as substitute, or implement simple SHA-256)
@@ -285,5 +302,5 @@ void p2p_noise_handshake_destroy(p2p_noise_handshake_t *hs) {
 
 void p2p_crypto_sha256(const uint8_t *data, size_t len, uint8_t hash[32]) {
     /* Use BLAKE2b-256 as a secure hash replacement */
-    (void)turbo_crypto_blake2b(hash, 32, data, len);
+    crypto_blake2b(hash, 32, data, len);
 }

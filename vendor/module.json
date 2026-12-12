@@ -1,0 +1,30 @@
+{
+  "targets": {
+    "monocypher": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "monocypher"
+        ]
+      },
+      "sources": {
+        "files": [
+          "monocypher/monocypher.c"
+        ]
+      }
+    },
+    "croar": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "croar"
+        ]
+      },
+      "sources": {
+        "files": [
+          "croar/roaring.c"
+        ]
+      }
+    }
+  }
+}

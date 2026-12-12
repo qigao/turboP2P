@@ -107,7 +107,7 @@ static size_t encode_frame(const mesh_stream_transport_config_v1_t *config, uint
   input.metadata_len = metadata_len;
   input.payload = payload;
   input.payload_len = payload_len;
-  check_int_eq(mesh_stream_frame_encode(&input, config->receiver.max_frame_size, output, capacity,
+  check_equal(mesh_stream_frame_encode(&input, config->receiver.max_frame_size, output, capacity,
                                         &output_len),
                MESH_STREAM_CODEC_OK);
   return output_len;
@@ -210,7 +210,7 @@ static int accept_event(void *context, const mesh_stream_receive_event_v1_t *eve
   application->event_types[application->event_count] = event->frame.type;
   application->event_count++;
   if (event->frame.type == MESH_STREAM_FRAME_DATA) {
-    check_mem_eq(event->frame.payload, TEST_PAYLOAD, event->frame.payload_len);
+    check_equal(event->frame.payload, TEST_PAYLOAD, event->frame.payload_len);
     application->data_bytes += event->frame.payload_len;
   }
   return 0;
@@ -230,10 +230,10 @@ static mesh_stream_frame_view_t decode_sent(const fake_io_t *fake, size_t index)
   size_t consumed = 0u;
   size_t required = 0u;
 
-  check_int_eq(mesh_stream_frame_decode(fake->sent[index], fake->sent_lengths[index],
+  check_equal(mesh_stream_frame_decode(fake->sent[index], fake->sent_lengths[index],
                                         TEST_FRAME_MAX, &view, &consumed, &required),
                MESH_STREAM_CODEC_OK);
-  check_size_eq(consumed, fake->sent_lengths[index]);
+  check_equal(consumed, fake->sent_lengths[index]);
   return view;
 }
 
@@ -257,36 +257,36 @@ static void test_pumps_fragmented_stream_and_releases_every_chunk(void) {
   fake.chunk_lengths[2] = wire_len - 100u;
   fake.chunk_count = 3u;
 
-  check_int_eq(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
-  check_size_eq(fake.configured_hwm, TEST_SEND_HWM);
-  check_hex64_eq(fake.configured_timeout_ms, TEST_RECV_TIMEOUT_MS);
-  check_size_eq(transport.config.receiver.max_frame_size, TEST_FRAME_MAX);
+  check_equal(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
+  check_equal(fake.configured_hwm, TEST_SEND_HWM);
+  check_equal(fake.configured_timeout_ms, TEST_RECV_TIMEOUT_MS);
+  check_equal(transport.config.receiver.max_frame_size, TEST_FRAME_MAX);
 
-  check_int_eq(mesh_stream_transport_pump_once_v1(&transport, &frames), MESH_STREAM_TRANSPORT_OK);
-  check_size_eq(frames, 0u);
-  check_int_eq(mesh_stream_transport_pump_once_v1(&transport, &frames), MESH_STREAM_TRANSPORT_OK);
-  check_size_eq(frames, 1u);
-  check_int_eq(mesh_stream_transport_pump_once_v1(&transport, &frames), MESH_STREAM_TRANSPORT_OK);
-  check_size_eq(frames, 3u);
+  check_equal(mesh_stream_transport_pump_once_v1(&transport, &frames), MESH_STREAM_TRANSPORT_OK);
+  check_equal(frames, 0u);
+  check_equal(mesh_stream_transport_pump_once_v1(&transport, &frames), MESH_STREAM_TRANSPORT_OK);
+  check_equal(frames, 1u);
+  check_equal(mesh_stream_transport_pump_once_v1(&transport, &frames), MESH_STREAM_TRANSPORT_OK);
+  check_equal(frames, 3u);
 
-  check_int_eq(transport.state, MESH_STREAM_TRANSPORT_CLOSED);
-  check_size_eq(fake.release_count, 3u);
-  check_size_eq(application.event_count, 4u);
-  check_size_eq(application.data_bytes, 12u);
-  check_int_eq(application.event_types[0], MESH_STREAM_FRAME_OPEN);
-  check_int_eq(application.event_types[3], MESH_STREAM_FRAME_CLOSE);
-  check_size_eq(fake.sent_count, 2u);
+  check_equal(transport.state, MESH_STREAM_TRANSPORT_CLOSED);
+  check_equal(fake.release_count, 3u);
+  check_equal(application.event_count, 4u);
+  check_equal(application.data_bytes, 12u);
+  check_equal(application.event_types[0], MESH_STREAM_FRAME_OPEN);
+  check_equal(application.event_types[3], MESH_STREAM_FRAME_CLOSE);
+  check_equal(fake.sent_count, 2u);
   control = decode_sent(&fake, 0u);
-  check_int_eq(control.type, MESH_STREAM_FRAME_ACCEPT);
-  check_hex64_eq(control.sequence, 0u);
-  check_hex64_eq(control.offset, 8u);
+  check_equal(control.type, MESH_STREAM_FRAME_ACCEPT);
+  check_equal(control.sequence, 0u);
+  check_equal(control.offset, 8u);
   control = decode_sent(&fake, 1u);
-  check_int_eq(control.type, MESH_STREAM_FRAME_WINDOW_UPDATE);
-  check_hex64_eq(control.sequence, 1u);
-  check_hex64_eq(control.offset, 12u);
-  check_hex64_eq(transport.received_bytes, wire_len);
-  check_hex64_eq(transport.received_frames, 4u);
-  check_hex64_eq(transport.sent_control_frames, 2u);
+  check_equal(control.type, MESH_STREAM_FRAME_WINDOW_UPDATE);
+  check_equal(control.sequence, 1u);
+  check_equal(control.offset, 12u);
+  check_equal(transport.received_bytes, wire_len);
+  check_equal(transport.received_frames, 4u);
+  check_equal(transport.sent_control_frames, 2u);
   mesh_stream_transport_destroy_v1(&transport);
 }
 
@@ -308,16 +308,16 @@ static void test_application_rejection_does_not_commit_open(void) {
   fake.chunks[0] = wire;
   fake.chunk_lengths[0] = wire_len;
   fake.chunk_count = 1u;
-  check_int_eq(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
-  check_int_eq(mesh_stream_transport_pump_once_v1(&transport, &frames),
+  check_equal(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
+  check_equal(mesh_stream_transport_pump_once_v1(&transport, &frames),
                MESH_STREAM_TRANSPORT_APPLICATION_REJECTED);
-  check_int_eq(transport.state, MESH_STREAM_TRANSPORT_FAILED);
-  check_int_eq(transport.last_application_result, -77);
-  check_int_eq(transport.session.state, MESH_STREAM_SESSION_AWAIT_OPEN);
-  check_hex64_eq(transport.session.generation, 0u);
-  check_size_eq(frames, 0u);
-  check_size_eq(fake.sent_count, 0u);
-  check_size_eq(fake.release_count, 1u);
+  check_equal(transport.state, MESH_STREAM_TRANSPORT_FAILED);
+  check_equal(transport.last_application_result, -77);
+  check_equal(transport.session.state, MESH_STREAM_SESSION_AWAIT_OPEN);
+  check_equal(transport.session.generation, 0u);
+  check_equal(frames, 0u);
+  check_equal(fake.sent_count, 0u);
+  check_equal(fake.release_count, 1u);
   mesh_stream_transport_destroy_v1(&transport);
 }
 
@@ -339,15 +339,15 @@ static void test_send_failure_does_not_commit_accept(void) {
   fake.chunks[0] = wire;
   fake.chunk_lengths[0] = wire_len;
   fake.chunk_count = 1u;
-  check_int_eq(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
-  check_int_eq(mesh_stream_transport_pump_once_v1(&transport, &frames),
+  check_equal(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
+  check_equal(mesh_stream_transport_pump_once_v1(&transport, &frames),
                MESH_STREAM_TRANSPORT_IO_ERROR);
-  check_int_eq(transport.last_io_result, -55);
-  check_int_eq(transport.state, MESH_STREAM_TRANSPORT_FAILED);
-  check_int_eq(transport.session.state, MESH_STREAM_SESSION_AWAIT_ACCEPT_SEND);
-  check_hex64_eq(transport.session.next_control_sequence, 0u);
-  check_size_eq(frames, 1u);
-  check_size_eq(fake.release_count, 1u);
+  check_equal(transport.last_io_result, -55);
+  check_equal(transport.state, MESH_STREAM_TRANSPORT_FAILED);
+  check_equal(transport.session.state, MESH_STREAM_SESSION_AWAIT_ACCEPT_SEND);
+  check_equal(transport.session.next_control_sequence, 0u);
+  check_equal(frames, 1u);
+  check_equal(fake.release_count, 1u);
   mesh_stream_transport_destroy_v1(&transport);
 }
 
@@ -369,13 +369,13 @@ static void test_binding_error_is_terminal_and_chunk_is_released(void) {
   fake.chunks[0] = wire;
   fake.chunk_lengths[0] = wire_len;
   fake.chunk_count = 1u;
-  check_int_eq(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
-  check_int_eq(mesh_stream_transport_pump_once_v1(&transport, &frames),
+  check_equal(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
+  check_equal(mesh_stream_transport_pump_once_v1(&transport, &frames),
                MESH_STREAM_TRANSPORT_SESSION_ERROR);
-  check_int_eq(transport.last_session_result, MESH_STREAM_SESSION_BINDING_MISMATCH);
-  check_int_eq(transport.state, MESH_STREAM_TRANSPORT_FAILED);
-  check_size_eq(fake.release_count, 1u);
-  check_size_eq(application.event_count, 0u);
+  check_equal(transport.last_session_result, MESH_STREAM_SESSION_BINDING_MISMATCH);
+  check_equal(transport.state, MESH_STREAM_TRANSPORT_FAILED);
+  check_equal(fake.release_count, 1u);
+  check_equal(application.event_count, 0u);
   mesh_stream_transport_destroy_v1(&transport);
 }
 
@@ -388,12 +388,12 @@ static void test_interrupt_is_nonterminal_and_has_no_owned_chunk(void) {
 
   memset(&fake, 0, sizeof(fake));
   memset(&application, 0, sizeof(application));
-  check_int_eq(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
-  check_int_eq(mesh_stream_transport_pump_once_v1(&transport, &frames),
+  check_equal(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
+  check_equal(mesh_stream_transport_pump_once_v1(&transport, &frames),
                MESH_STREAM_TRANSPORT_INTERRUPTED);
-  check_size_eq(frames, 0u);
-  check_int_eq(transport.state, MESH_STREAM_TRANSPORT_READY);
-  check_size_eq(fake.release_count, 0u);
+  check_equal(frames, 0u);
+  check_equal(transport.state, MESH_STREAM_TRANSPORT_READY);
+  check_equal(fake.release_count, 0u);
   mesh_stream_transport_destroy_v1(&transport);
 }
 
@@ -418,13 +418,13 @@ static void test_rejects_trailing_bytes_after_terminal_frame(void) {
   fake.chunks[0] = wire;
   fake.chunk_lengths[0] = cursor;
   fake.chunk_count = 1u;
-  check_int_eq(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
-  check_int_eq(mesh_stream_transport_pump_once_v1(&transport, &frames),
+  check_equal(init_transport(&transport, &config, &fake, &application), MESH_STREAM_TRANSPORT_OK);
+  check_equal(mesh_stream_transport_pump_once_v1(&transport, &frames),
                MESH_STREAM_TRANSPORT_SESSION_ERROR);
-  check_int_eq(transport.last_session_result, MESH_STREAM_SESSION_INVALID_STATE);
-  check_int_eq(transport.state, MESH_STREAM_TRANSPORT_FAILED);
-  check_size_eq(frames, 2u);
-  check_size_eq(fake.release_count, 1u);
+  check_equal(transport.last_session_result, MESH_STREAM_SESSION_INVALID_STATE);
+  check_equal(transport.state, MESH_STREAM_TRANSPORT_FAILED);
+  check_equal(frames, 2u);
+  check_equal(fake.release_count, 1u);
   mesh_stream_transport_destroy_v1(&transport);
 }
 
@@ -437,15 +437,15 @@ static void test_hwm_setup_failure_leaves_no_owned_buffer(void) {
   memset(&fake, 0, sizeof(fake));
   memset(&application, 0, sizeof(application));
   fake.hwm_result = -66;
-  check_int_eq(init_transport(&transport, &config, &fake, &application),
+  check_equal(init_transport(&transport, &config, &fake, &application),
                MESH_STREAM_TRANSPORT_IO_ERROR);
-  check_int_eq(transport.last_io_result, -66);
+  check_equal(transport.last_io_result, -66);
   check_null(transport.buffer);
-  check_int_eq(transport.state, MESH_STREAM_TRANSPORT_UNINITIALIZED);
-  check_size_eq(fake.configured_hwm, TEST_SEND_HWM);
+  check_equal(transport.state, MESH_STREAM_TRANSPORT_UNINITIALIZED);
+  check_equal(fake.configured_hwm, TEST_SEND_HWM);
   mesh_stream_transport_destroy_v1(&transport);
 
-  check_int_eq(
+  check_equal(
       mesh_stream_transport_init_coronet_v1(&transport, &config, NULL, accept_event, &application),
       MESH_STREAM_TRANSPORT_INVALID_ARG);
 }

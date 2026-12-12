@@ -16,11 +16,11 @@ static void encode_apply(mesh_task_lease_store_v1_t *store,
                          mesh_task_lease_entry_v1_t *out_entry) {
   uint8_t encoded[MESH_TASK_LEASE_RAFT_COMMAND_SIZE];
   size_t encoded_size = 0u;
-  check_int_eq(mesh_task_lease_raft_encode_v1(
+  check_equal(mesh_task_lease_raft_encode_v1(
                    command, encoded, sizeof(encoded), &encoded_size),
                MESH_TASK_LEASE_OK);
-  check_uint_eq(encoded_size, MESH_TASK_LEASE_RAFT_COMMAND_SIZE);
-  check_int_eq(mesh_task_lease_raft_apply_v1(
+  check_equal(encoded_size, MESH_TASK_LEASE_RAFT_COMMAND_SIZE);
+  check_equal(mesh_task_lease_raft_apply_v1(
                    store, committed_index, encoded, encoded_size, out_entry),
                MESH_TASK_LEASE_OK);
 }
@@ -40,9 +40,9 @@ static void test_committed_commands_replay_with_fencing(void) {
   fill_bytes(holder, sizeof(holder), 71u);
   memset(&first, 0, sizeof(first));
   memset(&replay, 0, sizeof(replay));
-  check_int_eq(mesh_task_lease_store_init_v1(&first, 4u, 100u),
+  check_equal(mesh_task_lease_store_init_v1(&first, 4u, 100u),
                MESH_TASK_LEASE_OK);
-  check_int_eq(mesh_task_lease_store_init_v1(&replay, 4u, 100u),
+  check_equal(mesh_task_lease_store_init_v1(&replay, 4u, 100u),
                MESH_TASK_LEASE_OK);
 
   memset(&command, 0, sizeof(command));
@@ -71,11 +71,11 @@ static void test_committed_commands_replay_with_fencing(void) {
   encode_apply(&first, 12u, &command, &first_entry);
   encode_apply(&replay, 12u, &command, &replay_entry);
 
-  check_uint_eq(first_entry.fencing_token, 11u);
-  check_uint_eq(first_entry.mutation_index, 12u);
-  check_int_eq(first_entry.state, MESH_TASK_STATE_SUCCEEDED);
-  check_int_eq(first_entry.result_code, 23);
-  check_mem_eq(&first_entry, &replay_entry, sizeof(first_entry));
+  check_equal(first_entry.fencing_token, 11u);
+  check_equal(first_entry.mutation_index, 12u);
+  check_equal(first_entry.state, MESH_TASK_STATE_SUCCEEDED);
+  check_equal(first_entry.result_code, 23);
+  check_equal(&first_entry, &replay_entry, sizeof(first_entry));
 
   mesh_task_lease_store_destroy_v1(&replay);
   mesh_task_lease_store_destroy_v1(&first);
@@ -92,20 +92,20 @@ static void test_codec_rejects_noncanonical_or_corrupt_commands(void) {
   fill_bytes(command.command_id, sizeof(command.command_id), 3u);
   fill_bytes(command.request_digest, sizeof(command.request_digest), 33u);
   command.task_deadline_ms = 500u;
-  check_int_eq(mesh_task_lease_raft_encode_v1(
+  check_equal(mesh_task_lease_raft_encode_v1(
                    &command, encoded, sizeof(encoded), &encoded_size),
                MESH_TASK_LEASE_OK);
 
   encoded[6] = 1u;
-  check_int_eq(mesh_task_lease_raft_decode_v1(encoded, encoded_size, &decoded),
+  check_equal(mesh_task_lease_raft_decode_v1(encoded, encoded_size, &decoded),
                MESH_TASK_LEASE_INVALID_ARG);
   encoded[6] = 0u;
-  check_int_eq(mesh_task_lease_raft_decode_v1(encoded, encoded_size - 1u,
+  check_equal(mesh_task_lease_raft_decode_v1(encoded, encoded_size - 1u,
                                               &decoded),
                MESH_TASK_LEASE_INVALID_ARG);
 
   command.observed_now_ms = 1u;
-  check_int_eq(mesh_task_lease_raft_encode_v1(
+  check_equal(mesh_task_lease_raft_encode_v1(
                    &command, encoded, sizeof(encoded), &encoded_size),
                MESH_TASK_LEASE_INVALID_ARG);
 }

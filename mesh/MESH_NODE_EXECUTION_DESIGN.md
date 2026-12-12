@@ -7,6 +7,12 @@
 跨平台 sandbox profile、审计和公开 feature rollout 仍未闭环。本文不冻结公开 API、配置格式或
 MMP wire protocol。
 
+范围更新（2026-08-14）：publisher-signed typed Artifact、typed Deployment、M3 staging provider、
+持久化原子 registry activation 以及 execution provider 的动态 copy-out resolve 已实现。精确状态归属、
+失败语义和“为何不是区块链”见
+[`M3_ARTIFACT_DEPLOYMENT_DESIGN.md`](M3_ARTIFACT_DEPLOYMENT_DESIGN.md)。公开 rollout 与生产证书/密钥
+生命周期仍未完成，因此动态分发执行默认不应开放给第三方代码。
+
 范围更新（2026-08-13）：通用节点功能资源和控制通道改由
 [`MESH_PRODUCT_CONTROL_PLANE.md`](MESH_PRODUCT_CONTROL_PLANE.md) 定义；它将 builtin、Native、
 WASM 作为三个互不包含的 runtime permission，并将“获得权限”与“本机 provider 可用”分开。
@@ -512,6 +518,9 @@ audit spool failure 由 deployment profile 明确选择：
   verifier，但产品 Grant authority/codec 留在 E3；所有持久化调用仍必须离开 Mesh/MMP event loop。
 - E3-E5：组件存在但产品 rollout 未闭环；E6 的进程边界、fail-closed launcher gate 和有界 launcher
   argv 已实现，OS account/token、seccomp/job/cgroup/AppContainer profile、审计与跨平台故障注入仍未完成。
+- Product observation V3 已把预注册 Provider snapshot 和 WAL 已提交的 terminal operation 通过有界
+  agent-sync 消息接入 Controller；Product SQLite 提交成功后才 ACK。`functions:catalog/status` 已改读该
+  权威 observation registry，而不是 desired resource 或外部 callback。
 
 当前仅能通过显式配置、签名 control intent 和精确预部署 catalog 触发内部执行；公开 E3 feature/
 Grant rollout 完成前不能承诺稳定第三方执行接口，E6 之前不能宣称多租户生产隔离。

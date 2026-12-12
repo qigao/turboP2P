@@ -15,8 +15,8 @@ static const uint8_t TEST_PRIVATE_KEY[32] = {
 #define TEST_CLIENT_CERT_SHA256                                             \
   "sha256:36f828b7dfeeeb70c1088ab417e6a473dbe7f8c479513894ef7a620f7c164eac"
 
-static void cert_path(char output[TURBO_FS_MAX_PATH], const char *name) {
-  (void)snprintf(output, TURBO_FS_MAX_PATH, "%s/%s",
+static void cert_path(char output[SALTS_FS_MAX_PATH], const char *name) {
+  (void)snprintf(output, SALTS_FS_MAX_PATH, "%s/%s",
                  MESH_TEST_CERTIFICATE_DIR, name);
 }
 
@@ -34,8 +34,8 @@ static int test_random(void *context, uint8_t *output, size_t output_size) {
 }
 
 static void remove_wal(const char *path) {
-  char lock_path[TURBO_FS_MAX_PATH + 6u];
-  char temp_path[TURBO_FS_MAX_PATH + 5u];
+  char lock_path[SALTS_FS_MAX_PATH + 6u];
+  char temp_path[SALTS_FS_MAX_PATH + 5u];
   (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
   (void)snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
   (void)remove(path);
@@ -46,15 +46,15 @@ static void remove_wal(const char *path) {
 static void configure_lifecycle(
     mesh_certificate_lifecycle_config_v1_t *config, int server,
     int promote_next, uint64_t generation) {
-  static char ca[TURBO_FS_MAX_PATH];
-  static char server_current_cert[TURBO_FS_MAX_PATH];
-  static char server_current_key[TURBO_FS_MAX_PATH];
-  static char server_next_cert[TURBO_FS_MAX_PATH];
-  static char server_next_key[TURBO_FS_MAX_PATH];
-  static char client_current_cert[TURBO_FS_MAX_PATH];
-  static char client_current_key[TURBO_FS_MAX_PATH];
-  static char client_next_cert[TURBO_FS_MAX_PATH];
-  static char client_next_key[TURBO_FS_MAX_PATH];
+  static char ca[SALTS_FS_MAX_PATH];
+  static char server_current_cert[SALTS_FS_MAX_PATH];
+  static char server_current_key[SALTS_FS_MAX_PATH];
+  static char server_next_cert[SALTS_FS_MAX_PATH];
+  static char server_next_key[SALTS_FS_MAX_PATH];
+  static char client_current_cert[SALTS_FS_MAX_PATH];
+  static char client_current_key[SALTS_FS_MAX_PATH];
+  static char client_next_cert[SALTS_FS_MAX_PATH];
+  static char client_next_key[SALTS_FS_MAX_PATH];
   cert_path(ca, "ca.pem");
   cert_path(server_current_cert, "server-current-cert.pem");
   cert_path(server_current_key, "server-current-key.pem");
@@ -90,14 +90,14 @@ static void configure_runtime(mesh_control_agent_runtime_config_v1_t *config,
                               const char *wal_path) {
   mesh_control_agent_config_v1_t *agent;
   uint8_t public_key[32];
-  static char ca[TURBO_FS_MAX_PATH];
+  static char ca[SALTS_FS_MAX_PATH];
   memset(config, 0, sizeof(*config));
   cert_path(ca, "ca.pem");
   configure_lifecycle(&config->server_certificate, 1, 0, 1u);
   configure_lifecycle(&config->client_certificate, 0, 0, 1u);
   config->controller_client_ca_file = ca;
+  config->controller_tls.size = sizeof(config->controller_tls);
   config->controller_tls.ca_file = ca;
-  config->controller_tls.verify_peer = 1;
   config->controller_sync_url =
       "https://127.0.0.1:65530/v1/agent/sync";
   config->controller_timeout_ms = 100u;
@@ -121,9 +121,9 @@ static void configure_runtime(mesh_control_agent_runtime_config_v1_t *config,
   agent->owner.replay.ttl_ms = 1000u;
   memset(agent->owner.mesh_id, 0x31, sizeof(agent->owner.mesh_id));
   memset(agent->owner.node_id, 0x41, sizeof(agent->owner.node_id));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(TEST_PRIVATE_KEY,
-                                                      public_key),
-               MESH_MGMT_CRYPTO_OK);
+  check_equal(mesh_mgmt_ed25519_public_from_private(TEST_PRIVATE_KEY,
+                                                    public_key),
+              MESH_MGMT_CRYPTO_OK);
   memcpy(agent->owner.replay_binding.principal_key, public_key,
          sizeof(public_key));
   agent->owner.replay_binding.principal_epoch = 1u;
@@ -181,24 +181,26 @@ static void test_composes_durable_agent_and_rotates_client(void) {
   if (!wal_path) return;
   remove_wal(wal_path);
   configure_runtime(&config, wal_path);
-  check_int_eq(mesh_control_agent_runtime_init_v1(&runtime, &config),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_agent_runtime_init_v1(&runtime, &config),
+              MESH_CONTROL_OK);
   check_true(runtime.agent.running);
   check_true(runtime.agent.wal_worker_initialized);
-  check_uint_eq(runtime.client_certificate.current.serial, 2001u);
+  check_equal(runtime.client_certificate.current.serial, 2001u);
 
   configure_lifecycle(&rotation, 0, 1, 2u);
-  check_int_eq(mesh_control_agent_runtime_rotate_client_v1(&runtime,
-                                                            &rotation),
-               MESH_CONTROL_OK);
-  check_uint_eq(runtime.client_certificate.current.serial, 2002u);
-  check_int_eq(mesh_control_agent_service_get_stats_v1(&runtime.service,
-                                                        &stats),
-               MESH_CONTROL_OK);
-  check_uint_eq(stats.certificate_rotations, 1u);
-  check_int_eq(stats.state, MESH_CONTROL_AGENT_SERVICE_DISCONNECTED);
-  check_int_eq(mesh_control_agent_runtime_stop_v1(&runtime),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_agent_runtime_rotate_client_v1(&runtime,
+                                                          &rotation),
+              MESH_CONTROL_OK);
+  check_equal(runtime.client_certificate.current.serial, 2002u);
+  sync_mutex_lock(&runtime.service_mutex);
+  check_equal(mesh_control_agent_service_get_stats_v1(&runtime.service,
+                                                      &stats),
+              MESH_CONTROL_OK);
+  sync_mutex_unlock(&runtime.service_mutex);
+  check_equal(stats.certificate_rotations, 1u);
+  check_equal(stats.state, MESH_CONTROL_AGENT_SERVICE_DISCONNECTED);
+  check_equal(mesh_control_agent_runtime_stop_v1(&runtime),
+              MESH_CONTROL_OK);
   mesh_control_agent_runtime_destroy_v1(&runtime);
   remove_wal(wal_path);
   free(wal_path);

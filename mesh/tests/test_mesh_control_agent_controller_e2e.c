@@ -2,10 +2,14 @@
 #include "mesh_control_controller_runtime.h"
 #include "mesh_control_document.h"
 #include "mesh_control_mmp.h"
-#include "platform.h"
 #include "tinytest.h"
-#include "turbo_thread.h"
-#include <turbo_http.h>
+
+#include <core/clock.h>
+#include <core/error_codes.h>
+#include <file/fs.h>
+#include <http_client/http.h>
+#include <native_io.h>
+#include <threads/threads.h>
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -27,13 +31,13 @@ static const uint8_t CONTROLLER_PRIVATE_KEY[32] = {
     0xda, 0x8c, 0xf6, 0xed, 0x4f, 0xb8, 0xa6, 0xfb};
 
 typedef struct {
-  char ca[TURBO_FS_MAX_PATH];
-  char server_cert[TURBO_FS_MAX_PATH];
-  char server_key[TURBO_FS_MAX_PATH];
-  char client_cert[TURBO_FS_MAX_PATH];
-  char client_key[TURBO_FS_MAX_PATH];
-  char client_next_cert[TURBO_FS_MAX_PATH];
-  char client_next_key[TURBO_FS_MAX_PATH];
+  char ca[SALTS_FS_MAX_PATH];
+  char server_cert[SALTS_FS_MAX_PATH];
+  char server_key[SALTS_FS_MAX_PATH];
+  char client_cert[SALTS_FS_MAX_PATH];
+  char client_key[SALTS_FS_MAX_PATH];
+  char client_next_cert[SALTS_FS_MAX_PATH];
+  char client_next_key[SALTS_FS_MAX_PATH];
 } e2e_paths_v1_t;
 
 typedef struct {
@@ -67,44 +71,122 @@ static void digest_string(
   output[sizeof("sha256:") - 1u + MESH_CONTROL_DIGEST_SIZE * 2u] = '\0';
 }
 
-static int submit_command(const char *url, const e2e_paths_v1_t *paths,
+static native_io_backend_kind test_io_backend(void) {
+#if defined(_WIN32)
+  return NATIVE_IO_BACKEND_IOCP;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+    defined(__NetBSD__)
+  return NATIVE_IO_BACKEND_KQUEUE;
+#else
+  return NATIVE_IO_BACKEND_EPOLL;
+#endif
+}
+
+static int submit_command(uint16_t port, const e2e_paths_v1_t *paths,
                           const uint8_t *command, size_t command_size) {
-  const char *headers[] = {
-      "Content-Type: " MESH_CONTROL_CONTROLLER_SUBMIT_MEDIA_TYPE_V1,
-      "Accept: text/plain"};
-  turbo_http_options_t options;
-  turbo_tls_client_config_t tls;
-  turbo_http_t *client = NULL;
-  http_response_t *response = NULL;
+  static const char *const k_alpn_h2[] = {"h2"};
+  static const chttp_header headers[] = {
+      {"Content-Type", MESH_CONTROL_CONTROLLER_SUBMIT_MEDIA_TYPE_V1},
+      {"Accept", "text/plain"},
+  };
+  chttp_client_config client_cfg;
+  cnet_tls_client_config tls_cfg;
+  chttp_tls_profile tls_profile = {0};
+  chttp_client client = {0};
+  chttp_options options;
+  chttp_response response = {0};
+  chttp_error error = {0};
+  char connection_uri[128];
+  char authority[128];
   int ok = 0;
-  if (turbo_http_options_init(&options, sizeof(options)) != TURBO_OK)
+
+  (void)snprintf(connection_uri, sizeof(connection_uri), "tls://127.0.0.1:%u",
+                 (unsigned int)port);
+  (void)snprintf(authority, sizeof(authority), "localhost:%u",
+                 (unsigned int)port);
+
+  memset(&client_cfg, 0, sizeof(client_cfg));
+  client_cfg.network.backend = test_io_backend();
+  client_cfg.network.connection_capacity = 2u;
+  client_cfg.network.command_capacity = 16u;
+  client_cfg.network.request_capacity = 16u;
+  client_cfg.network.completion_batch_capacity = 16u;
+  client_cfg.network.event_capacity = 32u;
+  client_cfg.network.max_send_bytes = MESH_CONTROL_MAX_FRAME_SIZE_V1 + 16384u;
+  client_cfg.network.receive_buffer_bytes = 65536u;
+  client_cfg.network.connect_timeout_ms = 5000u;
+  client_cfg.network.read_timeout_ms = 5000u;
+  client_cfg.network.write_timeout_ms = 5000u;
+  client_cfg.network.tls_io_buffer_bytes = 65536u;
+  client_cfg.network.tls_handshake_timeout_ms = 5000u;
+  client_cfg.request_capacity = 4u;
+  client_cfg.max_start_line_bytes = 4096u;
+  client_cfg.max_header_count = 64u;
+  client_cfg.max_header_bytes = 16384u;
+  client_cfg.max_request_body_bytes = MESH_CONTROL_MAX_FRAME_SIZE_V1;
+  client_cfg.max_response_body_bytes = 16384u;
+  client_cfg.max_informational_responses = 4u;
+
+  memset(&tls_cfg, 0, sizeof(tls_cfg));
+  tls_cfg.size = sizeof(tls_cfg);
+  tls_cfg.ca_file = paths->ca;
+  tls_cfg.cert_file = paths->client_cert;
+  tls_cfg.key_file = paths->client_key;
+  tls_cfg.server_name = "localhost";
+  tls_cfg.alpn_protocols = k_alpn_h2;
+  tls_cfg.alpn_protocol_count = 1u;
+  tls_cfg.security_profile = CNET_TLS_SECURITY_PROFILE_STANDARD;
+
+  if (chttp_tls_profile_init(&tls_profile, &tls_cfg) != SALTS_OK)
     return 0;
-  options.transport = TURBO_HTTP_TRANSPORT_H2;
-  options.h2_fallback_to_h1 = 0;
-  options.follow_redirects = 0;
-  options.retry.max_retries = 0;
-  options.timeout_ms = 5000;
-  if (turbo_http_create_sync(&options, &client) != TURBO_OK || !client)
+  if (chttp_client_init(&client, &client_cfg) != SALTS_OK) {
+    (void)chttp_tls_profile_destroy(&tls_profile);
     return 0;
-  memset(&tls, 0, sizeof(tls));
-  tls.ca_file = paths->ca;
-  tls.cert_file = paths->client_cert;
-  tls.key_file = paths->client_key;
-  tls.verify_peer = 1;
-  if (turbo_http_set_tls_config(client, &tls) != TURBO_OK) goto cleanup;
-  response = turbo_http_request_sync(client, HTTP_POST, url, headers, 2u,
-                                     (const char *)command, command_size);
-  ok = response && response->error_code == HTTP_ERROR_NONE &&
-       response->status_code == 202;
-cleanup:
-  if (response) http_response_free(response);
-  turbo_http_destroy(client);
+  }
+
+  memset(&options, 0, sizeof(options));
+  options.connection_uri = connection_uri;
+  options.authority = authority;
+  options.target = MESH_CONTROL_CONTROLLER_SUBMIT_PATH_V1;
+  options.headers = headers;
+  options.header_count = sizeof(headers) / sizeof(headers[0]);
+  options.body = command;
+  options.body_size = command_size;
+  options.timeout_ms = 5000u;
+  options.tls = &tls_profile;
+  options.protocol = CHTTP_HTTP_2;
+
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    memset(&response, 0, sizeof(response));
+    memset(&error, 0, sizeof(error));
+    if (chttp_post(&client, &options, &response, &error) == SALTS_OK &&
+        error.status == SALTS_OK) {
+      if (response.status_code == 202u) {
+        ok = 1;
+        chttp_response_destroy(&response);
+        break;
+      }
+      if (response.status_code == 503u) {
+        chttp_response_destroy(&response);
+        sleep_ms(5u);
+        continue;
+      }
+    }
+    chttp_response_destroy(&response);
+    break;
+  }
+  (void)chttp_client_destroy(&client, 1000u);
+  (void)chttp_tls_profile_destroy(&tls_profile);
   return ok;
 }
 
+static uint64_t g_test_start_ms = 0u;
+
 static uint64_t test_now(void *context) {
+  uint64_t now = monotonic_ms();
   (void)context;
-  return TEST_NOW_MS;
+  if (g_test_start_ms == 0u || now < g_test_start_ms) return TEST_NOW_MS;
+  return TEST_NOW_MS + (now - g_test_start_ms);
 }
 
 static int test_random(void *context, uint8_t *output, size_t output_size) {
@@ -118,8 +200,8 @@ static int test_random(void *context, uint8_t *output, size_t output_size) {
   return 0;
 }
 
-static void cert_path(char output[TURBO_FS_MAX_PATH], const char *name) {
-  (void)snprintf(output, TURBO_FS_MAX_PATH, "%s/%s",
+static void cert_path(char output[SALTS_FS_MAX_PATH], const char *name) {
+  (void)snprintf(output, SALTS_FS_MAX_PATH, "%s/%s",
                  MESH_TEST_CERTIFICATE_DIR, name);
 }
 
@@ -134,8 +216,8 @@ static void make_paths(e2e_paths_v1_t *paths) {
 }
 
 static void remove_store(const char *path) {
-  char lock_path[TURBO_FS_MAX_PATH + 6u];
-  char temp_path[TURBO_FS_MAX_PATH + 5u];
+  char lock_path[SALTS_FS_MAX_PATH + 6u];
+  char temp_path[SALTS_FS_MAX_PATH + 5u];
   (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
   (void)snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
   (void)remove(path);
@@ -143,50 +225,14 @@ static void remove_store(const char *path) {
   (void)remove(temp_path);
 }
 
-static uint16_t bound_port(const coro_socket_t *listener) {
-  struct sockaddr_storage address;
-  if (!listener || coro_socket_get_local_address((coro_socket_t *)listener,
-                                                  &address) != 0)
-    return 0u;
-  if (address.ss_family == AF_INET)
-    return ntohs(((const struct sockaddr_in *)&address)->sin_port);
-  if (address.ss_family == AF_INET6)
-    return ntohs(((const struct sockaddr_in6 *)&address)->sin6_port);
-  return 0u;
-}
-
-static uint16_t pick_loopback_port(void) {
-  struct sockaddr_in address;
-#ifdef _WIN32
-  int address_size = (int)sizeof(address);
-  SOCKET socket_handle = INVALID_SOCKET;
-  WSADATA data;
-  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return 0u;
-#else
-  socklen_t address_size = (socklen_t)sizeof(address);
-  int socket_handle = -1;
-#endif
-  uint16_t port = 0u;
-  memset(&address, 0, sizeof(address));
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = htons(0u);
-  socket_handle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-#ifdef _WIN32
-  if (socket_handle == INVALID_SOCKET) return 0u;
-#else
-  if (socket_handle < 0) return 0u;
-#endif
-  if (bind(socket_handle, (struct sockaddr *)&address, sizeof(address)) == 0 &&
-      getsockname(socket_handle, (struct sockaddr *)&address,
-                  &address_size) == 0)
-    port = ntohs(address.sin_port);
-#ifdef _WIN32
-  closesocket(socket_handle);
-#else
-  close(socket_handle);
-#endif
-  return port;
+static mesh_control_agent_service_stats_v1_t agent_service_stats(
+    mesh_control_agent_runtime_v1_t *agent) {
+  mesh_control_agent_service_stats_v1_t stats;
+  memset(&stats, 0, sizeof(stats));
+  sync_mutex_lock(&agent->service_mutex);
+  (void)mesh_control_agent_service_get_stats_v1(&agent->service, &stats);
+  sync_mutex_unlock(&agent->service_mutex);
+  return stats;
 }
 
 static mesh_control_result_t provider_start(
@@ -245,9 +291,9 @@ static void configure_controller(
   memset(config, 0, sizeof(*config));
   memset(identity, 0, sizeof(*identity));
   memcpy(identity->node_id, node_id, sizeof(identity->node_id));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
-                   AGENT_PRIVATE_KEY, identity->management_public_key),
-               MESH_MGMT_CRYPTO_OK);
+  check_equal(mesh_mgmt_ed25519_public_from_private(
+                  AGENT_PRIVATE_KEY, identity->management_public_key),
+              MESH_MGMT_CRYPTO_OK);
   identity->certificate.ca_file = paths->ca;
   identity->certificate.role = MESH_CERTIFICATE_ROLE_CLIENT_V1;
   identity->certificate.current.certificate_file = paths->client_cert;
@@ -317,8 +363,9 @@ static void configure_agent(
   config->client_certificate.policy_generation = 1u;
   config->client_certificate.now_ms = TEST_NOW_MS;
   config->controller_client_ca_file = paths->ca;
+  config->controller_tls.size = sizeof(config->controller_tls);
   config->controller_tls.ca_file = paths->ca;
-  config->controller_tls.verify_peer = 1;
+  config->controller_tls.server_name = "localhost";
   config->controller_sync_url = controller_url;
   config->controller_timeout_ms = 2000u;
 
@@ -392,9 +439,9 @@ static void configure_agent(
     agent->wal.authentication_key[index] = (uint8_t)(0xb0u + index);
 
   memcpy(config->identity.node_id, node_id, sizeof(config->identity.node_id));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
-                   AGENT_PRIVATE_KEY, config->identity.management_public_key),
-               MESH_MGMT_CRYPTO_OK);
+  check_equal(mesh_mgmt_ed25519_public_from_private(
+                  AGENT_PRIVATE_KEY, config->identity.management_public_key),
+              MESH_MGMT_CRYPTO_OK);
   config->identity.management_private_key = AGENT_PRIVATE_KEY;
   config->identity.hello_lifetime_ms = 1000u;
   config->identity.claim_interval_ms = 1u;
@@ -439,21 +486,21 @@ static size_t make_signed_function_command(
   spec.limits.output_bytes = 4096u;
   spec.limits.concurrency = 1u;
   spec.limits.host_calls = 1u;
-  check_int_eq(mesh_control_function_document_encode_v1(
-                   &spec, document, sizeof(document), &document_size),
-               MESH_CONTROL_OK);
-  check_int_eq(mesh_control_intent_encode_v1(
-                   MESH_CONTROL_DESIRED_APPLY, document, document_size,
-                   intent, sizeof(intent), &intent_size),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_function_document_encode_v1(
+                  &spec, document, sizeof(document), &document_size),
+              MESH_CONTROL_OK);
+  check_equal(mesh_control_intent_encode_v1(
+                  MESH_CONTROL_DESIRED_APPLY, document, document_size,
+                  intent, sizeof(intent), &intent_size),
+              MESH_CONTROL_OK);
   memset(&envelope, 0, sizeof(envelope));
   envelope.schema_version = MESH_CONTROL_SCHEMA_V1;
   envelope.kind = MESH_CONTROL_MESSAGE_INTENT;
   envelope.resource_kind = MESH_CONTROL_RESOURCE_FUNCTION;
   envelope.epoch = 1u;
   envelope.sequence = 1u;
-  envelope.issued_at_ms = TEST_NOW_MS - 10u;
-  envelope.expires_at_ms = TEST_NOW_MS + 30000u;
+  envelope.issued_at_ms = test_now(NULL) - 10u;
+  envelope.expires_at_ms = envelope.issued_at_ms + 30000u;
   envelope.principal_epoch = 1u;
   envelope.incarnation = 1u;
   envelope.certificate_serial = 3001u;
@@ -472,13 +519,13 @@ static size_t make_signed_function_command(
   memset(envelope.session_id, 0x61, sizeof(envelope.session_id));
   memcpy(envelope.resource_id, spec.function_id,
          sizeof(envelope.resource_id));
-  check_int_eq(mesh_control_mmp_body_digest_v1(
-                   intent, intent_size, envelope.payload_digest),
-               MESH_CONTROL_MMP_OK);
-  check_int_eq(mesh_control_mmp_payload_encode_v1(
-                   &envelope, intent, intent_size, payload, sizeof(payload),
-                   &payload_size),
-               MESH_CONTROL_MMP_OK);
+  check_equal(mesh_control_mmp_body_digest_v1(
+                  intent, intent_size, envelope.payload_digest),
+              MESH_CONTROL_MMP_OK);
+  check_equal(mesh_control_mmp_payload_encode_v1(
+                  &envelope, intent, intent_size, payload, sizeof(payload),
+                  &payload_size),
+              MESH_CONTROL_MMP_OK);
   memset(&sign_input, 0, sizeof(sign_input));
   sign_input.minor = MESH_MGMT_MINOR_V1;
   sign_input.kind = MESH_MGMT_KIND_CONTROL_FRAME;
@@ -501,10 +548,10 @@ static size_t make_signed_function_command(
   sign_input.header.issued_at_ms = envelope.issued_at_ms;
   sign_input.header.expires_at_ms = envelope.expires_at_ms;
   sign_input.header.certificate_serial = 3001u;
-  check_int_eq(mesh_mgmt_envelope_sign_v1(
-                   &sign_input, output, MESH_CONTROL_MAX_FRAME_SIZE_V1,
-                   &output_size),
-               MESH_MGMT_ENVELOPE_OK);
+  check_equal(mesh_mgmt_envelope_sign_v1(
+                  &sign_input, output, MESH_CONTROL_MAX_FRAME_SIZE_V1,
+                  &output_size),
+              MESH_MGMT_ENVELOPE_OK);
   return output_size;
 }
 
@@ -529,21 +576,37 @@ static void controller_thread(void *argument) {
       break;
     }
     {
-      mesh_control_controller_session_stats_v1_t stats;
-      if (mesh_control_controller_session_get_stats_v1(
-              &state->runtime->session, &stats) == MESH_CONTROL_OK &&
-          stats.durable_receipts != 0u)
-        atomic_store_explicit(&state->acked, true, memory_order_release);
+      mesh_control_controller_durable_observation_v1_t observation;
+      if (mesh_control_controller_runtime_try_take_durable_observation_v1(
+              state->runtime, &observation) == MESH_CONTROL_OK) {
+        if (mesh_control_controller_runtime_accept_durable_observation_v1(
+                state->runtime, &observation) != MESH_CONTROL_OK) {
+          atomic_store_explicit(&state->failed, true, memory_order_release);
+          break;
+        }
+      }
     }
-    if (progress == 0u) turbo_sleep_ms(1u);
+    {
+      mesh_control_controller_durable_receipt_v1_t receipt;
+      if (mesh_control_controller_runtime_try_take_durable_receipt_v1(
+              state->runtime, &receipt) == MESH_CONTROL_OK) {
+        if (mesh_control_controller_runtime_accept_durable_receipt_v1(
+                state->runtime, &receipt) != MESH_CONTROL_OK) {
+          atomic_store_explicit(&state->failed, true, memory_order_release);
+          break;
+        }
+        atomic_store_explicit(&state->acked, true, memory_order_release);
+      }
+    }
+    if (progress == 0u) sleep_ms(1u);
   }
 }
 
 static int poll_agent_until(mesh_control_agent_runtime_v1_t *agent,
                             atomic_bool *condition, uint64_t timeout_ms) {
-  uint64_t started = turbo_monotonic_ms();
+  uint64_t started = monotonic_ms();
   while (!atomic_load_explicit(condition, memory_order_acquire) &&
-         turbo_monotonic_ms() - started < timeout_ms) {
+         monotonic_ms() - started < timeout_ms) {
     size_t progress = 0u;
     mesh_control_result_t result =
         mesh_control_agent_runtime_poll_v1(agent, &progress);
@@ -551,7 +614,7 @@ static int poll_agent_until(mesh_control_agent_runtime_v1_t *agent,
         result != MESH_CONTROL_PROVIDER_UNAVAILABLE &&
         result != MESH_CONTROL_INVALID_STATE)
       return 0;
-    if (progress == 0u) turbo_sleep_ms(1u);
+    if (progress == 0u) sleep_ms(1u);
   }
   return atomic_load_explicit(condition, memory_order_acquire);
 }
@@ -568,7 +631,8 @@ static void test_real_h2_rotation_fencing_and_durable_delivery(void) {
   e2e_provider_v1_t provider = {0};
   mesh_certificate_lifecycle_v1_t submitter_certificate = {0};
   controller_thread_v1_t thread_state;
-  turbo_thread_t thread = NULL;
+  sync_thread_t thread = {0};
+  int thread_started = 0;
   e2e_paths_v1_t paths;
   uint8_t command[MESH_CONTROL_MAX_FRAME_SIZE_V1];
   uint8_t message_id[MESH_CONTROL_ID_SIZE];
@@ -578,17 +642,17 @@ static void test_real_h2_rotation_fencing_and_durable_delivery(void) {
   uint8_t controller_node_id[MESH_CONTROL_NODE_ID_SIZE];
   uint8_t controller_public_key[MESH_CONTROL_DIGEST_SIZE];
   char controller_url[256];
-  char submit_url[256];
   char submitter_certificate_sha256[
       sizeof("sha256:") - 1u + MESH_CONTROL_DIGEST_SIZE * 2u + 1u];
   char *outbox_path = tt_make_temp_file("mesh-control-e2e-outbox", ".bin");
   char *wal_path = tt_make_temp_file("mesh-control-e2e-agent", ".wal");
   size_t recovered_claims = 0u;
   size_t command_size;
-  uint16_t port;
+  uint16_t port = 0u;
   uint64_t started;
   int initialized = 0;
 
+  g_test_start_ms = monotonic_ms();
   check_not_null(outbox_path);
   check_not_null(wal_path);
   if (!outbox_path || !wal_path) goto cleanup;
@@ -598,17 +662,14 @@ static void test_real_h2_rotation_fencing_and_durable_delivery(void) {
   memset(mesh_id, 0x31, sizeof(mesh_id));
   memset(node_id, 0x41, sizeof(node_id));
   memset(controller_node_id, 0x51, sizeof(controller_node_id));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
-                   CONTROLLER_PRIVATE_KEY, controller_public_key),
-               MESH_MGMT_CRYPTO_OK);
-  port = pick_loopback_port();
-  check_true(port != 0u);
-  if (port == 0u) goto cleanup;
+  check_equal(mesh_mgmt_ed25519_public_from_private(
+                  CONTROLLER_PRIVATE_KEY, controller_public_key),
+              MESH_MGMT_CRYPTO_OK);
   configure_controller(&controller_config, &identity, &paths, outbox_path,
                        node_id);
-  check_int_eq(mesh_certificate_lifecycle_init_v1(&submitter_certificate,
-                                                   &identity.certificate),
-               MESH_CONTROL_OK);
+  check_equal(mesh_certificate_lifecycle_init_v1(&submitter_certificate,
+                                                 &identity.certificate),
+              MESH_CONTROL_OK);
   if (!submitter_certificate.initialized) goto cleanup;
   digest_string(submitter_certificate.current.certificate_sha256,
                 submitter_certificate_sha256);
@@ -626,25 +687,23 @@ static void test_real_h2_rotation_fencing_and_durable_delivery(void) {
   controller_config.submit_policy.certificate_serial = 3001u;
   controller_config.submit_policy.maximum_clock_skew_ms = 100u;
   controller_config.submit_policy.maximum_command_lifetime_ms = 60000u;
-  controller_config.port = port;
-  check_int_eq(mesh_control_controller_runtime_init_v1(
-                   &controller, &controller_config, &recovered_claims),
-               MESH_CONTROL_OK);
+  controller_config.port = 0u;
+  check_equal(mesh_control_controller_runtime_init_v1(
+                  &controller, &controller_config, &recovered_claims),
+              MESH_CONTROL_OK);
   initialized = controller.initialized;
   if (!initialized) goto cleanup;
-  /* CoroNet listener address publication is backend-dependent; successful
-   * explicit-port bind above is the authoritative startup result. */
+  check_equal(chttp_application_port(&controller.app, &port), SALTS_OK);
+  check_true(port != 0u);
+  if (port == 0u) goto cleanup;
   (void)snprintf(controller_url, sizeof(controller_url),
-                 "https://localhost:%u%s", (unsigned int)port,
+                 "https://127.0.0.1:%u%s", (unsigned int)port,
                  MESH_CONTROL_CONTROLLER_SYNC_PATH_V1);
-  (void)snprintf(submit_url, sizeof(submit_url),
-                 "https://localhost:%u%s", (unsigned int)port,
-                 MESH_CONTROL_CONTROLLER_SUBMIT_PATH_V1);
   configure_agent(&agent_config, &provider_descriptor, &provider, &paths,
                   wal_path, controller_url, mesh_id, node_id,
                   controller_node_id, controller_public_key);
-  check_int_eq(mesh_control_agent_runtime_init_v1(&agent, &agent_config),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_agent_runtime_init_v1(&agent, &agent_config),
+              MESH_CONTROL_OK);
   if (!agent.initialized) goto cleanup;
 
   rotation = identity;
@@ -660,45 +719,47 @@ static void test_real_h2_rotation_fencing_and_durable_delivery(void) {
   atomic_init(&thread_state.rotate_done, false);
   atomic_init(&thread_state.acked, false);
   atomic_init(&thread_state.failed, false);
-  check_int_eq(turbo_thread_create(&thread, controller_thread, &thread_state),
-               0);
-  if (!thread) goto cleanup;
+  check_equal(sync_thread_create(&thread, controller_thread, &thread_state), 0);
+  thread_started = 1;
 
-  started = turbo_monotonic_ms();
-  while (agent.service.counters.hellos == 0u &&
-         turbo_monotonic_ms() - started < 5000u) {
+  started = monotonic_ms();
+  while (agent_service_stats(&agent).hellos == 0u &&
+         monotonic_ms() - started < 5000u) {
     size_t progress = 0u;
-    check_int_eq(mesh_control_agent_runtime_poll_v1(&agent, &progress),
-                 MESH_CONTROL_OK);
-    if (progress == 0u) turbo_sleep_ms(1u);
+    check_equal(mesh_control_agent_runtime_poll_v1(&agent, &progress),
+                MESH_CONTROL_OK);
+    if (progress == 0u) sleep_ms(1u);
   }
-  if (agent.service.counters.hellos == 0u) {
-    mesh_control_controller_iris_stats_v1_t iris_stats;
-    (void)mesh_control_controller_iris_get_stats_v1(&controller.iris,
-                                                     &iris_stats);
-    fprintf(stderr,
-            "e2e hello failed: transport=%llu protocol=%llu http=%llu "
-            "controller_received=%llu transport_reject=%llu protocol_reject=%llu\n",
-            (unsigned long long)agent.service.counters.transport_failures,
-            (unsigned long long)agent.service.counters.protocol_failures,
-            (unsigned long long)agent.http_client.transport_failures,
-            (unsigned long long)iris_stats.received,
-            (unsigned long long)iris_stats.rejected_transport,
-            (unsigned long long)iris_stats.rejected_protocol);
+  {
+    mesh_control_agent_service_stats_v1_t st = agent_service_stats(&agent);
+    if (st.hellos == 0u) {
+      mesh_control_controller_iris_stats_v1_t iris_stats;
+      (void)mesh_control_controller_iris_get_stats_v1(&controller.iris,
+                                                      &iris_stats);
+      fprintf(stderr,
+              "e2e hello failed: transport=%llu protocol=%llu "
+              "controller_received=%llu transport_reject=%llu protocol_reject=%llu\n",
+              (unsigned long long)st.transport_failures,
+              (unsigned long long)st.protocol_failures,
+              (unsigned long long)iris_stats.received,
+              (unsigned long long)iris_stats.rejected_transport,
+              (unsigned long long)iris_stats.rejected_protocol);
+    }
+    check_equal(st.hellos, 1u);
+    check_equal(st.observations, 0u);
   }
-  check_uint_eq(agent.service.counters.hellos, 1u);
 
   atomic_store_explicit(&thread_state.rotate_requested, true,
                         memory_order_release);
   check_true(poll_agent_until(&agent, &thread_state.rotate_done, 5000u));
-  started = turbo_monotonic_ms();
-  while (agent.service.counters.transport_failures == 0u &&
-         turbo_monotonic_ms() - started < 5000u) {
+  started = monotonic_ms();
+  while (agent_service_stats(&agent).transport_failures == 0u &&
+         monotonic_ms() - started < 5000u) {
     size_t progress = 0u;
     (void)mesh_control_agent_runtime_poll_v1(&agent, &progress);
-    turbo_sleep_ms(1u);
+    sleep_ms(1u);
   }
-  check_true(agent.service.counters.transport_failures != 0u);
+  check_true(agent_service_stats(&agent).transport_failures != 0u);
 
   agent_rotation = agent_config.client_certificate;
   agent_rotation.current.certificate_file = paths.client_next_cert;
@@ -706,57 +767,60 @@ static void test_real_h2_rotation_fencing_and_durable_delivery(void) {
   agent_rotation.next.certificate_file = NULL;
   agent_rotation.next.private_key_file = NULL;
   agent_rotation.policy_generation = 2u;
-  check_int_eq(mesh_control_agent_runtime_rotate_client_v1(
-                   &agent, &agent_rotation),
-               MESH_CONTROL_OK);
-  started = turbo_monotonic_ms();
-  while (agent.service.counters.hellos < 2u &&
-         turbo_monotonic_ms() - started < 5000u) {
+  check_equal(mesh_control_agent_runtime_rotate_client_v1(
+                  &agent, &agent_rotation),
+              MESH_CONTROL_OK);
+  started = monotonic_ms();
+  while (agent_service_stats(&agent).hellos < 2u &&
+         monotonic_ms() - started < 5000u) {
     size_t progress = 0u;
-    check_int_eq(mesh_control_agent_runtime_poll_v1(&agent, &progress),
-                 MESH_CONTROL_OK);
-    if (progress == 0u) turbo_sleep_ms(1u);
+    check_equal(mesh_control_agent_runtime_poll_v1(&agent, &progress),
+                MESH_CONTROL_OK);
+    if (progress == 0u) sleep_ms(1u);
   }
-  check_uint_eq(agent.service.counters.hellos, 2u);
+  check_equal(agent_service_stats(&agent).hellos, 2u);
 
   command_size = make_signed_function_command(
       mesh_id, node_id, controller_node_id, controller_public_key,
       provider_descriptor.provider_id, message_id, request_id, command);
-  check_true(submit_command(submit_url, &paths, command, command_size));
+  check_true(submit_command(port, &paths, command, command_size));
   check_true(poll_agent_until(&agent, &thread_state.acked, 10000u));
-  started = turbo_monotonic_ms();
-  while (agent.service.counters.receipts == 0u &&
-         turbo_monotonic_ms() - started < 2000u) {
+  started = monotonic_ms();
+  while (agent_service_stats(&agent).receipts == 0u &&
+         monotonic_ms() - started < 2000u) {
     size_t progress = 0u;
-    check_int_eq(mesh_control_agent_runtime_poll_v1(&agent, &progress),
-                 MESH_CONTROL_OK);
-    if (progress == 0u) turbo_sleep_ms(1u);
+    check_equal(mesh_control_agent_runtime_poll_v1(&agent, &progress),
+                MESH_CONTROL_OK);
+    if (progress == 0u) sleep_ms(1u);
   }
   {
     mesh_control_controller_iris_stats_v1_t stats;
-    check_int_eq(mesh_control_controller_iris_get_stats_v1(
-                     &controller.iris, &stats),
-                 MESH_CONTROL_OK);
-    check_uint_eq(stats.submitted, 1u);
+    mesh_control_agent_service_stats_v1_t agent_stats =
+        agent_service_stats(&agent);
+    check_equal(mesh_control_controller_iris_get_stats_v1(
+                    &controller.iris, &stats),
+                MESH_CONTROL_OK);
+    check_equal(stats.submitted, 1u);
+    check_false(atomic_load_explicit(&thread_state.failed,
+                                     memory_order_acquire));
+    check_equal(provider.starts, 1u);
+    check_equal(agent_stats.commands, 1u);
+    check_equal(agent_stats.receipts, 1u);
   }
-  check_false(atomic_load_explicit(&thread_state.failed,
-                                   memory_order_acquire));
-  check_uint_eq(provider.starts, 1u);
-  check_uint_eq(agent.service.counters.commands, 1u);
-  check_uint_eq(agent.service.counters.receipts, 1u);
 
 cleanup:
   mesh_certificate_lifecycle_destroy_v1(&submitter_certificate);
   if (agent.initialized && !agent.stopped)
-    check_int_eq(mesh_control_agent_runtime_stop_v1(&agent), MESH_CONTROL_OK);
+    check_equal(mesh_control_agent_runtime_stop_v1(&agent), MESH_CONTROL_OK);
   if (agent.initialized) mesh_control_agent_runtime_destroy_v1(&agent);
-  if (thread) {
+  if (thread_started) {
     atomic_store_explicit(&thread_state.stop, true, memory_order_release);
-    check_int_eq(turbo_thread_join(&thread), 0);
+    check_equal(sync_thread_join(&thread), 0);
+    sync_thread_destroy(&thread);
   }
   if (initialized && !controller.stopped)
-    check_int_eq(mesh_control_controller_runtime_stop_v1(&controller),
-                 MESH_CONTROL_OK);
+    check_equal(mesh_control_controller_runtime_stop_v1(&controller),
+                MESH_CONTROL_OK);
   if (initialized)
     mesh_control_controller_runtime_destroy_v1(&controller);
   if (outbox_path) {

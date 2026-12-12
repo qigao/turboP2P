@@ -27,7 +27,7 @@ static size_t make_message(mesh_control_envelope_v1_t *envelope, uint8_t message
   size_t output_size = 0u;
 
   memset(envelope, 0, sizeof(*envelope));
-  check_int_eq(mesh_control_intent_encode_v1(MESH_CONTROL_DESIRED_APPLY, document, sizeof(document),
+  check_equal(mesh_control_intent_encode_v1(MESH_CONTROL_DESIRED_APPLY, document, sizeof(document),
                                              output, 64u, &output_size),
                MESH_CONTROL_OK);
   envelope->schema_version = MESH_CONTROL_SCHEMA_V1;
@@ -49,7 +49,7 @@ static size_t make_message(mesh_control_envelope_v1_t *envelope, uint8_t message
   envelope->incarnation = 5u;
   envelope->certificate_serial = 6u;
   envelope->payload_size = output_size;
-  check_int_eq(mesh_control_mmp_body_digest_v1(output, output_size, envelope->payload_digest),
+  check_equal(mesh_control_mmp_body_digest_v1(output, output_size, envelope->payload_digest),
                MESH_CONTROL_MMP_OK);
   return output_size;
 }
@@ -66,29 +66,29 @@ static void test_owner_commits_replay_after_desired_state(void) {
   size_t body_size;
 
   make_config(&config);
-  check_int_eq(mesh_control_channel_init_v1(&channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&owner, &channel, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&owner, &channel, &config), MESH_CONTROL_OK);
   body_size = make_message(&envelope, 10u, 1u, body);
-  check_int_eq(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
+  check_equal(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_process_next_v1(&owner, 1100u, &first_operation),
+  check_equal(mesh_control_owner_process_next_v1(&owner, 1100u, &first_operation),
                MESH_CONTROL_OK);
-  check_int_eq(first_operation.state, MESH_CONTROL_OPERATION_ACCEPTED);
+  check_equal(first_operation.state, MESH_CONTROL_OPERATION_ACCEPTED);
 
-  check_int_eq(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
+  check_equal(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_process_next_v1(&owner, 1101u, NULL), MESH_CONTROL_CONFLICT);
+  check_equal(mesh_control_owner_process_next_v1(&owner, 1101u, NULL), MESH_CONTROL_CONFLICT);
 
   body_size = make_message(&envelope, 11u, 2u, body);
-  check_int_eq(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
+  check_equal(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_process_next_v1(&owner, 1102u, &retried_operation),
+  check_equal(mesh_control_owner_process_next_v1(&owner, 1102u, &retried_operation),
                MESH_CONTROL_OK);
-  check_mem_eq(retried_operation.operation_id, first_operation.operation_id,
+  check_equal(retried_operation.operation_id, first_operation.operation_id,
                sizeof(first_operation.operation_id));
-  check_int_eq(mesh_control_owner_get_stats_v1(&owner, &stats), MESH_CONTROL_OK);
-  check_int_eq(stats.processed, 2u);
-  check_int_eq(stats.rejected_replay, 1u);
+  check_equal(mesh_control_owner_get_stats_v1(&owner, &stats), MESH_CONTROL_OK);
+  check_equal(stats.processed, 2u);
+  check_equal(stats.rejected_replay, 1u);
 
   mesh_control_owner_destroy_v1(&owner);
   mesh_control_channel_destroy_v1(&channel);
@@ -104,30 +104,30 @@ static void test_owner_rejects_binding_and_schema_before_replay_commit(void) {
   size_t body_size;
 
   make_config(&config);
-  check_int_eq(mesh_control_channel_init_v1(&channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&owner, &channel, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&owner, &channel, &config), MESH_CONTROL_OK);
   body_size = make_message(&envelope, 20u, 1u, body);
   envelope.target_node_id[0] ^= 1u;
-  check_int_eq(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
+  check_equal(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_process_next_v1(&owner, 1100u, NULL), MESH_CONTROL_CONFLICT);
+  check_equal(mesh_control_owner_process_next_v1(&owner, 1100u, NULL), MESH_CONTROL_CONFLICT);
 
   body_size = make_message(&envelope, 21u, 1u, body);
   body[0] = 'X';
-  check_int_eq(mesh_control_mmp_body_digest_v1(body, body_size, envelope.payload_digest),
+  check_equal(mesh_control_mmp_body_digest_v1(body, body_size, envelope.payload_digest),
                MESH_CONTROL_MMP_OK);
-  check_int_eq(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
+  check_equal(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_process_next_v1(&owner, 1101u, NULL), MESH_CONTROL_INVALID_ARG);
+  check_equal(mesh_control_owner_process_next_v1(&owner, 1101u, NULL), MESH_CONTROL_INVALID_ARG);
 
   body_size = make_message(&envelope, 22u, 1u, body);
-  check_int_eq(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
+  check_equal(mesh_control_channel_try_push_v1(&channel, &envelope, body, body_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_process_next_v1(&owner, 1102u, NULL), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_get_stats_v1(&owner, &stats), MESH_CONTROL_OK);
-  check_int_eq(stats.rejected_binding, 1u);
-  check_int_eq(stats.rejected_schema, 1u);
-  check_int_eq(stats.processed, 1u);
+  check_equal(mesh_control_owner_process_next_v1(&owner, 1102u, NULL), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_get_stats_v1(&owner, &stats), MESH_CONTROL_OK);
+  check_equal(stats.rejected_binding, 1u);
+  check_equal(stats.rejected_schema, 1u);
+  check_equal(stats.processed, 1u);
 
   mesh_control_owner_destroy_v1(&owner);
   mesh_control_channel_destroy_v1(&channel);
@@ -147,32 +147,32 @@ static void test_owner_prepares_without_mutation_until_durable_commit(void) {
   size_t body_size;
 
   make_config(&config);
-  check_int_eq(mesh_control_channel_init_v1(&channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_owner_init_v1(&owner, &channel, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&channel, 4u, 4096u, 1024u), MESH_CONTROL_OK);
+  check_equal(mesh_control_owner_init_v1(&owner, &channel, &config), MESH_CONTROL_OK);
   body_size = make_message(&envelope, 30u, 1u, body);
-  check_int_eq(mesh_control_channel_try_push_signed_v1(&channel, &envelope, body, body_size,
+  check_equal(mesh_control_channel_try_push_signed_v1(&channel, &envelope, body, body_size,
                                                        signed_frame, sizeof(signed_frame)),
                MESH_CONTROL_OK);
 
-  check_int_eq(mesh_control_owner_prepare_next_v1(&owner, 1100u, &prepared), MESH_CONTROL_OK);
-  check_uint_eq(prepared.expected_log_index, 1u);
-  check_uint_eq(prepared.accepted_at_ms, 1100u);
-  check_size_eq(prepared.signed_frame_size, sizeof(signed_frame));
-  check_mem_eq(prepared.signed_frame, signed_frame, sizeof(signed_frame));
-  check_int_eq(mesh_control_state_get_resource_v1(mesh_control_owner_state_v1(&owner),
+  check_equal(mesh_control_owner_prepare_next_v1(&owner, 1100u, &prepared), MESH_CONTROL_OK);
+  check_equal(prepared.expected_log_index, 1u);
+  check_equal(prepared.accepted_at_ms, 1100u);
+  check_equal(prepared.signed_frame_size, sizeof(signed_frame));
+  check_equal(prepared.signed_frame, signed_frame, sizeof(signed_frame));
+  check_equal(mesh_control_state_get_resource_v1(mesh_control_owner_state_v1(&owner),
                                                   envelope.resource_kind, envelope.resource_id,
                                                   &status),
                MESH_CONTROL_EMPTY);
-  check_int_eq(mesh_control_channel_get_stats_v1(&channel, &channel_stats), MESH_CONTROL_OK);
-  check_size_eq(channel_stats.pending, 1u);
-  check_int_eq(mesh_control_owner_prepare_next_v1(&owner, 1100u, &prepared),
+  check_equal(mesh_control_channel_get_stats_v1(&channel, &channel_stats), MESH_CONTROL_OK);
+  check_equal(channel_stats.pending, 1u);
+  check_equal(mesh_control_owner_prepare_next_v1(&owner, 1100u, &prepared),
                MESH_CONTROL_INVALID_STATE);
-  check_int_eq(mesh_control_owner_commit_prepared_v1(&owner, 2u, &operation),
+  check_equal(mesh_control_owner_commit_prepared_v1(&owner, 2u, &operation),
                MESH_CONTROL_CONFLICT);
-  check_int_eq(mesh_control_owner_commit_prepared_v1(&owner, 1u, &operation), MESH_CONTROL_OK);
-  check_int_eq(operation.state, MESH_CONTROL_OPERATION_ACCEPTED);
-  check_int_eq(mesh_control_channel_get_stats_v1(&channel, &channel_stats), MESH_CONTROL_OK);
-  check_size_eq(channel_stats.pending, 0u);
+  check_equal(mesh_control_owner_commit_prepared_v1(&owner, 1u, &operation), MESH_CONTROL_OK);
+  check_equal(operation.state, MESH_CONTROL_OPERATION_ACCEPTED);
+  check_equal(mesh_control_channel_get_stats_v1(&channel, &channel_stats), MESH_CONTROL_OK);
+  check_equal(channel_stats.pending, 0u);
 
   mesh_control_owner_destroy_v1(&owner);
   mesh_control_channel_destroy_v1(&channel);

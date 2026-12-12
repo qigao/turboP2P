@@ -86,39 +86,39 @@ static void test_static_authority_and_verified_record_ordering(void) {
   callbacks.connect_result = P2P_OK;
   config = pool_config(&callbacks, 2u);
 
-  check_int_eq(mesh_mgmt_endpoint_pool_init_v1(&pool, &config), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_add_static_v1(&pool, PEER1, "eu.example.net", 8443u),
+  check_equal(mesh_mgmt_endpoint_pool_init_v1(&pool, &config), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_add_static_v1(&pool, PEER1, "eu.example.net", 8443u),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_add_static_v1(&pool, PEER1, "eu.example.net", 8443u),
+  check_equal(mesh_mgmt_endpoint_pool_add_static_v1(&pool, PEER1, "eu.example.net", 8443u),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_size_eq(pool.count, 1u);
-  check_int_eq(mesh_mgmt_endpoint_pool_add_static_v1(&pool, PEER2, "eu.example.net", 8443u),
+  check_equal(pool.count, 1u);
+  check_equal(mesh_mgmt_endpoint_pool_add_static_v1(&pool, PEER2, "eu.example.net", 8443u),
                MESH_MGMT_ENDPOINT_POOL_CONFLICT);
 
   record = verified_record(PEER1, "other.example.net", 8443u, 1u, 2000u);
-  check_int_eq(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
+  check_equal(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
                MESH_MGMT_ENDPOINT_POOL_CONFLICT);
   record = verified_record(PEER2, "bj.example.net", 9443u, 2u, 2000u);
-  check_int_eq(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 2000u),
+  check_equal(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 2000u),
                MESH_MGMT_ENDPOINT_POOL_EXPIRED);
-  check_int_eq(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
+  check_equal(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
                MESH_MGMT_ENDPOINT_POOL_OK);
   record.record_epoch = 1u;
-  check_int_eq(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
+  check_equal(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
                MESH_MGMT_ENDPOINT_POOL_STALE);
   record.record_epoch = 2u;
   memcpy(record.host, "sh.example.net", sizeof("sh.example.net"));
-  check_int_eq(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
+  check_equal(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
                MESH_MGMT_ENDPOINT_POOL_CONFLICT);
   record = verified_record(PEER3, "sh.example.net", 10443u, 1u, 2000u);
-  check_int_eq(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
+  check_equal(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
                MESH_MGMT_ENDPOINT_POOL_RESOURCE_EXHAUSTED);
 
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER2, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER2, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.record.source, MESH_MGMT_ENDPOINT_SOURCE_VERIFIED_RECORD);
-  check_uint_eq(snapshot.record.record_epoch, 2u);
-  check_str_eq(snapshot.record.host, "bj.example.net");
+  check_equal(snapshot.record.source, MESH_MGMT_ENDPOINT_SOURCE_VERIFIED_RECORD);
+  check_equal(snapshot.record.record_epoch, 2u);
+  check_equal(snapshot.record.host, "bj.example.net");
   mesh_mgmt_endpoint_pool_destroy_v1(&pool);
 }
 
@@ -137,70 +137,70 @@ static void test_dial_timeout_backoff_authentication_and_quarantine(void) {
   callbacks.connect_result = P2P_OK;
   config = pool_config(&callbacks, 1u);
 
-  check_int_eq(mesh_mgmt_endpoint_pool_init_v1(&pool, &config), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_add_static_v1(&pool, PEER, callbacks.expected_host,
+  check_equal(mesh_mgmt_endpoint_pool_init_v1(&pool, &config), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_add_static_v1(&pool, PEER, callbacks.expected_host,
                                                      callbacks.expected_port),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_start_v1(&pool), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1000u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_size_eq(callbacks.connect_calls, 1u);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_start_v1(&pool), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1000u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(callbacks.connect_calls, 1u);
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.state, MESH_MGMT_ENDPOINT_DIALING);
-  check_uint_eq(snapshot.connect_deadline_ms, 1050u);
+  check_equal(snapshot.state, MESH_MGMT_ENDPOINT_DIALING);
+  check_equal(snapshot.connect_deadline_ms, 1050u);
 
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1049u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1050u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1049u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1050u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.state, MESH_MGMT_ENDPOINT_BACKOFF);
-  check_uint_eq(snapshot.next_attempt_ms, 1150u);
-  check_uint_eq(snapshot.transport_failures, 1u);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1149u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_size_eq(callbacks.connect_calls, 1u);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1150u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_size_eq(callbacks.connect_calls, 2u);
+  check_equal(snapshot.state, MESH_MGMT_ENDPOINT_BACKOFF);
+  check_equal(snapshot.next_attempt_ms, 1150u);
+  check_equal(snapshot.transport_failures, 1u);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1149u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(callbacks.connect_calls, 1u);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1150u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(callbacks.connect_calls, 2u);
 
-  check_int_eq(mesh_mgmt_endpoint_pool_mark_authenticated_v1(&pool, PEER, 1151u),
+  check_equal(mesh_mgmt_endpoint_pool_mark_authenticated_v1(&pool, PEER, 1151u),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.state, MESH_MGMT_ENDPOINT_ACTIVE);
-  check_uint_eq(snapshot.transport_failures, 0u);
-  check_uint_eq(snapshot.protocol_failures, 0u);
+  check_equal(snapshot.state, MESH_MGMT_ENDPOINT_ACTIVE);
+  check_equal(snapshot.transport_failures, 0u);
+  check_equal(snapshot.protocol_failures, 0u);
 
-  check_int_eq(mesh_mgmt_endpoint_pool_mark_failed_v1(&pool, PEER,
+  check_equal(mesh_mgmt_endpoint_pool_mark_failed_v1(&pool, PEER,
                                                       MESH_MGMT_ENDPOINT_FAILURE_PROTOCOL, 1200u),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.state, MESH_MGMT_ENDPOINT_BACKOFF);
-  check_uint_eq(snapshot.protocol_failures, 1u);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, snapshot.next_attempt_ms),
+  check_equal(snapshot.state, MESH_MGMT_ENDPOINT_BACKOFF);
+  check_equal(snapshot.protocol_failures, 1u);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, snapshot.next_attempt_ms),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_size_eq(callbacks.connect_calls, 3u);
-  check_int_eq(mesh_mgmt_endpoint_pool_mark_failed_v1(
+  check_equal(callbacks.connect_calls, 3u);
+  check_equal(mesh_mgmt_endpoint_pool_mark_failed_v1(
                    &pool, PEER, MESH_MGMT_ENDPOINT_FAILURE_PROTOCOL, snapshot.next_attempt_ms + 1u),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.state, MESH_MGMT_ENDPOINT_QUARANTINED);
-  check_uint_eq(snapshot.protocol_failures, 2u);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 10000u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_size_eq(callbacks.connect_calls, 3u);
+  check_equal(snapshot.state, MESH_MGMT_ENDPOINT_QUARANTINED);
+  check_equal(snapshot.protocol_failures, 2u);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 10000u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(callbacks.connect_calls, 3u);
 
-  check_int_eq(mesh_mgmt_endpoint_pool_reset_v1(&pool, PEER), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 10001u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_size_eq(callbacks.connect_calls, 4u);
-  check_int_eq(mesh_mgmt_endpoint_pool_mark_authenticated_v1(&pool, PEER, 10002u),
+  check_equal(mesh_mgmt_endpoint_pool_reset_v1(&pool, PEER), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 10001u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(callbacks.connect_calls, 4u);
+  check_equal(mesh_mgmt_endpoint_pool_mark_authenticated_v1(&pool, PEER, 10002u),
                MESH_MGMT_ENDPOINT_POOL_OK);
   callbacks.random_result = -1;
-  check_int_eq(mesh_mgmt_endpoint_pool_mark_failed_v1(&pool, PEER,
+  check_equal(mesh_mgmt_endpoint_pool_mark_failed_v1(&pool, PEER,
                                                       MESH_MGMT_ENDPOINT_FAILURE_TRANSPORT, 10003u),
                MESH_MGMT_ENDPOINT_POOL_RANDOM_FAILED);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.state, MESH_MGMT_ENDPOINT_QUARANTINED);
+  check_equal(snapshot.state, MESH_MGMT_ENDPOINT_QUARANTINED);
 
   mesh_mgmt_endpoint_pool_stop_v1(&pool);
   mesh_mgmt_endpoint_pool_destroy_v1(&pool);
@@ -223,25 +223,25 @@ static void test_verified_expiry_prevents_redial_after_active_close(void) {
   config = pool_config(&callbacks, 1u);
   record = verified_record(PEER, callbacks.expected_host, callbacks.expected_port, 1u, 2000u);
 
-  check_int_eq(mesh_mgmt_endpoint_pool_init_v1(&pool, &config), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
+  check_equal(mesh_mgmt_endpoint_pool_init_v1(&pool, &config), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_apply_verified_v1(&pool, &record, 1000u),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_start_v1(&pool), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1000u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_mark_authenticated_v1(&pool, PEER, 1001u),
+  check_equal(mesh_mgmt_endpoint_pool_start_v1(&pool), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 1000u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_mark_authenticated_v1(&pool, PEER, 1001u),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 2000u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 2000u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.state, MESH_MGMT_ENDPOINT_ACTIVE);
-  check_int_eq(mesh_mgmt_endpoint_pool_mark_failed_v1(&pool, PEER,
+  check_equal(snapshot.state, MESH_MGMT_ENDPOINT_ACTIVE);
+  check_equal(mesh_mgmt_endpoint_pool_mark_failed_v1(&pool, PEER,
                                                       MESH_MGMT_ENDPOINT_FAILURE_TRANSPORT, 2001u),
                MESH_MGMT_ENDPOINT_POOL_EXPIRED);
-  check_int_eq(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
+  check_equal(mesh_mgmt_endpoint_pool_snapshot_v1(&pool, PEER, &snapshot),
                MESH_MGMT_ENDPOINT_POOL_OK);
-  check_int_eq(snapshot.state, MESH_MGMT_ENDPOINT_EXPIRED);
-  check_int_eq(mesh_mgmt_endpoint_pool_tick_v1(&pool, 3000u), MESH_MGMT_ENDPOINT_POOL_OK);
-  check_size_eq(callbacks.connect_calls, 1u);
+  check_equal(snapshot.state, MESH_MGMT_ENDPOINT_EXPIRED);
+  check_equal(mesh_mgmt_endpoint_pool_tick_v1(&pool, 3000u), MESH_MGMT_ENDPOINT_POOL_OK);
+  check_equal(callbacks.connect_calls, 1u);
 
   mesh_mgmt_endpoint_pool_stop_v1(&pool);
   mesh_mgmt_endpoint_pool_destroy_v1(&pool);

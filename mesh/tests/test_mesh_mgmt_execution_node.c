@@ -41,7 +41,7 @@ static void fill_config(
   memset(deployment->deployment_id, 0x21, sizeof(deployment->deployment_id));
   deployment->generation = 1u;
   deployment->module_path = MESH_TEST_EXECUTION_WASM;
-  check_int_eq(mesh_mgmt_execution_runner_module_digest_v1(
+  check_equal(mesh_mgmt_execution_runner_module_digest_v1(
                    deployment->module_path, 1024u * 1024u,
                    deployment->module_digest, NULL),
                MESH_MGMT_EXECUTION_RUNNER_OK);
@@ -55,7 +55,7 @@ static void fill_config(
   memset(config->local_node_id, 0x31, sizeof(config->local_node_id));
   memcpy(config->result_private_key, private_key,
          sizeof(config->result_private_key));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
+  check_equal(mesh_mgmt_ed25519_public_from_private(
                    private_key, config->grant_issuer_key),
                MESH_MGMT_CRYPTO_OK);
   config->host_capabilities = MESH_MGMT_EXECUTION_NODE_RAW_CAPABILITIES;
@@ -78,12 +78,12 @@ static void test_binds_every_prestaged_module_digest(void) {
   (void)remove(store_path);
   fill_config(&config, &deployment, store_path);
   memset(&node, 0, sizeof(node));
-  check_int_eq(mesh_mgmt_execution_node_init_v1(&node, &config),
+  check_equal(mesh_mgmt_execution_node_init_v1(&node, &config),
                MESH_MGMT_EXECUTION_NODE_OK);
   mesh_mgmt_execution_node_destroy_v1(&node);
 
   deployment.module_digest[0] ^= 0xffu;
-  check_int_eq(mesh_mgmt_execution_node_init_v1(&node, &config),
+  check_equal(mesh_mgmt_execution_node_init_v1(&node, &config),
                MESH_MGMT_EXECUTION_NODE_DEPLOYMENT_FAILED);
   mesh_mgmt_execution_node_destroy_v1(&node);
   (void)remove(store_path);

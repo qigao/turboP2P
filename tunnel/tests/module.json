@@ -1,0 +1,76 @@
+{
+  "tests": {
+    "test_tunnel_fake_dns": {
+      "name": "test_tunnel_fake_dns",
+      "labels": ["tunnel"],
+      "timeout": 30,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["turbo_tunnel", "salts", "cnet", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_fake_dns.c"]
+      }
+    },
+    "test_tunnel_ip_stack": {
+      "name": "test_tunnel_ip_stack",
+      "labels": ["tunnel"],
+      "timeout": 30,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["turbo_tunnel", "salts", "cnet", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_ip_stack.c"]
+      }
+    },
+    "test_tunnel_nat": {
+      "name": "test_tunnel_nat",
+      "labels": ["tunnel"],
+      "timeout": 30,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["turbo_tunnel", "salts", "cnet", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_nat.c"]
+      }
+    },
+    "test_tunnel_session": {
+      "name": "test_tunnel_session",
+      "labels": ["tunnel"],
+      "timeout": 30,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["turbo_tunnel", "salts", "cnet", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_session.c"]
+      }
+    },
+    "test_tunnel_socks5": {
+      "name": "test_tunnel_socks5",
+      "labels": ["tunnel"],
+      "timeout": 30,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["turbo_tunnel", "salts", "cnet", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_socks5.c"]
+      }
+    },
+    "test_tunnel_core": {
+      "name": "test_tunnel_core",
+      "labels": ["tunnel"],
+      "timeout": 30,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["turbo_tunnel", "salts", "cnet", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_tunnel.c"]
+      }
+    }
+  }
+}

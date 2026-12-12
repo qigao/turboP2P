@@ -2,7 +2,7 @@
 
 #include "mesh_sync_engine.h"
 
-#include <turbo_crypto.h>
+#include <crypto/sha256.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,14 +31,14 @@ static int build_manifest(const uint8_t *bytes, size_t len, uint8_t **out_bytes,
   size_t chunk_count = (len + TEST_BLOCK - 1u) / TEST_BLOCK;
   m3_chunk_cid_v1_t *chunks;
   m3_object_manifest_v2_t manifest;
-  turbo_crypto_sha256_ctx_t object_ctx;
+  salts_crypto_sha256_ctx_t object_ctx;
   uint8_t object_digest[M3_CHUNK_CID_DIGEST_SIZE];
   int result = -1;
 
   chunks = (m3_chunk_cid_v1_t *)calloc(chunk_count, sizeof(*chunks));
   if (!chunks)
     return -1;
-  if (turbo_crypto_sha256_init(&object_ctx) != TURBO_CRYPTO_OK)
+  if (salts_crypto_sha256_init(&object_ctx) != SALTS_CRYPTO_OK)
     goto cleanup;
   for (size_t i = 0u; i < chunk_count; i++) {
     size_t offset = i * TEST_BLOCK;
@@ -46,16 +46,16 @@ static int build_manifest(const uint8_t *bytes, size_t len, uint8_t **out_bytes,
 
     if (take > TEST_BLOCK)
       take = TEST_BLOCK;
-    if (turbo_crypto_sha256(bytes + offset, take, chunks[i].digest) !=
-            TURBO_CRYPTO_OK ||
-        turbo_crypto_sha256_update(&object_ctx, chunks[i].digest,
-                                   sizeof(chunks[i].digest)) != TURBO_CRYPTO_OK) {
+    if (salts_crypto_sha256(bytes + offset, take, chunks[i].digest) !=
+            SALTS_CRYPTO_OK ||
+        salts_crypto_sha256_update(&object_ctx, chunks[i].digest,
+                                   sizeof(chunks[i].digest)) != SALTS_CRYPTO_OK) {
       goto cleanup;
     }
     chunks[i].hash_algorithm = M3_CHUNK_STORE_HASH_ALGORITHM_SHA256;
     chunks[i].size = take;
   }
-  if (turbo_crypto_sha256_final(&object_ctx, object_digest) != TURBO_CRYPTO_OK)
+  if (salts_crypto_sha256_final(&object_ctx, object_digest) != SALTS_CRYPTO_OK)
     goto cleanup;
 
   memset(&manifest, 0, sizeof(manifest));
@@ -113,18 +113,18 @@ static int peer_fetch(void *context, size_t chunk_index, uint8_t *out,
 
 static int read_file(const char *path, uint8_t *out, size_t cap,
                      size_t *out_len) {
-  turbo_fs_buf_t buf = {0};
+  fs_buf_t buf = {0};
 
   *out_len = 0u;
-  if (turbo_fs_read_file(path, &buf) != 0)
+  if (fs_read_file(path, &buf) != 0)
     return -1;
   if (buf.len > cap) {
-    turbo_fs_buf_free(&buf);
+    fs_buf_free(&buf);
     return -1;
   }
   memcpy(out, buf.base, buf.len);
   *out_len = buf.len;
-  turbo_fs_buf_free(&buf);
+  fs_buf_free(&buf);
   return 0;
 }
 
@@ -169,7 +169,7 @@ static void test_full_sync(void) {
   snprintf(state_path, sizeof(state_path), "%s/state.bin", dir);
   snprintf(output_path, sizeof(output_path), "%s/file.bin", dir);
   fill_bytes(g_data_a, sizeof(g_data_a), 1u);
-  check_int_eq(0, build_manifest(g_data_a, sizeof(g_data_a), &manifest,
+  check_equal(0, build_manifest(g_data_a, sizeof(g_data_a), &manifest,
                                  &manifest_size));
   memset(&peer, 0, sizeof(peer));
   peer.data = g_data_a;
@@ -179,18 +179,18 @@ static void test_full_sync(void) {
   make_config(&config, state_path, output_path, &peer);
 
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
-  check_int_eq(MESH_SYNC_END, run_to_complete(&engine));
+  check_equal(MESH_SYNC_END, run_to_complete(&engine));
   check_true(mesh_sync_engine_complete(&engine));
-  check_int_eq(0, read_file(output_path, out, sizeof(out), &out_len));
-  check_size_eq(out_len, sizeof(g_data_a));
-  check_mem_eq(out, g_data_a, sizeof(g_data_a));
-  check_size_eq(peer.fetched_count, 6u); /* 5 full blocks + tail */
+  check_equal(0, read_file(output_path, out, sizeof(out), &out_len));
+  check_equal(out_len, sizeof(g_data_a));
+  check_equal(out, g_data_a, sizeof(g_data_a));
+  check_equal(peer.fetched_count, 6u); /* 5 full blocks + tail */
   mesh_sync_engine_destroy_v1(&engine);
   m3_object_manifest_bytes_free_v2(manifest);
-  check_int_eq(tt_remove_tree(dir), 0);
+  check_equal(tt_remove_tree(dir), 0);
   free(dir);
 }
 
@@ -215,7 +215,7 @@ static void test_incremental_noop_and_diff(void) {
          sizeof(g_data_b) - TEST_BLOCK); /* only chunk 0 differs */
 
   /* First: full sync of A. */
-  check_int_eq(0, build_manifest(g_data_a, sizeof(g_data_a), &manifest,
+  check_equal(0, build_manifest(g_data_a, sizeof(g_data_a), &manifest,
                                  &manifest_size));
   memset(&peer, 0, sizeof(peer));
   peer.data = g_data_a;
@@ -224,10 +224,10 @@ static void test_incremental_noop_and_diff(void) {
   peer.fail_after = -1;
   make_config(&config, state_path, output_path, &peer);
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
-  check_int_eq(MESH_SYNC_END, run_to_complete(&engine));
+  check_equal(MESH_SYNC_END, run_to_complete(&engine));
   mesh_sync_engine_destroy_v1(&engine);
 
   /* No-op: same manifest again -> nothing fetched, output untouched. */
@@ -238,20 +238,20 @@ static void test_incremental_noop_and_diff(void) {
   peer.fail_after = -1;
   make_config(&config, state_path, output_path, &peer);
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
   check_true(mesh_sync_engine_complete(&engine)); /* already committed */
-  check_int_eq(MESH_SYNC_END, run_to_complete(&engine));
-  check_size_eq(peer.fetched_count, 0u);
-  check_int_eq(0, read_file(output_path, out, sizeof(out), &out_len));
-  check_mem_eq(out, g_data_a, sizeof(g_data_a));
+  check_equal(MESH_SYNC_END, run_to_complete(&engine));
+  check_equal(peer.fetched_count, 0u);
+  check_equal(0, read_file(output_path, out, sizeof(out), &out_len));
+  check_equal(out, g_data_a, sizeof(g_data_a));
   mesh_sync_engine_destroy_v1(&engine);
   m3_object_manifest_bytes_free_v2(manifest);
 
   /* Incremental: B differs only in chunk 0 -> fetch only chunk 0; chunks 1..4
    * are copied from the previous committed output (manifest diff). */
-  check_int_eq(0, build_manifest(g_data_b, sizeof(g_data_b), &manifest,
+  check_equal(0, build_manifest(g_data_b, sizeof(g_data_b), &manifest,
                                  &manifest_size));
   memset(&peer, 0, sizeof(peer));
   peer.data = g_data_b;
@@ -260,20 +260,20 @@ static void test_incremental_noop_and_diff(void) {
   peer.fail_after = -1;
   make_config(&config, state_path, output_path, &peer);
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
-  check_int_eq(MESH_SYNC_END, run_to_complete(&engine));
+  check_equal(MESH_SYNC_END, run_to_complete(&engine));
   check_true(mesh_sync_engine_complete(&engine));
-  check_int_eq(0, read_file(output_path, out, sizeof(out), &out_len));
-  check_size_eq(out_len, sizeof(g_data_b));
-  check_mem_eq(out, g_data_b, sizeof(g_data_b));
-  check_size_eq(peer.fetched_count, 1u);
-  check_size_eq(peer.fetched_indices[0], 0u); /* only the differing chunk */
+  check_equal(0, read_file(output_path, out, sizeof(out), &out_len));
+  check_equal(out_len, sizeof(g_data_b));
+  check_equal(out, g_data_b, sizeof(g_data_b));
+  check_equal(peer.fetched_count, 1u);
+  check_equal(peer.fetched_indices[0], 0u); /* only the differing chunk */
   mesh_sync_engine_destroy_v1(&engine);
   m3_object_manifest_bytes_free_v2(manifest);
 
-  check_int_eq(tt_remove_tree(dir), 0);
+  check_equal(tt_remove_tree(dir), 0);
   free(dir);
 }
 
@@ -293,7 +293,7 @@ static void test_resume(void) {
   snprintf(state_path, sizeof(state_path), "%s/state.bin", dir);
   snprintf(output_path, sizeof(output_path), "%s/file.bin", dir);
   fill_bytes(g_data_a, sizeof(g_data_a), 3u);
-  check_int_eq(0, build_manifest(g_data_a, sizeof(g_data_a), &manifest,
+  check_equal(0, build_manifest(g_data_a, sizeof(g_data_a), &manifest,
                                  &manifest_size));
 
   /* Interrupted after two chunks (the peer refuses the third fetch). */
@@ -304,10 +304,10 @@ static void test_resume(void) {
   peer.fail_after = 2;
   make_config(&config, state_path, output_path, &peer);
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
-  check_int_eq(MESH_SYNC_IO, run_to_complete(&engine));
+  check_equal(MESH_SYNC_IO, run_to_complete(&engine));
   check_true(!mesh_sync_engine_complete(&engine));
   mesh_sync_engine_destroy_v1(&engine);
 
@@ -319,19 +319,19 @@ static void test_resume(void) {
   peer.fail_after = -1;
   make_config(&config, state_path, output_path, &peer);
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
-  check_int_eq(MESH_SYNC_END, run_to_complete(&engine));
+  check_equal(MESH_SYNC_END, run_to_complete(&engine));
   check_true(mesh_sync_engine_complete(&engine));
-  check_int_eq(0, read_file(output_path, out, sizeof(out), &out_len));
-  check_size_eq(out_len, sizeof(g_data_a));
-  check_mem_eq(out, g_data_a, sizeof(g_data_a));
-  check_size_eq(peer.fetched_count, 4u); /* chunks 2..5 resumed */
+  check_equal(0, read_file(output_path, out, sizeof(out), &out_len));
+  check_equal(out_len, sizeof(g_data_a));
+  check_equal(out, g_data_a, sizeof(g_data_a));
+  check_equal(peer.fetched_count, 4u); /* chunks 2..5 resumed */
   mesh_sync_engine_destroy_v1(&engine);
   m3_object_manifest_bytes_free_v2(manifest);
 
-  check_int_eq(tt_remove_tree(dir), 0);
+  check_equal(tt_remove_tree(dir), 0);
   free(dir);
 }
 
@@ -352,7 +352,7 @@ static void test_conflict_policies(void) {
   snprintf(output_path, sizeof(output_path), "%s/file.bin", dir);
   fill_bytes(g_data_a, sizeof(g_data_a), 4u);
   fill_bytes(g_data_b, sizeof(g_data_b), 5u);
-  check_int_eq(0, build_manifest(g_data_a, sizeof(g_data_a), &manifest,
+  check_equal(0, build_manifest(g_data_a, sizeof(g_data_a), &manifest,
                                  &manifest_size));
   memset(&peer, 0, sizeof(peer));
   peer.data = g_data_a;
@@ -361,15 +361,15 @@ static void test_conflict_policies(void) {
   peer.fail_after = -1;
   make_config(&config, state_path, output_path, &peer);
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
-  check_int_eq(MESH_SYNC_END, run_to_complete(&engine));
+  check_equal(MESH_SYNC_END, run_to_complete(&engine));
   mesh_sync_engine_destroy_v1(&engine);
   m3_object_manifest_bytes_free_v2(manifest);
 
   /* KEEP_BOTH: syncing B renames the committed A to a conflict copy. */
-  check_int_eq(0, build_manifest(g_data_b, sizeof(g_data_b), &manifest,
+  check_equal(0, build_manifest(g_data_b, sizeof(g_data_b), &manifest,
                                  &manifest_size));
   memset(&peer, 0, sizeof(peer));
   peer.data = g_data_b;
@@ -379,24 +379,24 @@ static void test_conflict_policies(void) {
   make_config(&config, state_path, output_path, &peer);
   config.conflict_policy = MESH_SYNC_CONFLICT_KEEP_BOTH;
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
-  check_uint_eq(mesh_sync_engine_conflict(&engine), 1u);
+  check_equal(mesh_sync_engine_conflict(&engine), 1u);
   check_not_null(mesh_sync_engine_conflict_path(&engine));
-  check_int_eq(MESH_SYNC_END, run_to_complete(&engine));
-  check_int_eq(0, read_file(output_path, out, sizeof(out), &out_len));
-  check_mem_eq(out, g_data_b, sizeof(g_data_b));
-  check_int_eq(0, read_file(mesh_sync_engine_conflict_path(&engine), out,
+  check_equal(MESH_SYNC_END, run_to_complete(&engine));
+  check_equal(0, read_file(output_path, out, sizeof(out), &out_len));
+  check_equal(out, g_data_b, sizeof(g_data_b));
+  check_equal(0, read_file(mesh_sync_engine_conflict_path(&engine), out,
                             sizeof(out), &out_len));
-  check_mem_eq(out, g_data_a, sizeof(g_data_a));
+  check_equal(out, g_data_a, sizeof(g_data_a));
   mesh_sync_engine_destroy_v1(&engine);
   m3_object_manifest_bytes_free_v2(manifest);
 
   /* LAST_WRITER_WINS: syncing an even newer C simply overwrites the current
    * output; no conflict copy is kept. */
   fill_bytes(g_data_c, sizeof(g_data_c), 6u);
-  check_int_eq(0, build_manifest(g_data_c, sizeof(g_data_c), &manifest,
+  check_equal(0, build_manifest(g_data_c, sizeof(g_data_c), &manifest,
                                  &manifest_size));
   memset(&peer, 0, sizeof(peer));
   peer.data = g_data_c;
@@ -406,18 +406,18 @@ static void test_conflict_policies(void) {
   make_config(&config, state_path, output_path, &peer);
   config.conflict_policy = MESH_SYNC_CONFLICT_LAST_WRITER_WINS;
   memset(&engine, 0, sizeof(engine));
-  check_int_eq(MESH_SYNC_OK,
+  check_equal(MESH_SYNC_OK,
                mesh_sync_engine_init_v1(&engine, &config, manifest,
                                         manifest_size));
-  check_uint_eq(mesh_sync_engine_conflict(&engine), 1u); /* replaced */
+  check_equal(mesh_sync_engine_conflict(&engine), 1u); /* replaced */
   check_null(mesh_sync_engine_conflict_path(&engine));
-  check_int_eq(MESH_SYNC_END, run_to_complete(&engine));
-  check_int_eq(0, read_file(output_path, out, sizeof(out), &out_len));
-  check_mem_eq(out, g_data_c, sizeof(g_data_c));
+  check_equal(MESH_SYNC_END, run_to_complete(&engine));
+  check_equal(0, read_file(output_path, out, sizeof(out), &out_len));
+  check_equal(out, g_data_c, sizeof(g_data_c));
   mesh_sync_engine_destroy_v1(&engine);
   m3_object_manifest_bytes_free_v2(manifest);
 
-  check_int_eq(tt_remove_tree(dir), 0);
+  check_equal(tt_remove_tree(dir), 0);
   free(dir);
 }
 
@@ -433,14 +433,14 @@ static void test_invalid_args(void) {
   peer.data_len = sizeof(g_data_a);
   peer.block_size = TEST_BLOCK;
   make_config(&config, "state", "out", &peer);
-  check_int_eq(MESH_SYNC_INVALID_ARG,
+  check_equal(MESH_SYNC_INVALID_ARG,
                mesh_sync_engine_init_v1(NULL, &config, manifest, sizeof(manifest)));
-  check_int_eq(MESH_SYNC_INVALID_ARG,
+  check_equal(MESH_SYNC_INVALID_ARG,
                mesh_sync_engine_init_v1(&engine, NULL, manifest, sizeof(manifest)));
   config.io.fetch_chunk = NULL;
-  check_int_eq(MESH_SYNC_INVALID_ARG,
+  check_equal(MESH_SYNC_INVALID_ARG,
                mesh_sync_engine_init_v1(&engine, &config, manifest, sizeof(manifest)));
-  check_int_eq(MESH_SYNC_INVALID_ARG, mesh_sync_engine_pump_v1(NULL));
+  check_equal(MESH_SYNC_INVALID_ARG, mesh_sync_engine_pump_v1(NULL));
 }
 
 spec("mesh sync engine") {

@@ -1,0 +1,162 @@
+{
+  "modules": [
+    "tests"
+  ],
+  "targets": {
+    "noise_protocol": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../build/vendor/noise-c/include"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "../build/vendor/noise-c/src",
+          "../build/vendor/noise-c/src/protocol",
+          "src/security"
+        ],
+        "defines": {
+          "TURBO_P2P_NOISE_C_PINNED_COMMIT": "\"cfe25410979a87391bb9ac8d4d4bef64e9f268c6\"",
+          "sha256_reset": "noise_c_sha256_reset",
+          "sha256_update": "noise_c_sha256_update",
+          "sha256_finish": "noise_c_sha256_finish"
+        },
+        "deps": [
+          "salts_crypto",
+          "monocypher"
+        ]
+      },
+      "sources": {
+        "files": [
+          "../build/vendor/noise-c/src/protocol/cipherstate.c",
+          "../build/vendor/noise-c/src/protocol/dhstate.c",
+          "../build/vendor/noise-c/src/protocol/errors.c",
+          "../build/vendor/noise-c/src/protocol/handshakestate.c",
+          "../build/vendor/noise-c/src/protocol/hashstate.c",
+          "../build/vendor/noise-c/src/protocol/names.c",
+          "../build/vendor/noise-c/src/protocol/patterns.c",
+          "../build/vendor/noise-c/src/protocol/symmetricstate.c",
+          "../build/vendor/noise-c/src/protocol/util.c",
+          "../build/vendor/noise-c/src/backend/ref/cipher-chachapoly.c",
+          "../build/vendor/noise-c/src/backend/ref/hash-blake2s.c",
+          "../build/vendor/noise-c/src/crypto/blake2/blake2s.c",
+          "../build/vendor/noise-c/src/crypto/sha2/sha256.c",
+          "../build/vendor/noise-c/src/crypto/chacha/chacha.c",
+          "../build/vendor/noise-c/src/crypto/donna/poly1305-donna.c",
+          "src/security/p2p_noise_c_platform.c"
+        ]
+      }
+    },
+    "p2p_primitives": {
+      "kind": "static",
+      "public": {
+        "includeDirs": ["include", "../vendor/uthash/src"],
+        "deps": ["salts", "salts_crypto", "monocypher", "croar"]
+      },
+      "private": {
+        "includeDirs": ["src"],
+        "defines": {
+          "P2P_WITHOUT_NOISE_C": "1"
+        }
+      },
+      "sources": {
+        "files": [
+          "src/cache/p2p_cache.c",
+          "src/core/vivaldi.c",
+          "src/crypto/p2p_crypto.c",
+          "src/dht/kademlia.c",
+          "src/protocol/message.c",
+          "src/security/p2p_cookie.c",
+          "src/transfer/bitmap.c",
+          "src/transfer/dirscan.c",
+          "src/transfer/sha256.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": ["windows"]
+          },
+          "public": {
+            "libs": ["ws2_32"]
+          }
+        },
+        {
+          "when": {
+            "os": ["linux", "macos"]
+          },
+          "public": {
+            "libs": ["m"]
+          }
+        }
+      ]
+    },
+    "p2p": {
+      "kind": "static",
+      "public": {
+        "includeDirs": ["include", "../vendor/uthash/src"],
+        "deps": ["salts", "salts_crypto", "cnet", "monocypher", "croar", "noise_protocol"]
+      },
+      "private": {
+        "includeDirs": ["src"]
+      },
+      "sources": {
+        "files": [
+          "src/api/p2p_api.c",
+          "src/cache/p2p_cache.c",
+          "src/core/cleanup.c",
+          "src/core/connection.c",
+          "src/core/file.c",
+          "src/core/node.c",
+          "src/core/p2p_cnet_runtime.c",
+          "src/core/peer.c",
+          "src/core/peer_table.c",
+          "src/core/vivaldi.c",
+          "src/crypto/p2p_crypto.c",
+          "src/dht/kademlia.c",
+          "src/dht/kademlia_rpc.c",
+          "src/protocol/handlers.c",
+          "src/protocol/message.c",
+          "src/security/p2p_cookie.c",
+          "src/security/p2p_noise_backend.c",
+          "src/security/p2p_private_key_executor.c",
+          "src/transfer/bitmap.c",
+          "src/transfer/dirscan.c",
+          "src/transfer/receiver.c",
+          "src/transfer/sender.c",
+          "src/transfer/sha256.c",
+          "src/transfer/transfer.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": ["windows"]
+          },
+          "public": {
+            "libs": ["ws2_32"]
+          }
+        },
+        {
+          "when": {
+            "os": ["linux", "macos"]
+          },
+          "public": {
+            "libs": ["m"]
+          }
+        }
+      ]
+    },
+    "p2p_client": {
+      "kind": "executable",
+      "private": {
+        "includeDirs": ["examples"],
+        "deps": ["p2p", "salts"]
+      },
+      "sources": {
+        "files": ["examples/p2p_client.c"]
+      }
+    }
+  }
+}

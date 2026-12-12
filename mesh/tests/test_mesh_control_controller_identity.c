@@ -6,8 +6,8 @@
 
 #define TEST_NOW_MS UINT64_C(1786690000000)
 
-static void path(char output[TURBO_FS_MAX_PATH], const char *name) {
-  (void)snprintf(output, TURBO_FS_MAX_PATH, "%s/%s",
+static void path(char output[SALTS_FS_MAX_PATH], const char *name) {
+  (void)snprintf(output, SALTS_FS_MAX_PATH, "%s/%s",
                  MESH_TEST_CERTIFICATE_DIR, name);
 }
 
@@ -19,11 +19,11 @@ static uint64_t now_ms(void *context) {
 static void lifecycle_config(
     mesh_certificate_lifecycle_config_v1_t *config, uint64_t generation,
     int promote_next, const uint64_t *revoked) {
-  static char ca[TURBO_FS_MAX_PATH];
-  static char current_cert[TURBO_FS_MAX_PATH];
-  static char current_key[TURBO_FS_MAX_PATH];
-  static char next_cert[TURBO_FS_MAX_PATH];
-  static char next_key[TURBO_FS_MAX_PATH];
+  static char ca[SALTS_FS_MAX_PATH];
+  static char current_cert[SALTS_FS_MAX_PATH];
+  static char current_key[SALTS_FS_MAX_PATH];
+  static char next_cert[SALTS_FS_MAX_PATH];
+  static char next_key[SALTS_FS_MAX_PATH];
   path(ca, "ca.pem");
   path(current_cert, "client-current-cert.pem");
   path(current_key, "client-current-key.pem");
@@ -55,7 +55,7 @@ static void test_registry_binds_leaf_key_and_generation(void) {
   uint64_t revoked = 2001u;
   memset(&entry, 0, sizeof(entry));
   lifecycle_config(&config, 1u, 0, NULL);
-  check_int_eq(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
+  check_equal(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
                MESH_CONTROL_OK);
   memcpy(old_digest, lifecycle.current.certificate_sha256,
          sizeof(old_digest));
@@ -64,40 +64,40 @@ static void test_registry_binds_leaf_key_and_generation(void) {
          sizeof(entry.management_public_key));
   entry.certificate = &lifecycle;
   entry.identity_policy_generation = 1u;
-  check_int_eq(mesh_control_controller_identity_registry_init_v1(
+  check_equal(mesh_control_controller_identity_registry_init_v1(
                    &registry, 1u, now_ms, NULL),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_controller_identity_registry_put_v1(&registry,
+  check_equal(mesh_control_controller_identity_registry_put_v1(&registry,
                                                                  &entry),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_controller_identity_authorize_v1(
+  check_equal(mesh_control_controller_identity_authorize_v1(
                    &registry, entry.node_id, old_digest, &policy),
                MESH_CONTROL_OK);
-  check_uint_eq(policy.minimum_certificate_serial, 2001u);
-  check_uint_eq(policy.maximum_certificate_serial, 2002u);
-  check_uint_eq(policy.identity_policy_generation, 1u);
+  check_equal(policy.minimum_certificate_serial, 2001u);
+  check_equal(policy.maximum_certificate_serial, 2002u);
+  check_equal(policy.identity_policy_generation, 1u);
 
   lifecycle_config(&config, 2u, 1, &revoked);
-  check_int_eq(mesh_certificate_lifecycle_reload_v1(&lifecycle, &config),
+  check_equal(mesh_certificate_lifecycle_reload_v1(&lifecycle, &config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_controller_identity_authorize_v1(
+  check_equal(mesh_control_controller_identity_authorize_v1(
                    &registry, entry.node_id,
                    lifecycle.current.certificate_sha256, &policy),
                MESH_CONTROL_UNAUTHORIZED);
   entry.identity_policy_generation = 2u;
-  check_int_eq(mesh_control_controller_identity_registry_put_v1(&registry,
+  check_equal(mesh_control_controller_identity_registry_put_v1(&registry,
                                                                  &entry),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_controller_identity_authorize_v1(
+  check_equal(mesh_control_controller_identity_authorize_v1(
                    &registry, entry.node_id,
                    lifecycle.current.certificate_sha256, &policy),
                MESH_CONTROL_OK);
-  check_uint_eq(policy.minimum_certificate_serial, 2002u);
-  check_uint_eq(policy.identity_policy_generation, 2u);
-  check_int_eq(mesh_control_controller_identity_authorize_v1(
+  check_equal(policy.minimum_certificate_serial, 2002u);
+  check_equal(policy.identity_policy_generation, 2u);
+  check_equal(mesh_control_controller_identity_authorize_v1(
                    &registry, entry.node_id, old_digest, &policy),
                MESH_CONTROL_UNAUTHORIZED);
-  check_int_eq(mesh_control_controller_identity_registry_put_v1(&registry,
+  check_equal(mesh_control_controller_identity_registry_put_v1(&registry,
                                                                  &entry),
                MESH_CONTROL_STALE_EPOCH);
   mesh_control_controller_identity_registry_destroy_v1(&registry);

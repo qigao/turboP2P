@@ -2,6 +2,8 @@
 
 #include "m3_store_node.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const uint8_t TEST_PRIVATE_KEY[MESH_MGMT_ED25519_PRIVATE_KEY_SIZE] = {
@@ -36,7 +38,7 @@ static void make_claims(m3_chunk_capability_claims_v1_t *claims,
                         const m3_chunk_cid_v1_t *cid,
                         m3_chunk_operation_v1_t operation,
                         const uint8_t audience_node_id[32],
-                        const turbo_uuid_t *request_id) {
+                        const m3_uuid_v1_t *request_id) {
   memset(claims, 0, sizeof(*claims));
   fill_bytes(claims->tenant_id, sizeof(claims->tenant_id), 0x11u);
   claims->cid = *cid;
@@ -53,7 +55,7 @@ static void make_claims(m3_chunk_capability_claims_v1_t *claims,
 static void make_request(m3_chunk_access_request_v1_t *request,
                          const m3_chunk_cid_v1_t *cid,
                          m3_chunk_operation_v1_t operation,
-                         const turbo_uuid_t *request_id) {
+                         const m3_uuid_v1_t *request_id) {
   memset(request, 0, sizeof(*request));
   fill_bytes(request->tenant_id, sizeof(request->tenant_id), 0x11u);
   request->cid = *cid;
@@ -82,49 +84,49 @@ static void test_store_node_put_read_round_trip(void) {
   check_not_null(root);
   make_config(&config, root);
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
 
-  check_int_eq(m3_chunk_cid_calculate_v1(data, sizeof(data) - 1u, &cid),
+  check_equal(m3_chunk_cid_calculate_v1(data, sizeof(data) - 1u, &cid),
                M3_CHUNK_STORE_OK);
-  check_uint_eq(cid.size, sizeof(data) - 1u);
+  check_equal(cid.size, sizeof(data) - 1u);
 
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, config.node_id,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x42u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_PUT, &claims.request_id);
-  check_int_eq(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
+  check_equal(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
                                           sizeof(data) - 1u, &receipt),
                M3_STORE_NODE_OK);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(TEST_PRIVATE_KEY,
+  check_equal(mesh_mgmt_ed25519_public_from_private(TEST_PRIVATE_KEY,
                                                      public_key),
                MESH_MGMT_CRYPTO_OK);
-  check_int_eq(m3_chunk_receipt_verify_v1(public_key, &receipt),
+  check_equal(m3_chunk_receipt_verify_v1(public_key, &receipt),
                M3_CHUNK_RECEIPT_OK);
-  check_int_eq(m3_chunk_receipt_check_binding_v1(
+  check_equal(m3_chunk_receipt_check_binding_v1(
                    &receipt, config.node_id, &cid, &claims.request_id,
                    g_now_ms, 3600u * 1000u),
                M3_CHUNK_RECEIPT_OK);
 
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_READ, config.node_id,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x43u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_READ, &claims.request_id);
-  check_int_eq(m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
+  check_equal(m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
                                            sizeof(buffer), &out_read),
                M3_STORE_NODE_OK);
-  check_size_eq(out_read, sizeof(data) - 1u);
-  check_mem_eq(buffer, data, out_read);
+  check_equal(out_read, sizeof(data) - 1u);
+  check_equal(buffer, data, out_read);
 
-  check_int_eq(m3_store_node_health_v1(&node, &health), M3_STORE_NODE_OK);
-  check_str_eq(health.failure_domain, "dc-a");
-  check_size_eq(health.tenant_count, 1u);
-  check_uint_eq(health.used_bytes, sizeof(data) - 1u);
-  check_uint_eq(health.quota_limit_bytes, config.max_tenant_bytes);
-  check_uint_eq(health.free_capacity_bytes,
+  check_equal(m3_store_node_health_v1(&node, &health), M3_STORE_NODE_OK);
+  check_equal(health.failure_domain, "dc-a");
+  check_equal(health.tenant_count, 1u);
+  check_equal(health.used_bytes, sizeof(data) - 1u);
+  check_equal(health.quota_limit_bytes, config.max_tenant_bytes);
+  check_equal(health.free_capacity_bytes,
                 config.max_tenant_bytes - (sizeof(data) - 1u));
 
   m3_store_node_destroy_v1(&node);
-  check_int_eq(tt_remove_tree(root), 0);
+  check_equal(tt_remove_tree(root), 0);
   free(root);
 }
 
@@ -142,29 +144,29 @@ static void test_store_node_put_idempotent(void) {
   check_not_null(root);
   make_config(&config, root);
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
-  check_int_eq(m3_chunk_cid_calculate_v1(data, sizeof(data) - 1u, &cid),
+  check_equal(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_chunk_cid_calculate_v1(data, sizeof(data) - 1u, &cid),
                M3_CHUNK_STORE_OK);
 
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, config.node_id,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x51u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_PUT, &claims.request_id);
-  check_int_eq(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
+  check_equal(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
                                           sizeof(data) - 1u, &receipt),
                M3_STORE_NODE_OK);
 
   claims.request_id.bytes[0] = 0x52u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_PUT, &claims.request_id);
-  check_int_eq(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
+  check_equal(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
                                           sizeof(data) - 1u, &receipt),
                M3_STORE_NODE_OK);
 
-  check_int_eq(m3_store_node_health_v1(&node, &health), M3_STORE_NODE_OK);
-  check_uint_eq(health.used_bytes, sizeof(data) - 1u);
+  check_equal(m3_store_node_health_v1(&node, &health), M3_STORE_NODE_OK);
+  check_equal(health.used_bytes, sizeof(data) - 1u);
 
   m3_store_node_destroy_v1(&node);
-  check_int_eq(tt_remove_tree(root), 0);
+  check_equal(tt_remove_tree(root), 0);
   free(root);
 }
 
@@ -184,35 +186,35 @@ static void test_store_node_quota(void) {
   make_config(&config, root);
   config.max_tenant_bytes = 100u;
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
 
   data_b[0] = 0x01u; /* distinct chunk from data_a */
-  check_int_eq(m3_chunk_cid_calculate_v1(data_a, sizeof(data_a), &cid),
+  check_equal(m3_chunk_cid_calculate_v1(data_a, sizeof(data_a), &cid),
                M3_CHUNK_STORE_OK);
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, config.node_id,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x61u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_PUT, &claims.request_id);
-  check_int_eq(m3_store_node_put_chunk_v1(&node, &claims, &request, data_a,
+  check_equal(m3_store_node_put_chunk_v1(&node, &claims, &request, data_a,
                                           sizeof(data_a), &receipt),
                M3_STORE_NODE_OK);
 
-  check_int_eq(m3_chunk_cid_calculate_v1(data_b, sizeof(data_b), &cid),
+  check_equal(m3_chunk_cid_calculate_v1(data_b, sizeof(data_b), &cid),
                M3_CHUNK_STORE_OK);
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, config.node_id,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x62u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_PUT, &claims.request_id);
-  check_int_eq(m3_store_node_put_chunk_v1(&node, &claims, &request, data_b,
+  check_equal(m3_store_node_put_chunk_v1(&node, &claims, &request, data_b,
                                           sizeof(data_b), &receipt),
                M3_STORE_NODE_QUOTA_EXCEEDED);
 
-  check_int_eq(m3_store_node_health_v1(&node, &health), M3_STORE_NODE_OK);
-  check_uint_eq(health.used_bytes, 60u);
-  check_uint_eq(health.min_tenant_headroom_bytes, 40u);
+  check_equal(m3_store_node_health_v1(&node, &health), M3_STORE_NODE_OK);
+  check_equal(health.used_bytes, 60u);
+  check_equal(health.min_tenant_headroom_bytes, 40u);
 
   m3_store_node_destroy_v1(&node);
-  check_int_eq(tt_remove_tree(root), 0);
+  check_equal(tt_remove_tree(root), 0);
   free(root);
 }
 
@@ -230,43 +232,43 @@ static void test_store_node_rejects_bad_capability(void) {
   check_not_null(root);
   make_config(&config, root);
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
-  check_int_eq(m3_chunk_cid_calculate_v1(data, sizeof(data) - 1u, &cid),
+  check_equal(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_chunk_cid_calculate_v1(data, sizeof(data) - 1u, &cid),
                M3_CHUNK_STORE_OK);
 
   /* Audience bound to a different store node. */
   fill_bytes(other_node, sizeof(other_node), 0x40u);
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, other_node,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x71u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_PUT, &claims.request_id);
-  check_int_eq(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
+  check_equal(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
                                           sizeof(data) - 1u, &receipt),
                M3_STORE_NODE_AUTH_DENIED);
 
   /* Request UUID reused for different claims. */
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, config.node_id,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x72u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_PUT, &claims.request_id);
   request.request_id.bytes[0] = 0x73u;
-  check_int_eq(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
+  check_equal(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
                                           sizeof(data) - 1u, &receipt),
                M3_STORE_NODE_AUTH_DENIED);
 
   /* Expired capability. */
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_PUT, config.node_id,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x74u;
   claims.issued_at_ms = 1000u;
   claims.expires_at_ms = 2000u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_PUT, &claims.request_id);
-  check_int_eq(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
+  check_equal(m3_store_node_put_chunk_v1(&node, &claims, &request, data,
                                           sizeof(data) - 1u, &receipt),
                M3_STORE_NODE_EXPIRED);
 
   m3_store_node_destroy_v1(&node);
-  check_int_eq(tt_remove_tree(root), 0);
+  check_equal(tt_remove_tree(root), 0);
   free(root);
 }
 
@@ -286,23 +288,23 @@ static void test_store_node_read_not_found_and_invalid_args(void) {
 
   check_not_null(root);
   make_config(&config, root);
-  check_int_eq(m3_chunk_cid_calculate_v1(data, sizeof(data) - 1u, &cid),
+  check_equal(m3_chunk_cid_calculate_v1(data, sizeof(data) - 1u, &cid),
                M3_CHUNK_STORE_OK);
 
   make_claims(&claims, &cid, M3_CHUNK_OPERATION_READ, config.node_id,
-              &(turbo_uuid_t){0});
+              &(m3_uuid_v1_t){0});
   claims.request_id.bytes[0] = 0x81u;
   make_request(&request, &cid, M3_CHUNK_OPERATION_READ, &claims.request_id);
-  check_int_eq(m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
+  check_equal(m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
                                            sizeof(buffer), &out_read),
                M3_STORE_NODE_INVALID_ARG); /* node not initialized */
 
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
-  check_int_eq(m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
+  check_equal(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_store_node_read_chunk_v1(&node, &claims, &request, buffer,
                                            sizeof(buffer), &out_read),
                M3_STORE_NODE_NOT_FOUND);
-  check_size_eq(out_read, 0u);
+  check_equal(out_read, 0u);
   m3_store_node_destroy_v1(&node);
 
   snprintf(missing_root, sizeof(missing_root), "%s%cno-such-dir", root, '/');
@@ -311,29 +313,29 @@ static void test_store_node_read_not_found_and_invalid_args(void) {
            '/', '/');
   make_config(&config, missing_root);
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_IO);
+  check_equal(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_IO);
 
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, NULL), M3_STORE_NODE_INVALID_ARG);
+  check_equal(m3_store_node_init_v1(&node, NULL), M3_STORE_NODE_INVALID_ARG);
   make_config(&config, root);
   memset(config.node_id, 0, sizeof(config.node_id));
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_INVALID_ARG);
+  check_equal(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_INVALID_ARG);
   make_config(&config, root);
   memset(&node, 0, sizeof(node));
-  check_int_eq(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
-  check_int_eq(m3_store_node_put_chunk_v1(&node, NULL, &request, data,
+  check_equal(m3_store_node_init_v1(&node, &config), M3_STORE_NODE_OK);
+  check_equal(m3_store_node_put_chunk_v1(&node, NULL, &request, data,
                                           sizeof(data) - 1u, &receipt),
                M3_STORE_NODE_INVALID_ARG);
-  check_int_eq(m3_store_node_read_chunk_v1(&node, NULL, &request, buffer,
+  check_equal(m3_store_node_read_chunk_v1(&node, NULL, &request, buffer,
                                            sizeof(buffer), &out_read),
                M3_STORE_NODE_INVALID_ARG);
-  check_int_eq(m3_store_node_health_v1(&node, NULL), M3_STORE_NODE_INVALID_ARG);
-  check_int_eq(m3_store_node_health_v1(NULL, &health),
+  check_equal(m3_store_node_health_v1(&node, NULL), M3_STORE_NODE_INVALID_ARG);
+  check_equal(m3_store_node_health_v1(NULL, &health),
                M3_STORE_NODE_INVALID_ARG);
   m3_store_node_destroy_v1(&node);
 
-  check_int_eq(tt_remove_tree(root), 0);
+  check_equal(tt_remove_tree(root), 0);
   free(root);
 }
 

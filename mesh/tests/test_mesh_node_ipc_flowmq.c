@@ -8,8 +8,8 @@
 #include "tinytest.h"
 
 #include <p2p.h>
-#include <turbo_crypto.h>
-#include <turbo_thread.h>
+#include <crypto/sha256.h>
+#include <threads/threads.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -104,7 +104,7 @@ static void make_flowmq_network_intent(
   memset(ticket.membership_id, (uint8_t)(uid_marker + 1u),
          sizeof(ticket.membership_id));
   memcpy(ticket.managed_node_id, node_id, sizeof(ticket.managed_node_id));
-  check_int_eq(MESH_OK, mesh_network_public_key_digest_v1(
+  check_equal(MESH_OK, mesh_network_public_key_digest_v1(
                                 node_id, ticket.node_public_key_digest));
   ticket.network_generation = 1u;
   ticket.membership_generation = 1u;
@@ -118,7 +118,7 @@ static void make_flowmq_network_intent(
   ticket.not_after_unix_s = now + 3600u;
   memcpy(ticket.issuer_key_id, issuer->key_id,
          sizeof(ticket.issuer_key_id));
-  check_int_eq(MESH_OK, mesh_network_membership_ticket_sign_v1(
+  check_equal(MESH_OK, mesh_network_membership_ticket_sign_v1(
                                 &ticket, TEST_NETWORK_ISSUER_PRIVATE_KEY));
 
   document.schema_version = MESH_CONTROL_SCHEMA_V1;
@@ -138,18 +138,18 @@ static void make_flowmq_network_intent(
   memset(document.policy_digest, 0x31, sizeof(document.policy_digest));
   memset(document.address_pool_digest, 0x32,
          sizeof(document.address_pool_digest));
-  check_int_eq(MESH_CONTROL_OK, mesh_control_network_routes_digest_v1(
+  check_equal(MESH_CONTROL_OK, mesh_control_network_routes_digest_v1(
                                       NULL, 0u, document.route_digest));
-  check_int_eq(MESH_OK, mesh_network_membership_ticket_encode_v1(
+  check_equal(MESH_OK, mesh_network_membership_ticket_encode_v1(
                                 &ticket, document.membership_ticket,
                                 sizeof(document.membership_ticket),
                                 &ticket_size));
-  check_uint_eq(MESH_CONTROL_NETWORK_TICKET_SIZE_V1, ticket_size);
-  check_int_eq(MESH_CONTROL_OK, mesh_control_network_document_encode_v1(
+  check_equal(MESH_CONTROL_NETWORK_TICKET_SIZE_V1, ticket_size);
+  check_equal(MESH_CONTROL_OK, mesh_control_network_document_encode_v1(
                                        &document, intent->wire,
                                        sizeof(intent->wire),
                                        &intent->wire_size));
-  check_int_eq(MESH_CONTROL_OK,
+  check_equal(MESH_CONTROL_OK,
                mesh_network_resource_id_v1(mesh_id, document.network_uid,
                                            intent->resource_id));
 }
@@ -193,7 +193,7 @@ static unsigned short test_port(void) {
   return ntohs(address.sin_port);
 }
 
-static void set_timeouts(flowmq_coronet_timeout_config_t *timeouts) {
+static void set_timeouts(flowmq_timeout_config_t *timeouts) {
   memset(timeouts, 0, sizeof(*timeouts));
   timeouts->timeout_ms = TEST_TIMEOUT_MS;
   timeouts->connect_timeout_ms = TEST_TIMEOUT_MS;
@@ -204,10 +204,10 @@ static void set_timeouts(flowmq_coronet_timeout_config_t *timeouts) {
   timeouts->explicit_flags = FLOWMQ_TIMEOUT_SET_ALL;
 }
 
-static void server_config(flowmq_router_endpoint_config_t *endpoint,
+static void server_config(mesh_node_ipc_flowmq_bind_config_v1_t *endpoint,
                           unsigned short port,
-                          const flowmq_coronet_tls_server_config_t *tls) {
-  flowmq_router_endpoint_config_init(endpoint);
+                          const flowmq_tls_server_config_t *tls) {
+  mesh_node_ipc_flowmq_bind_config_init_v1(endpoint);
   endpoint->transport = FLOWMQ_TRANSPORT_TLS;
   endpoint->host = "127.0.0.1";
   endpoint->path = "/mesh-node-control";
@@ -222,10 +222,10 @@ static void server_config(flowmq_router_endpoint_config_t *endpoint,
   set_timeouts(&endpoint->timeouts);
 }
 
-static void client_config(flowmq_connect_endpoint_config_t *endpoint,
+static void client_config(mesh_node_ipc_flowmq_connect_config_v1_t *endpoint,
                           unsigned short port,
-                          const flowmq_coronet_tls_client_config_t *tls) {
-  flowmq_connect_endpoint_config_init(endpoint);
+                          const flowmq_tls_client_config_t *tls) {
+  mesh_node_ipc_flowmq_connect_config_init_v1(endpoint);
   endpoint->transport = FLOWMQ_TRANSPORT_TLS;
   endpoint->pattern = FLOWMQ_PROTOCOL_DEALER;
   endpoint->host = "localhost";
@@ -255,7 +255,7 @@ static size_t command_frame(uint8_t *frame, size_t capacity) {
   command.mesh_id[0] = 1u;
   command.resource_id[0] = 2u;
   command.provider_id[0] = 3u;
-  check_int_eq(mesh_node_ipc_command_encode_v1(
+  check_equal(mesh_node_ipc_command_encode_v1(
                    &command, body, sizeof(body), &body_size),
                MESH_CONTROL_OK);
   memset(&envelope, 0, sizeof(envelope));
@@ -267,7 +267,7 @@ static size_t command_frame(uint8_t *frame, size_t capacity) {
   envelope.desired_epoch = 2u;
   envelope.body = body;
   envelope.body_size = body_size;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &envelope, frame, capacity, &frame_size),
                MESH_CONTROL_OK);
   return frame_size;
@@ -282,7 +282,7 @@ static size_t ack_frame(uint8_t *frame, size_t capacity) {
   envelope.operation_id[0] = 5u;
   envelope.sender_incarnation[0] = 7u;
   envelope.sequence = 2u;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &envelope, frame, capacity, &frame_size),
                MESH_CONTROL_OK);
   return frame_size;
@@ -297,7 +297,7 @@ static int wait_for_pending(mesh_node_ipc_channel_v1_t *channel,
             MESH_CONTROL_OK &&
         stats.pending >= expected)
       return 1;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
   return 0;
 }
@@ -308,7 +308,7 @@ static int wait_for_no_route(mesh_node_ipc_flowmq_v1_t *adapter) {
     if (atomic_load_explicit(&adapter->route_generation,
                              memory_order_acquire) == 0u)
       return 1;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
   return 0;
 }
@@ -325,7 +325,7 @@ static mesh_control_result_t pump_until_sent(
         result != MESH_CONTROL_TIMEOUT &&
         result != MESH_CONTROL_RESOURCE_EXHAUSTED)
       return result;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
   return result;
 }
@@ -377,7 +377,7 @@ static int network_control_poll_result(
     if (mesh_node_control_client_runtime_peek_result_v1(
             client, out_operation_id, out_result) == MESH_CONTROL_OK)
       return 1;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
   return 0;
 }
@@ -406,7 +406,7 @@ static int network_control_poll_until_acked(
         client_stats.outbound.pending == 0u &&
         client_stats.transport.send_pending == 0u)
       return 1;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
   return 0;
 }
@@ -428,14 +428,13 @@ static mesh_control_result_t poll_runtime_until_processed(
         result != MESH_CONTROL_TIMEOUT &&
         result != MESH_CONTROL_RESOURCE_EXHAUSTED)
       return result;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
   return result;
 }
 
-static void configure_tls(flowmq_coronet_tls_server_config_t *server_tls,
-                          flowmq_coronet_tls_client_config_t *client_tls) {
-  check_int_eq(flowmq_coronet_tls_require_tls13(), TURBO_OK);
+static void configure_tls(flowmq_tls_server_config_t *server_tls,
+                          flowmq_tls_client_config_t *client_tls) {
   memset(server_tls, 0, sizeof(*server_tls));
   server_tls->ca_file = MESH_TEST_FLOWMQ_CA_FILE;
   server_tls->cert_file = MESH_TEST_FLOWMQ_SERVER_CERT_FILE;
@@ -446,19 +445,18 @@ static void configure_tls(flowmq_coronet_tls_server_config_t *server_tls,
   client_tls->cert_file = MESH_TEST_FLOWMQ_CLIENT_CERT_FILE;
   client_tls->key_file = MESH_TEST_FLOWMQ_CLIENT_KEY_FILE;
   client_tls->server_name = "localhost";
-  client_tls->verify_peer = 1;
 }
 
 static void test_profile_rejects_insecure_endpoints(void) {
   unsigned short port = test_port();
-  flowmq_coronet_tls_server_config_t server_tls;
-  flowmq_coronet_tls_client_config_t client_tls;
-  flowmq_router_endpoint_config_t server_endpoint;
-  flowmq_connect_endpoint_config_t client_endpoint;
+  flowmq_tls_server_config_t server_tls;
+  flowmq_tls_client_config_t client_tls;
+  mesh_node_ipc_flowmq_bind_config_v1_t server_endpoint;
+  mesh_node_ipc_flowmq_connect_config_v1_t client_endpoint;
   mesh_node_ipc_flowmq_config_v1_t config;
   mesh_node_ipc_channel_v1_t inbound;
   mesh_node_ipc_channel_v1_t outbound;
-  check_int_gt((int)port, 0);
+  check_true((int)port > 0);
   configure_tls(&server_tls, &client_tls);
   server_config(&server_endpoint, port, &server_tls);
   client_config(&client_endpoint, port, &client_tls);
@@ -472,27 +470,27 @@ static void test_profile_rejects_insecure_endpoints(void) {
   config.identity_policy_generation = TEST_IDENTITY_POLICY_GENERATION;
   config.inbound = &inbound;
   config.outbound = &outbound;
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
                MESH_CONTROL_OK);
   server_tls.require_client_certificate = 0;
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
                MESH_CONTROL_INVALID_ARG);
   server_tls.require_client_certificate = 1;
   server_endpoint.host = "0.0.0.0";
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
                MESH_CONTROL_INVALID_ARG);
   server_endpoint.host = "127.0.0.1";
   config.expected_peer_certificate_sha256 =
       "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
                MESH_CONTROL_INVALID_ARG);
   config.expected_peer_certificate_sha256 = TEST_CLIENT_TLS_CERTIFICATE_SHA256;
   config.expected_peer_certificate_sha256_next = "sha256:bad";
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
                MESH_CONTROL_INVALID_ARG);
   config.expected_peer_certificate_sha256_next = NULL;
   config.identity_policy_generation = 0u;
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
                MESH_CONTROL_INVALID_ARG);
   config.identity_policy_generation = TEST_IDENTITY_POLICY_GENERATION;
   config.mode = MESH_NODE_IPC_FLOWMQ_CONNECT_V1;
@@ -500,23 +498,23 @@ static void test_profile_rejects_insecure_endpoints(void) {
   config.connect_endpoint = &client_endpoint;
   config.expected_peer_identity = "meshd";
   config.expected_peer_certificate_sha256 = TEST_SERVER_TLS_CERTIFICATE_SHA256;
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
                MESH_CONTROL_OK);
-  client_tls.verify_peer = 0;
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
-               MESH_CONTROL_INVALID_ARG);
-  client_tls.verify_peer = 1;
+  client_endpoint.verify_peer = 0;
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+              MESH_CONTROL_INVALID_ARG);
+  client_endpoint.verify_peer = 1;
   client_tls.cert_file = NULL;
-  check_int_eq(mesh_node_ipc_flowmq_profile_validate_v1(&config),
+  check_equal(mesh_node_ipc_flowmq_profile_validate_v1(&config),
                MESH_CONTROL_INVALID_ARG);
 }
 
 static void test_secure_router_dealer_and_runtime(void) {
   unsigned short port = test_port();
-  flowmq_coronet_tls_server_config_t server_tls;
-  flowmq_coronet_tls_client_config_t client_tls;
-  flowmq_router_endpoint_config_t server_endpoint;
-  flowmq_connect_endpoint_config_t client_endpoint;
+  flowmq_tls_server_config_t server_tls;
+  flowmq_tls_client_config_t client_tls;
+  mesh_node_ipc_flowmq_bind_config_v1_t server_endpoint;
+  mesh_node_ipc_flowmq_connect_config_v1_t client_endpoint;
   mesh_node_ipc_channel_v1_t server_inbound;
   mesh_node_ipc_channel_v1_t server_outbound;
   mesh_node_ipc_channel_v1_t client_inbound;
@@ -530,7 +528,7 @@ static void test_secure_router_dealer_and_runtime(void) {
   uint8_t frame[512];
   size_t frame_size;
 
-  check_int_gt((int)port, 0);
+  check_true((int)port > 0);
   configure_tls(&server_tls, &client_tls);
   server_config(&server_endpoint, port, &server_tls);
   client_config(&client_endpoint, port, &client_tls);
@@ -540,16 +538,16 @@ static void test_secure_router_dealer_and_runtime(void) {
   memset(&client_outbound, 0, sizeof(client_outbound));
   memset(&server, 0, sizeof(server));
   memset(&client, 0, sizeof(client));
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_inbound, 8u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_outbound, 8u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_inbound, 8u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_outbound, 8u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
 
@@ -563,9 +561,9 @@ static void test_secure_router_dealer_and_runtime(void) {
       TEST_IDENTITY_POLICY_GENERATION;
   adapter_config.inbound = &server_inbound;
   adapter_config.outbound = &server_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
                MESH_CONTROL_OK);
-  check_uint_eq(flowmq_tls_identity_map_generation(server.identity_map),
+  check_equal(flowmq_tls_identity_map_generation(server.identity_map),
                 TEST_IDENTITY_POLICY_GENERATION);
   memset(&adapter_config, 0, sizeof(adapter_config));
   adapter_config.mode = MESH_NODE_IPC_FLOWMQ_CONNECT_V1;
@@ -577,75 +575,75 @@ static void test_secure_router_dealer_and_runtime(void) {
       TEST_IDENTITY_POLICY_GENERATION;
   adapter_config.inbound = &client_inbound;
   adapter_config.outbound = &client_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
                MESH_CONTROL_OK);
-  check_uint_eq(flowmq_tls_identity_map_generation(client.identity_map),
+  check_equal(flowmq_tls_identity_map_generation(client.identity_map),
                 TEST_IDENTITY_POLICY_GENERATION);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
 
   frame_size = command_frame(frame, sizeof(frame));
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &server_outbound, frame, frame_size), MESH_CONTROL_OK);
   {
     size_t sent = 1u;
-    check_int_eq(mesh_node_ipc_flowmq_pump_send_v1(&server, 1u, &sent),
+    check_equal(mesh_node_ipc_flowmq_pump_send_v1(&server, 1u, &sent),
                  MESH_CONTROL_PROVIDER_UNAVAILABLE);
-    check_size_eq(sent, 0u);
+    check_equal(sent, 0u);
   }
-  check_int_eq(mesh_node_ipc_channel_get_stats_v1(&server_outbound,
+  check_equal(mesh_node_ipc_channel_get_stats_v1(&server_outbound,
                                                    &channel_stats),
                MESH_CONTROL_OK);
-  check_size_eq(channel_stats.pending, 1u);
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&server),
+  check_equal(channel_stats.pending, 1u);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&server),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
 
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &client_outbound, frame, frame_size), MESH_CONTROL_OK);
-  check_int_eq(pump_until_sent(&client), MESH_CONTROL_OK);
+  check_equal(pump_until_sent(&client), MESH_CONTROL_OK);
   check_true(wait_for_pending(&server_inbound, 1u));
-  check_int_eq(mesh_node_ipc_channel_peek_v1(&server_inbound, &view),
+  check_equal(mesh_node_ipc_channel_peek_v1(&server_inbound, &view),
                MESH_CONTROL_OK);
-  check_mem_eq(view.frame, frame, frame_size);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&server_inbound),
+  check_equal(view.frame, frame, frame_size);
+  check_equal(mesh_node_ipc_channel_consume_v1(&server_inbound),
                MESH_CONTROL_OK);
-  check_int_eq(pump_until_sent(&server), MESH_CONTROL_OK);
+  check_equal(pump_until_sent(&server), MESH_CONTROL_OK);
   check_true(wait_for_pending(&client_inbound, 1u));
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&client_inbound),
+  check_equal(mesh_node_ipc_channel_consume_v1(&client_inbound),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_get_stats_v1(&client,
+  check_equal(mesh_node_ipc_flowmq_get_stats_v1(&client,
                                                   &transport_stats),
                MESH_CONTROL_OK);
-  check_size_eq(transport_stats.send_pending, 0u);
-  check_size_eq(transport_stats.send_high_water, 1u);
-  check_uint_eq(transport_stats.send_completed, 1u);
-  check_uint_eq(transport_stats.send_admission_failed, 0u);
+  check_equal(transport_stats.send_pending, 0u);
+  check_equal(transport_stats.send_high_water, 1u);
+  check_equal(transport_stats.send_completed, 1u);
+  check_equal(transport_stats.send_admission_failed, 0u);
 
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
   mesh_node_ipc_flowmq_destroy_v1(&client);
   mesh_node_ipc_channel_destroy_v1(&client_outbound);
   mesh_node_ipc_channel_destroy_v1(&client_inbound);
   check_true(wait_for_no_route(&server));
 
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &server_outbound, frame, frame_size), MESH_CONTROL_OK);
   {
     size_t sent = 1u;
-    check_int_eq(mesh_node_ipc_flowmq_pump_send_v1(&server, 1u, &sent),
+    check_equal(mesh_node_ipc_flowmq_pump_send_v1(&server, 1u, &sent),
                  MESH_CONTROL_PROVIDER_UNAVAILABLE);
-    check_size_eq(sent, 0u);
+    check_equal(sent, 0u);
   }
-  check_int_eq(mesh_node_ipc_channel_get_stats_v1(&server_outbound,
+  check_equal(mesh_node_ipc_channel_get_stats_v1(&server_outbound,
                                                    &channel_stats),
                MESH_CONTROL_OK);
-  check_size_eq(channel_stats.pending, 1u);
+  check_equal(channel_stats.pending, 1u);
 
   memset(&client_inbound, 0, sizeof(client_inbound));
   memset(&client_outbound, 0, sizeof(client_outbound));
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_inbound, 8u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_outbound, 8u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
   memset(&adapter_config, 0, sizeof(adapter_config));
@@ -658,29 +656,29 @@ static void test_secure_router_dealer_and_runtime(void) {
       TEST_IDENTITY_POLICY_GENERATION;
   adapter_config.inbound = &client_inbound;
   adapter_config.outbound = &client_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &client_outbound, frame, frame_size), MESH_CONTROL_OK);
-  check_int_eq(pump_until_sent(&client), MESH_CONTROL_OK);
+  check_equal(pump_until_sent(&client), MESH_CONTROL_OK);
   check_true(wait_for_pending(&server_inbound, 1u));
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&server_inbound),
+  check_equal(mesh_node_ipc_channel_consume_v1(&server_inbound),
                MESH_CONTROL_OK);
-  check_int_eq(pump_until_sent(&server), MESH_CONTROL_OK);
+  check_equal(pump_until_sent(&server), MESH_CONTROL_OK);
   check_true(wait_for_pending(&client_inbound, 1u));
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&client_inbound),
+  check_equal(mesh_node_ipc_channel_consume_v1(&client_inbound),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_get_stats_v1(&server,
+  check_equal(mesh_node_ipc_flowmq_get_stats_v1(&server,
                                                   &transport_stats),
                MESH_CONTROL_OK);
-  check_size_eq(transport_stats.send_pending, 0u);
-  check_size_eq(transport_stats.send_high_water, 1u);
-  check_uint_eq(transport_stats.send_completed, 2u);
-  check_uint_eq(transport_stats.send_admission_failed, 0u);
+  check_equal(transport_stats.send_pending, 0u);
+  check_equal(transport_stats.send_high_water, 1u);
+  check_equal(transport_stats.send_completed, 2u);
+  check_equal(transport_stats.send_admission_failed, 0u);
 
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&server), MESH_CONTROL_OK);
   mesh_node_ipc_flowmq_destroy_v1(&client);
   mesh_node_ipc_flowmq_destroy_v1(&server);
   mesh_node_ipc_channel_destroy_v1(&client_outbound);
@@ -700,10 +698,10 @@ static void test_secure_router_dealer_and_runtime(void) {
     memset(&client, 0, sizeof(client));
     memset(&client_inbound, 0, sizeof(client_inbound));
     memset(&client_outbound, 0, sizeof(client_outbound));
-    check_int_eq(mesh_node_ipc_channel_init_v1(
+    check_equal(mesh_node_ipc_channel_init_v1(
                      &client_inbound, 8u, TEST_FRAME_HWM_BYTES,
                      MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-    check_int_eq(mesh_node_ipc_channel_init_v1(
+    check_equal(mesh_node_ipc_channel_init_v1(
                      &client_outbound, 8u, TEST_FRAME_HWM_BYTES,
                      MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
     memset(&adapter_config, 0, sizeof(adapter_config));
@@ -716,7 +714,7 @@ static void test_secure_router_dealer_and_runtime(void) {
         TEST_IDENTITY_POLICY_GENERATION;
     adapter_config.inbound = &client_inbound;
     adapter_config.outbound = &client_outbound;
-    check_int_eq(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
+    check_equal(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
                  MESH_CONTROL_OK);
     memset(&runtime_config, 0, sizeof(runtime_config));
     runtime_config.mode = MESH_NODE_IPC_FLOWMQ_BIND_V1;
@@ -736,50 +734,50 @@ static void test_secure_router_dealer_and_runtime(void) {
     runtime_config.operation_capacity = 8u;
     runtime_config.channel_capacity = 8u;
     runtime_config.channel_max_retained_bytes = TEST_FRAME_HWM_BYTES;
-    check_int_eq(mesh_node_control_runtime_init_v1(&runtime, &runtime_config),
+    check_equal(mesh_node_control_runtime_init_v1(&runtime, &runtime_config),
                  MESH_CONTROL_OK);
-    check_int_eq(mesh_node_control_runtime_start_v1(&runtime), MESH_CONTROL_OK);
-    check_int_eq(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
+    check_equal(mesh_node_control_runtime_start_v1(&runtime), MESH_CONTROL_OK);
+    check_equal(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
     frame_size = command_frame(frame, sizeof(frame));
-    check_int_eq(mesh_node_ipc_channel_try_push_v1(
+    check_equal(mesh_node_ipc_channel_try_push_v1(
                      &client_outbound, frame, frame_size), MESH_CONTROL_OK);
-    check_int_eq(pump_until_sent(&client), MESH_CONTROL_OK);
+    check_equal(pump_until_sent(&client), MESH_CONTROL_OK);
     {
       size_t sent = 0u;
-      check_int_eq(poll_runtime_until_processed(&runtime, &sent),
+      check_equal(poll_runtime_until_processed(&runtime, &sent),
                    MESH_CONTROL_OK);
-      check_size_eq(sent, 2u);
+      check_equal(sent, 2u);
     }
     check_true(wait_for_pending(&client_inbound, 2u));
-    check_int_eq(mesh_node_ipc_channel_peek_v1(&client_inbound, &view),
+    check_equal(mesh_node_ipc_channel_peek_v1(&client_inbound, &view),
                  MESH_CONTROL_OK);
-    check_uint_eq(view.envelope.kind, MESH_NODE_IPC_ACCEPTED_V1);
-    check_int_eq(mesh_node_ipc_channel_consume_v1(&client_inbound),
+    check_equal(view.envelope.kind, MESH_NODE_IPC_ACCEPTED_V1);
+    check_equal(mesh_node_ipc_channel_consume_v1(&client_inbound),
                  MESH_CONTROL_OK);
-    check_int_eq(mesh_node_ipc_channel_peek_v1(&client_inbound, &view),
+    check_equal(mesh_node_ipc_channel_peek_v1(&client_inbound, &view),
                  MESH_CONTROL_OK);
-    check_uint_eq(view.envelope.kind, MESH_NODE_IPC_RESULT_V1);
-    check_int_eq(mesh_node_ipc_channel_consume_v1(&client_inbound),
+    check_equal(view.envelope.kind, MESH_NODE_IPC_RESULT_V1);
+    check_equal(mesh_node_ipc_channel_consume_v1(&client_inbound),
                  MESH_CONTROL_OK);
-    check_size_eq(executor.calls, 1u);
+    check_equal(executor.calls, 1u);
     frame_size = ack_frame(frame, sizeof(frame));
-    check_int_eq(mesh_node_ipc_channel_try_push_v1(
+    check_equal(mesh_node_ipc_channel_try_push_v1(
                      &client_outbound, frame, frame_size), MESH_CONTROL_OK);
-    check_int_eq(pump_until_sent(&client), MESH_CONTROL_OK);
+    check_equal(pump_until_sent(&client), MESH_CONTROL_OK);
     {
       size_t sent = 0u;
-      check_int_eq(poll_runtime_until_processed(&runtime, &sent),
+      check_equal(poll_runtime_until_processed(&runtime, &sent),
                    MESH_CONTROL_OK);
     }
-    check_int_eq(mesh_node_control_runtime_get_stats_v1(&runtime,
+    check_equal(mesh_node_control_runtime_get_stats_v1(&runtime,
                                                          &runtime_stats),
                  MESH_CONTROL_OK);
-    check_size_eq(runtime_stats.owner.retained_operations, 0u);
-    check_uint_eq(runtime_stats.owner.results_acked, 1u);
-    check_int_eq(mesh_node_control_runtime_begin_drain_v1(&runtime),
+    check_equal(runtime_stats.owner.retained_operations, 0u);
+    check_equal(runtime_stats.owner.results_acked, 1u);
+    check_equal(mesh_node_control_runtime_begin_drain_v1(&runtime),
                  MESH_CONTROL_OK);
-    check_int_eq(mesh_node_control_runtime_stop_v1(&runtime), MESH_CONTROL_OK);
-    check_int_eq(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
+    check_equal(mesh_node_control_runtime_stop_v1(&runtime), MESH_CONTROL_OK);
+    check_equal(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
     mesh_node_ipc_flowmq_destroy_v1(&client);
     mesh_node_control_runtime_destroy_v1(&runtime);
     mesh_node_ipc_channel_destroy_v1(&client_outbound);
@@ -790,10 +788,10 @@ static void test_secure_router_dealer_and_runtime(void) {
 static void test_rejects_disallowed_peer(
     enum test_rejected_peer_scenario_v1 scenario) {
   unsigned short port = test_port();
-  flowmq_coronet_tls_server_config_t server_tls;
-  flowmq_coronet_tls_client_config_t client_tls;
-  flowmq_router_endpoint_config_t server_endpoint;
-  flowmq_connect_endpoint_config_t client_endpoint;
+  flowmq_tls_server_config_t server_tls;
+  flowmq_tls_client_config_t client_tls;
+  mesh_node_ipc_flowmq_bind_config_v1_t server_endpoint;
+  mesh_node_ipc_flowmq_connect_config_v1_t client_endpoint;
   mesh_node_ipc_channel_v1_t server_inbound = {0};
   mesh_node_ipc_channel_v1_t server_outbound = {0};
   mesh_node_ipc_channel_v1_t client_inbound = {0};
@@ -807,7 +805,7 @@ static void test_rejects_disallowed_peer(
   const char *expected_server_certificate =
       TEST_SERVER_TLS_CERTIFICATE_SHA256;
 
-  check_int_gt((int)port, 0);
+  check_true((int)port > 0);
   configure_tls(&server_tls, &client_tls);
   switch (scenario) {
     case TEST_REJECT_REMOVED_SERVER_CERTIFICATE_V1:
@@ -835,16 +833,16 @@ static void test_rejects_disallowed_peer(
   server_config(&server_endpoint, port, &server_tls);
   client_config(&client_endpoint, port, &client_tls);
   client_endpoint.timeouts.send_timeout_ms = 250u;
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_inbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_outbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_inbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_outbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
 
@@ -858,9 +856,9 @@ static void test_rejects_disallowed_peer(
       TEST_IDENTITY_POLICY_GENERATION;
   adapter_config.inbound = &server_inbound;
   adapter_config.outbound = &server_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
                MESH_CONTROL_OK);
-  check_uint_eq(flowmq_tls_identity_map_generation(server.identity_map),
+  check_equal(flowmq_tls_identity_map_generation(server.identity_map),
                 TEST_IDENTITY_POLICY_GENERATION);
 
   memset(&adapter_config, 0, sizeof(adapter_config));
@@ -873,15 +871,15 @@ static void test_rejects_disallowed_peer(
       TEST_IDENTITY_POLICY_GENERATION;
   adapter_config.inbound = &client_inbound;
   adapter_config.outbound = &client_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
                MESH_CONTROL_OK);
-  check_uint_eq(flowmq_tls_identity_map_generation(client.identity_map),
+  check_equal(flowmq_tls_identity_map_generation(client.identity_map),
                 TEST_IDENTITY_POLICY_GENERATION);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_TIMEOUT);
-  check_int_eq(mesh_node_ipc_channel_get_stats_v1(&client_inbound, &stats),
+  check_equal(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_TIMEOUT);
+  check_equal(mesh_node_ipc_channel_get_stats_v1(&client_inbound, &stats),
                MESH_CONTROL_OK);
-  check_size_eq(stats.pending, 0u);
+  check_equal(stats.pending, 0u);
 
   mesh_node_ipc_flowmq_destroy_v1(&client);
   mesh_node_ipc_flowmq_destroy_v1(&server);
@@ -893,10 +891,10 @@ static void test_rejects_disallowed_peer(
 
 static void test_accepts_certificate_during_explicit_rotation_overlap(void) {
   unsigned short port = test_port();
-  flowmq_coronet_tls_server_config_t server_tls;
-  flowmq_coronet_tls_client_config_t client_tls;
-  flowmq_router_endpoint_config_t server_endpoint;
-  flowmq_connect_endpoint_config_t client_endpoint;
+  flowmq_tls_server_config_t server_tls;
+  flowmq_tls_client_config_t client_tls;
+  mesh_node_ipc_flowmq_bind_config_v1_t server_endpoint;
+  mesh_node_ipc_flowmq_connect_config_v1_t client_endpoint;
   mesh_node_ipc_channel_v1_t server_inbound = {0};
   mesh_node_ipc_channel_v1_t server_outbound = {0};
   mesh_node_ipc_channel_v1_t client_inbound = {0};
@@ -907,7 +905,7 @@ static void test_accepts_certificate_during_explicit_rotation_overlap(void) {
   uint8_t frame[512];
   size_t frame_size;
 
-  check_int_gt((int)port, 0);
+  check_true((int)port > 0);
   configure_tls(&server_tls, &client_tls);
   server_tls.cert_file = MESH_TEST_FLOWMQ_SERVER_NEXT_CERT_FILE;
   server_tls.key_file = MESH_TEST_FLOWMQ_SERVER_NEXT_KEY_FILE;
@@ -915,16 +913,16 @@ static void test_accepts_certificate_during_explicit_rotation_overlap(void) {
   client_tls.key_file = MESH_TEST_FLOWMQ_CLIENT_NEXT_KEY_FILE;
   server_config(&server_endpoint, port, &server_tls);
   client_config(&client_endpoint, port, &client_tls);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_inbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_outbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_inbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_outbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
 
@@ -940,9 +938,9 @@ static void test_accepts_certificate_during_explicit_rotation_overlap(void) {
       TEST_IDENTITY_POLICY_GENERATION + 1u;
   adapter_config.inbound = &server_inbound;
   adapter_config.outbound = &server_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
                MESH_CONTROL_OK);
-  check_uint_eq(flowmq_tls_identity_map_generation(server.identity_map),
+  check_equal(flowmq_tls_identity_map_generation(server.identity_map),
                 TEST_IDENTITY_POLICY_GENERATION + 1u);
 
   memset(&adapter_config, 0, sizeof(adapter_config));
@@ -957,23 +955,23 @@ static void test_accepts_certificate_during_explicit_rotation_overlap(void) {
       TEST_IDENTITY_POLICY_GENERATION + 1u;
   adapter_config.inbound = &client_inbound;
   adapter_config.outbound = &client_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
                MESH_CONTROL_OK);
-  check_uint_eq(flowmq_tls_identity_map_generation(client.identity_map),
+  check_equal(flowmq_tls_identity_map_generation(client.identity_map),
                 TEST_IDENTITY_POLICY_GENERATION + 1u);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
 
   frame_size = command_frame(frame, sizeof(frame));
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &client_outbound, frame, frame_size), MESH_CONTROL_OK);
-  check_int_eq(pump_until_sent(&client), MESH_CONTROL_OK);
+  check_equal(pump_until_sent(&client), MESH_CONTROL_OK);
   check_true(wait_for_pending(&server_inbound, 1u));
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&server_inbound),
+  check_equal(mesh_node_ipc_channel_consume_v1(&server_inbound),
                MESH_CONTROL_OK);
 
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&server), MESH_CONTROL_OK);
   mesh_node_ipc_flowmq_destroy_v1(&client);
   mesh_node_ipc_flowmq_destroy_v1(&server);
   mesh_node_ipc_channel_destroy_v1(&client_outbound);
@@ -984,10 +982,10 @@ static void test_accepts_certificate_during_explicit_rotation_overlap(void) {
 
 static void test_client_reauthenticates_after_server_restart(void) {
   unsigned short port = test_port();
-  flowmq_coronet_tls_server_config_t server_tls;
-  flowmq_coronet_tls_client_config_t client_tls;
-  flowmq_router_endpoint_config_t server_endpoint;
-  flowmq_connect_endpoint_config_t client_endpoint;
+  flowmq_tls_server_config_t server_tls;
+  flowmq_tls_client_config_t client_tls;
+  mesh_node_ipc_flowmq_bind_config_v1_t server_endpoint;
+  mesh_node_ipc_flowmq_connect_config_v1_t client_endpoint;
   mesh_node_ipc_channel_v1_t server_inbound = {0};
   mesh_node_ipc_channel_v1_t server_outbound = {0};
   mesh_node_ipc_channel_v1_t client_inbound = {0};
@@ -998,20 +996,20 @@ static void test_client_reauthenticates_after_server_restart(void) {
   uint8_t frame[512];
   size_t frame_size;
 
-  check_int_gt((int)port, 0);
+  check_true((int)port > 0);
   configure_tls(&server_tls, &client_tls);
   server_config(&server_endpoint, port, &server_tls);
   client_config(&client_endpoint, port, &client_tls);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_inbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_outbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_inbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &client_outbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
 
@@ -1025,7 +1023,7 @@ static void test_client_reauthenticates_after_server_restart(void) {
       TEST_IDENTITY_POLICY_GENERATION;
   adapter_config.inbound = &server_inbound;
   adapter_config.outbound = &server_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
                MESH_CONTROL_OK);
 
   memset(&adapter_config, 0, sizeof(adapter_config));
@@ -1038,21 +1036,21 @@ static void test_client_reauthenticates_after_server_restart(void) {
       TEST_IDENTITY_POLICY_GENERATION;
   adapter_config.inbound = &client_inbound;
   adapter_config.outbound = &client_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&client, &adapter_config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
 
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&server), MESH_CONTROL_OK);
   mesh_node_ipc_flowmq_destroy_v1(&server);
   mesh_node_ipc_channel_destroy_v1(&server_outbound);
   mesh_node_ipc_channel_destroy_v1(&server_inbound);
   memset(&server_inbound, 0, sizeof(server_inbound));
   memset(&server_outbound, 0, sizeof(server_outbound));
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_inbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &server_outbound, 2u, TEST_FRAME_HWM_BYTES,
                    MESH_NODE_IPC_MAX_FRAME_SIZE_V1), MESH_CONTROL_OK);
   memset(&adapter_config, 0, sizeof(adapter_config));
@@ -1065,20 +1063,20 @@ static void test_client_reauthenticates_after_server_restart(void) {
       TEST_IDENTITY_POLICY_GENERATION;
   adapter_config.inbound = &server_inbound;
   adapter_config.outbound = &server_outbound;
-  check_int_eq(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
+  check_equal(mesh_node_ipc_flowmq_init_v1(&server, &adapter_config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
 
   frame_size = command_frame(frame, sizeof(frame));
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &client_outbound, frame, frame_size), MESH_CONTROL_OK);
-  check_int_eq(pump_until_sent(&client), MESH_CONTROL_OK);
+  check_equal(pump_until_sent(&client), MESH_CONTROL_OK);
   check_true(wait_for_pending(&server_inbound, 1u));
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&server_inbound),
+  check_equal(mesh_node_ipc_channel_consume_v1(&server_inbound),
                MESH_CONTROL_OK);
 
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_flowmq_stop_v1(&server), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&client), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_flowmq_stop_v1(&server), MESH_CONTROL_OK);
   mesh_node_ipc_flowmq_destroy_v1(&client);
   mesh_node_ipc_flowmq_destroy_v1(&server);
   mesh_node_ipc_channel_destroy_v1(&client_outbound);
@@ -1089,10 +1087,10 @@ static void test_client_reauthenticates_after_server_restart(void) {
 
 static void test_client_and_server_runtimes_complete_exact_ack(void) {
   unsigned short port = test_port();
-  flowmq_coronet_tls_server_config_t server_tls;
-  flowmq_coronet_tls_client_config_t client_tls;
-  flowmq_router_endpoint_config_t server_endpoint;
-  flowmq_connect_endpoint_config_t client_endpoint;
+  flowmq_tls_server_config_t server_tls;
+  flowmq_tls_client_config_t client_tls;
+  mesh_node_ipc_flowmq_bind_config_v1_t server_endpoint;
+  mesh_node_ipc_flowmq_connect_config_v1_t client_endpoint;
   mesh_node_control_runtime_v1_t server_runtime;
   mesh_node_control_runtime_config_v1_t server_config_v1;
   mesh_node_control_client_runtime_v1_t client_runtime;
@@ -1110,7 +1108,7 @@ static void test_client_and_server_runtimes_complete_exact_ack(void) {
 
   memset(&result, 0, sizeof(result));
   memset(returned_operation_id, 0, sizeof(returned_operation_id));
-  check_int_gt((int)port, 0);
+  check_true((int)port > 0);
   configure_tls(&server_tls, &client_tls);
   server_config(&server_endpoint, port, &server_tls);
   client_config(&client_endpoint, port, &client_tls);
@@ -1149,15 +1147,15 @@ static void test_client_and_server_runtimes_complete_exact_ack(void) {
   client_config_v1.channel_capacity = 8u;
   client_config_v1.channel_max_retained_bytes = TEST_FRAME_HWM_BYTES;
 
-  check_int_eq(mesh_node_control_runtime_init_v1(
+  check_equal(mesh_node_control_runtime_init_v1(
                    &server_runtime, &server_config_v1),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_client_runtime_init_v1(
+  check_equal(mesh_node_control_client_runtime_init_v1(
                    &client_runtime, &client_config_v1),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_runtime_start_v1(&server_runtime),
+  check_equal(mesh_node_control_runtime_start_v1(&server_runtime),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_client_runtime_start_v1(&client_runtime),
+  check_equal(mesh_node_control_client_runtime_start_v1(&client_runtime),
                MESH_CONTROL_OK);
 
   memset(&command, 0, sizeof(command));
@@ -1169,7 +1167,7 @@ static void test_client_and_server_runtimes_complete_exact_ack(void) {
   command.provider_id[0] = 3u;
   request_id[0] = 4u;
   operation_id[0] = 5u;
-  check_int_eq(mesh_node_control_client_runtime_submit_v1(
+  check_equal(mesh_node_control_client_runtime_submit_v1(
                    &client_runtime, request_id, operation_id, 2u, &command),
                MESH_CONTROL_OK);
 
@@ -1196,14 +1194,14 @@ static void test_client_and_server_runtimes_complete_exact_ack(void) {
             &client_runtime, returned_operation_id, &result) ==
         MESH_CONTROL_OK;
     if (!result_ready)
-      turbo_sleep_ms(TEST_WAIT_STEP_MS);
+      sleep_ms(TEST_WAIT_STEP_MS);
   }
   check_true(result_ready);
-  check_mem_eq(returned_operation_id, operation_id, sizeof(operation_id));
-  check_uint_eq(result.outcome, MESH_NODE_IPC_OUTCOME_SUCCEEDED_V1);
-  check_uint_eq(result.applied_epoch, 2u);
-  check_size_eq(executor.calls, 1u);
-  check_int_eq(mesh_node_control_client_runtime_ack_result_v1(
+  check_equal(returned_operation_id, operation_id, sizeof(operation_id));
+  check_equal(result.outcome, MESH_NODE_IPC_OUTCOME_SUCCEEDED_V1);
+  check_equal(result.applied_epoch, 2u);
+  check_equal(executor.calls, 1u);
+  check_equal(mesh_node_control_client_runtime_ack_result_v1(
                    &client_runtime, operation_id),
                MESH_CONTROL_OK);
 
@@ -1214,30 +1212,30 @@ static void test_client_and_server_runtimes_complete_exact_ack(void) {
         &client_runtime, 4u, 4u, &processed, &sent);
     (void)mesh_node_control_runtime_poll_v1(
         &server_runtime, 4u, 4u, &processed, &sent);
-    check_int_eq(mesh_node_control_runtime_get_stats_v1(
+    check_equal(mesh_node_control_runtime_get_stats_v1(
                      &server_runtime, &server_stats),
                  MESH_CONTROL_OK);
-    check_int_eq(mesh_node_control_client_runtime_get_stats_v1(
+    check_equal(mesh_node_control_client_runtime_get_stats_v1(
                      &client_runtime, &client_stats),
                  MESH_CONTROL_OK);
     if (server_stats.owner.retained_operations == 0u &&
         client_stats.outbound.pending == 0u)
       break;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
-  check_size_eq(server_stats.owner.retained_operations, 0u);
-  check_uint_eq(server_stats.owner.results_acked, 1u);
-  check_size_eq(client_stats.client.retained_operations, 0u);
-  check_uint_eq(client_stats.client.results_acked, 1u);
+  check_equal(server_stats.owner.retained_operations, 0u);
+  check_equal(server_stats.owner.results_acked, 1u);
+  check_equal(client_stats.client.retained_operations, 0u);
+  check_equal(client_stats.client.results_acked, 1u);
 
-  check_int_eq(mesh_node_control_client_runtime_begin_drain_v1(
+  check_equal(mesh_node_control_client_runtime_begin_drain_v1(
                    &client_runtime),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_runtime_begin_drain_v1(&server_runtime),
+  check_equal(mesh_node_control_runtime_begin_drain_v1(&server_runtime),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_client_runtime_stop_v1(&client_runtime),
+  check_equal(mesh_node_control_client_runtime_stop_v1(&client_runtime),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_runtime_stop_v1(&server_runtime),
+  check_equal(mesh_node_control_runtime_stop_v1(&server_runtime),
                MESH_CONTROL_OK);
   mesh_node_control_client_runtime_destroy_v1(&client_runtime);
   mesh_node_control_runtime_destroy_v1(&server_runtime);
@@ -1247,10 +1245,10 @@ static void test_reconciler_drives_flowmq_prestaged_function(void) {
   const mesh_control_state_config_v1_t state_config = {
       4u, 4u, 16u, 500u, 1024u, 4096u};
   unsigned short port = test_port();
-  flowmq_coronet_tls_server_config_t server_tls;
-  flowmq_coronet_tls_client_config_t client_tls;
-  flowmq_router_endpoint_config_t server_endpoint;
-  flowmq_connect_endpoint_config_t client_endpoint;
+  flowmq_tls_server_config_t server_tls;
+  flowmq_tls_client_config_t client_tls;
+  mesh_node_ipc_flowmq_bind_config_v1_t server_endpoint;
+  mesh_node_ipc_flowmq_connect_config_v1_t client_endpoint;
   mesh_node_control_runtime_v1_t server_runtime;
   mesh_node_control_runtime_config_v1_t server_config_v1;
   mesh_node_control_flowmq_provider_v1_t provider;
@@ -1271,7 +1269,7 @@ static void test_reconciler_drives_flowmq_prestaged_function(void) {
   int attempt;
   int operation_succeeded = 0;
 
-  check_int_gt((int)port, 0);
+  check_true((int)port > 0);
   configure_tls(&server_tls, &client_tls);
   server_config(&server_endpoint, port, &server_tls);
   client_config(&client_endpoint, port, &client_tls);
@@ -1317,10 +1315,10 @@ static void test_reconciler_drives_flowmq_prestaged_function(void) {
   provider_config.response_budget = 4u;
   provider_config.send_budget = 4u;
 
-  check_int_eq(mesh_node_control_runtime_init_v1(
+  check_equal(mesh_node_control_runtime_init_v1(
                    &server_runtime, &server_config_v1),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_flowmq_provider_init_v1(
+  check_equal(mesh_node_control_flowmq_provider_init_v1(
                    &provider, &provider_config),
                MESH_CONTROL_OK);
   descriptor = mesh_node_control_flowmq_provider_descriptor_v1(&provider);
@@ -1329,14 +1327,14 @@ static void test_reconciler_drives_flowmq_prestaged_function(void) {
   reconciler_config.providers = descriptor;
   reconciler_config.provider_count = 1u;
   reconciler_config.inflight_capacity = 1u;
-  check_int_eq(mesh_control_state_init_v1(&state, &state_config),
+  check_equal(mesh_control_state_init_v1(&state, &state_config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_reconciler_init_v1(
+  check_equal(mesh_control_reconciler_init_v1(
                    &reconciler, &reconciler_config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_runtime_start_v1(&server_runtime),
+  check_equal(mesh_node_control_runtime_start_v1(&server_runtime),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_flowmq_provider_start_v1(&provider),
+  check_equal(mesh_node_control_flowmq_provider_start_v1(&provider),
                MESH_CONTROL_OK);
 
   memset(&spec, 0, sizeof(spec));
@@ -1358,7 +1356,7 @@ static void test_reconciler_drives_flowmq_prestaged_function(void) {
   spec.limits.output_bytes = 1024u;
   spec.limits.concurrency = 1u;
   spec.limits.host_calls = 1u;
-  check_int_eq(mesh_control_function_document_encode_v1(
+  check_equal(mesh_control_function_document_encode_v1(
                    &spec, document, sizeof(document), &document_size),
                MESH_CONTROL_OK);
   memset(&envelope, 0, sizeof(envelope));
@@ -1378,11 +1376,11 @@ static void test_reconciler_drives_flowmq_prestaged_function(void) {
   envelope.expires_at_ms = 5000u;
   envelope.payload_digest[0] = 0x43u;
   envelope.payload_size = document_size;
-  check_int_eq(mesh_control_state_submit_document_v1(
+  check_equal(mesh_control_state_submit_document_v1(
                    &state, &envelope, MESH_CONTROL_DESIRED_APPLY,
                    document, document_size, 1100u, &operation),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_control_reconciler_enqueue_v1(
+  check_equal(mesh_control_reconciler_enqueue_v1(
                    &reconciler, &operation, document, document_size),
                MESH_CONTROL_OK);
 
@@ -1403,25 +1401,25 @@ static void test_reconciler_drives_flowmq_prestaged_function(void) {
         operation.state == MESH_CONTROL_OPERATION_SUCCEEDED)
       operation_succeeded = 1;
     if (!operation_succeeded)
-      turbo_sleep_ms(TEST_WAIT_STEP_MS);
+      sleep_ms(TEST_WAIT_STEP_MS);
   }
   check_true(operation_succeeded);
-  check_uint_eq(operation.state, MESH_CONTROL_OPERATION_SUCCEEDED);
-  check_int_eq(mesh_control_state_get_resource_v1(
+  check_equal(operation.state, MESH_CONTROL_OPERATION_SUCCEEDED);
+  check_equal(mesh_control_state_get_resource_v1(
                    &state, MESH_CONTROL_RESOURCE_FUNCTION,
                    spec.function_id, &status),
                MESH_CONTROL_OK);
-  check_uint_eq(status.observed_presence, MESH_CONTROL_PRESENCE_PRESENT);
-  check_uint_eq(status.observed_epoch, 1u);
-  check_mem_eq(status.observed_digest, envelope.payload_digest,
+  check_equal(status.observed_presence, MESH_CONTROL_PRESENCE_PRESENT);
+  check_equal(status.observed_epoch, 1u);
+  check_equal(status.observed_digest, envelope.payload_digest,
                sizeof(status.observed_digest));
-  check_int_eq(mesh_control_reconciler_get_stats_v1(
+  check_equal(mesh_control_reconciler_get_stats_v1(
                    &reconciler, &reconciler_stats),
                MESH_CONTROL_OK);
-  check_uint_eq(reconciler_stats.started, 1u);
-  check_uint_eq(reconciler_stats.succeeded, 1u);
-  check_size_eq(reconciler_stats.inflight, 0u);
-  check_size_eq(executor.calls, 1u);
+  check_equal(reconciler_stats.started, 1u);
+  check_equal(reconciler_stats.succeeded, 1u);
+  check_equal(reconciler_stats.inflight, 0u);
+  check_equal(executor.calls, 1u);
 
   for (attempt = 0; attempt < TEST_WAIT_ATTEMPTS; ++attempt) {
     size_t processed = 0u;
@@ -1430,27 +1428,27 @@ static void test_reconciler_drives_flowmq_prestaged_function(void) {
     (void)mesh_node_control_flowmq_provider_poll_v1(&provider, &progress);
     (void)mesh_node_control_runtime_poll_v1(
         &server_runtime, 4u, 4u, &processed, &sent);
-    check_int_eq(mesh_node_control_runtime_get_stats_v1(
+    check_equal(mesh_node_control_runtime_get_stats_v1(
                      &server_runtime, &server_stats),
                  MESH_CONTROL_OK);
     if (server_stats.owner.retained_operations == 0u)
       break;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
-  check_size_eq(server_stats.owner.retained_operations, 0u);
-  check_uint_eq(server_stats.owner.results_acked, 1u);
-  check_uint_eq(provider.applied_epoch, 1u);
+  check_equal(server_stats.owner.retained_operations, 0u);
+  check_equal(server_stats.owner.results_acked, 1u);
+  check_equal(provider.applied_epoch, 1u);
 
-  check_int_eq(mesh_control_reconciler_close_v1(&reconciler),
+  check_equal(mesh_control_reconciler_close_v1(&reconciler),
                MESH_CONTROL_OK);
   for (attempt = 0; attempt < TEST_WAIT_ATTEMPTS &&
                     !mesh_control_reconciler_is_drained_v1(&reconciler);
        ++attempt)
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   check_true(mesh_control_reconciler_is_drained_v1(&reconciler));
-  check_int_eq(mesh_node_control_runtime_begin_drain_v1(&server_runtime),
+  check_equal(mesh_node_control_runtime_begin_drain_v1(&server_runtime),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_runtime_stop_v1(&server_runtime),
+  check_equal(mesh_node_control_runtime_stop_v1(&server_runtime),
                MESH_CONTROL_OK);
   mesh_control_reconciler_destroy_v1(&reconciler);
   mesh_control_state_destroy_v1(&state);
@@ -1474,7 +1472,7 @@ static int network_provider_poll_completion(
       return 0;
     (void)mesh_node_network_control_service_poll_v1(
         service, &processed, &sent);
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
   return 0;
 }
@@ -1496,7 +1494,7 @@ static int network_provider_poll_until_acked(
             MESH_CONTROL_OK &&
         stats.runtime.owner.retained_operations == 0u)
       return 1;
-    turbo_sleep_ms(TEST_WAIT_STEP_MS);
+    sleep_ms(TEST_WAIT_STEP_MS);
   }
   return 0;
 }
@@ -1504,10 +1502,10 @@ static int network_provider_poll_until_acked(
 static void test_network_control_service_applies_and_drains_network(void) {
   static const char network_id[] = "flowmq-network-control-service";
   unsigned short port = test_port();
-  flowmq_coronet_tls_server_config_t server_tls;
-  flowmq_coronet_tls_client_config_t client_tls;
-  flowmq_router_endpoint_config_t server_endpoint;
-  flowmq_connect_endpoint_config_t client_endpoint;
+  flowmq_tls_server_config_t server_tls;
+  flowmq_tls_client_config_t client_tls;
+  mesh_node_ipc_flowmq_bind_config_v1_t server_endpoint;
+  mesh_node_ipc_flowmq_connect_config_v1_t client_endpoint;
   mesh_fabric_config_v2_t fabric_config;
   mesh_fabric_t *fabric = NULL;
   mesh_network_issuer_v1_t issuer;
@@ -1528,17 +1526,17 @@ static void test_network_control_service_applies_and_drains_network(void) {
   const char *allowed_nodes[1];
 
   memset(&completion, 0, sizeof(completion));
-  check_int_gt((int)port, 0);
+  check_true((int)port > 0);
   configure_tls(&server_tls, &client_tls);
   server_config(&server_endpoint, port, &server_tls);
   client_config(&client_endpoint, port, &client_tls);
   memset(node_private, 0x44, sizeof(node_private));
-  check_int_eq(P2P_OK,
+  check_equal(P2P_OK,
                p2p_public_key_from_private_key(node_private, node_public));
   bytes_to_hex_32(node_public, node_public_hex);
   allowed_nodes[0] = node_public_hex;
-  check_int_eq(TURBO_CRYPTO_OK,
-               turbo_crypto_sha256(network_id, strlen(network_id), mesh_id));
+  check_equal(SALTS_CRYPTO_OK,
+               salts_crypto_sha256(network_id, strlen(network_id), mesh_id));
   memset(&issuer, 0, sizeof(issuer));
   memset(issuer.key_id, 0x61, sizeof(issuer.key_id));
   memcpy(issuer.public_key, TEST_NETWORK_ISSUER_PUBLIC_KEY,
@@ -1555,7 +1553,7 @@ static void test_network_control_service_applies_and_drains_network(void) {
   fabric_config.underlay.peer_allow_node_id_count = 1u;
   fabric_config.trusted_issuers = &issuer;
   fabric_config.trusted_issuer_count = 1u;
-  check_int_eq(MESH_OK, mesh_fabric_create_v2(&fabric_config, &fabric));
+  check_equal(MESH_OK, mesh_fabric_create_v2(&fabric_config, &fabric));
 
   memset(&service, 0, sizeof(service));
   memset(&service_config, 0, sizeof(service_config));
@@ -1596,22 +1594,22 @@ static void test_network_control_service_applies_and_drains_network(void) {
   provider_config.response_budget = 4u;
   provider_config.send_budget = 4u;
 
-  check_int_eq(mesh_node_network_control_service_init_v1(
+  check_equal(mesh_node_network_control_service_init_v1(
                    &service, &service_config),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_flowmq_network_provider_init_v1(
+  check_equal(mesh_node_control_flowmq_network_provider_init_v1(
                    &provider, &provider_config),
                MESH_CONTROL_OK);
   descriptor = mesh_node_control_flowmq_network_provider_descriptor_v1(
       &provider);
   check_not_null(descriptor);
-  check_int_eq(mesh_node_network_control_service_start_v1(&service),
+  check_equal(mesh_node_network_control_service_start_v1(&service),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_control_flowmq_network_provider_start_v1(&provider),
+  check_equal(mesh_node_control_flowmq_network_provider_start_v1(&provider),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_network_control_service_destroy_v1(&service),
+  check_equal(mesh_node_network_control_service_destroy_v1(&service),
                MESH_CONTROL_INVALID_STATE);
-  check_int_eq(mesh_node_network_control_service_stop_v1(&service),
+  check_equal(mesh_node_network_control_service_stop_v1(&service),
                MESH_CONTROL_INVALID_STATE);
 
   make_flowmq_network_intent(&intent, mesh_id, node_public, &issuer,
@@ -1626,46 +1624,46 @@ static void test_network_control_service_applies_and_drains_network(void) {
          sizeof(request.operation.resource_id));
   request.document = intent.wire;
   request.document_size = intent.wire_size;
-  check_int_eq(TURBO_CRYPTO_OK,
-               turbo_crypto_sha256(request.document, request.document_size,
+  check_equal(SALTS_CRYPTO_OK,
+               salts_crypto_sha256(request.document, request.document_size,
                                    request.operation.desired_digest));
-  check_int_eq(descriptor->ops.try_start(descriptor->context, &request),
+  check_equal(descriptor->ops.try_start(descriptor->context, &request),
                MESH_CONTROL_OK);
 
   check_true(network_provider_poll_completion(&service, descriptor,
                                               &completion));
-  check_mem_eq(completion.operation_id, request.operation.operation_id,
+  check_equal(completion.operation_id, request.operation.operation_id,
                sizeof(completion.operation_id));
-  check_uint_eq(completion.state,
+  check_equal(completion.state,
                 MESH_CONTROL_NETWORK_PROVIDER_COMPLETED);
-  check_int_eq(mesh_node_network_control_service_get_stats_v1(
+  check_equal(mesh_node_network_control_service_get_stats_v1(
                    &service, &service_stats),
                MESH_CONTROL_OK);
-  check_size_eq(service_stats.owned_networks, 1u);
-  check_size_eq(service_stats.fabric.attached_networks, 1u);
+  check_equal(service_stats.owned_networks, 1u);
+  check_equal(service_stats.fabric.attached_networks, 1u);
 
-  check_int_eq(descriptor->ops.ack_completion(
+  check_equal(descriptor->ops.ack_completion(
                    descriptor->context, request.operation.operation_id),
                MESH_CONTROL_OK);
   check_true(network_provider_poll_until_acked(&service, &provider));
 
   request.operation.request_id[0] = 0x7au;
   request.operation.operation_id[0] = 0x7bu;
-  check_int_eq(descriptor->ops.try_start(descriptor->context, &request),
+  check_equal(descriptor->ops.try_start(descriptor->context, &request),
                MESH_CONTROL_OK);
   memset(&completion, 0, sizeof(completion));
   check_true(network_provider_poll_completion(&service, descriptor,
                                               &completion));
-  check_uint_eq(completion.state,
+  check_equal(completion.state,
                 MESH_CONTROL_NETWORK_PROVIDER_COMPLETED);
-  check_int_eq(descriptor->ops.ack_completion(
+  check_equal(descriptor->ops.ack_completion(
                    descriptor->context, request.operation.operation_id),
                MESH_CONTROL_OK);
   check_true(network_provider_poll_until_acked(&service, &provider));
-  check_int_eq(mesh_node_network_control_service_get_stats_v1(
+  check_equal(mesh_node_network_control_service_get_stats_v1(
                    &service, &service_stats),
                MESH_CONTROL_OK);
-  check_size_eq(service_stats.owned_networks, 1u);
+  check_equal(service_stats.owned_networks, 1u);
 
   make_flowmq_network_intent(&second_intent, mesh_id, node_public, &issuer,
                              0x61u, "flowmq-backup");
@@ -1679,24 +1677,24 @@ static void test_network_control_service_applies_and_drains_network(void) {
          sizeof(request.operation.resource_id));
   request.document = second_intent.wire;
   request.document_size = second_intent.wire_size;
-  check_int_eq(TURBO_CRYPTO_OK,
-               turbo_crypto_sha256(request.document, request.document_size,
+  check_equal(SALTS_CRYPTO_OK,
+               salts_crypto_sha256(request.document, request.document_size,
                                    request.operation.desired_digest));
-  check_int_eq(descriptor->ops.try_start(descriptor->context, &request),
+  check_equal(descriptor->ops.try_start(descriptor->context, &request),
                MESH_CONTROL_OK);
   memset(&completion, 0, sizeof(completion));
   check_true(network_provider_poll_completion(&service, descriptor,
                                               &completion));
-  check_mem_eq(completion.operation_id, request.operation.operation_id,
+  check_equal(completion.operation_id, request.operation.operation_id,
                sizeof(completion.operation_id));
-  check_uint_eq(completion.state,
+  check_equal(completion.state,
                 MESH_CONTROL_NETWORK_PROVIDER_COMPLETED);
-  check_int_eq(mesh_node_network_control_service_get_stats_v1(
+  check_equal(mesh_node_network_control_service_get_stats_v1(
                    &service, &service_stats),
                MESH_CONTROL_OK);
-  check_size_eq(service_stats.owned_networks, 2u);
-  check_size_eq(service_stats.fabric.attached_networks, 2u);
-  check_int_eq(descriptor->ops.ack_completion(
+  check_equal(service_stats.owned_networks, 2u);
+  check_equal(service_stats.fabric.attached_networks, 2u);
+  check_equal(descriptor->ops.ack_completion(
                    descriptor->context, request.operation.operation_id),
                MESH_CONTROL_OK);
   check_true(network_provider_poll_until_acked(&service, &provider));
@@ -1710,44 +1708,44 @@ static void test_network_control_service_applies_and_drains_network(void) {
   request.precondition_epoch = 1u;
   memcpy(request.operation.resource_id, intent.resource_id,
          sizeof(request.operation.resource_id));
-  check_int_eq(descriptor->ops.try_start(descriptor->context, &request),
+  check_equal(descriptor->ops.try_start(descriptor->context, &request),
                MESH_CONTROL_OK);
   memset(&completion, 0, sizeof(completion));
   check_true(network_provider_poll_completion(&service, descriptor,
                                               &completion));
-  check_mem_eq(completion.operation_id, request.operation.operation_id,
+  check_equal(completion.operation_id, request.operation.operation_id,
                sizeof(completion.operation_id));
-  check_uint_eq(completion.state,
+  check_equal(completion.state,
                 MESH_CONTROL_NETWORK_PROVIDER_COMPLETED);
-  check_int_eq(mesh_node_network_control_service_get_stats_v1(
+  check_equal(mesh_node_network_control_service_get_stats_v1(
                    &service, &service_stats),
                MESH_CONTROL_OK);
-  check_size_eq(service_stats.owned_networks, 1u);
-  check_size_eq(service_stats.fabric.attached_networks, 1u);
-  check_mem_eq(service.reconciler.records[0].resource_id,
+  check_equal(service_stats.owned_networks, 1u);
+  check_equal(service_stats.fabric.attached_networks, 1u);
+  check_equal(service.reconciler.records[0].resource_id,
                second_intent.resource_id,
                sizeof(second_intent.resource_id));
 
-  check_int_eq(mesh_node_network_control_service_begin_drain_v1(&service),
+  check_equal(mesh_node_network_control_service_begin_drain_v1(&service),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_network_control_service_stop_v1(&service),
+  check_equal(mesh_node_network_control_service_stop_v1(&service),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
-  check_int_eq(descriptor->ops.ack_completion(
+  check_equal(descriptor->ops.ack_completion(
                    descriptor->context, request.operation.operation_id),
                MESH_CONTROL_OK);
   check_true(network_provider_poll_until_acked(&service, &provider));
   descriptor->ops.close(descriptor->context);
   check_true(descriptor->ops.is_drained(descriptor->context));
-  check_int_eq(mesh_node_network_control_service_stop_v1(&service),
+  check_equal(mesh_node_network_control_service_stop_v1(&service),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_network_control_service_get_stats_v1(
+  check_equal(mesh_node_network_control_service_get_stats_v1(
                    &service, &service_stats),
                MESH_CONTROL_OK);
-  check_uint_eq(service_stats.lifecycle,
+  check_equal(service_stats.lifecycle,
                 MESH_NODE_NETWORK_CONTROL_STOPPED_V1);
-  check_size_eq(service_stats.owned_networks, 0u);
-  check_size_eq(service_stats.fabric.attached_networks, 0u);
-  check_int_eq(mesh_node_network_control_service_destroy_v1(&service),
+  check_equal(service_stats.owned_networks, 0u);
+  check_equal(service_stats.fabric.attached_networks, 0u);
+  check_equal(mesh_node_network_control_service_destroy_v1(&service),
                MESH_CONTROL_OK);
   mesh_node_control_flowmq_network_provider_destroy_v1(&provider);
   mesh_fabric_destroy_v2(fabric);
@@ -1763,7 +1761,6 @@ static void test_meshd_network_control_owns_one_compatible_underlay(void) {
   uint8_t node_private[32];
   char hex[65];
 
-  check_int_eq(flowmq_coronet_tls_require_tls13(), TURBO_OK);
   mesh_node_config_init(&node_config);
   node_config.network_control_enabled = 1;
   snprintf(node_config.identity_private_key_file,
@@ -1792,8 +1789,8 @@ static void test_meshd_network_control_owns_one_compatible_underlay(void) {
            "issuer.pub");
 
   memset(&config, 0, sizeof(config));
-  check_int_eq(TURBO_CRYPTO_OK,
-               turbo_crypto_sha256(network_id, strlen(network_id),
+  check_equal(SALTS_CRYPTO_OK,
+               salts_crypto_sha256(network_id, strlen(network_id),
                                    config.mesh_id));
   bytes_to_hex_32(config.mesh_id, hex);
   snprintf(node_config.network_control_mesh_id_hex,
@@ -1811,7 +1808,7 @@ static void test_meshd_network_control_owns_one_compatible_underlay(void) {
          sizeof(config.issuer_public_key));
   memset(config.sender_incarnation, 0x51,
          sizeof(config.sender_incarnation));
-  check_int_eq(mesh_node_config_validate(&node_config), 0);
+  check_equal(mesh_node_config_validate(&node_config), 0);
 
   memset(node_private, 0x44, sizeof(node_private));
   mesh_config_init(&underlay);
@@ -1826,17 +1823,17 @@ static void test_meshd_network_control_owns_one_compatible_underlay(void) {
 
   memset(&runtime, 0, sizeof(runtime));
   config.mesh_id[0] ^= 0xffu;
-  check_int_eq(meshd_network_control_init(&runtime, &config), -1);
+  check_equal(meshd_network_control_init(&runtime, &config), -1);
   check_null(runtime.fabric);
   config.mesh_id[0] ^= 0xffu;
-  check_int_eq(meshd_network_control_init(&runtime, &config), 0);
+  check_equal(meshd_network_control_init(&runtime, &config), 0);
   check_not_null(meshd_network_control_borrow_underlay(&runtime));
   memset(&stats, 0, sizeof(stats));
-  check_int_eq(mesh_node_network_control_service_get_stats_v1(
+  check_equal(mesh_node_network_control_service_get_stats_v1(
                    &runtime.service, &stats),
                MESH_CONTROL_OK);
-  check_uint_eq(stats.lifecycle, MESH_NODE_NETWORK_CONTROL_READY_V1);
-  check_size_eq(stats.fabric.attached_networks, 0u);
+  check_equal(stats.lifecycle, MESH_NODE_NETWORK_CONTROL_READY_V1);
+  check_equal(stats.fabric.attached_networks, 0u);
   meshd_network_control_destroy(&runtime);
   check_null(runtime.fabric);
 }

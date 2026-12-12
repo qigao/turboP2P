@@ -1,0 +1,525 @@
+{
+  "targets": {
+    "m3_chunk_store": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_store.c"
+        ]
+      }
+    },
+    "m3_chunk_capability": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_store",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_capability.c"
+        ]
+      }
+    },
+    "m3_chunk_receipt": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_capability",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_receipt.c"
+        ]
+      }
+    },
+    "m3_chunk_replay": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_capability"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_replay.c"
+        ]
+      }
+    },
+    "m3_chunk_replay_store": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_replay",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_replay_store.c"
+        ]
+      }
+    },
+    "m3_chunk_access_store": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_capability"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_access_store.c"
+        ]
+      }
+    },
+    "m3_chunk_read_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_access_store",
+          "m3_chunk_replay"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_read_service.c"
+        ]
+      }
+    },
+    "m3_store_node": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_read_service",
+          "m3_chunk_receipt"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_store_node.c"
+        ]
+      }
+    },
+    "m3_object_manifest": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_store"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_object_manifest.c"
+        ]
+      }
+    },
+    "m3_namespace_local_store": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_object_manifest",
+          "m3_chunk_capability"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_namespace_local_store.c"
+        ]
+      }
+    },
+    "m3_gateway_sigv4": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_gateway_sigv4.c"
+        ]
+      }
+    },
+    "m3_gateway_datapane": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_store_node",
+          "m3_object_manifest"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_gateway_datapane.c"
+        ]
+      }
+    },
+    "m3_repair": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_gateway_datapane",
+          "m3_object_manifest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_repair.c"
+        ]
+      }
+    },
+    "mesh_media_index": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_object_manifest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_media_index.c"
+        ]
+      }
+    },
+    "mesh_media_playlist": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_media_index"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_media_playlist.c"
+        ]
+      }
+    },
+    "mesh_release": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_object_manifest"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_release.c"
+        ]
+      }
+    },
+    "m3_gateway": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "defines": {
+          "TURBO_P2P_M3_RAFT_ENABLED": "1"
+        },
+        "deps": [
+          "m3_chunk_store",
+          "m3_gateway_datapane",
+          "m3_gateway_sigv4",
+          "m3_namespace_local_store",
+          "m3_gateway_raft",
+          "m3_raft_node",
+          "chttp_app",
+          "chttp_server",
+          "cmeta_cmeta",
+          "cmeta_ace",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "m3_repair",
+          "mesh_media_index",
+          "mesh_media_playlist",
+          "mesh_release",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_gateway.c"
+        ]
+      }
+    },
+    "m3_chunk_fetch_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "defines": {
+          "M3_CHUNK_FETCH_WITH_P2P": "1"
+        },
+        "deps": [
+          "m3_chunk_store",
+          "p2p",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_fetch_service.c"
+        ]
+      }
+    },
+    "m3_object_download_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_fetch_service",
+          "m3_object_manifest",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_object_download_service.c"
+        ]
+      }
+    },
+    "m3_object_resolver": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_chunk_capability",
+          "m3_object_download_service",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_object_resolver.c"
+        ]
+      }
+    },
+    "mesh_sync_engine": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_object_manifest",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_sync_engine.c"
+        ]
+      }
+    },
+    "m3_chunk_mesh": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_store_node",
+          "p2p",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_chunk_mesh.c"
+        ]
+      }
+    },
+    "m3_namespace_raft_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_namespace_local_store",
+          "turboraft_service"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_namespace_raft_adapter.c"
+        ]
+      }
+    },
+    "m3_gateway_raft": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_namespace_raft_adapter",
+          "turboraft_service",
+          "turboraft_wal_storage"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_gateway_raft.c"
+        ]
+      }
+    },
+    "m3_raft_node": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "m3_gateway_raft",
+          "turboraft_cnet",
+          "turboraft_core"
+        ]
+      },
+      "private": {
+        "deps": [
+          "cnet",
+          "native_io",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3_raft_node.c"
+        ]
+      }
+    }
+  }
+}

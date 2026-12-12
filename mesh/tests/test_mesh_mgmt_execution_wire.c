@@ -102,14 +102,14 @@ static void test_feature_authorization_is_additive(void) {
   memset(&session, 0, sizeof(session));
   session.state = MESH_MGMT_SESSION_ESTABLISHED;
   session.negotiated.features = MESH_MGMT_FEATURE_TARGETED_RPC;
-  check_int_eq(mesh_mgmt_session_authorize_kind_v1(
+  check_equal(mesh_mgmt_session_authorize_kind_v1(
                    &session, MESH_MGMT_KIND_COMMAND_REQUEST),
                MESH_MGMT_SESSION_OK);
-  check_int_eq(mesh_mgmt_session_authorize_feature_v1(
+  check_equal(mesh_mgmt_session_authorize_feature_v1(
                    &session, MESH_MGMT_FEATURE_NODE_EXECUTION),
                MESH_MGMT_SESSION_UNSUPPORTED_FEATURE);
   session.negotiated.features |= MESH_MGMT_FEATURE_NODE_EXECUTION;
-  check_int_eq(mesh_mgmt_session_authorize_feature_v1(
+  check_equal(mesh_mgmt_session_authorize_feature_v1(
                    &session, MESH_MGMT_FEATURE_NODE_EXECUTION),
                MESH_MGMT_SESSION_OK);
 }
@@ -125,32 +125,32 @@ static void test_signed_grant_and_request_round_trip(void) {
   size_t payload_size = 0u;
 
   make_grant(&grant);
-  check_int_eq(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
+  check_equal(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
                MESH_MGMT_EXECUTION_WIRE_OK);
   make_request(&grant, &request);
-  check_int_eq(mesh_mgmt_execution_command_request_encode_v1(
+  check_equal(mesh_mgmt_execution_command_request_encode_v1(
                    &grant, &request, payload, sizeof(payload), &payload_size),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_int_eq(mesh_mgmt_execution_command_request_decode_v1(
+  check_equal(mesh_mgmt_execution_command_request_decode_v1(
                    payload, payload_size, &decoded_grant, &decoded_request),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_int_eq(mesh_mgmt_execution_grant_verify_v1(
+  check_equal(mesh_mgmt_execution_grant_verify_v1(
                    &decoded_grant, grant.issuer_key, 200u),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_int_eq(mesh_mgmt_execution_request_digest_v1(&request,
+  check_equal(mesh_mgmt_execution_request_digest_v1(&request,
                                                      original_digest),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_int_eq(mesh_mgmt_execution_request_digest_v1(&decoded_request,
+  check_equal(mesh_mgmt_execution_request_digest_v1(&decoded_request,
                                                      decoded_digest),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_mem_eq(original_digest, decoded_digest, sizeof(original_digest));
+  check_equal(original_digest, decoded_digest, sizeof(original_digest));
 
   decoded_grant.signature[0] ^= 1u;
-  check_int_eq(mesh_mgmt_execution_grant_verify_v1(
+  check_equal(mesh_mgmt_execution_grant_verify_v1(
                    &decoded_grant, grant.issuer_key, 200u),
                MESH_MGMT_EXECUTION_WIRE_AUTH_FAILED);
   payload[0] ^= 1u;
-  check_int_eq(mesh_mgmt_execution_command_request_decode_v1(
+  check_equal(mesh_mgmt_execution_command_request_decode_v1(
                    payload, payload_size, &decoded_grant, &decoded_request),
                MESH_MGMT_EXECUTION_WIRE_INVALID_SCHEMA);
 }
@@ -167,7 +167,7 @@ static void test_v2_request_round_trips_lease_fencing_proof(void) {
   size_t payload_size = 0u;
 
   make_grant(&grant);
-  check_int_eq(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
+  check_equal(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
                MESH_MGMT_EXECUTION_WIRE_OK);
   make_request(&grant, &request);
   memset(&proof, 0, sizeof(proof));
@@ -176,27 +176,27 @@ static void test_v2_request_round_trips_lease_fencing_proof(void) {
   proof.quorum_read_index = 43u;
   proof.lease_expires_at_ms = request.deadline_ms - 1u;
 
-  check_int_eq(mesh_mgmt_execution_command_request_encode_v2(
+  check_equal(mesh_mgmt_execution_command_request_encode_v2(
                    &grant, &request, &proof, payload, sizeof(payload),
                    &payload_size),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_int_eq(mesh_mgmt_execution_command_request_decode_compatible_v2(
+  check_equal(mesh_mgmt_execution_command_request_decode_compatible_v2(
                    payload, payload_size, &decoded_grant, &decoded_request,
                    &version, &decoded_proof),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_uint_eq(version, MESH_MGMT_EXECUTION_COMMAND_VERSION_V2);
-  check_uint_eq(decoded_proof.fencing_token, proof.fencing_token);
-  check_uint_eq(decoded_proof.worker_generation, proof.worker_generation);
-  check_uint_eq(decoded_proof.quorum_read_index, proof.quorum_read_index);
-  check_uint_eq(decoded_proof.lease_expires_at_ms, proof.lease_expires_at_ms);
-  check_mem_eq(decoded_request.command_id, request.command_id,
+  check_equal(version, MESH_MGMT_EXECUTION_COMMAND_VERSION_V2);
+  check_equal(decoded_proof.fencing_token, proof.fencing_token);
+  check_equal(decoded_proof.worker_generation, proof.worker_generation);
+  check_equal(decoded_proof.quorum_read_index, proof.quorum_read_index);
+  check_equal(decoded_proof.lease_expires_at_ms, proof.lease_expires_at_ms);
+  check_equal(decoded_request.command_id, request.command_id,
                sizeof(request.command_id));
-  check_int_eq(mesh_mgmt_execution_command_request_decode_v1(
+  check_equal(mesh_mgmt_execution_command_request_decode_v1(
                    payload, payload_size, &decoded_grant, &decoded_request),
                MESH_MGMT_EXECUTION_WIRE_INVALID_SCHEMA);
 
   proof.quorum_read_index = proof.fencing_token - 1u;
-  check_int_eq(mesh_mgmt_execution_command_request_encode_v2(
+  check_equal(mesh_mgmt_execution_command_request_encode_v2(
                    &grant, &request, &proof, payload, sizeof(payload),
                    &payload_size),
                MESH_MGMT_EXECUTION_WIRE_INVALID_ARG);
@@ -209,21 +209,21 @@ static void test_signed_result_round_trip(void) {
   size_t payload_size = 0u;
 
   make_result(&result);
-  check_int_eq(mesh_mgmt_execution_result_sign_v1(&result,
+  check_equal(mesh_mgmt_execution_result_sign_v1(&result,
                                                   issuer_private_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
-  check_int_eq(mesh_mgmt_execution_command_result_encode_v1(
+  check_equal(mesh_mgmt_execution_command_result_encode_v1(
                    &result, payload, sizeof(payload), &payload_size),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_size_eq(payload_size, MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1);
-  check_int_eq(mesh_mgmt_execution_command_result_decode_v1(
+  check_equal(payload_size, MESH_MGMT_EXECUTION_COMMAND_RESULT_SIZE_V1);
+  check_equal(mesh_mgmt_execution_command_result_decode_v1(
                    payload, payload_size, &decoded),
                MESH_MGMT_EXECUTION_WIRE_OK);
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(
+  check_equal(mesh_mgmt_execution_result_verify_v1(
                    &decoded, result.signer_public_key),
                MESH_MGMT_EXECUTION_RESULT_OK);
   decoded.finished_at_ms++;
-  check_int_eq(mesh_mgmt_execution_result_verify_v1(
+  check_equal(mesh_mgmt_execution_result_verify_v1(
                    &decoded, result.signer_public_key),
                MESH_MGMT_EXECUTION_RESULT_AUTH_FAILED);
 }
@@ -236,10 +236,10 @@ static void test_shadow_validator_requires_feature_subject_and_issuer(void) {
   size_t payload_size = 0u;
 
   make_grant(&grant);
-  check_int_eq(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
+  check_equal(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
                MESH_MGMT_EXECUTION_WIRE_OK);
   make_request(&grant, &request);
-  check_int_eq(mesh_mgmt_execution_command_request_encode_v1(
+  check_equal(mesh_mgmt_execution_command_request_encode_v1(
                    &grant, &request, payload, sizeof(payload), &payload_size),
                MESH_MGMT_EXECUTION_WIRE_OK);
 
@@ -256,29 +256,29 @@ static void test_shadow_validator_requires_feature_subject_and_issuer(void) {
          grant.subject_principal, sizeof(grant.subject_principal));
   dispatcher.session.remote_certificate.roles = MESH_MGMT_ROLE_OPERATOR;
 
-  check_int_eq(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
+  check_equal(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
                    &dispatcher, payload, payload_size, 200u),
                MESH_MGMT_DISPATCH_OK);
   dispatcher.session.negotiated.features &=
       ~MESH_MGMT_FEATURE_NODE_EXECUTION;
-  check_int_eq(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
+  check_equal(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
                    &dispatcher, payload, payload_size, 200u),
                MESH_MGMT_DISPATCH_UNSUPPORTED_FEATURE);
   dispatcher.session.negotiated.features |=
       MESH_MGMT_FEATURE_NODE_EXECUTION;
   dispatcher.node_execution_grant_issuer_key[0] ^= 1u;
-  check_int_eq(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
+  check_equal(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
                    &dispatcher, payload, payload_size, 200u),
                MESH_MGMT_DISPATCH_AUTH_FAILED);
   memcpy(dispatcher.node_execution_grant_issuer_key, grant.issuer_key,
          sizeof(dispatcher.node_execution_grant_issuer_key));
   dispatcher.session.remote_certificate.management_key[0] ^= 1u;
-  check_int_eq(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
+  check_equal(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
                    &dispatcher, payload, payload_size, 200u),
                MESH_MGMT_DISPATCH_AUTH_FAILED);
   memcpy(dispatcher.session.remote_certificate.management_key,
          grant.subject_principal, sizeof(grant.subject_principal));
-  check_int_eq(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
+  check_equal(mesh_mgmt_dispatcher_validate_node_execution_shadow_v1(
                    &dispatcher, payload, payload_size, grant.expires_at_ms),
                MESH_MGMT_DISPATCH_EXPIRED);
 }
@@ -298,14 +298,14 @@ static void test_outbound_shadow_binds_signed_origin_and_remote_target(void) {
   size_t frame_size = 0u;
 
   make_grant(&grant);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(
+  check_equal(mesh_mgmt_ed25519_public_from_private(
                    issuer_private_key, subject_key),
                MESH_MGMT_CRYPTO_OK);
   memcpy(grant.subject_principal, subject_key, sizeof(subject_key));
-  check_int_eq(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
+  check_equal(mesh_mgmt_execution_grant_sign_v1(&grant, issuer_private_key),
                MESH_MGMT_EXECUTION_WIRE_OK);
   make_request(&grant, &request);
-  check_int_eq(mesh_mgmt_execution_command_request_encode_v1(
+  check_equal(mesh_mgmt_execution_command_request_encode_v1(
                    &grant, &request, payload, sizeof(payload), &payload_size),
                MESH_MGMT_EXECUTION_WIRE_OK);
 
@@ -328,13 +328,13 @@ static void test_outbound_shadow_binds_signed_origin_and_remote_target(void) {
   input.header.issued_at_ms = 200u;
   input.header.expires_at_ms = 300u;
   input.header.certificate_serial = 1u;
-  check_int_eq(mesh_mgmt_envelope_sign_v1(
+  check_equal(mesh_mgmt_envelope_sign_v1(
                    &input, frame, sizeof(frame), &frame_size),
                MESH_MGMT_ENVELOPE_OK);
-  check_int_eq(mesh_mgmt_envelope_verify_v1(
+  check_equal(mesh_mgmt_envelope_verify_v1(
                    frame, frame_size, &verified),
                MESH_MGMT_ENVELOPE_OK);
-  check_int_eq(mesh_mgmt_execution_command_request_decode_v1(
+  check_equal(mesh_mgmt_execution_command_request_decode_v1(
                    verified.frame.payload, verified.frame.payload_len,
                    &decoded_grant, &decoded_request),
                MESH_MGMT_EXECUTION_WIRE_OK);
@@ -352,18 +352,18 @@ static void test_outbound_shadow_binds_signed_origin_and_remote_target(void) {
   memcpy(dispatcher.session.remote_certificate.managed_node_id,
          grant.target_node_id, sizeof(grant.target_node_id));
 
-  check_int_eq(
+  check_equal(
       mesh_mgmt_dispatcher_validate_node_execution_outbound_shadow_v1(
           &dispatcher, frame, frame_size),
       MESH_MGMT_DISPATCH_OK);
   dispatcher.session.remote_certificate.managed_node_id[0] ^= 1u;
-  check_int_eq(
+  check_equal(
       mesh_mgmt_dispatcher_validate_node_execution_outbound_shadow_v1(
           &dispatcher, frame, frame_size),
       MESH_MGMT_DISPATCH_AUTH_FAILED);
   dispatcher.session.remote_certificate.managed_node_id[0] ^= 1u;
   frame[frame_size - 1u] ^= 1u;
-  check_int_eq(
+  check_equal(
       mesh_mgmt_dispatcher_validate_node_execution_outbound_shadow_v1(
           &dispatcher, frame, frame_size),
       MESH_MGMT_DISPATCH_AUTH_FAILED);

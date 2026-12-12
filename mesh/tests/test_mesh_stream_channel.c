@@ -121,22 +121,22 @@ static void test_rejects_invalid_admission_binding(void) {
   memset(&fake, 0, sizeof(fake));
   io = test_io(&fake);
   memset(admission.remote_peer_id, 0, sizeof(admission.remote_peer_id));
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_INVALID_ARG);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
   check_null(channel.transport.buffer);
 
   admission = test_admission();
   admission.stream_epoch++;
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_INVALID_ARG);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
 
   admission = test_admission();
   admission.stream_id[0]++;
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_INVALID_ARG);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
 }
 
 static void test_stale_generation_cannot_touch_live_channel(void) {
@@ -150,17 +150,17 @@ static void test_stale_generation_cannot_touch_live_channel(void) {
   memset(&channel, 0, sizeof(channel));
   memset(&fake, 0, sizeof(fake));
   io = test_io(&fake);
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_OK);
   check_not_null(channel.transport.buffer);
-  check_int_eq(mesh_stream_channel_pump_once_v1(&channel, admission.generation - 1u, &frames),
+  check_equal(mesh_stream_channel_pump_once_v1(&channel, admission.generation - 1u, &frames),
                MESH_STREAM_CHANNEL_STALE_ADMISSION);
-  check_size_eq(frames, 0u);
-  check_int_eq(mesh_stream_channel_revoke_v1(&channel, admission.generation - 1u),
+  check_equal(frames, 0u);
+  check_equal(mesh_stream_channel_revoke_v1(&channel, admission.generation - 1u),
                MESH_STREAM_CHANNEL_STALE_ADMISSION);
-  check_int_eq(mesh_stream_channel_close_v1(&channel, admission.generation - 1u),
+  check_equal(mesh_stream_channel_close_v1(&channel, admission.generation - 1u),
                MESH_STREAM_CHANNEL_STALE_ADMISSION);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_READY);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_READY);
   check_not_null(channel.transport.buffer);
   mesh_stream_channel_destroy_v1(&channel);
 }
@@ -176,14 +176,14 @@ static void test_interrupt_is_non_terminal(void) {
   memset(&channel, 0, sizeof(channel));
   memset(&fake, 0, sizeof(fake));
   io = test_io(&fake);
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(mesh_stream_channel_pump_once_v1(&channel, admission.generation, &frames),
+  check_equal(mesh_stream_channel_pump_once_v1(&channel, admission.generation, &frames),
                MESH_STREAM_CHANNEL_INTERRUPTED);
-  check_size_eq(frames, 0u);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_READY);
+  check_equal(frames, 0u);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_READY);
   check_not_null(channel.transport.buffer);
-  check_size_eq(fake.release_count, 0u);
+  check_equal(fake.release_count, 0u);
   mesh_stream_channel_destroy_v1(&channel);
 }
 
@@ -198,21 +198,21 @@ static void test_revoke_releases_owned_memory_and_is_idempotent(void) {
   memset(&channel, 0, sizeof(channel));
   memset(&fake, 0, sizeof(fake));
   io = test_io(&fake);
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(mesh_stream_channel_revoke_v1(&channel, admission.generation),
+  check_equal(mesh_stream_channel_revoke_v1(&channel, admission.generation),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_REVOKED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_REVOKED);
   check_null(channel.transport.buffer);
-  check_int_eq(mesh_stream_channel_revoke_v1(&channel, admission.generation),
+  check_equal(mesh_stream_channel_revoke_v1(&channel, admission.generation),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(mesh_stream_channel_pump_once_v1(&channel, admission.generation, &frames),
+  check_equal(mesh_stream_channel_pump_once_v1(&channel, admission.generation, &frames),
                MESH_STREAM_CHANNEL_INVALID_STATE);
-  check_int_eq(mesh_stream_channel_close_v1(&channel, admission.generation),
+  check_equal(mesh_stream_channel_close_v1(&channel, admission.generation),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_REVOKED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_REVOKED);
   mesh_stream_channel_destroy_v1(&channel);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
 }
 
 static void test_local_close_releases_owned_memory_and_is_idempotent(void) {
@@ -225,15 +225,15 @@ static void test_local_close_releases_owned_memory_and_is_idempotent(void) {
   memset(&channel, 0, sizeof(channel));
   memset(&fake, 0, sizeof(fake));
   io = test_io(&fake);
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(mesh_stream_channel_close_v1(&channel, admission.generation),
+  check_equal(mesh_stream_channel_close_v1(&channel, admission.generation),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_CLOSED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_CLOSED);
   check_null(channel.transport.buffer);
-  check_int_eq(mesh_stream_channel_close_v1(&channel, admission.generation),
+  check_equal(mesh_stream_channel_close_v1(&channel, admission.generation),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_CLOSED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_CLOSED);
   mesh_stream_channel_destroy_v1(&channel);
 }
 
@@ -250,20 +250,20 @@ static void test_transport_failure_preserves_diagnostics_and_releases_memory(voi
   memset(&fake, 0, sizeof(fake));
   memset(invalid_frame, 0, sizeof(invalid_frame));
   io = test_io(&fake);
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(mesh_stream_channel_feed_v1(&channel, admission.generation, invalid_frame,
+  check_equal(mesh_stream_channel_feed_v1(&channel, admission.generation, invalid_frame,
                                            sizeof(invalid_frame), &frames),
                MESH_STREAM_CHANNEL_TRANSPORT_ERROR);
-  check_size_eq(frames, 0u);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_FAILED);
-  check_int_eq(channel.last_transport_result, MESH_STREAM_TRANSPORT_SESSION_ERROR);
-  check_int_eq(channel.last_session_result, MESH_STREAM_SESSION_INVALID_FRAME);
-  check_size_eq(channel.received_bytes, sizeof(invalid_frame));
+  check_equal(frames, 0u);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_FAILED);
+  check_equal(channel.last_transport_result, MESH_STREAM_TRANSPORT_SESSION_ERROR);
+  check_equal(channel.last_session_result, MESH_STREAM_SESSION_INVALID_FRAME);
+  check_equal(channel.received_bytes, sizeof(invalid_frame));
   check_null(channel.transport.buffer);
-  check_int_eq(mesh_stream_channel_close_v1(&channel, admission.generation),
+  check_equal(mesh_stream_channel_close_v1(&channel, admission.generation),
                MESH_STREAM_CHANNEL_OK);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_FAILED);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_FAILED);
   mesh_stream_channel_destroy_v1(&channel);
 }
 
@@ -278,13 +278,13 @@ static void test_init_failure_preserves_transport_error(void) {
   memset(&fake, 0, sizeof(fake));
   fake.set_hwm_result = TEST_IO_CONFIG_ERROR;
   io = test_io(&fake);
-  check_int_eq(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
+  check_equal(mesh_stream_channel_init_v1(&channel, &admission, &config, &io, accept_event, NULL),
                MESH_STREAM_CHANNEL_TRANSPORT_ERROR);
-  check_int_eq(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
-  check_int_eq(channel.last_transport_result, MESH_STREAM_TRANSPORT_IO_ERROR);
-  check_int_eq(channel.last_io_result, TEST_IO_CONFIG_ERROR);
+  check_equal(channel.state, MESH_STREAM_CHANNEL_UNINITIALIZED);
+  check_equal(channel.last_transport_result, MESH_STREAM_TRANSPORT_IO_ERROR);
+  check_equal(channel.last_io_result, TEST_IO_CONFIG_ERROR);
   check_null(channel.transport.buffer);
-  check_size_eq(fake.configured_hwm, TEST_SEND_HWM);
+  check_equal(fake.configured_hwm, TEST_SEND_HWM);
 }
 
 spec("mesh stream channel") {

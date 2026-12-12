@@ -10,7 +10,7 @@
 param(
     [int] $BasePort = 19501,
     [int] $TimeoutSec = 60,
-    [string] $BuildDir = "build\Msvc-Release"
+    [string] $BuildDir = "out\release-mingw\windows-x64\llvm-mingw-x64"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,14 +20,14 @@ $tlsDir   = Join-Path $repoRoot 'mesh\tests\data\m3tls'
 $bin      = Join-Path (Join-Path $repoRoot $BuildDir) 'bin\m3_raft_node_main.exe'
 
 if (-not (Test-Path $bin)) {
-    Write-Error "node binary not found: $bin (build first: cmake --build --preset win-release-user --target m3_raft_node_main)"
+    Write-Error "node binary not found: $bin (build first: slate build --preset release-mingw --targets m3_raft_node_main)"
 }
 
 # sha256 fingerprints of mesh/tests/data/m3tls/node{1,2,3}.crt
 $fingerprints = @(
-    'sha256:a9a12784e612bd3ced3dbc4ec6b9f1f58b84a4592650fda8be88f5d777f49800',
-    'sha256:66a4ee96d3c72dacc600ecda40ff0d3a308e2bf06a1ff2d45e74d36d88e7f465',
-    'sha256:56fdbb74472b0d77a2fc182a44be32a41c4b9dbfab34a6cc68374b50066d24e1'
+    'sha256:290e39f6f252afda94ac4e7fecc9eea62771093e614c8c49a3aeb6180d5013d9',
+    'sha256:23dff65c978254df149516a081250a6a9c8506358bd8cf9e1190bc1d87042368',
+    'sha256:603b02100cc88dccb6ba537b6a9bc5420a8d64c729f57bcf1e14d55a3921cd7f'
 )
 $ports = @($BasePort, ($BasePort + 1), ($BasePort + 2))
 

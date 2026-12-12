@@ -2,94 +2,45 @@
 
 #include "mesh_stream_kcp_adapter.h"
 
-#include <CoroNet.h>
+#include <cnet/cnet.h>
+#include <core/clock.h>
+#include <core/error_codes.h>
+#include <native_io.h>
+#include <threads/threads.h>
 
 #include <stdio.h>
 #include <string.h>
 
-#ifdef _WIN32
-  #include <winsock2.h>
-  #include <ws2tcpip.h>
-#else
-  #include <arpa/inet.h>
-  #include <netinet/in.h>
-  #include <sys/socket.h>
-#endif
+/* P7: bind mesh_stream_live to a real CNet KCP packet endpoint with
+ * CNET_KCP_SECURITY_PSK_V1 + Reed-Solomon FEC. The live FEC group maps to
+ * cnet_kcp_fec_config and the session io is bridged to cnet_packet_send /
+ * cnet_packet_poll. */
 
-/* P7: bind mesh_stream_live to a real CoroNet KCP transport. The live FEC
- * group maps to turbo_kcp's Reed-Solomon FEC config and the session io is
- * bridged to coro_socket_send/recv. A loopback KCP server + client carry a
- * live session (app FEC 2+1) end to end; the FEC mapping itself is asserted
- * both at the config level and on a real KCP socket. */
-
-#define TEST_PSK_SIZE 32u
+#define TEST_PSK_SIZE CNET_KCP_PSK_BYTES
 #define TEST_BLOCK 64u
 #define TEST_BLOCKS 6u
-#define TEST_RECV_TIMEOUT_MS 10u
-#define TEST_RUN_TIMEOUT 10000u
+#define TEST_RECV_TIMEOUT_MS 20u
+#define TEST_RUN_TIMEOUT_MS 10000u
 
 static const uint8_t TEST_PSK[TEST_PSK_SIZE] = {
-    0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f,
-    0x1f, 0x2e, 0x3d, 0x4c, 0x5b, 0x6a, 0x79, 0x88, 0x97, 0xa6, 0xb5, 0xc4, 0xd3, 0xe2, 0xf1, 0x01};
+    0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+    0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f,
+    0x1f, 0x2e, 0x3d, 0x4c, 0x5b, 0x6a, 0x79, 0x88,
+    0x97, 0xa6, 0xb5, 0xc4, 0xd3, 0xe2, 0xf1, 0x01};
 
-typedef struct {
-  coro_context_t *ctx;
-  unsigned short port;
-  uint8_t got[TEST_BLOCKS][TEST_BLOCK];
-  uint64_t seqs[TEST_BLOCKS];
-  size_t lens[TEST_BLOCKS];
-  size_t delivered;
-  int client_done;
-  int server_done;
-  int ok;
-} kcp_live_state_t;
+static native_io_backend_kind test_io_backend(void) {
+#if defined(_WIN32)
+  return NATIVE_IO_BACKEND_IOCP;
+#elif defined(__APPLE__)
+  return NATIVE_IO_BACKEND_KQUEUE;
+#else
+  return NATIVE_IO_BACKEND_EPOLL;
+#endif
+}
 
 static void fill_block(uint8_t *out, size_t len, uint64_t id) {
   for (size_t i = 0u; i < len; i++)
     out[i] = (uint8_t)(id * 29u + i * 11u + (i >> 3u));
-}
-
-static unsigned short pick_loopback_port(void) {
-  unsigned short port = 0u;
-  struct sockaddr_in address;
-#ifdef _WIN32
-  int address_len = (int)sizeof(address);
-  SOCKET socket_handle = INVALID_SOCKET;
-#else
-  socklen_t address_len = (socklen_t)sizeof(address);
-  int socket_handle = -1;
-#endif
-
-  memset(&address, 0, sizeof(address));
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = htons(0u);
-  socket_handle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-#ifdef _WIN32
-  if (socket_handle == INVALID_SOCKET)
-    return 0u;
-#else
-  if (socket_handle < 0)
-    return 0u;
-#endif
-  if (bind(socket_handle, (struct sockaddr *)&address, sizeof(address)) == 0 &&
-      getsockname(socket_handle, (struct sockaddr *)&address, &address_len) == 0) {
-    port = ntohs(address.sin_port);
-  }
-#ifdef _WIN32
-  closesocket(socket_handle);
-#else
-  close(socket_handle);
-#endif
-  return port;
-}
-
-static turbo_kcp_config_t kcp_config(void) {
-  turbo_kcp_config_t config;
-
-  turbo_kcp_config_default(&config);
-  memcpy(config.pre_shared_key, TEST_PSK, sizeof(config.pre_shared_key));
-  return config;
 }
 
 static void make_live_config(mesh_stream_live_config_v1_t *config) {
@@ -104,250 +55,392 @@ static void make_live_config(mesh_stream_live_config_v1_t *config) {
   config->join_seq = 0u;
 }
 
-static void kcp_live_handler(coro_socket_t *client, void *arg) {
-  kcp_live_state_t *state = (kcp_live_state_t *)arg;
+static void init_kcp_endpoint_cfg(cnet_packet_endpoint_config *cfg,
+                                  const cnet_kcp_fec_config *fec,
+                                  const cnet_packet_observer *observer) {
+  size_t max_dgram = 2048u;
+
+  *cfg = (cnet_packet_endpoint_config)CNET_PACKET_ENDPOINT_CONFIG_INIT;
+  cfg->protocol = CNET_PACKET_KCP;
+  cfg->session_capacity = 4u;
+  cfg->datagram.backend = test_io_backend();
+  cfg->datagram.host = "127.0.0.1";
+  cfg->datagram.port = 0u;
+  cfg->datagram.send_capacity = 64u;
+  cfg->datagram.request_capacity = 128u;
+  cfg->datagram.completion_batch_capacity = 32u;
+  if (fec && fec->backend == CNET_KCP_FEC_REED_SOLOMON &&
+      (size_t)fec->max_payload_bytes + CNET_KCP_SECURE_RECORD_OVERHEAD + 64u >
+          max_dgram) {
+    max_dgram = (size_t)fec->max_payload_bytes +
+                CNET_KCP_SECURE_RECORD_OVERHEAD + 64u;
+  }
+  cfg->datagram.max_datagram_bytes = max_dgram;
+  cfg->datagram.receive_buffer_bytes = max_dgram * 2u;
+  cfg->kcp.mtu = 1200u;
+  cfg->kcp.interval_ms = 10u;
+  cfg->kcp.fast_resend = 2u;
+  cfg->kcp.no_congestion_window = true;
+  cfg->security.mode = CNET_KCP_SECURITY_PSK_V1;
+  memcpy(cfg->security.pre_shared_key, TEST_PSK, TEST_PSK_SIZE);
+  if (fec && fec->backend == CNET_KCP_FEC_REED_SOLOMON)
+    cfg->security.fec = *fec;
+  if (observer)
+    cfg->observer = *observer;
+}
+
+typedef struct {
+  cnet_packet_endpoint *endpoint;
+  cnet_packet_session session;
+  int session_open;
+  int session_closed;
+  mesh_stream_kcp_io_t *kcp_io;
+  uint8_t got[TEST_BLOCKS][TEST_BLOCK];
+  uint64_t seqs[TEST_BLOCKS];
+  size_t lens[TEST_BLOCKS];
+  size_t delivered;
+  int ok;
+  int done;
+} kcp_server_state_t;
+
+static int server_on_admit(void *user, cnet_packet_endpoint *endpoint,
+                           cnet_packet_protocol protocol,
+                           const cnet_datagram_peer *peer,
+                           uint32_t conversation) {
+  (void)user;
+  (void)endpoint;
+  (void)protocol;
+  (void)peer;
+  (void)conversation;
+  return SALTS_OK;
+}
+
+static void server_on_state(void *user, cnet_packet_endpoint *endpoint,
+                            cnet_packet_session session,
+                            cnet_packet_session_state state,
+                            const cnet_datagram_peer *peer,
+                            uint32_t conversation) {
+  kcp_server_state_t *st = (kcp_server_state_t *)user;
+
+  (void)endpoint;
+  (void)peer;
+  (void)conversation;
+  if (state == CNET_PACKET_SESSION_OPEN) {
+    st->session = session;
+    st->session_open = 1;
+  } else if (state == CNET_PACKET_SESSION_CLOSED) {
+    st->session_closed = 1;
+    if (st->kcp_io)
+      mesh_stream_kcp_adapter_io_on_closed_v1(st->kcp_io, SALTS_OK);
+  }
+}
+
+static void server_on_receive(void *user, cnet_packet_endpoint *endpoint,
+                              cnet_packet_session session,
+                              const cnet_receive_view *view) {
+  kcp_server_state_t *st = (kcp_server_state_t *)user;
+
+  (void)endpoint;
+  (void)session;
+  if (st->kcp_io && view && view->data && view->size > 0u)
+    mesh_stream_kcp_adapter_io_on_receive_v1(st->kcp_io, view->data,
+                                             view->size);
+}
+
+static void server_on_error(void *user, cnet_packet_endpoint *endpoint,
+                            cnet_packet_session session, int status) {
+  kcp_server_state_t *st = (kcp_server_state_t *)user;
+
+  (void)endpoint;
+  (void)session;
+  if (st->kcp_io)
+    mesh_stream_kcp_adapter_io_on_closed_v1(st->kcp_io, status);
+}
+
+static int server_thread_fn(void *arg) {
+  kcp_server_state_t *st = (kcp_server_state_t *)arg;
   mesh_stream_live_config_v1_t config;
   mesh_stream_live_io_v1_t io;
-  mesh_stream_kcp_io_t *kcp_io = NULL;
-  mesh_stream_live_t *rx;
+  mesh_stream_live_t *rx = NULL;
+  uint64_t deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
 
-  if (mesh_stream_kcp_adapter_io_create_v1(
-          client, TEST_RECV_TIMEOUT_MS,
-          TEST_BLOCK + MESH_STREAM_LIVE_FRAME_HEADER_SIZE, &kcp_io) !=
-      MESH_STREAM_KCP_ADAPTER_OK) {
-    state->ok = 0;
-    return;
+  while (!st->session_open && monotonic_ms() < deadline) {
+    size_t events = 0u;
+    (void)cnet_packet_poll(st->endpoint, 5u, &events);
   }
-  if (mesh_stream_kcp_adapter_io_live_io_v1(kcp_io, &io) !=
+  if (!st->session_open) {
+    st->ok = 0;
+    st->done = 1;
+    return 0;
+  }
+  if (mesh_stream_kcp_adapter_io_create_v1(
+          st->endpoint, st->session, TEST_RECV_TIMEOUT_MS,
+          TEST_BLOCK + MESH_STREAM_LIVE_FRAME_HEADER_SIZE, &st->kcp_io) !=
       MESH_STREAM_KCP_ADAPTER_OK) {
-    mesh_stream_kcp_adapter_io_destroy_v1(kcp_io);
-    state->ok = 0;
-    return;
+    st->ok = 0;
+    st->done = 1;
+    return 0;
+  }
+  if (mesh_stream_kcp_adapter_io_live_io_v1(st->kcp_io, &io) !=
+      MESH_STREAM_KCP_ADAPTER_OK) {
+    mesh_stream_kcp_adapter_io_destroy_v1(st->kcp_io);
+    st->kcp_io = NULL;
+    st->ok = 0;
+    st->done = 1;
+    return 0;
   }
   make_live_config(&config);
   rx = mesh_stream_live_create(MESH_STREAM_LIVE_ROLE_RECEIVER, &config, &io);
   if (!rx) {
-    mesh_stream_kcp_adapter_io_destroy_v1(kcp_io);
-    state->ok = 0;
-    return;
+    mesh_stream_kcp_adapter_io_destroy_v1(st->kcp_io);
+    st->kcp_io = NULL;
+    st->ok = 0;
+    st->done = 1;
+    return 0;
   }
-  for (;;) {
+
+  while (monotonic_ms() < deadline) {
     size_t len = 0u;
     uint64_t seq = 0u;
     mesh_stream_live_result_t rc = mesh_stream_live_receiver_pump(
-        rx, state->got[state->delivered], TEST_BLOCK, &len, &seq);
+        rx, st->got[st->delivered], TEST_BLOCK, &len, &seq);
 
     if (rc == MESH_STREAM_LIVE_END)
       break;
-    if (rc != MESH_STREAM_LIVE_OK || state->delivered >= TEST_BLOCKS) {
-      state->ok = 0;
+    if (rc == MESH_STREAM_LIVE_AGAIN)
+      continue;
+    if (rc != MESH_STREAM_LIVE_OK || st->delivered >= TEST_BLOCKS) {
+      st->ok = 0;
       break;
     }
-    state->seqs[state->delivered] = seq;
-    state->lens[state->delivered] = len;
-    state->delivered++;
+    st->seqs[st->delivered] = seq;
+    st->lens[st->delivered] = len;
+    st->delivered++;
   }
+
   mesh_stream_live_destroy(rx);
-  mesh_stream_kcp_adapter_io_destroy_v1(kcp_io);
-  state->server_done = 1;
+  mesh_stream_kcp_adapter_io_destroy_v1(st->kcp_io);
+  st->kcp_io = NULL;
+  st->done = 1;
+  return 0;
 }
 
-static void kcp_live_client(coro_t *co, void *arg) {
-  kcp_live_state_t *state = (kcp_live_state_t *)arg;
-  coro_socket_t *client = NULL;
-  turbo_kcp_config_t config = kcp_config();
-  mesh_stream_live_config_v1_t live_config;
-  mesh_stream_live_io_v1_t io;
-  mesh_stream_kcp_io_t *kcp_io = NULL;
-  mesh_stream_live_t *tx = NULL;
-  uint8_t block[TEST_BLOCK];
-  uint64_t seq = 0u;
-  int wait;
+typedef struct {
+  int open;
+  int closed;
+  mesh_stream_kcp_io_t *kcp_io;
+} kcp_client_state_t;
 
-  (void)co;
-  client = coro_socket_create_kcp(state->ctx);
-  if (!client)
-    goto fail;
-  if (coro_socket_set_kcp_config(client, &config) != 0)
-    goto fail;
-  coro_socket_set_timeout(client, 2000u);
-  if (coro_socket_connect(client, "127.0.0.1", state->port) != 0) {
-    goto fail;
-  }
-  if (mesh_stream_kcp_adapter_io_create_v1(
-          client, TEST_RECV_TIMEOUT_MS,
-          TEST_BLOCK + MESH_STREAM_LIVE_FRAME_HEADER_SIZE, &kcp_io) !=
-      MESH_STREAM_KCP_ADAPTER_OK) {
-    goto fail;
-  }
-  if (mesh_stream_kcp_adapter_io_live_io_v1(kcp_io, &io) !=
-      MESH_STREAM_KCP_ADAPTER_OK) {
-    goto fail;
-  }
-  make_live_config(&live_config);
-  tx = mesh_stream_live_create(MESH_STREAM_LIVE_ROLE_SENDER, &live_config, &io);
-  if (!tx) {
-    goto fail;
-  }
-  for (size_t i = 0u; i < TEST_BLOCKS; i++) {
-    fill_block(block, TEST_BLOCK, i);
-    if (mesh_stream_live_sender_produce(tx, block, TEST_BLOCK, &seq) !=
-        MESH_STREAM_LIVE_OK) {
-      goto fail;
-    }
-  }
-  if (mesh_stream_live_sender_finish(tx) != MESH_STREAM_LIVE_OK)
-    goto fail;
-  mesh_stream_live_destroy(tx);
-  tx = NULL;
+static void client_on_state(void *user, cnet_packet_endpoint *endpoint,
+                            cnet_packet_session session,
+                            cnet_packet_session_state state,
+                            const cnet_datagram_peer *peer,
+                            uint32_t conversation) {
+  kcp_client_state_t *st = (kcp_client_state_t *)user;
 
-  wait = TEST_RUN_TIMEOUT;
-  while (!state->server_done && wait > 0) {
-    coro_sleep(state->ctx, 5u); /* let the server's recv timeouts fire */
-    wait -= 5;
-  }
-  state->client_done = 1;
-  if (kcp_io)
-    mesh_stream_kcp_adapter_io_destroy_v1(kcp_io);
-  if (client)
-    coro_socket_destroy(client);
-  coro_context_stop(state->ctx);
-  return;
-
-fail:
-  if (tx)
-    mesh_stream_live_destroy(tx);
-  if (kcp_io)
-    mesh_stream_kcp_adapter_io_destroy_v1(kcp_io);
-  if (client)
-    coro_socket_destroy(client);
-  state->ok = 0;
-  state->client_done = 1;
-  coro_context_stop(state->ctx);
+  (void)endpoint;
+  (void)session;
+  (void)peer;
+  (void)conversation;
+  if (state == CNET_PACKET_SESSION_OPEN)
+    st->open = 1;
+  else if (state == CNET_PACKET_SESSION_CLOSED)
+    st->closed = 1;
 }
 
-static void destroy_context_robust(coro_context_t *ctx) {
-  int drain = 500;
+static void client_on_receive(void *user, cnet_packet_endpoint *endpoint,
+                              cnet_packet_session session,
+                              const cnet_receive_view *view) {
+  kcp_client_state_t *st = (kcp_client_state_t *)user;
 
-  if (!ctx)
-    return;
-  coro_context_stop(ctx);
-  while (drain-- > 0) {
-    if (!coro_context_alive(ctx))
-      break;
-    coro_context_run(ctx, TURBO_RUN_NOWAIT);
-  }
-  coro_context_destroy(ctx);
+  (void)endpoint;
+  (void)session;
+  if (st->kcp_io && view && view->data && view->size > 0u)
+    mesh_stream_kcp_adapter_io_on_receive_v1(st->kcp_io, view->data,
+                                             view->size);
 }
 
 /* ---- fec config mapping ---- */
 
 static void test_fec_config_mapping(void) {
   mesh_stream_live_config_v1_t live;
-  turbo_kcp_fec_config_t fec;
+  cnet_kcp_fec_config fec;
 
   /* No live FEC -> disabled transport FEC. */
   make_live_config(&live);
   live.fec_data_shards = 0u;
   live.fec_parity_shards = 0u;
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_OK,
-               mesh_stream_kcp_adapter_fec_config_v1(&live, &fec));
-  check_int_eq(fec.backend, TURBO_KCP_FEC_BACKEND_NONE);
+  check_equal(MESH_STREAM_KCP_ADAPTER_OK,
+              mesh_stream_kcp_adapter_fec_config_v1(&live, &fec));
+  check_equal(fec.backend, CNET_KCP_FEC_NONE);
 
   /* Live FEC 2+1 -> Reed-Solomon with the same shards and block payload. */
   make_live_config(&live);
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_OK,
-               mesh_stream_kcp_adapter_fec_config_v1(&live, &fec));
-  check_int_eq(fec.backend, TURBO_KCP_FEC_BACKEND_REED_SOLOMON);
-  check_int_eq(fec.data_shards, 2u);
-  check_int_eq(fec.parity_shards, 1u);
-  check_int_eq(fec.max_payload_size, TEST_BLOCK);
-  check_uint_eq(fec.receive_group_count, 16u);
+  check_equal(MESH_STREAM_KCP_ADAPTER_OK,
+              mesh_stream_kcp_adapter_fec_config_v1(&live, &fec));
+  check_equal(fec.backend, CNET_KCP_FEC_REED_SOLOMON);
+  check_equal(fec.data_shards, 2u);
+  check_equal(fec.parity_shards, 1u);
+  check_equal(fec.max_payload_bytes, TEST_BLOCK);
+  check_equal(fec.receive_group_count, 16u);
 
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_fec_config_v1(NULL, &fec));
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_fec_config_v1(&live, NULL));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_fec_config_v1(NULL, &fec));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_fec_config_v1(&live, NULL));
 
   /* Parity without data is invalid. */
   make_live_config(&live);
   live.fec_data_shards = 0u;
   live.fec_parity_shards = 1u;
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_fec_config_v1(&live, &fec));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_fec_config_v1(&live, &fec));
 }
 
-/* ---- KCP FEC binding on a real socket ---- */
+/* ---- KCP FEC binding on a real CNet packet endpoint ---- */
 
 static void test_kcp_fec_socket_binding(void) {
-  coro_context_t *ctx = coro_context_create(NULL);
-  coro_socket_t *socket;
-  turbo_kcp_config_t config;
-  turbo_kcp_fec_config_t got;
   mesh_stream_live_config_v1_t live;
-  turbo_kcp_fec_config_t fec;
+  cnet_kcp_fec_config fec;
+  cnet_packet_endpoint endpoint = {NULL};
+  cnet_packet_endpoint_config cfg;
+  cnet_packet_observer obs;
+  uint16_t port = 0u;
 
-  check_not_null(ctx);
-  socket = coro_socket_create_kcp(ctx);
-  check_not_null(socket);
   make_live_config(&live);
-  live.max_block_bytes = 2048u; /* >= mtu(1200) + record overhead(48) */
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_OK,
-               mesh_stream_kcp_adapter_fec_config_v1(&live, &fec));
-  config = kcp_config();
-  config.fec = fec;
-  check_int_eq(coro_socket_set_kcp_config(socket, &config), 0);
-  memset(&got, 0, sizeof(got));
-  check_int_eq(coro_socket_get_kcp_config(socket, &config), 0);
-  check_int_eq(config.fec.data_shards, 2u);
-  check_int_eq(config.fec.parity_shards, 1u);
-  check_int_eq(config.fec.backend, TURBO_KCP_FEC_BACKEND_REED_SOLOMON);
-  coro_socket_destroy(socket);
-  destroy_context_robust(ctx);
+  live.max_block_bytes = 1248u;
+  check_equal(MESH_STREAM_KCP_ADAPTER_OK,
+              mesh_stream_kcp_adapter_fec_config_v1(&live, &fec));
+  check_equal(fec.backend, CNET_KCP_FEC_REED_SOLOMON);
+  check_equal(fec.data_shards, 2u);
+  check_equal(fec.parity_shards, 1u);
+
+  memset(&obs, 0, sizeof(obs));
+  obs.on_admit = server_on_admit;
+  obs.on_receive = server_on_receive;
+  init_kcp_endpoint_cfg(&cfg, &fec, &obs);
+  check_equal(cnet_packet_endpoint_init(&endpoint, &cfg), SALTS_OK);
+  check_equal(cnet_packet_endpoint_port(&endpoint, &port), SALTS_OK);
+  check_true(port != 0u);
+  check_equal(cnet_packet_endpoint_stop(&endpoint, 1000u), SALTS_OK);
+  check_equal(cnet_packet_endpoint_destroy(&endpoint), SALTS_OK);
 }
 
-/* ---- live session over a real KCP loopback ---- */
+/* ---- live session over a real CNet KCP loopback ---- */
 
 static void test_kcp_live_loopback(void) {
-  coro_context_t *ctx = coro_context_create(NULL);
-  coro_socket_t *server;
-  turbo_kcp_config_t config = kcp_config();
-  kcp_live_state_t state;
+  cnet_packet_endpoint server = {NULL};
+  cnet_packet_endpoint client = {NULL};
+  cnet_packet_endpoint_config server_cfg;
+  cnet_packet_endpoint_config client_cfg;
+  cnet_packet_observer server_obs;
+  cnet_packet_observer client_obs;
+  kcp_server_state_t srv_state;
+  kcp_client_state_t cli_state;
+  cnet_datagram_peer server_peer;
+  cnet_packet_session client_session = {0};
+  mesh_stream_live_config_v1_t live_config;
+  mesh_stream_live_io_v1_t io;
+  mesh_stream_live_t *tx = NULL;
+  thrd_t server_thread;
+  uint16_t server_port = 0u;
+  uint8_t block[TEST_BLOCK];
+  uint64_t seq = 0u;
+  uint64_t deadline;
+  int thread_rc = 0;
 
-  check_not_null(ctx);
-  memset(&state, 0, sizeof(state));
-  state.ctx = ctx;
-  state.ok = 1;
+  memset(&srv_state, 0, sizeof(srv_state));
+  srv_state.endpoint = &server;
+  srv_state.ok = 1;
 
-  state.port = pick_loopback_port();
-  check_true(state.port != 0u);
-  server = coro_socket_create_kcp(ctx);
-  check_not_null(server);
-  check_int_eq(coro_socket_set_kcp_config(server, &config), 0);
-  check_int_eq(coro_socket_listen_on(server, "127.0.0.1", state.port, kcp_live_handler, &state), 0);
+  memset(&server_obs, 0, sizeof(server_obs));
+  server_obs.on_admit = server_on_admit;
+  server_obs.on_state = server_on_state;
+  server_obs.on_receive = server_on_receive;
+  server_obs.on_error = server_on_error;
+  server_obs.user = &srv_state;
+  init_kcp_endpoint_cfg(&server_cfg, NULL, &server_obs);
+  check_equal(cnet_packet_endpoint_init(&server, &server_cfg), SALTS_OK);
+  check_equal(cnet_packet_endpoint_port(&server, &server_port), SALTS_OK);
+  check_true(server_port != 0u);
 
-  check_int_eq(coro_context_spawn(ctx, kcp_live_client, &state), 0);
-  coro_context_run(ctx, TURBO_RUN_DEFAULT);
+  check_equal(thrd_create(&server_thread, server_thread_fn, &srv_state),
+              thrd_success);
 
-  check_int_eq(state.ok, 1);
-  check_int_eq(state.client_done, 1);
-  check_int_eq(state.server_done, 1);
-  check_size_eq(state.delivered, TEST_BLOCKS);
+  memset(&cli_state, 0, sizeof(cli_state));
+  memset(&client_obs, 0, sizeof(client_obs));
+  client_obs.on_state = client_on_state;
+  client_obs.on_receive = client_on_receive;
+  client_obs.user = &cli_state;
+  init_kcp_endpoint_cfg(&client_cfg, NULL, &client_obs);
+  check_equal(cnet_packet_endpoint_init(&client, &client_cfg), SALTS_OK);
+
+  memset(&server_peer, 0, sizeof(server_peer));
+  server_peer.family = CNET_DATAGRAM_ADDRESS_IPV4;
+  server_peer.port = server_port;
+  server_peer.address[0] = 127u;
+  server_peer.address[1] = 0u;
+  server_peer.address[2] = 0u;
+  server_peer.address[3] = 1u;
+
+  check_equal(cnet_packet_session_open(&client, &server_peer, 0u,
+                                       &client_session),
+              SALTS_OK);
+  deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
+  while (!cli_state.open && monotonic_ms() < deadline) {
+    size_t events = 0u;
+    (void)cnet_packet_poll(&client, 5u, &events);
+  }
+  check_equal(cli_state.open, 1);
+
+  check_equal(mesh_stream_kcp_adapter_io_create_v1(
+                  &client, client_session, TEST_RECV_TIMEOUT_MS,
+                  TEST_BLOCK + MESH_STREAM_LIVE_FRAME_HEADER_SIZE,
+                  &cli_state.kcp_io),
+              MESH_STREAM_KCP_ADAPTER_OK);
+  check_equal(mesh_stream_kcp_adapter_io_live_io_v1(cli_state.kcp_io, &io),
+              MESH_STREAM_KCP_ADAPTER_OK);
+
+  make_live_config(&live_config);
+  tx = mesh_stream_live_create(MESH_STREAM_LIVE_ROLE_SENDER, &live_config, &io);
+  check_not_null(tx);
+  for (size_t i = 0u; i < TEST_BLOCKS; i++) {
+    fill_block(block, TEST_BLOCK, i);
+    check_equal(mesh_stream_live_sender_produce(tx, block, TEST_BLOCK, &seq),
+                MESH_STREAM_LIVE_OK);
+  }
+  check_equal(mesh_stream_live_sender_finish(tx), MESH_STREAM_LIVE_OK);
+  mesh_stream_live_destroy(tx);
+
+  deadline = monotonic_ms() + TEST_RUN_TIMEOUT_MS;
+  while (!srv_state.done && monotonic_ms() < deadline) {
+    size_t events = 0u;
+    (void)cnet_packet_poll(&client, 5u, &events);
+  }
+
+  check_equal(thrd_join(server_thread, &thread_rc), thrd_success);
+  check_equal(srv_state.ok, 1);
+  check_equal(srv_state.done, 1);
+  check_equal(srv_state.delivered, TEST_BLOCKS);
   {
     /* 2 data + 1 parity groups: delivered data seqs are 0,1,3,4,6,7. */
     static const uint64_t exp_seqs[TEST_BLOCKS] = {0u, 1u, 3u, 4u, 6u, 7u};
-    uint8_t block[TEST_BLOCK];
 
-    for (size_t i = 0u; i < state.delivered; i++) {
-      check_uint_eq(state.seqs[i], exp_seqs[i]);
-      check_size_eq(state.lens[i], TEST_BLOCK);
-      fill_block(block, TEST_BLOCK, (state.seqs[i] / 3u) * 2u + (state.seqs[i] % 3u));
-      check_mem_eq(state.got[i], block, TEST_BLOCK);
+    for (size_t i = 0u; i < srv_state.delivered; i++) {
+      check_equal(srv_state.seqs[i], exp_seqs[i]);
+      check_equal(srv_state.lens[i], TEST_BLOCK);
+      fill_block(block, TEST_BLOCK,
+                 (srv_state.seqs[i] / 3u) * 2u + (srv_state.seqs[i] % 3u));
+      check_equal(srv_state.got[i], block, TEST_BLOCK);
     }
   }
 
-  coro_socket_destroy(server);
-  destroy_context_robust(ctx);
+  mesh_stream_kcp_adapter_io_destroy_v1(cli_state.kcp_io);
+  (void)cnet_packet_session_close(&client, client_session);
+  (void)cnet_packet_endpoint_stop(&client, 1000u);
+  (void)cnet_packet_endpoint_destroy(&client);
+  (void)cnet_packet_endpoint_stop(&server, 1000u);
+  (void)cnet_packet_endpoint_destroy(&server);
 }
 
 /* ---- invalid args ---- */
@@ -355,35 +448,45 @@ static void test_kcp_live_loopback(void) {
 static void test_invalid_args(void) {
   mesh_stream_live_io_v1_t io;
   mesh_stream_kcp_io_t *kcp_io = (mesh_stream_kcp_io_t *)&io;
+  cnet_packet_endpoint fake_ep = {NULL};
+  cnet_packet_session valid_sess = {1u, 1u};
+  cnet_packet_session zero_sess = {0u, 0u};
 
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_io_create_v1(NULL, 30u, 128u, &kcp_io));
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_io_create_v1((coro_socket_t *)&io, 0u, 128u, &kcp_io));
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_io_create_v1((coro_socket_t *)&io, 30u, 0u, &kcp_io));
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_io_create_v1((coro_socket_t *)&io, 30u, 128u, NULL));
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_io_live_io_v1(NULL, &io));
-  check_int_eq(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
-               mesh_stream_kcp_adapter_io_live_io_v1(kcp_io, NULL));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_io_create_v1(NULL, valid_sess, 30u, 128u,
+                                                   &kcp_io));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_io_create_v1(&fake_ep, zero_sess, 30u,
+                                                   128u, &kcp_io));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_io_create_v1(&fake_ep, valid_sess, 0u,
+                                                   128u, &kcp_io));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_io_create_v1(&fake_ep, valid_sess, 30u,
+                                                   0u, &kcp_io));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_io_create_v1(&fake_ep, valid_sess, 30u,
+                                                   128u, NULL));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_io_live_io_v1(NULL, &io));
+  check_equal(MESH_STREAM_KCP_ADAPTER_INVALID_ARG,
+              mesh_stream_kcp_adapter_io_live_io_v1(kcp_io, NULL));
   mesh_stream_kcp_adapter_io_destroy_v1(NULL);
 }
 
 spec("mesh stream kcp adapter") {
-    describe("KCP transport binding") {
-        it("maps live FEC groups to the KCP Reed-Solomon config") {
-            test_fec_config_mapping();
-        }
-        it("applies the mapped FEC config to a real KCP socket") {
-            test_kcp_fec_socket_binding();
-        }
-        it("carries a live session over a KCP loopback") {
-            test_kcp_live_loopback();
-        }
-        it("rejects invalid arguments") {
-            test_invalid_args();
-        }
+  describe("KCP transport binding") {
+    it("maps live FEC groups to the KCP Reed-Solomon config") {
+      test_fec_config_mapping();
     }
+    it("applies the mapped FEC config to a real KCP packet endpoint") {
+      test_kcp_fec_socket_binding();
+    }
+    it("carries a live session over a CNet KCP loopback") {
+      test_kcp_live_loopback();
+    }
+    it("rejects invalid arguments") {
+      test_invalid_args();
+    }
+  }
 }

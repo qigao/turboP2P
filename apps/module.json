@@ -1,0 +1,287 @@
+{
+  "targets": {
+    "mesh-execution-worker": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution_process"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh-execution-worker/mesh_execution_worker_main.c"
+        ]
+      }
+    },
+    "m3_gateway_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "m3_gateway",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3-gateway/m3_gateway_main.c"
+        ]
+      }
+    },
+    "mesh_controller_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "mesh_control_controller_runtime",
+          "meshd_key_file",
+          "mesh_mgmt_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh-controller/mesh_controller_main.c"
+        ]
+      }
+    },
+    "m3_raft_node_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "m3_raft_node",
+          "m3_gateway_raft",
+          "m3_object_manifest",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3-raft-node/m3_raft_node_main.c"
+        ]
+      }
+    },
+    "m3_store_node_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "m3_chunk_mesh",
+          "m3_store_node",
+          "p2p",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "m3-store-node/m3_store_node_main.c"
+        ]
+      }
+    },
+    "mesh_agent_main": {
+      "kind": "executable",
+      "private": {
+        "defines": {
+          "TURBO_P2P_ENABLE_NODE_EXECUTION": "1",
+          "TURBO_P2P_ENABLE_FLOWMQ_IPC": "1"
+        },
+        "deps": [
+          "mesh_control_agent_runtime",
+          "mesh_control_execution_provider",
+          "mesh_node_control_flowmq_network_provider",
+          "meshd_execution_config",
+          "meshd_key_file",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh-agent/mesh_agent_main.c"
+        ]
+      }
+    },
+    "mesh_stream_node_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "mesh_stream_discovery",
+          "mesh_stream_qos",
+          "mesh_flow_ruleset",
+          "mesh_mgmt_service_record"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh-stream/mesh_stream_node_main.c"
+        ]
+      }
+    },
+    "meshctl": {
+      "kind": "executable",
+      "private": {
+        "defines": {
+          "USING_EXAMPLES": "1"
+        },
+        "deps": [
+          "mesh",
+          "mesh_config",
+          "mesh_runtime_health",
+          "meshctl_product",
+          "p2p",
+          "chttp_client",
+          "native_io",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "meshctl/meshctl.c"
+        ]
+      }
+    },
+    "meshd": {
+      "kind": "executable",
+      "private": {
+        "defines": {
+          "USING_EXAMPLES": "1",
+          "TURBO_P2P_ENABLE_NODE_EXECUTION": "1",
+          "TURBOP2P_ENABLE_FLOWMQ_IPC": "1"
+        },
+        "deps": [
+          "mesh",
+          "turbo_tunnel",
+          "mesh_config",
+          "mesh_runtime_health",
+          "mesh_mgmt_agent_runtime",
+          "mesh_mgmt_execution_rpc_control",
+          "mesh_mgmt_execution_node",
+          "mesh_mgmt_execution_process",
+          "meshd_execution_config",
+          "meshd_network_control",
+          "meshd_key_file",
+          "p2p",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32",
+              "advapi32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "meshd/meshd.c"
+        ]
+      }
+    },
+    "mesh_stream_live_source_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "mesh_stream_kcp_adapter",
+          "cnet",
+          "native_io",
+          "salts"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "mesh-stream/mesh_stream_live_source_main.c"
+        ]
+      }
+    },
+    "mesh_stream_live_hls_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "mesh_stream_kcp_adapter",
+          "mesh_stream_live_hls",
+          "cnet",
+          "native_io",
+          "salts"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "mesh-stream/mesh_stream_live_hls_main.c"
+        ]
+      }
+    },
+    "mesh_stream_live_client_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "chttp_client",
+          "native_io",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh-stream/mesh_stream_live_client_main.c"
+        ]
+      }
+    },
+    "mesh_stream_media_main": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "m3_gateway_sigv4",
+          "m3_object_manifest",
+          "mesh_mgmt_crypto",
+          "mesh_media_index",
+          "mesh_media_playlist",
+          "mesh_release",
+          "mesh_stream_media_pull",
+          "chttp_client",
+          "native_io",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh-stream/mesh_stream_media_main.c"
+        ]
+      }
+    }
+  }
+}

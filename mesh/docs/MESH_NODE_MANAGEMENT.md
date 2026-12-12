@@ -146,17 +146,20 @@ mesh_flow_ruleset_apply_replace_v1(&ruleset, 1u, 1u, MESH_FLOW_ACTION_ALLOW, rul
 - `mesh_mgmt_execution_*`：orchestrator / runner / worker / store / result / wire /
   rpc registry + control（远程执行调度）
 - `mesh_task_lease` / `mesh_task_lease_raft` / `mesh_task_execution_guard`：任务租约与执行护栏
-- `mesh_control_*`：类型化 desired-state 资源、签名 MMP、agent WAL/checkpoint、operation/receipt
-  和有界 provider reconcile
+- `mesh_control_*`：类型化 desired-state 资源、签名 MMP、agent WAL/checkpoint、operation/receipt/
+  observation 和有界 provider reconcile
 - `mesh_node_control_flowmq_network_provider`：把 Network APPLY/DELETE 从 `mesh-agent` 通过本机
   FlowMQ/mTLS 交给唯一持有 fabric 的 `meshd`
 - `mesh_control_execution_provider` + `mesh_mgmt_execution_process`：把预部署且 digest 绑定的
   Native/TurboWASM assignment 交给独立子进程，并强制 durable claim、deadline、输出上限、
   lost-ACK replay、重启 indeterminate fencing 和进程树清理
+- `mesh_control_artifact_provider` + `mesh_control_artifact_registry`：验证 publisher-signed Artifact，
+  从 M3 staging 程序对象，复验对象 CID/size 与 executable SHA-256，再持久化原子激活 Deployment
 
 ### 8.1 当前可执行的生产链原语
 
-`事实`：当前代码已经能用类型化原语定义 Network desired state，并触发节点上的预注册功能：
+`事实`：当前代码已经能用类型化原语定义 Network desired state，管理 Artifact/Deployment，并触发
+节点上的精确功能：
 
 ```text
 operator / product API
@@ -164,19 +167,23 @@ operator / product API
   -> agent outbound H2/mTLS typed sync
   -> agent authenticated WAL + policy admission
   -> Network: FlowMQ/mTLS -> meshd -> userspace fabric reconcile
-     Function: bounded provider -> isolated Native/TurboWASM child
+     Artifact/Deployment: publisher verify -> M3 staging -> atomic registry
+     Function: exact registry resolve -> isolated Native/TurboWASM child
   -> retained RESULT -> result WAL -> observed state -> exact ACK
 ```
 
 这不是通用 `map/reduce`，也不是把命令作为 `pub/sub` 广播。资源/operation 是控制语义，H2 和
 FlowMQ 只负责有界传输；调度可以在 Controller 端把 selector 展开为多个独立、可审计 operation，
 节点端仍逐个执行带 generation、precondition、provider ID 和 digest 的确定性命令。控制消息不接受
-shell、任意 argv、宿主路径、下载后执行或未预注册 native binary。
+shell、任意 argv、远程宿主路径、下载后直接执行或未经 Artifact/Deployment 验证的 native binary。
 
 `边界`：当前 Network 执行落在 userspace multi-Network fabric，尚不等于完整 OS TUN/route/DNS/IPAM
-事务；Function 只允许本机预部署的 Native/TurboWASM deployment。产品级用户/审批与 Grant 签发、
-Controller 数据库、跨节点 observation/audit 汇总、service-manager 安装、平台 keystore 和自动证书轮换
-仍是发布门槛。因此可以称为“原语和进程链已接通”，不能称为多租户控制产品已经完成。
+事务；Function 只允许静态预部署或已经由签名 Artifact/M3 staging/原子 registry 激活的精确
+Native/TurboWASM deployment。M3 对象可用本身不授予执行权。产品级用户/审批与 Grant 签发、
+可部署 Product Controller、持久化 inventory/session 镜像、跨节点 operation/audit 聚合、service-manager
+安装、平台 keystore 和自动证书轮换仍是发布门槛。当前 Product SQLite V3 已能严格写回 durable receipt、
+provider snapshot 和 terminal execution observation，并据此查询 Function catalog/status；因此可以称为
+“原语和进程链已接通”，不能称为多租户控制产品已经完成。
 
 RPC 动作：`meshctl rpc ... task-model`（查询任务模型）。
 

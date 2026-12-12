@@ -1,7 +1,7 @@
 #include <tinytest.h>
 
 #define MESHD_NO_MAIN
-#include "../examples/meshd.c"
+#include "../../apps/meshd/meshd.c"
 
 #ifdef _WIN32
 #include <aclapi.h>
@@ -65,23 +65,23 @@ static void test_task_model_separates_data_plane_and_node_control(void) {
     meshd_task_model_t task = {0};
 
     meshd_classify_mgmt_task("GET", "/v1/status", &task);
-    check_str_eq(task.type, "mesh.status.snapshot");
-    check_str_eq(task.layer, "mesh_data_plane");
-    check_str_eq(task.impact, "read");
+    check_equal(task.type, "mesh.status.snapshot");
+    check_equal(task.layer, "mesh_data_plane");
+    check_equal(task.impact, "read");
     check_false(task.requires_token);
     check_true(task.safe_to_retry);
 
     meshd_classify_mgmt_task("POST", "/v1/shutdown", &task);
-    check_str_eq(task.type, "node.shutdown");
-    check_str_eq(task.layer, "node_control");
-    check_str_eq(task.impact, "mutating");
+    check_equal(task.type, "node.shutdown");
+    check_equal(task.layer, "node_control");
+    check_equal(task.impact, "mutating");
     check_true(task.requires_token);
     check_false(task.safe_to_retry);
 
     meshd_classify_mgmt_task("POST", "/v1/executions", &task);
-    check_str_eq(task.type, "node.execution.submit");
-    check_str_eq(task.layer, "node_execution");
-    check_str_eq(task.impact, "mutating");
+    check_equal(task.type, "node.execution.submit");
+    check_equal(task.layer, "node_execution");
+    check_equal(task.impact, "mutating");
     check_true(task.requires_token);
     check_true(task.safe_to_retry);
 
@@ -90,9 +90,9 @@ static void test_task_model_separates_data_plane_and_node_control(void) {
         "/v1/executions/"
         "7171717171717171717171717171717171717171717171717171717171717171",
         &task);
-    check_str_eq(task.type, "node.execution.query");
-    check_str_eq(task.layer, "node_execution");
-    check_str_eq(task.impact, "read");
+    check_equal(task.type, "node.execution.query");
+    check_equal(task.layer, "node_execution");
+    check_equal(task.impact, "read");
     check_true(task.requires_token);
     check_true(task.safe_to_retry);
 }
@@ -102,9 +102,9 @@ static void test_unknown_task_fails_closed(void) {
 
     meshd_classify_mgmt_task("POST", "/v1/unknown", &task);
 
-    check_str_eq(task.type, "unknown");
-    check_str_eq(task.layer, "unknown");
-    check_str_eq(task.impact, "unknown");
+    check_equal(task.type, "unknown");
+    check_equal(task.layer, "unknown");
+    check_equal(task.impact, "unknown");
     check_true(task.requires_token);
 }
 
@@ -114,19 +114,19 @@ static void test_rpc_ui_is_static_htmx_over_authoritative_virtual_rpc(void) {
     size_t page_size = 0u;
 
     meshd_classify_mgmt_task("GET", "/", &task);
-    check_str_eq(task.type, "mesh.rpc-ui");
-    check_str_eq(task.layer, "mesh_data_plane");
+    check_equal(task.type, "mesh.rpc-ui");
+    check_equal(task.layer, "mesh_data_plane");
     check_false(task.requires_token);
     check_true(task.safe_to_retry);
     page = meshd_rpc_ui_page(&page_size);
     check_not_null(page);
     check(page_size > 0u);
-    check_str_contains(page, "htmx.org@2.0.10");
-    check_str_contains(page, "integrity=\"sha384-");
-    check_str_contains(page, "hx-get=\"/v1/status\"");
-    check_str_contains(page, "hx-post=\"/v1/shutdown\"");
-    check_str_contains(page, "X-Meshd-Token");
-    check_str_contains(page, "textContent=event.detail.xhr.responseText");
+    check_contains(page, "htmx.org@2.0.10");
+    check_contains(page, "integrity=\"sha384-");
+    check_contains(page, "hx-get=\"/v1/status\"");
+    check_contains(page, "hx-post=\"/v1/shutdown\"");
+    check_contains(page, "X-Meshd-Token");
+    check_contains(page, "textContent=event.detail.xhr.responseText");
     check_null(strstr(page, "127.0.0.1"));
     check_null(strstr(page, "bind_host"));
 }
@@ -141,7 +141,7 @@ static void test_task_response_preserves_the_control_contract(void) {
     };
     char response[512] = {0};
 
-    check_int_eq(meshd_build_task_response_json(response,
+    check_equal(meshd_build_task_response_json(response,
                                                 sizeof(response),
                                                 "task-42",
                                                 &task,
@@ -150,11 +150,11 @@ static void test_task_response_preserves_the_control_contract(void) {
                                                 NULL,
                                                 NULL),
                  0);
-    check_str_contains(response, "\"ok\":true");
-    check_str_contains(response, "\"id\":\"task-42\"");
-    check_str_contains(response, "\"target_layer\":\"node_control\"");
-    check_str_contains(response, "\"safe_to_retry\":false");
-    check_str_contains(response, "\"result\":{\"action\":\"shutdown\"}");
+    check_contains(response, "\"ok\":true");
+    check_contains(response, "\"id\":\"task-42\"");
+    check_contains(response, "\"target_layer\":\"node_control\"");
+    check_contains(response, "\"safe_to_retry\":false");
+    check_contains(response, "\"result\":{\"action\":\"shutdown\"}");
 }
 
 static void test_task_response_rejects_truncated_json(void) {
@@ -167,7 +167,7 @@ static void test_task_response_rejects_truncated_json(void) {
     };
     char response[32] = "stale";
 
-    check_int_eq(meshd_build_task_response_json(response,
+    check_equal(meshd_build_task_response_json(response,
                                                 sizeof(response),
                                                 "task-oversized",
                                                 &task,
@@ -176,28 +176,28 @@ static void test_task_response_rejects_truncated_json(void) {
                                                 NULL,
                                                 NULL),
                  -1);
-    check_str_eq(response, "");
+    check_equal(response, "");
 }
 
 static void test_rpc_listen_parser_accepts_unambiguous_ipv4_endpoints(void) {
     char host[64] = {0};
     uint16_t port = 0;
 
-    check_int_eq(meshd_parse_host_port("127.0.0.1:29090",
+    check_equal(meshd_parse_host_port("127.0.0.1:29090",
                                        host,
                                        sizeof(host),
                                        &port),
                  0);
-    check_str_eq(host, "127.0.0.1");
-    check_uint_eq(port, 29090);
+    check_equal(host, "127.0.0.1");
+    check_equal(port, 29090);
 
-    check_int_eq(meshd_parse_host_port(":29091",
+    check_equal(meshd_parse_host_port(":29091",
                                        host,
                                        sizeof(host),
                                        &port),
                  0);
-    check_str_eq(host, "127.0.0.1");
-    check_uint_eq(port, 29091);
+    check_equal(host, "127.0.0.1");
+    check_equal(port, 29091);
 }
 
 static void test_rpc_listen_parser_rejects_ambiguous_endpoints(void) {
@@ -205,31 +205,31 @@ static void test_rpc_listen_parser_rejects_ambiguous_endpoints(void) {
     char small_host[4] = "old";
     uint16_t port = 42;
 
-    check_int_eq(meshd_parse_host_port("127.0.0.1:29090junk",
+    check_equal(meshd_parse_host_port("127.0.0.1:29090junk",
                                        host,
                                        sizeof(host),
                                        &port),
                  -1);
-    check_str_eq(host, "");
-    check_uint_eq(port, 0);
+    check_equal(host, "");
+    check_equal(port, 0);
 
-    check_int_eq(meshd_parse_host_port("127.0.0.1:",
+    check_equal(meshd_parse_host_port("127.0.0.1:",
                                        host,
                                        sizeof(host),
                                        &port),
                  -1);
-    check_int_eq(meshd_parse_host_port("127.0.0.1:65536",
+    check_equal(meshd_parse_host_port("127.0.0.1:65536",
                                        host,
                                        sizeof(host),
                                        &port),
                  -1);
-    check_int_eq(meshd_parse_host_port("127.0.0.1:29090",
+    check_equal(meshd_parse_host_port("127.0.0.1:29090",
                                        small_host,
                                        sizeof(small_host),
                                        &port),
                  -1);
-    check_str_eq(small_host, "");
-    check_uint_eq(port, 0);
+    check_equal(small_host, "");
+    check_equal(port, 0);
 }
 
 static void test_rpc_service_endpoint_uses_only_the_virtual_address(void) {
@@ -238,14 +238,14 @@ static void test_rpc_service_endpoint_uses_only_the_virtual_address(void) {
     snprintf(server.bind_host, sizeof(server.bind_host), "%s", "192.168.10.20");
     server.bind_port = 29090;
 
-    check_int_eq(meshd_mgmt_configure_service_endpoint(&server,
+    check_equal(meshd_mgmt_configure_service_endpoint(&server,
                                                        NULL,
                                                        "10.42.0.9",
                                                        29090),
                  0);
-    check_str_eq(server.virtual_host, "10.42.0.9");
-    check_uint_eq(server.service_port, 29090);
-    check_str_eq(server.service_endpoint, "http://10.42.0.9:29090");
+    check_equal(server.virtual_host, "10.42.0.9");
+    check_equal(server.service_port, 29090);
+    check_equal(server.service_endpoint, "http://10.42.0.9:29090");
     check_null(strstr(server.service_endpoint, server.bind_host));
 }
 
@@ -286,19 +286,19 @@ static void test_node_resolve_exposes_only_verified_virtual_service(void) {
     server.resolve_service_context = (void *)NODE_ID;
 
     meshd_classify_mgmt_task("GET", path, &task);
-    check_str_eq(task.type, "node.resolve");
-    check_str_eq(task.layer, "mesh_data_plane");
+    check_equal(task.type, "node.resolve");
+    check_equal(task.layer, "mesh_data_plane");
     check_true(task.requires_token);
     check_true(task.safe_to_retry);
-    check_int_eq(meshd_resolve_node_service_json(&server,
+    check_equal(meshd_resolve_node_service_json(&server,
                                                  path,
                                                  result,
                                                  sizeof(result)),
                  MESHD_SERVICE_RESOLVE_OK);
-    check_str_contains(result, "\"virtual_host\":\"node-b.mesh\"");
-    check_str_contains(result, "\"virtual_ip\":\"10.42.0.10\"");
-    check_str_contains(result, "\"port\":7878");
-    check_str_contains(result, "\"source\":\"verified_service_record\"");
+    check_contains(result, "\"virtual_host\":\"node-b.mesh\"");
+    check_contains(result, "\"virtual_ip\":\"10.42.0.10\"");
+    check_contains(result, "\"port\":7878");
+    check_contains(result, "\"source\":\"verified_service_record\"");
     check_null(strstr(result, "bind"));
     check_null(strstr(result, "advertise"));
     check_null(strstr(result, "transport"));
@@ -311,13 +311,13 @@ static void test_node_resolve_fails_closed_without_verified_resolver(void) {
     char result[1024] = "stale";
     meshd_mgmt_server_t server = {0};
 
-    check_int_eq(meshd_resolve_node_service_json(&server,
+    check_equal(meshd_resolve_node_service_json(&server,
                                                  PATH,
                                                  result,
                                                  sizeof(result)),
                  MESHD_SERVICE_RESOLVE_UNAVAILABLE);
-    check_str_eq(result, "");
-    check_int_eq(meshd_parse_node_resolve_path(
+    check_equal(result, "");
+    check_equal(meshd_parse_node_resolve_path(
                      "/v1/node/resolve/"
                      "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8F",
                      NULL),
@@ -340,16 +340,16 @@ static void test_status_publishes_rpc_service_not_internal_bind(void) {
              "%s",
              "192.168.10.20");
     g_mgmt_server.bind_port = 29090;
-    check_int_eq(meshd_mgmt_configure_service_endpoint(&g_mgmt_server,
+    check_equal(meshd_mgmt_configure_service_endpoint(&g_mgmt_server,
                                                        NULL,
                                                        g_config.virtual_ip,
                                                        29090),
                  0);
 
-    check_int_eq(meshd_build_status_json(status, sizeof(status)), 0);
-    check_str_contains(status, "\"endpoint\":\"http://10.42.0.9:29090\"");
-    check_str_contains(status, "\"virtual_host\":\"10.42.0.9\"");
-    check_str_contains(status, "\"security\":{\"available\":false}");
+    check_equal(meshd_build_status_json(status, sizeof(status)), 0);
+    check_contains(status, "\"endpoint\":\"http://10.42.0.9:29090\"");
+    check_contains(status, "\"virtual_host\":\"10.42.0.9\"");
+    check_contains(status, "\"security\":{\"available\":false}");
     check_null(strstr(status, g_mgmt_server.bind_host));
 }
 
@@ -391,26 +391,26 @@ static void test_status_exports_bounded_security_without_secret_material(void) {
         return;
     }
 
-    check_int_eq(meshd_build_security_json(too_small, sizeof(too_small),
+    check_equal(meshd_build_security_json(too_small, sizeof(too_small),
                                            g_mesh),
                  -1);
-    check_int_eq(too_small[0], '\0');
-    check_int_eq(meshd_build_status_json(rpc_status, sizeof(rpc_status)), 0);
-    check_str_contains(rpc_status,
+    check_equal(too_small[0], '\0');
+    check_equal(meshd_build_status_json(rpc_status, sizeof(rpc_status)), 0);
+    check_contains(rpc_status,
                        "\"security\":{\"available\":true");
-    check_str_contains(
+    check_contains(
         rpc_status,
         "\"network_control\":{\"enabled\":false,\"available\":false}");
-    check_str_contains(rpc_status, "\"wire_version\":2");
-    check_str_contains(rpc_status, "\"rejection_counts\":{");
-    check_str_contains(rpc_status, "\"handshake_latency\":{");
-    check_str_contains(
+    check_contains(rpc_status, "\"wire_version\":2");
+    check_contains(rpc_status, "\"rejection_counts\":{");
+    check_contains(rpc_status, "\"handshake_latency\":{");
+    check_contains(
         rpc_status,
         "\"bucket_upper_bounds_ms\":[1,5,10,25,50,100,250,500,1000,2500,5000,null]");
     rpc_status_length = strlen(rpc_status);
     check(rpc_status_length > 0U);
     if (rpc_status_length > 0U) {
-        check_int_eq(rpc_status[rpc_status_length - 1U], '}');
+        check_equal(rpc_status[rpc_status_length - 1U], '}');
     }
     check_null(strstr(rpc_status, identity_secret));
     check_null(strstr(rpc_status, "remote_noise_static"));
@@ -432,16 +432,16 @@ static void test_status_exports_bounded_security_without_secret_material(void) {
         check(bytes_read < sizeof(file_status) - 1U);
         check(bytes_read > 1U);
         if (bytes_read > 1U) {
-            check_int_eq(file_status[bytes_read - 2U], '}');
-            check_int_eq(file_status[bytes_read - 1U], '\n');
+            check_equal(file_status[bytes_read - 2U], '}');
+            check_equal(file_status[bytes_read - 1U], '\n');
         }
-        check_str_contains(file_status, "\"snapshot_version\":2");
-        check_str_contains(file_status,
+        check_contains(file_status, "\"snapshot_version\":2");
+        check_contains(file_status,
                            "\"security\":{\"available\":true");
-        check_str_contains(
+        check_contains(
             file_status,
             "\"network_control\":{\"enabled\":false,\"available\":false}");
-        check_str_contains(file_status, "\"private_key_executor\":{");
+        check_contains(file_status, "\"private_key_executor\":{");
         check_null(strstr(file_status, identity_secret));
     }
 
@@ -504,7 +504,7 @@ static void test_management_config_requires_complete_enrollment_material(void) {
              "%s",
              "management.key");
     check_false(mesh_node_config_management_enabled(&config));
-    check_int_eq(mesh_node_config_validate(&config), -1);
+    check_equal(mesh_node_config_validate(&config), -1);
 
     snprintf(config.identity_private_key_file,
              sizeof(config.identity_private_key_file),
@@ -524,26 +524,26 @@ static void test_management_config_requires_complete_enrollment_material(void) {
              2);
     config.mgmt_first_record_epoch = 7u;
     check_false(mesh_node_config_management_enabled(&config));
-    check_int_eq(mesh_node_config_validate(&config), -1);
+    check_equal(mesh_node_config_validate(&config), -1);
     snprintf(config.mgmt_record_epoch_file,
              sizeof(config.mgmt_record_epoch_file),
              "%s",
              "management.epoch");
     check_true(mesh_node_config_management_enabled(&config));
-    check_int_eq(mesh_node_config_validate(&config), 0);
+    check_equal(mesh_node_config_validate(&config), 0);
 
     snprintf(config.mgmt_execution_grant_issuer_key_file,
              sizeof(config.mgmt_execution_grant_issuer_key_file),
              "%s",
              "execution-grant.issuer");
     check_true(mesh_node_config_management_enabled(&config));
-    check_int_eq(mesh_node_config_validate(&config), 0);
+    check_equal(mesh_node_config_validate(&config), 0);
 
     snprintf(config.identity_secret_hex,
              sizeof(config.identity_secret_hex),
              "%064x",
              1);
-    check_int_eq(mesh_node_config_validate(&config), -1);
+    check_equal(mesh_node_config_validate(&config), -1);
 }
 
 static void test_execution_issuer_requires_management_enrollment(void) {
@@ -555,7 +555,7 @@ static void test_execution_issuer_requires_management_enrollment(void) {
              "%s",
              "execution-grant.issuer");
     check_false(mesh_node_config_management_enabled(&config));
-    check_int_eq(mesh_node_config_validate(&config), -1);
+    check_equal(mesh_node_config_validate(&config), -1);
 }
 
 static void test_network_control_config_is_default_off_and_fail_fast(void) {
@@ -590,10 +590,10 @@ static void test_network_control_config_is_default_off_and_fail_fast(void) {
 
     mesh_node_config_init(&config);
     check_false(mesh_node_config_network_control_enabled(&config));
-    check_int_eq(mesh_node_config_validate(&config), 0);
+    check_equal(mesh_node_config_validate(&config), 0);
 
     config.network_control_enabled = 1;
-    check_int_eq(mesh_node_config_validate(&config), -1);
+    check_equal(mesh_node_config_validate(&config), -1);
     snprintf(config.identity_private_key_file,
              sizeof(config.identity_private_key_file), "%s", "transport.key");
     snprintf(config.network_control_certificate_file,
@@ -622,28 +622,28 @@ static void test_network_control_config_is_default_off_and_fail_fast(void) {
              sizeof(config.network_control_membership_issuer_key_file), "%s",
              "network-membership.issuer");
     check_true(mesh_node_config_network_control_enabled(&config));
-    check_int_eq(mesh_node_config_validate(&config), 0);
+    check_equal(mesh_node_config_validate(&config), 0);
 
     config.network_control_command_budget =
         config.network_control_channel_capacity + 1u;
-    check_int_eq(mesh_node_config_validate(&config), -1);
+    check_equal(mesh_node_config_validate(&config), -1);
     config.network_control_command_budget =
         MESH_NODE_NETWORK_CONTROL_DEFAULT_COMMAND_BUDGET;
     config.network_control_heartbeat_timeout_ms =
         config.network_control_heartbeat_interval_ms;
-    check_int_eq(mesh_node_config_validate(&config), -1);
+    check_equal(mesh_node_config_validate(&config), -1);
 
     path = tt_make_temp_file("meshd-network-control-config", ".yaml");
     check_not_null(path);
     if (!path) {
         return;
     }
-    check_int_eq(tt_write_file(
+    check_equal(tt_write_file(
                      path, "network_control_enabled: maybe\n",
                      sizeof("network_control_enabled: maybe\n") - 1u),
                  0);
     mesh_node_config_init(&config);
-    check_int_eq(mesh_node_config_load(&config, path), -1);
+    check_equal(mesh_node_config_load(&config, path), -1);
     (void)tt_remove_file(path);
     free(path);
 
@@ -652,35 +652,35 @@ static void test_network_control_config_is_default_off_and_fail_fast(void) {
     if (!path) {
         return;
     }
-    check_int_eq(tt_write_file(path, valid_config,
+    check_equal(tt_write_file(path, valid_config,
                                sizeof(valid_config) - 1u),
                  0);
     mesh_node_config_init(&config);
-    check_int_eq(mesh_node_config_load(&config, path), 0);
-    check_int_eq(mesh_node_config_validate(&config), 0);
+    check_equal(mesh_node_config_load(&config, path), 0);
+    check_equal(mesh_node_config_validate(&config), 0);
     check_true(mesh_node_config_network_control_enabled(&config));
-    check_int_eq(config.network_control_port, 25000);
-    check_size_eq(config.network_control_network_capacity, 8u);
-    check_size_eq(config.network_control_operation_capacity, 32u);
-    check_size_eq(config.network_control_channel_capacity, 64u);
-    check_size_eq(config.network_control_channel_max_retained_bytes, 1048576u);
-    check_uint_eq(config.network_control_shutdown_drain_timeout_ms, 4000u);
+    check_equal(config.network_control_port, 25000);
+    check_equal(config.network_control_network_capacity, 8u);
+    check_equal(config.network_control_operation_capacity, 32u);
+    check_equal(config.network_control_channel_capacity, 64u);
+    check_equal(config.network_control_channel_max_retained_bytes, 1048576u);
+    check_equal(config.network_control_shutdown_drain_timeout_ms, 4000u);
     (void)tt_remove_file(path);
     free(path);
 }
 
 static void test_management_epoch_state_rejects_corrupt_data(void) {
     meshd_management_epoch_state_t state;
-    char lock_path[TURBO_FS_MAX_PATH + 6];
+    char lock_path[SALTS_FS_MAX_PATH + 6];
     char *epoch_path = tt_make_temp_file("meshd-mgmt-epoch-corrupt", ".txt");
 
     check_not_null(epoch_path);
     if (!epoch_path) {
         return;
     }
-    check_int_eq(tt_write_file(epoch_path, "not-an-epoch\n", 13u), 0);
+    check_equal(tt_write_file(epoch_path, "not-an-epoch\n", 13u), 0);
     memset(&state, 0, sizeof(state));
-    check_int_eq(meshd_management_epoch_open(&state, epoch_path, 1u), -1);
+    check_equal(meshd_management_epoch_open(&state, epoch_path, 1u), -1);
     check_false(state.initialized);
     snprintf(lock_path, sizeof(lock_path), "%s.lock", epoch_path);
     (void)tt_remove_file(epoch_path);
@@ -691,22 +691,22 @@ static void test_management_epoch_state_rejects_corrupt_data(void) {
 static void test_management_epoch_state_excludes_a_second_process(void) {
     meshd_management_epoch_state_t first;
     meshd_management_epoch_state_t second;
-    char lock_path[TURBO_FS_MAX_PATH + 6];
+    char lock_path[SALTS_FS_MAX_PATH + 6];
     char *epoch_path = tt_make_temp_file("meshd-mgmt-epoch-lock", ".txt");
 
     check_not_null(epoch_path);
     if (!epoch_path) {
         return;
     }
-    check_int_eq(tt_remove_file(epoch_path), 0);
+    check_equal(tt_remove_file(epoch_path), 0);
     memset(&first, 0, sizeof(first));
     memset(&second, 0, sizeof(second));
-    check_int_eq(meshd_management_epoch_open(&first, epoch_path, 10u), 0);
-    check_int_eq(meshd_management_epoch_open(&second, epoch_path, 10u), -1);
+    check_equal(meshd_management_epoch_open(&first, epoch_path, 10u), 0);
+    check_equal(meshd_management_epoch_open(&second, epoch_path, 10u), -1);
     check_false(second.initialized);
     meshd_management_epoch_close(&first);
-    check_int_eq(meshd_management_epoch_open(&second, epoch_path, 10u), 0);
-    check_hex64_eq(second.next_epoch, 10u);
+    check_equal(meshd_management_epoch_open(&second, epoch_path, 10u), 0);
+    check_equal(second.next_epoch, 10u);
     meshd_management_epoch_close(&second);
 
     snprintf(lock_path, sizeof(lock_path), "%s.lock", epoch_path);
@@ -718,11 +718,11 @@ static void test_management_epoch_state_excludes_a_second_process(void) {
 static void test_management_hex_decoder_is_exact(void) {
     uint8_t bytes[2] = {0};
 
-    check_int_eq(meshd_decode_hex_exact("0aFf", bytes, sizeof(bytes)), 0);
-    check_uint_eq(bytes[0], 0x0a);
-    check_uint_eq(bytes[1], 0xff);
-    check_int_eq(meshd_decode_hex_exact("0af", bytes, sizeof(bytes)), -1);
-    check_int_eq(meshd_decode_hex_exact("0axf", bytes, sizeof(bytes)), -1);
+    check_equal(meshd_decode_hex_exact("0aFf", bytes, sizeof(bytes)), 0);
+    check_equal(bytes[0], 0x0a);
+    check_equal(bytes[1], 0xff);
+    check_equal(meshd_decode_hex_exact("0af", bytes, sizeof(bytes)), -1);
+    check_equal(meshd_decode_hex_exact("0axf", bytes, sizeof(bytes)), -1);
 }
 
 static int meshd_test_pick_loopback_ports(unsigned short *out_port1,
@@ -837,7 +837,7 @@ static int meshd_test_issue_node_certificate(
     uint8_t certificate[MESH_MGMT_CERTIFICATE_V1_SIZE]) {
     mesh_mgmt_certificate_claims_v1_t claims;
     size_t certificate_len = 0u;
-    uint64_t now_ms = turbo_realtime_ms();
+    uint64_t now_ms = realtime_ms();
 
     memset(&claims, 0, sizeof(claims));
     claims.principal_type = MESH_MGMT_PRINCIPAL_NODE;
@@ -905,7 +905,7 @@ static int meshd_test_disabled_runtime_event(
         return 0;
     }
     if (mesh_mgmt_agent_runtime_send_execution_disabled_from_event_v1(
-            runtime_context->runtime, peer, event, turbo_realtime_ms()) !=
+            runtime_context->runtime, peer, event, realtime_ms()) !=
         MESH_MGMT_EXECUTION_DISABLED_RESPONDER_OK) {
         return -1;
     }
@@ -1037,7 +1037,7 @@ static int meshd_test_prepare_management_templates(
     signer->hello.max_digest_entries = 64u;
     signer->hello.max_delta_batch = 32u;
     memset(signer->session_id, 0x61, sizeof(signer->session_id));
-    signer->incarnation = turbo_realtime_ms();
+    signer->incarnation = realtime_ms();
     signer->first_sequence = 1u;
     signer->frame_ttl_ms = MESHD_MGMT_FRAME_TTL_MS;
 
@@ -1170,10 +1170,10 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
                           transport_secret_hex1);
     meshd_test_hex_encode(transport_secret2, sizeof(transport_secret2),
                           transport_secret_hex2);
-    check_int_eq(p2p_public_key_from_private_key(transport_secret1,
+    check_equal(p2p_public_key_from_private_key(transport_secret1,
                                                  transport_peer_id1),
                  P2P_OK);
-    check_int_eq(p2p_public_key_from_private_key(transport_secret2,
+    check_equal(p2p_public_key_from_private_key(transport_secret2,
                                                  transport_peer_id2),
                  P2P_OK);
     meshd_test_hex_encode(transport_peer_id1, sizeof(transport_peer_id1),
@@ -1184,7 +1184,7 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
     meshd_test_hex_encode(managed_node_id2, sizeof(managed_node_id2),
                           managed_node_id2_hex);
 
-    check_int_eq(meshd_test_pick_loopback_ports(&port1, &port2), 0);
+    check_equal(meshd_test_pick_loopback_ports(&port1, &port2), 0);
     if (port1 == 0u || port2 == 0u) {
         goto cleanup;
     }
@@ -1217,30 +1217,30 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
     if (!mesh1 || !mesh2) {
         goto cleanup;
     }
-    check_int_eq(
+    check_equal(
         p2p_node_get_public_key(mesh_mgmt_mesh_borrow_p2p_node_v1(mesh1),
                                 transport_peer_id1),
         P2P_OK);
-    check_int_eq(
+    check_equal(
         p2p_node_get_public_key(mesh_mgmt_mesh_borrow_p2p_node_v1(mesh2),
                                 transport_peer_id2),
         P2P_OK);
-    check_int_eq(mesh_mgmt_ed25519_public_from_private(
+    check_equal(mesh_mgmt_ed25519_public_from_private(
                      ISSUER_PRIVATE_KEY, issuer_public_key),
                  MESH_MGMT_CRYPTO_OK);
-    check_int_eq(mesh_mgmt_ed25519_public_from_private(
+    check_equal(mesh_mgmt_ed25519_public_from_private(
                      EXECUTION_GRANT_PRIVATE_KEY,
                      execution_grant_public_key),
                  MESH_MGMT_CRYPTO_OK);
-    check_int_eq(mesh_mgmt_ed25519_public_from_private(
+    check_equal(mesh_mgmt_ed25519_public_from_private(
                      MANAGEMENT_KEY1, management_public_key1),
                  MESH_MGMT_CRYPTO_OK);
-    check_int_eq(meshd_test_issue_node_certificate(
+    check_equal(meshd_test_issue_node_certificate(
                      ISSUER_PRIVATE_KEY, MANAGEMENT_KEY1,
                      transport_peer_id1, managed_node_id1, mesh_id_hash,
                      1u, certificate1),
                  0);
-    check_int_eq(meshd_test_issue_node_certificate(
+    check_equal(meshd_test_issue_node_certificate(
                      ISSUER_PRIVATE_KEY, MANAGEMENT_KEY2,
                      transport_peer_id2, managed_node_id2, mesh_id_hash,
                      2u, certificate2),
@@ -1263,26 +1263,26 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
         !execution_issuer_path || !epoch_path) {
         goto cleanup;
     }
-    check_int_eq(tt_remove_file(epoch_path), 0);
-    check_int_eq(meshd_test_write_hex_file(
+    check_equal(tt_remove_file(epoch_path), 0);
+    check_equal(meshd_test_write_hex_file(
                      transport_key_path, transport_secret1,
                      sizeof(transport_secret1)),
                  0);
-    check_int_eq(meshd_test_set_private_key_permissions(transport_key_path, 0),
+    check_equal(meshd_test_set_private_key_permissions(transport_key_path, 0),
                  0);
-    check_int_eq(meshd_test_write_hex_file(
+    check_equal(meshd_test_write_hex_file(
                      management_key_path, MANAGEMENT_KEY1,
                      sizeof(MANAGEMENT_KEY1)),
                  0);
-    check_int_eq(meshd_test_set_private_key_permissions(management_key_path, 0),
+    check_equal(meshd_test_set_private_key_permissions(management_key_path, 0),
                  0);
-    check_int_eq(meshd_test_write_hex_file(
+    check_equal(meshd_test_write_hex_file(
                      certificate_path, certificate1, sizeof(certificate1)),
                  0);
-    check_int_eq(meshd_test_write_hex_file(
+    check_equal(meshd_test_write_hex_file(
                      issuer_path, issuer_public_key, sizeof(issuer_public_key)),
                  0);
-    check_int_eq(meshd_test_write_hex_file(
+    check_equal(meshd_test_write_hex_file(
                      execution_issuer_path, execution_grant_public_key,
                      sizeof(execution_grant_public_key)),
                  0);
@@ -1308,23 +1308,23 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
     daemon_config1.mgmt_first_record_epoch = 100u;
     snprintf(daemon_config1.mgmt_record_epoch_file,
              sizeof(daemon_config1.mgmt_record_epoch_file), "%s", epoch_path);
-    check_int_eq(mesh_node_config_validate(&daemon_config1), 0);
-    check_int_eq(meshd_management_start(mesh1, &daemon_config1), 0);
+    check_equal(mesh_node_config_validate(&daemon_config1), 0);
+    check_equal(meshd_management_start(mesh1, &daemon_config1), 0);
     management1_started = 1;
-    check_int_eq(meshd_management_epoch_allocate(
+    check_equal(meshd_management_epoch_allocate(
                      &g_management_epoch_state, &local_record_epoch),
                  0);
-    check_hex64_eq(local_record_epoch, 100u);
+    check_equal(local_record_epoch, 100u);
     meshd_management_stop();
     management1_started = 0;
-    check_int_eq(meshd_management_start(mesh1, &daemon_config1), 0);
+    check_equal(meshd_management_start(mesh1, &daemon_config1), 0);
     management1_started = 1;
-    check_int_eq(meshd_management_epoch_allocate(
+    check_equal(meshd_management_epoch_allocate(
                      &g_management_epoch_state, &local_record_epoch),
                  0);
-    check_hex64_eq(local_record_epoch, 101u);
+    check_equal(local_record_epoch, 101u);
 
-    check_int_eq(meshd_test_prepare_management_templates(
+    check_equal(meshd_test_prepare_management_templates(
                      &signer2, &dispatch2, MANAGEMENT_KEY2,
                      issuer_public_key, execution_grant_public_key,
                      mesh_id_hash, transport_peer_id2, managed_node_id2,
@@ -1346,20 +1346,20 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
     runtime_config2.on_event = meshd_test_disabled_runtime_event;
     runtime_config2.on_failure = meshd_test_disabled_runtime_failure;
     runtime_config2.callback_context = &disabled_runtime_context2;
-    check_int_eq(mesh_mgmt_agent_runtime_init_v1(
+    check_equal(mesh_mgmt_agent_runtime_init_v1(
                      &runtime2, &runtime_config2),
                  MESH_MGMT_AGENT_RUNTIME_OK);
     runtime2_initialized = 1;
-    check_int_eq(mesh_mgmt_agent_runtime_start_v1(&runtime2),
+    check_equal(mesh_mgmt_agent_runtime_start_v1(&runtime2),
                  MESH_MGMT_AGENT_RUNTIME_OK);
     runtime2_started = 1;
-    check_int_eq(mesh_start(mesh1), MESH_OK);
+    check_equal(mesh_start(mesh1), MESH_OK);
     mesh1_started = 1;
-    check_int_eq(mesh_start(mesh2), MESH_OK);
+    check_equal(mesh_start(mesh2), MESH_OK);
     mesh2_started = 1;
 
-    deadline = turbo_monotonic_ms() + 8000u;
-    while (turbo_monotonic_ms() < deadline) {
+    deadline = monotonic_ms() + 8000u;
+    while (monotonic_ms() < deadline) {
         mesh_poll(mesh1, 10);
         mesh_poll(mesh2, 10);
         if (mesh_mgmt_agent_router_identity_snapshot_v1(
@@ -1377,21 +1377,21 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
     if (!sessions_established) {
         goto cleanup;
     }
-    check_size_eq(disabled_runtime_context2.failure_count, 0u);
+    check_equal(disabled_runtime_context2.failure_count, 0u);
 
     service.address_family = MESH_MGMT_SERVICE_ADDRESS_IPV4;
-    check_int_eq(inet_pton(AF_INET, "10.42.40.2",
+    check_equal(inet_pton(AF_INET, "10.42.40.2",
                            service.virtual_address),
                  1);
     service.dns_name = "node-b.mesh";
     service.port = 7878u;
-    check_int_eq(mesh_mgmt_agent_runtime_publish_cached_service_v1(
+    check_equal(mesh_mgmt_agent_runtime_publish_cached_service_v1(
                      &runtime2, &service, &record_epoch),
                  MESH_MGMT_AGENT_RUNTIME_OK);
-    check_hex64_eq(record_epoch, 200u);
+    check_equal(record_epoch, 200u);
 
-    deadline = turbo_monotonic_ms() + 8000u;
-    while (turbo_monotonic_ms() < deadline) {
+    deadline = monotonic_ms() + 8000u;
+    while (monotonic_ms() < deadline) {
         mesh_poll(mesh1, 10);
         mesh_poll(mesh2, 10);
         resolve_result = meshd_management_resolve_service(
@@ -1401,26 +1401,26 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
         }
         meshd_sleep_ms(1u);
     }
-    check_int_eq(resolve_result, MESHD_SERVICE_RESOLVE_OK);
-    check_str_eq(resolved.virtual_host, "node-b.mesh");
-    check_str_eq(resolved.virtual_ip, "10.42.40.2");
-    check_uint_eq(resolved.port, 7878u);
-    check_hex64_eq(resolved.record_epoch, 200u);
+    check_equal(resolve_result, MESHD_SERVICE_RESOLVE_OK);
+    check_equal(resolved.virtual_host, "node-b.mesh");
+    check_equal(resolved.virtual_ip, "10.42.40.2");
+    check_equal(resolved.port, 7878u);
+    check_equal(resolved.record_epoch, 200u);
 
     execution_payload_size = meshd_test_make_execution_request(
         EXECUTION_GRANT_PRIVATE_KEY, mesh_id_hash, management_public_key1,
-        managed_node_id2, turbo_realtime_ms(), execution_payload);
+        managed_node_id2, realtime_ms(), execution_payload);
     check_true(execution_payload_size > 0u);
     if (execution_payload_size == 0u) {
         goto cleanup;
     }
-    check_int_eq(mesh_mgmt_execution_rpc_control_submit_v1(
+    check_equal(mesh_mgmt_execution_rpc_control_submit_v1(
                      &g_execution_rpc_control, execution_payload,
                      execution_payload_size, &execution_binding),
                  MESH_MGMT_EXECUTION_RPC_CONTROL_OK);
 
-    deadline = turbo_monotonic_ms() + 8000u;
-    while (turbo_monotonic_ms() < deadline) {
+    deadline = monotonic_ms() + 8000u;
+    while (monotonic_ms() < deadline) {
         mesh_poll(mesh1, 10);
         mesh_poll(mesh2, 10);
         if (mesh_mgmt_execution_rpc_control_get_v1(
@@ -1434,14 +1434,14 @@ static void test_production_management_loader_resolves_remote_signed_service(voi
         meshd_sleep_ms(1u);
     }
     check_true(execution_completed);
-    check_int_eq(execution_completion.response.kind,
+    check_equal(execution_completion.response.kind,
                  MESH_MGMT_KIND_COMMAND_STATUS);
-    check_int_eq(execution_completion.response.status.code,
+    check_equal(execution_completion.response.status.code,
                  MESH_MGMT_EXECUTION_STATUS_DISABLED);
-    check_int_eq(memcmp(execution_completion.binding.target_node_id,
+    check_equal(memcmp(execution_completion.binding.target_node_id,
                         managed_node_id2, sizeof(managed_node_id2)),
                  0);
-    check_int_eq(disabled_runtime_context2.disabled_response_count, 1u);
+    check_equal(disabled_runtime_context2.disabled_response_count, 1u);
 
 cleanup:
     if (runtime2_started) {
@@ -1482,7 +1482,7 @@ cleanup:
         free(transport_key_path);
     }
     if (epoch_path) {
-        char epoch_lock_path[TURBO_FS_MAX_PATH + 6];
+        char epoch_lock_path[SALTS_FS_MAX_PATH + 6];
         snprintf(epoch_lock_path, sizeof(epoch_lock_path), "%s.lock", epoch_path);
         (void)tt_remove_file(epoch_path);
         (void)tt_remove_file(epoch_lock_path);
@@ -1542,20 +1542,20 @@ static void test_http_request_parser_accepts_fragmented_binary_body(void) {
     meshd_mgmt_http_request_t request;
 
     memset(&request, 0, sizeof(request));
-    check_int_eq(meshd_mgmt_http_request_feed(
+    check_equal(meshd_mgmt_http_request_feed(
                      &request, fragment1, sizeof(fragment1) - 1u),
                  MESHD_MGMT_HTTP_NEED_MORE);
-    check_int_eq(meshd_mgmt_http_request_feed(
+    check_equal(meshd_mgmt_http_request_feed(
                      &request, fragment2, sizeof(fragment2) - 1u),
                  MESHD_MGMT_HTTP_NEED_MORE);
-    check_int_eq(meshd_mgmt_http_request_feed(
+    check_equal(meshd_mgmt_http_request_feed(
                      &request, fragment3, sizeof(fragment3)),
                  MESHD_MGMT_HTTP_COMPLETE);
     check_true(request.headers_complete);
-    check_int_eq(request.content_length, 4u);
-    check_int_eq(request.body_size, 4u);
-    check_int_eq(request.body[0], 0u);
-    check_int_eq(request.body[3], 3u);
+    check_equal(request.content_length, 4u);
+    check_equal(request.body_size, 4u);
+    check_equal(request.body[0], 0u);
+    check_equal(request.body[3], 3u);
 }
 
 static void test_http_request_parser_rejects_ambiguous_framing(void) {
@@ -1570,17 +1570,17 @@ static void test_http_request_parser_rejects_ambiguous_framing(void) {
     meshd_mgmt_http_request_t request;
 
     memset(&request, 0, sizeof(request));
-    check_int_eq(meshd_mgmt_http_request_feed(
+    check_equal(meshd_mgmt_http_request_feed(
                      &request, duplicate_length,
                      sizeof(duplicate_length) - 1u),
                  MESHD_MGMT_HTTP_INVALID);
     memset(&request, 0, sizeof(request));
-    check_int_eq(meshd_mgmt_http_request_feed(
+    check_equal(meshd_mgmt_http_request_feed(
                      &request, transfer_encoding,
                      sizeof(transfer_encoding) - 1u),
                  MESHD_MGMT_HTTP_INVALID);
     memset(&request, 0, sizeof(request));
-    check_int_eq(meshd_mgmt_http_request_feed(
+    check_equal(meshd_mgmt_http_request_feed(
                      &request, trailing_bytes,
                      sizeof(trailing_bytes) - 1u),
                  MESHD_MGMT_HTTP_INVALID);
@@ -1594,14 +1594,14 @@ static void test_http_request_parser_enforces_resource_bounds(void) {
     uint8_t header_fill[MESHD_MGMT_HTTP_HEADER_MAX_SIZE + 1u];
 
     memset(&request, 0, sizeof(request));
-    check_int_eq(meshd_mgmt_http_request_feed(
+    check_equal(meshd_mgmt_http_request_feed(
                      &request, oversized_body,
                      sizeof(oversized_body) - 1u),
                  MESHD_MGMT_HTTP_RESOURCE_EXHAUSTED);
 
     memset(&request, 0, sizeof(request));
     memset(header_fill, 'a', sizeof(header_fill));
-    check_int_eq(meshd_mgmt_http_request_feed(
+    check_equal(meshd_mgmt_http_request_feed(
                      &request, header_fill, sizeof(header_fill)),
                  MESHD_MGMT_HTTP_RESOURCE_EXHAUSTED);
 }

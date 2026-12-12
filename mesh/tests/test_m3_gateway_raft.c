@@ -3,6 +3,7 @@
 #include "m3_gateway_raft.h"
 #include "m3_object_manifest.h"
 
+#include <core/error_codes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,32 +99,32 @@ static void test_raft_put_tombstone_roundtrip(void) {
 
   check_not_null(temp_dir);
   check_true(snprintf(db_path, sizeof(db_path), "%s/meta.db", temp_dir) > 0);
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
-  check_int_eq(0, init_store(&store));
+  check_equal(0, make_manifest(&manifest, &manifest_size));
+  check_equal(0, init_store(&store));
   fill_raft_config(&config, db_path);
-  check_int_eq(TURBO_OK, m3_gateway_raft_open_v1(&config, &store, &raft));
+  check_equal(SALTS_OK, m3_gateway_raft_open_v1(&config, &store, &raft));
   check_not_null(raft);
 
-  check_int_eq(TURBO_OK,
+  check_equal(SALTS_OK,
                m3_gateway_raft_put_v1(raft, TENANT_ID, "demo", "key1", manifest, manifest_size));
 
   make_lookup_request(&request, "demo", "key1");
   lookup = m3_gateway_raft_lookup_v1(raft);
-  check_int_eq(M3_NAMESPACE_LOOKUP_OK, drive_lookup(raft, lookup, &capture, &request));
-  check_int_eq(1, capture.completed);
-  check_int_eq(1, capture.found);
+  check_equal(M3_NAMESPACE_LOOKUP_OK, drive_lookup(raft, lookup, &capture, &request));
+  check_equal(1, capture.completed);
+  check_equal(1, capture.found);
 
   memset(&capture, 0, sizeof(capture));
-  check_int_eq(TURBO_OK, m3_gateway_raft_tombstone_v1(raft, TENANT_ID, "demo", "key1"));
+  check_equal(SALTS_OK, m3_gateway_raft_tombstone_v1(raft, TENANT_ID, "demo", "key1"));
   lookup = m3_gateway_raft_lookup_v1(raft);
-  check_int_eq(M3_NAMESPACE_LOOKUP_OK, drive_lookup(raft, lookup, &capture, &request));
-  check_int_eq(1, capture.completed);
-  check_int_eq(0, capture.found);
+  check_equal(M3_NAMESPACE_LOOKUP_OK, drive_lookup(raft, lookup, &capture, &request));
+  check_equal(1, capture.completed);
+  check_equal(0, capture.found);
 
   m3_gateway_raft_close_v1(raft);
   m3_namespace_local_store_destroy_v1(&store);
   m3_object_manifest_bytes_free_v1(manifest);
-  check_int_eq(0, tt_remove_tree(temp_dir));
+  check_equal(0, tt_remove_tree(temp_dir));
 }
 
 static void test_raft_reopen_recovers(void) {
@@ -142,40 +143,40 @@ static void test_raft_reopen_recovers(void) {
 
   check_not_null(temp_dir);
   check_true(snprintf(db_path, sizeof(db_path), "%s/meta.db", temp_dir) > 0);
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
-  check_int_eq(0, init_store(&store));
+  check_equal(0, make_manifest(&manifest, &manifest_size));
+  check_equal(0, init_store(&store));
   fill_raft_config(&config, db_path);
-  check_int_eq(TURBO_OK, m3_gateway_raft_open_v1(&config, &store, &raft));
-  check_int_eq(TURBO_OK, m3_gateway_raft_put_v1(raft, TENANT_ID, "demo", "persisted", manifest,
+  check_equal(SALTS_OK, m3_gateway_raft_open_v1(&config, &store, &raft));
+  check_equal(SALTS_OK, m3_gateway_raft_put_v1(raft, TENANT_ID, "demo", "persisted", manifest,
                                                 manifest_size));
   m3_gateway_raft_close_v1(raft);
   m3_namespace_local_store_destroy_v1(&store);
 
   /* Reopen against the same SQLite file: the raft log replays into a fresh
    * state machine target. */
-  check_int_eq(0, init_store(&store2));
-  check_int_eq(TURBO_OK, m3_gateway_raft_open_v1(&config, &store2, &raft2));
+  check_equal(0, init_store(&store2));
+  check_equal(SALTS_OK, m3_gateway_raft_open_v1(&config, &store2, &raft2));
   /* read-index requires a committed entry in the current term; a leader that
    * just replayed an old-term log must first commit a write. */
-  check_int_eq(TURBO_OK, m3_gateway_raft_put_v1(raft2, TENANT_ID, "demo", "after-restart", manifest,
+  check_equal(SALTS_OK, m3_gateway_raft_put_v1(raft2, TENANT_ID, "demo", "after-restart", manifest,
                                                 manifest_size));
   make_lookup_request(&request, "demo", "persisted");
   lookup = m3_gateway_raft_lookup_v1(raft2);
-  check_int_eq(M3_NAMESPACE_LOOKUP_OK, drive_lookup(raft2, lookup, &capture, &request));
-  check_int_eq(1, capture.completed);
-  check_int_eq(1, capture.found);
+  check_equal(M3_NAMESPACE_LOOKUP_OK, drive_lookup(raft2, lookup, &capture, &request));
+  check_equal(1, capture.completed);
+  check_equal(1, capture.found);
 
   memset(&capture, 0, sizeof(capture));
   make_lookup_request(&request, "demo", "after-restart");
   lookup = m3_gateway_raft_lookup_v1(raft2);
-  check_int_eq(M3_NAMESPACE_LOOKUP_OK, drive_lookup(raft2, lookup, &capture, &request));
-  check_int_eq(1, capture.completed);
-  check_int_eq(1, capture.found);
+  check_equal(M3_NAMESPACE_LOOKUP_OK, drive_lookup(raft2, lookup, &capture, &request));
+  check_equal(1, capture.completed);
+  check_equal(1, capture.found);
 
   m3_gateway_raft_close_v1(raft2);
   m3_namespace_local_store_destroy_v1(&store2);
   m3_object_manifest_bytes_free_v1(manifest);
-  check_int_eq(0, tt_remove_tree(temp_dir));
+  check_equal(0, tt_remove_tree(temp_dir));
 }
 
 spec("m3 gateway raft backend") {

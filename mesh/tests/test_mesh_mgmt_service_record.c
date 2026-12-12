@@ -51,7 +51,7 @@ static void sign_fixture(service_fixture_t *fixture, uint64_t origin_sequence) {
   mesh_mgmt_sign_input_v1_t input;
 
   fixture->payload_len = 0u;
-  check_int_eq(mesh_mgmt_service_record_encode_v1(
+  check_equal(mesh_mgmt_service_record_encode_v1(
                    &fixture->announcement, fixture->payload, sizeof(fixture->payload),
                    &fixture->payload_len),
                MESH_MGMT_SERVICE_RECORD_OK);
@@ -72,7 +72,7 @@ static void sign_fixture(service_fixture_t *fixture, uint64_t origin_sequence) {
   input.header.expires_at_ms = fixture->announcement.expires_at_ms;
   input.header.certificate_serial = TEST_CERT_SERIAL;
   fixture->frame_len = 0u;
-  check_int_eq(mesh_mgmt_envelope_sign_v1(&input, fixture->frame, sizeof(fixture->frame),
+  check_equal(mesh_mgmt_envelope_sign_v1(&input, fixture->frame, sizeof(fixture->frame),
                                           &fixture->frame_len),
                MESH_MGMT_ENVELOPE_OK);
   fixture->verify.frame = fixture->frame;
@@ -83,9 +83,9 @@ static void prepare_fixture(service_fixture_t *fixture) {
   mesh_mgmt_certificate_claims_v1_t claims;
 
   memset(fixture, 0, sizeof(*fixture));
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(ROOT_PRIVATE_KEY, fixture->root_public_key),
+  check_equal(mesh_mgmt_ed25519_public_from_private(ROOT_PRIVATE_KEY, fixture->root_public_key),
                MESH_MGMT_CRYPTO_OK);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(NODE_PRIVATE_KEY, fixture->node_public_key),
+  check_equal(mesh_mgmt_ed25519_public_from_private(NODE_PRIVATE_KEY, fixture->node_public_key),
                MESH_MGMT_CRYPTO_OK);
   fill_bytes(fixture->mesh_id_hash, 32u, 0x20u);
   fill_bytes(fixture->node_id, 32u, 0x70u);
@@ -101,7 +101,7 @@ static void prepare_fixture(service_fixture_t *fixture) {
   claims.expires_at_ms = TEST_CERT_EXPIRES_AT_MS;
   claims.serial = TEST_CERT_SERIAL;
   claims.principal_epoch = TEST_PRINCIPAL_EPOCH;
-  check_int_eq(mesh_mgmt_certificate_issue_v1(&claims, ROOT_PRIVATE_KEY, fixture->certificate,
+  check_equal(mesh_mgmt_certificate_issue_v1(&claims, ROOT_PRIVATE_KEY, fixture->certificate,
                                               sizeof(fixture->certificate),
                                               &fixture->certificate_len),
                MESH_MGMT_IDENTITY_OK);
@@ -136,19 +136,19 @@ static void test_service_key_has_independent_namespace(void) {
   size_t key_len = 0u;
 
   prepare_fixture(&fixture);
-  check_int_eq(mesh_mgmt_service_dht_key_build_v1(
+  check_equal(mesh_mgmt_service_dht_key_build_v1(
                    fixture.mesh_id_hash, fixture.node_id, key, sizeof(key), &key_len),
                MESH_MGMT_SERVICE_RECORD_OK);
-  check_size_eq(key_len, MESH_MGMT_SERVICE_DHT_KEY_V1_LENGTH);
-  check_mem_eq(key + key_len - (sizeof(RPC_SUFFIX) - 1u), RPC_SUFFIX, sizeof(RPC_SUFFIX) - 1u);
-  check_int_eq(mesh_mgmt_service_dht_key_parse_v1(
+  check_equal(key_len, MESH_MGMT_SERVICE_DHT_KEY_V1_LENGTH);
+  check_equal(key + key_len - (sizeof(RPC_SUFFIX) - 1u), RPC_SUFFIX, sizeof(RPC_SUFFIX) - 1u);
+  check_equal(mesh_mgmt_service_dht_key_parse_v1(
                    key, key_len, parsed_mesh_id_hash, parsed_node_id),
                MESH_MGMT_SERVICE_RECORD_OK);
-  check_mem_eq(parsed_mesh_id_hash, fixture.mesh_id_hash, sizeof(parsed_mesh_id_hash));
-  check_mem_eq(parsed_node_id, fixture.node_id, sizeof(parsed_node_id));
+  check_equal(parsed_mesh_id_hash, fixture.mesh_id_hash, sizeof(parsed_mesh_id_hash));
+  check_equal(parsed_node_id, fixture.node_id, sizeof(parsed_node_id));
 
   key[key_len - 1u] = 'x';
-  check_int_eq(mesh_mgmt_service_dht_key_parse_v1(
+  check_equal(mesh_mgmt_service_dht_key_parse_v1(
                    key, key_len, parsed_mesh_id_hash, parsed_node_id),
                MESH_MGMT_SERVICE_RECORD_INVALID_SCHEMA);
 }
@@ -158,13 +158,13 @@ static void test_service_payload_is_canonical(void) {
   mesh_mgmt_service_announcement_v1_t decoded;
 
   prepare_fixture(&fixture);
-  check_int_eq(mesh_mgmt_service_record_decode_v1(
+  check_equal(mesh_mgmt_service_record_decode_v1(
                    fixture.payload, fixture.payload_len, &decoded),
                MESH_MGMT_SERVICE_RECORD_OK);
-  check_mem_eq(&decoded, &fixture.announcement, sizeof(decoded));
+  check_equal(&decoded, &fixture.announcement, sizeof(decoded));
 
   fixture.announcement.dns_name[0] = 'N';
-  check_int_eq(mesh_mgmt_service_record_encode_v1(
+  check_equal(mesh_mgmt_service_record_encode_v1(
                    &fixture.announcement, fixture.payload, sizeof(fixture.payload),
                    &fixture.payload_len),
                MESH_MGMT_SERVICE_RECORD_INVALID_SCHEMA);
@@ -175,25 +175,25 @@ static void test_signed_service_record_is_bound_to_virtual_identity(void) {
   mesh_mgmt_service_record_v1_t record;
 
   prepare_fixture(&fixture);
-  check_int_eq(mesh_mgmt_service_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_service_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_SERVICE_RECORD_OK);
-  check_mem_eq(record.owner_node_id, fixture.node_id, sizeof(record.owner_node_id));
-  check_str_eq(record.virtual_ip, "100.64.0.1");
-  check_str_eq(record.dns_name, "node-a.mesh");
-  check_str_eq(record.virtual_host, "node-a.mesh");
-  check_uint_eq(record.port, 7878u);
+  check_equal(record.owner_node_id, fixture.node_id, sizeof(record.owner_node_id));
+  check_equal(record.virtual_ip, "100.64.0.1");
+  check_equal(record.dns_name, "node-a.mesh");
+  check_equal(record.virtual_host, "node-a.mesh");
+  check_equal(record.port, 7878u);
 
   fixture.frame[fixture.frame_len - 1u] ^= 1u;
-  check_int_eq(mesh_mgmt_service_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_service_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_SERVICE_RECORD_AUTH_FAILED);
-  check_mem_eq(&record, &(mesh_mgmt_service_record_v1_t){0}, sizeof(record));
+  check_equal(&record, &(mesh_mgmt_service_record_v1_t){0}, sizeof(record));
 
   prepare_fixture(&fixture);
   fixture.announcement.record_epoch++;
   sign_fixture(&fixture, fixture.announcement.record_epoch - 1u);
-  check_int_eq(mesh_mgmt_service_record_verify_v1(&fixture.verify, &record),
+  check_equal(mesh_mgmt_service_record_verify_v1(&fixture.verify, &record),
                MESH_MGMT_SERVICE_RECORD_AUTH_FAILED);
-  check_mem_eq(&record, &(mesh_mgmt_service_record_v1_t){0}, sizeof(record));
+  check_equal(&record, &(mesh_mgmt_service_record_v1_t){0}, sizeof(record));
 }
 
 spec("mesh management RPC service record") {

@@ -1,0 +1,14 @@
+{
+  "modules": [
+    "src/core",
+    "src/mgmt",
+    "src/control",
+    "src/product",
+    "src/ipc",
+    "src/m3",
+    "src/stream",
+    "src/cli",
+    "examples",
+    "tests"
+  ]
+}

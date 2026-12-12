@@ -21,15 +21,17 @@
 #include <noise/protocol.h>
 #include "p2p.h"
 #include "internal.h"
+#include "core/p2p_cnet_runtime.h"
 #include "protocol/message.h"
 #include "security/p2p_cookie.h"
 #include "security/p2p_private_key_executor.h"
 #include "transfer/transfer.h"
-#include <CoroNet/turbo_coro_context.h>
-#include <CoroNet/turbo_coro_socket.h>
-#include <turbo_error.h>
-#include <tlog.h>
-#include <turbo_crypto.h>
+#include <core/clock.h>
+#include <core/error_codes.h>
+#include <core/tlog.h>
+#include <crypto/symmetric.h>
+#include <monocypher.h>
+#include <threads/threads.h>
 
 /* Test fixtures */
 static p2p_node_t *test_node = NULL;
@@ -54,12 +56,14 @@ _Static_assert(sizeof(p2p_msg_header_t) == 8,
                "legacy wire fixture requires the former 8-byte native header");
 
 typedef struct {
-    coro_context_t *context;
+    p2p_cnet_context_t *context;
+    p2p_cnet_stream_t *stream;
     int port;
     int connect_result;
     int send_result;
     int recv_result;
     size_t received_bytes;
+    uint64_t sent_at_ms;
     int done;
 } p2p_test_legacy_client_state_t;
 
@@ -76,8 +80,8 @@ static void test_transfer_progress_status_cb(p2p_transfer_t *transfer,
     ret = p2p_transfer_mgr_get_status((p2p_transfer_manager_t *)user_data,
                                       transfer->id,
                                       &status);
-    check_int_eq(P2P_OK, ret);
-    check_int_eq((int)transfer->id, (int)status.id);
+    check_equal(P2P_OK, ret);
+    check_equal((int)transfer->id, (int)status.id);
     g_transfer_status_callback_count++;
 }
 static void test_transfer_complete_status_cb(p2p_transfer_t *transfer,
@@ -92,9 +96,9 @@ static void test_transfer_complete_status_cb(p2p_transfer_t *transfer,
     ret = p2p_transfer_mgr_get_status((p2p_transfer_manager_t *)user_data,
                                       transfer->id,
                                       &status);
-    check_int_eq(P2P_OK, ret);
-    check_int_eq(1, success);
-    check_int_eq(P2P_TRANSFER_STATE_COMPLETED, status.state);
+    check_equal(P2P_OK, ret);
+    check_equal(1, success);
+    check_equal(P2P_TRANSFER_STATE_COMPLETED, status.state);
     g_transfer_complete_callback_count++;
 }
 static void test_transfer_cancel_status_cb(p2p_transfer_t *transfer,
@@ -107,10 +111,10 @@ static void test_transfer_cancel_status_cb(p2p_transfer_t *transfer,
     ret = p2p_transfer_mgr_get_status((p2p_transfer_manager_t *)user_data,
                                       transfer->id,
                                       &status);
-    check_int_eq(P2P_OK, ret);
-    check_int_eq(0, success);
-    check_str_eq("Cancelled by user", error);
-    check_int_eq(P2P_TRANSFER_CANCELLED, status.state);
+    check_equal(P2P_OK, ret);
+    check_equal(0, success);
+    check_equal("Cancelled by user", error);
+    check_equal(P2P_TRANSFER_CANCELLED, status.state);
     g_transfer_cancel_callback_count++;
 }
 
@@ -120,16 +124,16 @@ static void p2p_test_logger_init(void) {
     }
 
     tlog_config_t log_config = {0};
-    log_config.min_level = TURBO_LOG_LEVEL_INFO;
+    log_config.min_level = SALTS_LOG_LEVEL_INFO;
     g_test_logger = tlog_create(&log_config);
     if (!g_test_logger) {
         return;
     }
 
-    turbo_console_sink_opts_t opts = {0};
+    console_sink_opts_t opts = {0};
     opts.output = stdout;
     opts.use_colors = 1;
-    turbo_log_sink_t *sink = turbo_sink_console_create(&opts);
+    log_sink_t *sink = sink_console_create(&opts);
     tlog_add_sink(g_test_logger, sink);
     tlog_set_default(g_test_logger);
 }
@@ -205,23 +209,23 @@ static void test_p2p_security_config_installs_bounded_defaults(void) {
     check_not_null(node);
     if (node) {
         p2p_node_t *nodes[] = {node};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
         check(node->security_config.send_hwm_bytes ==
               P2P_SECURITY_SEND_HWM_DEFAULT_BYTES);
         check(node->security_config.node_send_budget_bytes ==
               P2P_SECURITY_NODE_SEND_BUDGET_DEFAULT_BYTES);
-        check_uint_eq(P2P_SECURITY_SOURCE_ADMISSION_BURST_DEFAULT,
+        check_equal(P2P_SECURITY_SOURCE_ADMISSION_BURST_DEFAULT,
                       node->security_config.source_admission_burst);
-        check_uint_eq(
+        check_equal(
             P2P_SECURITY_SOURCE_ADMISSION_REFILL_DEFAULT,
             node->security_config.source_admission_refill_per_second);
-        check_uint_eq(P2P_SECURITY_SOURCE_ADMISSION_BUCKET_LIMIT,
+        check_equal(P2P_SECURITY_SOURCE_ADMISSION_BUCKET_LIMIT,
                       node->security_config.source_admission_bucket_limit);
-        check_uint_eq(P2P_SECURITY_COOKIE_GATE_LIMIT_DEFAULT,
+        check_equal(P2P_SECURITY_COOKIE_GATE_LIMIT_DEFAULT,
                       node->security_config.cookie_gate_limit);
-        check_uint_eq(P2P_SECURITY_COOKIE_LIFETIME_DEFAULT_MS,
+        check_equal(P2P_SECURITY_COOKIE_LIFETIME_DEFAULT_MS,
                       node->security_config.cookie_lifetime_ms);
-        check_uint_eq(P2P_SECURITY_COOKIE_ROTATION_DEFAULT_MS,
+        check_equal(P2P_SECURITY_COOKIE_ROTATION_DEFAULT_MS,
                       node->security_config.cookie_key_rotation_ms);
         check(node->security_config.session_max_age_ms ==
               P2P_SECURITY_SESSION_MAX_AGE_DEFAULT_MS);
@@ -242,64 +246,64 @@ static void test_p2p_security_config_rejects_unbounded_limits(void) {
     check_not_null(candidate);
     if (configured && candidate) {
         p2p_node_t *nodes[] = {configured};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
 
         config = configured->security_config;
         config.send_hwm_bytes = P2P_SECURITY_MAX_WIRE_FRAME_BYTES - 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.node_send_budget_bytes = config.send_hwm_bytes - 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.node_send_budget_bytes =
             P2P_SECURITY_NODE_SEND_BUDGET_DEFAULT_BYTES + 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.source_admission_burst =
             P2P_SECURITY_SOURCE_ADMISSION_BURST_MAX + 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.source_admission_refill_per_second =
             P2P_SECURITY_SOURCE_ADMISSION_REFILL_MAX + 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.source_admission_bucket_limit =
             P2P_SECURITY_SOURCE_ADMISSION_BUCKET_LIMIT + 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.cookie_gate_limit =
             P2P_SECURITY_COOKIE_GATE_LIMIT_MAX + 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.cookie_lifetime_ms = 11000U;
         config.cookie_key_rotation_ms = 300000U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.session_max_age_ms =
             P2P_SECURITY_SESSION_MAX_AGE_DEFAULT_MS + 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
 
         config = configured->security_config;
         config.session_max_bytes_per_direction =
             P2P_SECURITY_SESSION_MAX_BYTES_DEFAULT + 1U;
-        check_int_eq(P2P_ERR_INVALID_ARG,
+        check_equal(P2P_ERR_INVALID_ARG,
                      p2p_node_configure_security_v2(candidate, &config));
     }
     p2p_destroy(candidate);
@@ -320,11 +324,11 @@ static void test_p2p_node_send_budget_reservations_are_bounded(void) {
     }
 
     status.struct_size = sizeof(status);
-    check_int_eq(P2P_ERR_INVALID_STATE,
+    check_equal(P2P_ERR_INVALID_STATE,
                  p2p_node_get_security_status_v2(node, &status));
     {
         p2p_node_t *nodes[] = {node};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
     }
     node->security_config.node_send_budget_bytes =
         2U * node->security_config.send_hwm_bytes;
@@ -336,38 +340,38 @@ static void test_p2p_node_send_budget_reservations_are_bounded(void) {
     check_not_null(second);
     check_not_null(third);
     if (first && second && third) {
-        check_int_eq(P2P_OK,
+        check_equal(P2P_OK,
                      p2p_node_reserve_transport_send_capacity(node, first));
-        check_int_eq(P2P_OK,
+        check_equal(P2P_OK,
                      p2p_node_reserve_transport_send_capacity(node, second));
-        check_int_eq(P2P_ERR_RESOURCE_EXHAUSTED,
+        check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
                      p2p_node_reserve_transport_send_capacity(node, third));
 
-        check_int_eq(P2P_OK,
+        check_equal(P2P_OK,
                      p2p_node_get_security_status_v2(node, &status));
         check(status.reserved_send_capacity_bytes ==
               node->security_config.node_send_budget_bytes);
-        check_uint_eq(2U, status.transport_reservations);
-        check_uint_eq(1U, status.send_budget_rejections);
-        check_uint_eq(0U, status.available_send_capacity_bytes);
+        check_equal(2U, status.transport_reservations);
+        check_equal(1U, status.send_budget_rejections);
+        check_equal(0U, status.available_send_capacity_bytes);
 
         p2p_peer_destroy(first);
         first = NULL;
-        check_int_eq(P2P_OK,
+        check_equal(P2P_OK,
                      p2p_node_reserve_transport_send_capacity(node, third));
-        check_int_eq(P2P_OK,
+        check_equal(P2P_OK,
                      p2p_node_get_security_status_v2(node, &status));
-        check_uint_eq(2U, status.transport_reservations);
+        check_equal(2U, status.transport_reservations);
     }
 
     p2p_peer_destroy(first);
     p2p_peer_destroy(second);
     p2p_peer_destroy(third);
     status.struct_size = sizeof(status);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_security_status_v2(node, &status));
-    check_uint_eq(0U, status.reserved_send_capacity_bytes);
-    check_uint_eq(0U, status.transport_reservations);
+    check_equal(0U, status.reserved_send_capacity_bytes);
+    check_equal(0U, status.transport_reservations);
     p2p_destroy(node);
 }
 
@@ -390,16 +394,16 @@ static void test_p2p_security_status_v3_is_atomic_bounded_and_compatible(void) {
     check(sizeof(status_v3) <= 2048U);
     memset(&status_v3, 0xa5, sizeof(status_v3));
     status_v3.struct_size = sizeof(status_v3) - 1U;
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_node_get_security_status_v3(node, &status_v3));
     status_v3.struct_size = sizeof(status_v3);
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_node_get_security_status_v3(NULL, &status_v3));
-    check_int_eq(P2P_ERR_INVALID_STATE,
+    check_equal(P2P_ERR_INVALID_STATE,
                  p2p_node_get_security_status_v3(node, &status_v3));
-    check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+    check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
 
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     node->security_rejection_counts[P2P_SECURITY_REJECTION_HANDSHAKE_CRYPTO] =
         7U;
     node->security_handshake_latency[P2P_SECURITY_ROLE_INITIATOR]
@@ -420,45 +424,45 @@ static void test_p2p_security_status_v3_is_atomic_bounded_and_compatible(void) {
     node->security_handshake_latency[P2P_SECURITY_ROLE_INITIATOR]
                                     [P2P_SECURITY_LATENCY_NOISE]
                                         .buckets[4] = 1U;
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
 
     status_v2.struct_size = sizeof(status_v2);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_security_status_v2(node, &status_v2));
     memset(&status_v3, 0xa5, sizeof(status_v3));
     status_v3.struct_size = sizeof(status_v3);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_security_status_v3(node, &status_v3));
-    check_uint_eq(sizeof(status_v3), status_v3.struct_size);
-    check_int_eq(P2P_SECURE_WIRE_VERSION_V2,
+    check_equal(sizeof(status_v3), status_v3.struct_size);
+    check_equal(P2P_SECURE_WIRE_VERSION_V2,
                  status_v3.secure_wire_version);
-    check_int_eq(P2P_NOISE_SUITE_XX_25519_CHACHAPOLY_BLAKE2S,
+    check_equal(P2P_NOISE_SUITE_XX_25519_CHACHAPOLY_BLAKE2S,
                  status_v3.noise_suite);
-    check_mem_eq(&status_v2, &status_v3.security, sizeof(status_v2));
+    check_equal(&status_v2, &status_v3.security, sizeof(status_v2));
     check_false(status_v3.private_key_executor_available);
-    check_uint_eq(sizeof(status_v3.private_key_executor),
+    check_equal(sizeof(status_v3.private_key_executor),
                   status_v3.private_key_executor.struct_size);
-    check_uint_eq(0U, status_v3.private_key_executor.submitted);
-    check_mem_eq(expected_bucket_upper_bounds_ms,
+    check_equal(0U, status_v3.private_key_executor.submitted);
+    check_equal(expected_bucket_upper_bounds_ms,
                  status_v3.latency_bucket_upper_bounds_ms,
                  sizeof(expected_bucket_upper_bounds_ms));
-    check_uint_eq(
+    check_equal(
         7U,
         status_v3.security.rejection_counts
             [P2P_SECURITY_REJECTION_HANDSHAKE_CRYPTO]);
-    check_uint_eq(
+    check_equal(
         3U,
         status_v3.handshake_latency
             [P2P_SECURITY_HANDSHAKE_ROLE_INITIATOR_V3]
             [P2P_SECURITY_HANDSHAKE_STAGE_NOISE_V3]
                 .completed);
-    check_uint_eq(
+    check_equal(
         47U,
         status_v3.handshake_latency
             [P2P_SECURITY_HANDSHAKE_ROLE_INITIATOR_V3]
             [P2P_SECURITY_HANDSHAKE_STAGE_NOISE_V3]
                 .total_ms);
-    check_uint_eq(
+    check_equal(
         30U,
         status_v3.handshake_latency
             [P2P_SECURITY_HANDSHAKE_ROLE_INITIATOR_V3]
@@ -482,10 +486,10 @@ static void test_p2p_security_revalidation_evicts_revoked_session(void) {
     uint8_t empty_credential[1] = {0};
 
     memset(channel_binding, 0xa5, sizeof(channel_binding));
-    check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+    check_equal(P2P_OK,
                  p2p_node_get_public_key(test_node, public_key));
-    check_int_eq(
+    check_equal(
         P2P_OK,
         test_node->security_config.identity_provider.verify_remote_credential(
             test_node->security_config.identity_provider.context, public_key,
@@ -513,33 +517,33 @@ static void test_p2p_security_revalidation_evicts_revoked_session(void) {
     memcpy(peer->channel_binding, channel_binding, sizeof(channel_binding));
     peer->authenticated_identity = identity;
     memcpy(peer->id, identity.routing_id, P2P_HASH_SIZE);
-    turbo_mutex_lock(&test_node->mutex);
+    sync_mutex_lock(&test_node->mutex);
     p2p_node_add_peer_locked(test_node, peer);
     peer->counted = 1;
     test_node->peer_count++;
-    turbo_mutex_unlock(&test_node->mutex);
+    sync_mutex_unlock(&test_node->mutex);
 
     result.struct_size = sizeof(result);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_revalidate_security_v2(test_node, &result));
-    check_uint_eq(1U, result.examined_sessions);
-    check_uint_eq(1U, result.retained_sessions);
-    check_uint_eq(0U, result.disconnected_sessions);
+    check_equal(1U, result.examined_sessions);
+    check_equal(1U, result.retained_sessions);
+    check_equal(0U, result.disconnected_sessions);
 
     result.struct_size = sizeof(result);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_update_pinned_trust_v2(test_node, NULL, 0,
                                                  &result));
-    check_uint_eq(1U, result.examined_sessions);
-    check_uint_eq(1U, result.provider_rejections);
-    check_uint_eq(1U, result.disconnected_sessions);
+    check_equal(1U, result.examined_sessions);
+    check_equal(1U, result.provider_rejections);
+    check_equal(1U, result.disconnected_sessions);
     status.struct_size = sizeof(status);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_security_status_v2(test_node, &status));
-    check_uint_eq(
+    check_equal(
         1U, status.rejection_counts[
                 P2P_SECURITY_REJECTION_REVALIDATION_REJECTED]);
-    check_int_eq(0, p2p_get_peer_count(test_node));
+    check_equal(0, p2p_get_peer_count(test_node));
 }
 
 /* =============================================================================
@@ -573,8 +577,8 @@ void tearDown(void) {
 void test_p2p_create_valid(void) {
     p2p_node_t *node = p2p_create("0.0.0.0", 9999);
     check_not_null(node);
-    check_str_eq("0.0.0.0", node->ip);
-    check_int_eq(9999, node->port);
+    check_equal("0.0.0.0", node->ip);
+    check_equal(9999, node->port);
     check(node->coord.error == VIVALDI_MAX_ERROR);
     p2p_destroy(node);
 }
@@ -583,22 +587,22 @@ void test_p2p_node_get_id(void) {
     uint8_t id[P2P_HASH_SIZE] = {0};
     uint8_t zero[P2P_HASH_SIZE] = {0};
 
-    check_int_eq(P2P_OK, p2p_node_get_id(test_node, id));
+    check_equal(P2P_OK, p2p_node_get_id(test_node, id));
     check(memcmp(id, zero, sizeof(id)) != 0);
     check(memcmp(id, test_node->id, sizeof(id)) == 0);
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_node_get_id(NULL, id));
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_node_get_id(test_node, NULL));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_node_get_id(NULL, id));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_node_get_id(test_node, NULL));
 }
 
 void test_p2p_node_get_public_key(void) {
     uint8_t public_key[P2P_KEY_SIZE] = {0};
     uint8_t zero[P2P_KEY_SIZE] = {0};
 
-    check_int_eq(P2P_OK, p2p_node_get_public_key(test_node, public_key));
+    check_equal(P2P_OK, p2p_node_get_public_key(test_node, public_key));
     check(memcmp(public_key, zero, sizeof(public_key)) != 0);
     check(memcmp(public_key, test_node->crypto.identity.public_key, sizeof(public_key)) == 0);
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_node_get_public_key(NULL, public_key));
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_node_get_public_key(test_node, NULL));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_node_get_public_key(NULL, public_key));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_node_get_public_key(test_node, NULL));
 }
 
 void test_p2p_node_set_private_key_makes_identity_stable(void) {
@@ -617,14 +621,14 @@ void test_p2p_node_set_private_key_makes_identity_stable(void) {
     check_not_null(node1);
     check_not_null(node2);
 
-    check_int_eq(P2P_OK, p2p_node_set_private_key(node1, secret));
-    check_int_eq(P2P_OK, p2p_node_set_private_key(node2, secret));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node1, public_key1));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node2, public_key2));
+    check_equal(P2P_OK, p2p_node_set_private_key(node1, secret));
+    check_equal(P2P_OK, p2p_node_set_private_key(node2, secret));
+    check_equal(P2P_OK, p2p_node_get_public_key(node1, public_key1));
+    check_equal(P2P_OK, p2p_node_get_public_key(node2, public_key2));
     check(memcmp(public_key1, public_key2, sizeof(public_key1)) == 0);
 
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_node_set_private_key(NULL, secret));
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_node_set_private_key(node1, NULL));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_node_set_private_key(NULL, secret));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_node_set_private_key(node1, NULL));
 
     p2p_destroy(node2);
     p2p_destroy(node1);
@@ -640,10 +644,10 @@ void test_p2p_node_set_private_key_rejects_started_node(void) {
 
     {
         p2p_node_t *nodes[] = {node};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(node));
-    check_int_eq(P2P_ERR_INVALID_STATE, p2p_node_set_private_key(node, secret));
+    check_equal(P2P_OK, p2p_node_start_server(node));
+    check_equal(P2P_ERR_INVALID_STATE, p2p_node_set_private_key(node, secret));
 
     p2p_node_stop_server(node);
     p2p_destroy(node);
@@ -695,10 +699,14 @@ static int p2p_test_private_key_calculate(
     if (provider->calculate_result != P2P_OK) {
         return provider->calculate_result;
     }
-    return turbo_crypto_x25519(shared_key_out, provider->secret_key,
-                               remote_public_key) == TURBO_CRYPTO_OK
-               ? P2P_OK
-               : P2P_ERR_CRYPTO;
+    crypto_x25519(shared_key_out, provider->secret_key, remote_public_key);
+    {
+        uint8_t all_zero = 0;
+        for (size_t i = 0; i < P2P_KEY_SIZE; ++i) {
+            all_zero |= shared_key_out[i];
+        }
+        return all_zero != 0 ? P2P_OK : P2P_ERR_CRYPTO;
+    }
 }
 
 static int p2p_test_blocking_private_key_get_public(
@@ -735,15 +743,19 @@ static int p2p_test_blocking_private_key_calculate(
             cancel->is_cancelled(cancel->context)) {
             return P2P_ERR_TIMEOUT;
         }
-        turbo_sleep_ms(1);
+        sleep_ms(1);
     }
     if (provider->calculate_result != P2P_OK) {
         return provider->calculate_result;
     }
-    return turbo_crypto_x25519(shared_key_out, provider->secret_key,
-                               remote_public_key) == TURBO_CRYPTO_OK
-               ? P2P_OK
-               : P2P_ERR_CRYPTO;
+    crypto_x25519(shared_key_out, provider->secret_key, remote_public_key);
+    {
+        uint8_t all_zero = 0;
+        for (size_t i = 0; i < P2P_KEY_SIZE; ++i) {
+            all_zero |= shared_key_out[i];
+        }
+        return all_zero != 0 ? P2P_OK : P2P_ERR_CRYPTO;
+    }
 }
 
 static void p2p_test_blocking_private_key_request_cancel(void *context) {
@@ -849,7 +861,7 @@ static void p2p_test_blocking_private_key_provider_init(
     for (index = 0; index < P2P_KEY_SIZE; ++index) {
         context->secret_key[index] = (uint8_t)(seed + index);
     }
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_public_key_from_private_key(context->secret_key,
                                                  context->public_key));
     atomic_init(&context->public_key_calls, 0);
@@ -875,7 +887,7 @@ static void p2p_test_private_key_provider_init(
     for (index = 0; index < P2P_KEY_SIZE; ++index) {
         context->secret_key[index] = (uint8_t)(seed + index);
     }
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_public_key_from_private_key(context->secret_key,
                                                  context->public_key));
     provider->struct_size = sizeof(*provider);
@@ -894,41 +906,41 @@ void test_p2p_node_set_private_key_provider_is_opaque(void) {
 
     check_not_null(node);
     p2p_test_private_key_provider_init(&context, &provider, 0x21);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_private_key_provider_v3(node, &provider));
-    check_uint_eq(1, context.public_key_calls);
-    check_uint_eq(1, context.calculate_calls);
+    check_equal(1, context.public_key_calls);
+    check_equal(1, context.calculate_calls);
     check(node->crypto.identity.uses_private_key_provider == 1);
     check(memcmp(node->crypto.identity.secret_key, zero, sizeof(zero)) == 0);
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, actual_public));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, actual_public));
     check(memcmp(actual_public, context.public_key, sizeof(actual_public)) == 0);
 
     provider.struct_size--;
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_node_set_private_key_provider_v3(node, &provider));
-    check_uint_eq(1, context.public_key_calls);
+    check_equal(1, context.public_key_calls);
     provider.struct_size = sizeof(provider);
     provider.calculate_x25519 = NULL;
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_node_set_private_key_provider_v3(node, &provider));
-    check_uint_eq(1, context.public_key_calls);
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(1, context.public_key_calls);
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_node_set_private_key_provider_v3(NULL, &provider));
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_node_set_private_key_provider_v3(node, NULL));
 
     provider.calculate_x25519 = p2p_test_private_key_calculate;
     {
         p2p_node_t *nodes[] = {node};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
     }
-    check_int_eq(P2P_ERR_INVALID_STATE,
+    check_equal(P2P_ERR_INVALID_STATE,
                  p2p_node_set_private_key_provider_v3(node, &provider));
-    check_uint_eq(1, context.public_key_calls);
-    check_uint_eq(1, context.calculate_calls);
+    check_equal(1, context.public_key_calls);
+    check_equal(1, context.calculate_calls);
 
     p2p_destroy(node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 void test_p2p_private_key_provider_fails_closed(void) {
@@ -940,37 +952,37 @@ void test_p2p_private_key_provider_fails_closed(void) {
     uint8_t current_public[P2P_KEY_SIZE] = {0};
 
     check_not_null(node);
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, original_public));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, original_public));
     p2p_test_private_key_provider_init(&context, &provider, 0x31);
     context.public_key_result = P2P_ERR_TIMEOUT;
-    check_int_eq(P2P_ERR_TIMEOUT,
+    check_equal(P2P_ERR_TIMEOUT,
                  p2p_node_set_private_key_provider_v3(node, &provider));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, current_public));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, current_public));
     check(memcmp(original_public, current_public, sizeof(original_public)) == 0);
 
     context.public_key_result = P2P_OK;
     memset(context.public_key, 0, sizeof(context.public_key));
-    check_int_eq(P2P_ERR_CRYPTO,
+    check_equal(P2P_ERR_CRYPTO,
                  p2p_node_set_private_key_provider_v3(node, &provider));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, current_public));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, current_public));
     check(memcmp(original_public, current_public, sizeof(original_public)) == 0);
 
     p2p_test_private_key_provider_init(&context, &provider, 0x31);
     context.calculate_result = P2P_ERR_RESOURCE_EXHAUSTED;
-    check_int_eq(P2P_ERR_RESOURCE_EXHAUSTED,
+    check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
                  p2p_node_set_private_key_provider_v3(node, &provider));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, current_public));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, current_public));
     check(memcmp(original_public, current_public, sizeof(original_public)) == 0);
 
     context.calculate_result = P2P_OK;
     context.public_key[0] ^= 0x01u;
-    check_int_eq(P2P_ERR_CRYPTO,
+    check_equal(P2P_ERR_CRYPTO,
                  p2p_node_set_private_key_provider_v3(node, &provider));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, current_public));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, current_public));
     check(memcmp(original_public, current_public, sizeof(original_public)) == 0);
 
     p2p_destroy(node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_provider_is_bounded_and_opaque(void) {
@@ -989,48 +1001,48 @@ static void test_p2p_blocking_private_key_provider_is_bounded_and_opaque(void) {
     provider.executor_workers = 1;
     provider.executor_capacity = 2;
     provider.operation_timeout_ms = 500;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      node, &provider));
-    check_uint_eq(1, atomic_load_explicit(&context.public_key_calls,
+    check_equal(1, atomic_load_explicit(&context.public_key_calls,
                                          memory_order_relaxed));
-    check_uint_eq(1, atomic_load_explicit(&context.calculate_calls,
+    check_equal(1, atomic_load_explicit(&context.calculate_calls,
                                          memory_order_relaxed));
     check(node->crypto.identity.uses_blocking_private_key_provider == 1);
     check(node->crypto.identity.uses_private_key_provider == 0);
-    check_mem_eq(node->crypto.identity.secret_key, zero, sizeof(zero));
+    check_equal(node->crypto.identity.secret_key, zero, sizeof(zero));
     check_not_null(node->private_key_executor);
-    check_uint_eq(1, node->private_key_executor->workers);
-    check_uint_eq(2, node->private_key_executor->capacity);
-    check_uint_eq(500, node->private_key_executor->operation_timeout_ms);
+    check_equal(1, node->private_key_executor->workers);
+    check_equal(2, node->private_key_executor->capacity);
+    check_equal(500, node->private_key_executor->operation_timeout_ms);
     installed_executor = node->private_key_executor;
     status.struct_size = sizeof(status);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_private_key_executor_status_v4(node,
                                                               &status));
-    check_uint_eq(1, status.workers);
-    check_uint_eq(2, status.operation_capacity);
-    check_uint_eq(500, status.operation_timeout_ms);
+    check_equal(1, status.workers);
+    check_equal(2, status.operation_capacity);
+    check_equal(500, status.operation_timeout_ms);
     check_true(status.accepting);
-    check_uint_eq(0, status.active_operations);
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, actual_public));
-    check_mem_eq(actual_public, context.public_key, sizeof(actual_public));
+    check_equal(0, status.active_operations);
+    check_equal(P2P_OK, p2p_node_get_public_key(node, actual_public));
+    check_equal(actual_public, context.public_key, sizeof(actual_public));
 
     provider.executor_workers = P2P_PRIVATE_KEY_WORKERS_MAX + 1;
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_node_set_blocking_private_key_provider_v4(
                      node, &provider));
-    check_ptr_eq(installed_executor, node->private_key_executor);
-    check_int_eq(P2P_OK,
+    check(installed_executor == node->private_key_executor);
+    check_equal(P2P_OK,
                  p2p_node_set_private_key(node, replacement_secret));
     check_null(node->private_key_executor);
     check(node->crypto.identity.uses_blocking_private_key_provider == 0);
-    check_int_eq(P2P_ERR_INVALID_STATE,
+    check_equal(P2P_ERR_INVALID_STATE,
                  p2p_node_get_private_key_executor_status_v4(node,
                                                               &status));
 
     p2p_destroy(node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_security_status_v3_includes_blocking_executor(void) {
@@ -1049,22 +1061,22 @@ static void test_p2p_security_status_v3_includes_blocking_executor(void) {
     provider.executor_workers = 1;
     provider.executor_capacity = 3;
     provider.operation_timeout_ms = 500;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      node, &provider));
-    check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+    check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
 
     status.struct_size = sizeof(status);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_security_status_v3(node, &status));
     check_true(status.private_key_executor_available);
-    check_uint_eq(1U, status.private_key_executor.workers);
-    check_uint_eq(3U, status.private_key_executor.operation_capacity);
-    check_uint_eq(500U, status.private_key_executor.operation_timeout_ms);
+    check_equal(1U, status.private_key_executor.workers);
+    check_equal(3U, status.private_key_executor.operation_capacity);
+    check_equal(500U, status.private_key_executor.operation_timeout_ms);
     check_true(status.private_key_executor.accepting);
 
     p2p_destroy(node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_provider_self_test_times_out(void) {
@@ -1076,20 +1088,20 @@ static void test_p2p_blocking_private_key_provider_self_test_times_out(void) {
     uint8_t current_public[P2P_KEY_SIZE] = {0};
 
     check_not_null(node);
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, original_public));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, original_public));
     p2p_test_blocking_private_key_provider_init(&context, &provider, 0x45);
     context.calculate_delay_ms = 5;
     context.honor_cancel = 0;
     provider.operation_timeout_ms = 1;
-    check_int_eq(P2P_ERR_TIMEOUT,
+    check_equal(P2P_ERR_TIMEOUT,
                  p2p_node_set_blocking_private_key_provider_v4(
                      node, &provider));
     check_null(node->private_key_executor);
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, current_public));
-    check_mem_eq(original_public, current_public, sizeof(original_public));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, current_public));
+    check_equal(original_public, current_public, sizeof(original_public));
 
     p2p_destroy(node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_timeout_must_fit_handshake(void) {
@@ -1105,41 +1117,41 @@ static void test_p2p_blocking_private_key_timeout_must_fit_handshake(void) {
     check_not_null(candidate);
     {
         p2p_node_t *nodes[] = {template_node};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
     }
     config = template_node->security_config;
     p2p_test_blocking_private_key_provider_init(&context, &provider, 0x55);
     provider.operation_timeout_ms = 100;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      candidate, &provider));
     config.handshake_timeout_ms = 99;
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_node_configure_security_v2(candidate, &config));
     check(candidate->security_configured == 0);
 
     p2p_destroy(candidate);
     p2p_destroy(template_node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 void test_p2p_generate_private_key(void) {
     uint8_t secret[P2P_KEY_SIZE] = {0};
     uint8_t zero[P2P_KEY_SIZE] = {0};
 
-    check_int_eq(P2P_OK, p2p_generate_private_key(secret));
+    check_equal(P2P_OK, p2p_generate_private_key(secret));
     check(memcmp(secret, zero, sizeof(secret)) != 0);
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_generate_private_key(NULL));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_generate_private_key(NULL));
 }
 
 void test_p2p_crypto_random_uses_checked_csprng(void) {
     uint8_t random_bytes[P2P_KEY_SIZE] = {0};
     uint8_t zero[P2P_KEY_SIZE] = {0};
 
-    check_int_eq(P2P_OK, p2p_crypto_random(random_bytes, sizeof(random_bytes)));
+    check_equal(P2P_OK, p2p_crypto_random(random_bytes, sizeof(random_bytes)));
     check(memcmp(random_bytes, zero, sizeof(random_bytes)) != 0);
-    check_int_eq(P2P_OK, p2p_crypto_random(NULL, 0));
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_crypto_random(NULL, 1));
+    check_equal(P2P_OK, p2p_crypto_random(NULL, 0));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_crypto_random(NULL, 1));
 }
 
 static void test_p2p_cookie_codec_matches_vector_and_binds_source(void) {
@@ -1166,32 +1178,32 @@ static void test_p2p_cookie_codec_matches_vector_and_binds_source(void) {
         network_id[index] = (uint8_t)(index + 32U);
     }
     p2p_secure_preface_build(network_id, preface);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_secure_preface_validate(network_id, preface));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_challenge(
                      secret, "192.0.2.10", preface, UINT64_C(123456789),
                      10000U, 300000U, challenge));
-    check_mem_eq(expected_packet, challenge, sizeof(challenge));
-    check_int_eq(P2P_OK,
+    check_equal(expected_packet, challenge, sizeof(challenge));
+    check_equal(P2P_OK,
                  p2p_cookie_build_response(challenge, response, binding));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_verify_response(
                      secret, "192.0.2.10", preface, UINT64_C(123456789),
                      10000U, 300000U, response, binding));
-    check_int_eq(P2P_ERR_CRYPTO,
+    check_equal(P2P_ERR_CRYPTO,
                  p2p_cookie_verify_response(
                      secret, "192.0.2.11", preface, UINT64_C(123456789),
                      10000U, 300000U, response, binding));
     memcpy(altered_preface, preface, sizeof(altered_preface));
     altered_preface[12] ^= 1U;
-    check_int_eq(P2P_ERR_CRYPTO,
+    check_equal(P2P_ERR_CRYPTO,
                  p2p_cookie_verify_response(
                      secret, "192.0.2.10", altered_preface,
                      UINT64_C(123456789), 10000U, 300000U, response,
                      binding));
     response[47] ^= 1U;
-    check_int_eq(P2P_ERR_CRYPTO,
+    check_equal(P2P_ERR_CRYPTO,
                  p2p_cookie_verify_response(
                      secret, "192.0.2.10", preface, UINT64_C(123456789),
                      10000U, 300000U, response, binding));
@@ -1207,53 +1219,53 @@ static void test_p2p_cookie_codec_bounds_time_and_rotation(void) {
     const uint64_t now_ms = UINT64_C(123456789);
 
     p2p_secure_preface_build(network_id, preface);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_challenge(
                      secret, "2001:db8::1", preface, now_ms - 10000U,
                      10000U, 300000U, challenge));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_response(challenge, response, binding));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_verify_response(
                      secret, "2001:db8::1", preface, now_ms, 10000U,
                      300000U, response, binding));
 
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_challenge(
                      secret, "2001:db8::1", preface, now_ms - 20000U,
                      10000U, 300000U, challenge));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_response(challenge, response, binding));
-    check_int_eq(P2P_ERR_TIMEOUT,
+    check_equal(P2P_ERR_TIMEOUT,
                  p2p_cookie_verify_response(
                      secret, "2001:db8::1", preface, now_ms, 10000U,
                      300000U, response, binding));
 
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_challenge(
                      secret, "2001:db8::1", preface, now_ms + 10000U,
                      10000U, 300000U, challenge));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_response(challenge, response, binding));
-    check_int_eq(P2P_ERR_TIMEOUT,
+    check_equal(P2P_ERR_TIMEOUT,
                  p2p_cookie_verify_response(
                      secret, "2001:db8::1", preface, now_ms, 10000U,
                      300000U, response, binding));
 
     /* Bucket 29 uses the previous derived key epoch while bucket 30 uses the
      * current epoch; the previous bucket remains valid across rotation. */
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_challenge(
                      secret, "2001:db8::1", preface, UINT64_C(299999),
                      10000U, 300000U, challenge));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_build_response(challenge, response, binding));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_cookie_verify_response(
                      secret, "2001:db8::1", preface, UINT64_C(300000),
                      10000U, 300000U, response, binding));
     response[7] = 1U;
-    check_int_eq(P2P_ERR_PROTOCOL,
+    check_equal(P2P_ERR_PROTOCOL,
                  p2p_cookie_verify_response(
                      secret, "2001:db8::1", preface, UINT64_C(300000),
                      10000U, 300000U, response, binding));
@@ -1270,8 +1282,8 @@ void test_p2p_endpoint_ids_are_deterministic(void) {
     p2p_endpoint_to_id("127.0.0.1", first_port, &same);
     p2p_endpoint_to_id("127.0.0.1", second_port, &different);
 
-    check_mem_eq(first.bytes, same.bytes, sizeof(first.bytes));
-    check_mem_ne(first.bytes, different.bytes, sizeof(first.bytes));
+    check_equal(first.bytes, same.bytes, sizeof(first.bytes));
+    check_not_equal(first.bytes, different.bytes, sizeof(first.bytes));
 }
 
 void test_p2p_public_key_from_private_key(void) {
@@ -1287,13 +1299,13 @@ void test_p2p_public_key_from_private_key(void) {
     node = p2p_create("127.0.0.1", p2p_test_alloc_port_block(1));
     check_not_null(node);
 
-    check_int_eq(P2P_OK, p2p_public_key_from_private_key(secret, derived_public_key));
-    check_int_eq(P2P_OK, p2p_node_set_private_key(node, secret));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node, node_public_key));
+    check_equal(P2P_OK, p2p_public_key_from_private_key(secret, derived_public_key));
+    check_equal(P2P_OK, p2p_node_set_private_key(node, secret));
+    check_equal(P2P_OK, p2p_node_get_public_key(node, node_public_key));
     check(memcmp(derived_public_key, node_public_key, sizeof(derived_public_key)) == 0);
 
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_public_key_from_private_key(NULL, derived_public_key));
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_public_key_from_private_key(secret, NULL));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_public_key_from_private_key(NULL, derived_public_key));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_public_key_from_private_key(secret, NULL));
 
     p2p_destroy(node);
 }
@@ -1325,16 +1337,16 @@ void test_p2p_transfer_destroy_waits_for_held_reference(void) {
 
     created = p2p_transfer_create(&mgr, P2P_TRANSFER_DIR_DOWNLOAD);
     check_not_null(created);
-    check_ptr_eq(&mgr, created->manager);
+    check(&mgr == created->manager);
 
     held = p2p_transfer_find_by_id(&mgr, created->id);
-    check_ptr_eq(created, held);
-    check_int_eq(1, (int)held->ref_count);
+    check(created == held);
+    check_equal(1, (int)held->ref_count);
 
     p2p_transfer_destroy(&mgr, created);
-    check_int_eq(0, (int)mgr.count);
-    check_int_eq(1, held->destroying);
-    check_int_eq(1, (int)held->ref_count);
+    check_equal(0, (int)mgr.count);
+    check_equal(1, held->destroying);
+    check_equal(1, (int)held->ref_count);
     check_null(p2p_transfer_find_by_id(&mgr, created->id));
 
     p2p_transfer_release(held);
@@ -1355,7 +1367,7 @@ void test_p2p_transfer_progress_callback_runs_unlocked(void) {
     transfer->user_data = &mgr;
 
     p2p_transfer_update_progress(transfer, 64);
-    check_int_eq(1, g_transfer_status_callback_count);
+    check_equal(1, g_transfer_status_callback_count);
 
     p2p_transfer_destroy(&mgr, transfer);
     p2p_transfer_manager_destroy(&mgr);
@@ -1375,7 +1387,7 @@ void test_p2p_transfer_complete_callback_runs_unlocked(void) {
     transfer->user_data = &mgr;
 
     p2p_transfer_complete(transfer, 1, NULL);
-    check_int_eq(1, g_transfer_complete_callback_count);
+    check_equal(1, g_transfer_complete_callback_count);
 
     p2p_transfer_destroy(&mgr, transfer);
     p2p_transfer_manager_destroy(&mgr);
@@ -1397,8 +1409,8 @@ void test_p2p_transfer_cancel_callback_runs_unlocked(void) {
     transfer->user_data = &mgr;
 
     ret = p2p_transfer_mgr_cancel(&mgr, transfer->id);
-    check_int_eq(P2P_OK, ret);
-    check_int_eq(1, g_transfer_cancel_callback_count);
+    check_equal(P2P_OK, ret);
+    check_equal(1, g_transfer_cancel_callback_count);
 
     p2p_transfer_destroy(&mgr, transfer);
     p2p_transfer_manager_destroy(&mgr);
@@ -1422,7 +1434,7 @@ void test_message_callback(p2p_node_t *node, p2p_peer_t *peer,
 
 void test_p2p_set_message_handler(void) {
     p2p_set_message_handler(test_node, test_message_callback, NULL);
-    check_ptr_eq(test_message_callback, test_node->on_message);
+    check(test_message_callback == test_node->on_message);
 }
 
 void test_p2p_send_broadcast(void) {
@@ -1433,7 +1445,7 @@ void test_p2p_send_broadcast(void) {
     const char *msg = "Hello P2P";
     int ret = p2p_broadcast(test_node, msg, strlen(msg));
 
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 }
 
 /* =============================================================================
@@ -1446,18 +1458,18 @@ void test_p2p_put_file_valid(void) {
      * currently just checks existence and stubs logic. */
     int ret = p2p_put_file(test_node, "nonexistent_test.txt", key);
     /* Should return IO error since file doesn't exist */
-    check_int_eq(P2P_ERR_IO, ret);
+    check_equal(P2P_ERR_IO, ret);
 }
 
 void test_p2p_send_message_invalid_params(void) {
     const uint8_t byte = 0x5a;
     /* Test with NULL node */
     int ret = p2p_send_message(NULL, NULL, P2P_MSG_PING, "data", 4);
-    check_int_eq(P2P_ERR_INVALID_ARG, ret);
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG, ret);
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_send_message(test_node, NULL, P2P_MSG_CUSTOM,
                                   NULL, 1));
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_send_message(test_node, NULL, P2P_MSG_CUSTOM,
                                   &byte, (size_t)UINT16_MAX + 1U));
 }
@@ -1496,39 +1508,39 @@ static void test_p2p_message_ping_codec_is_canonical(void) {
     message.payload.ping.height = 5.5;
     message.payload.ping.error = 0.25;
 
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(91, wire_length);
-    check_uint_eq(P2P_MSG_PING, wire[0]);
-    check_uint_eq(0, wire[1]);
-    check_uint_eq(0, wire[2]);
-    check_uint_eq(83, wire[3]);
-    check_uint_eq(0x89, wire[4]);
-    check_uint_eq(0xab, wire[5]);
-    check_uint_eq(0xcd, wire[6]);
-    check_uint_eq(0xef, wire[7]);
+    check_equal(91, wire_length);
+    check_equal(P2P_MSG_PING, wire[0]);
+    check_equal(0, wire[1]);
+    check_equal(0, wire[2]);
+    check_equal(83, wire[3]);
+    check_equal(0x89, wire[4]);
+    check_equal(0xab, wire[5]);
+    check_equal(0xcd, wire[6]);
+    check_equal(0xef, wire[7]);
     check(memcmp(wire + 8, message.payload.ping.node_id,
                  P2P_DHT_KEY_SIZE) == 0);
-    check_uint_eq(4, wire[28]);
+    check_equal(4, wire[28]);
     check(memcmp(wire + 29, "\x7f\x00\x00\x01", 4) == 0);
-    check_uint_eq(0x12, wire[33]);
-    check_uint_eq(0x34, wire[34]);
+    check_equal(0x12, wire[33]);
+    check_equal(0x34, wire[34]);
     check(memcmp(wire + 35,
                  "\x01\x02\x03\x04\x05\x06\x07\x08", 8) == 0);
     check(memcmp(wire + 43, expected_double_bytes,
                  sizeof(expected_double_bytes)) == 0);
 
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(wire_length, consumed);
-    check_uint_eq(sizeof(p2p_ping_payload_t), decoded.header.payload_len);
-    check_uint_eq(message.header.request_id, decoded.header.request_id);
+    check_equal(wire_length, consumed);
+    check_equal(sizeof(p2p_ping_payload_t), decoded.header.payload_len);
+    check_equal(message.header.request_id, decoded.header.request_id);
     check(memcmp(&message.payload.ping, &decoded.payload.ping,
                  sizeof(message.payload.ping)) == 0);
-    check_int_eq(P2P_OK, p2p_message_serialize(
+    check_equal(P2P_OK, p2p_message_serialize(
                                  &decoded, &wire_again,
                                  &wire_again_length));
-    check_uint_eq(wire_length, wire_again_length);
+    check_equal(wire_length, wire_again_length);
     check(memcmp(wire, wire_again, wire_length) == 0);
 
     free(wire_again);
@@ -1546,19 +1558,19 @@ static void test_p2p_message_ping_codec_is_canonical(void) {
     memcpy(message.payload.ping.ip, "2001:0db8:0:0:0:0:0:1",
            sizeof("2001:0db8:0:0:0:0:0:1"));
     message.payload.ping.port = 443;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(103, wire_length);
-    check_uint_eq(P2P_MSG_PONG, wire[0]);
-    check_uint_eq(6, wire[28]);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(103, wire_length);
+    check_equal(P2P_MSG_PONG, wire[0]);
+    check_equal(6, wire[28]);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(wire_length, consumed);
+    check_equal(wire_length, consumed);
     check(decoded.payload.ping.ip[0] != '\0');
-    check_int_eq(P2P_OK, p2p_message_serialize(
+    check_equal(P2P_OK, p2p_message_serialize(
                                  &decoded, &wire_again,
                                  &wire_again_length));
-    check_uint_eq(wire_length, wire_again_length);
+    check_equal(wire_length, wire_again_length);
     check(memcmp(wire, wire_again, wire_length) == 0);
     free(wire_again);
     free(wire);
@@ -1583,16 +1595,16 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     message.payload.dht_response.nodes[0].port = 0x1234;
     message.header.payload_len =
         offsetof(p2p_dht_response_payload_t, data);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(39, wire_length);
-    check_uint_eq(31, wire[3]);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(39, wire_length);
+    check_equal(31, wire[3]);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(wire_length, consumed);
-    check_uint_eq(1, decoded.payload.dht_response.node_count);
-    check_str_eq("1.2.3.4", decoded.payload.dht_response.nodes[0].ip);
-    check_uint_eq(0x1234, decoded.payload.dht_response.nodes[0].port);
+    check_equal(wire_length, consumed);
+    check_equal(1, decoded.payload.dht_response.node_count);
+    check_equal("1.2.3.4", decoded.payload.dht_response.nodes[0].ip);
+    check_equal(0x1234, decoded.payload.dht_response.nodes[0].port);
     check(memcmp(message.payload.dht_response.nodes[0].id,
                  decoded.payload.dht_response.nodes[0].id,
                  P2P_DHT_KEY_SIZE) == 0);
@@ -1605,14 +1617,14 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     memcpy(message.payload.dht_response.data, "xyz", 3);
     message.header.payload_len =
         (uint16_t)(offsetof(p2p_dht_response_payload_t, data) + 3);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(15, wire_length);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(15, wire_length);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(1, decoded.payload.dht_response.found);
-    check_uint_eq(0, decoded.payload.dht_response.node_count);
-    check_uint_eq(3, decoded.payload.dht_response.data_len);
+    check_equal(1, decoded.payload.dht_response.found);
+    check_equal(0, decoded.payload.dht_response.node_count);
+    check_equal(3, decoded.payload.dht_response.data_len);
     check(memcmp(decoded.payload.dht_response.data, "xyz", 3) == 0);
     free(wire);
     wire = NULL;
@@ -1623,12 +1635,12 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     memcpy(message.payload.dht_store.data, "abc", 3);
     message.header.payload_len =
         (uint16_t)(offsetof(p2p_dht_store_payload_t, data) + 3);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(33, wire_length);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(33, wire_length);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(3, decoded.payload.dht_store.data_len);
+    check_equal(3, decoded.payload.dht_store.data_len);
     check(memcmp(decoded.payload.dht_store.data, "abc", 3) == 0);
     free(wire);
     wire = NULL;
@@ -1637,10 +1649,10 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     memset(message.payload.dht_find_node.target_id, 0x23,
            P2P_DHT_KEY_SIZE);
     message.header.payload_len = sizeof(p2p_dht_find_node_payload_t);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(28, wire_length);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(28, wire_length);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
     check(memcmp(message.payload.dht_find_node.target_id,
                  decoded.payload.dht_find_node.target_id,
@@ -1652,10 +1664,10 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     memset(message.payload.file_response.file_id, 0x24,
            P2P_DHT_KEY_SIZE);
     message.header.payload_len = P2P_DHT_KEY_SIZE;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(28, wire_length);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(28, wire_length);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
     check(memcmp(message.payload.file_response.file_id,
                  decoded.payload.file_response.file_id,
@@ -1667,10 +1679,10 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     memset(message.payload.dht_find_node.target_id, 0x22,
            P2P_DHT_KEY_SIZE);
     message.header.payload_len = sizeof(p2p_dht_find_node_payload_t);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(28, wire_length);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(28, wire_length);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
     check(memcmp(message.payload.dht_find_node.target_id,
                  decoded.payload.dht_find_node.target_id,
@@ -1687,16 +1699,16 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     memset(message.payload.file_response.file_hash, 0x55,
            P2P_SHA256_SIZE);
     message.header.payload_len = sizeof(p2p_file_response_payload_t);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(72, wire_length);
+    check_equal(72, wire_length);
     check(memcmp(wire + 28,
                  "\x01\x02\x03\x04\x05\x06\x07\x08", 8) == 0);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(message.payload.file_response.file_size,
+    check_equal(message.payload.file_response.file_size,
                   decoded.payload.file_response.file_size);
-    check_uint_eq(message.payload.file_response.total_chunks,
+    check_equal(message.payload.file_response.total_chunks,
                   decoded.payload.file_response.total_chunks);
     free(wire);
     wire = NULL;
@@ -1705,14 +1717,14 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     message.payload.chunk_request.transfer_id = 0x21222324U;
     message.payload.chunk_request.chunk_index = 0x31323334U;
     message.header.payload_len = sizeof(p2p_chunk_request_payload_t);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(16, wire_length);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(16, wire_length);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(message.payload.chunk_request.transfer_id,
+    check_equal(message.payload.chunk_request.transfer_id,
                   decoded.payload.chunk_request.transfer_id);
-    check_uint_eq(message.payload.chunk_request.chunk_index,
+    check_equal(message.payload.chunk_request.chunk_index,
                   decoded.payload.chunk_request.chunk_index);
     free(wire);
     wire = NULL;
@@ -1725,16 +1737,16 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     memcpy(message.payload.chunk_data.data, "data", 4);
     message.header.payload_len =
         (uint16_t)(offsetof(p2p_chunk_data_payload_t, data) + 4);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(54, wire_length);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(54, wire_length);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(message.payload.chunk_data.transfer_id,
+    check_equal(message.payload.chunk_data.transfer_id,
                   decoded.payload.chunk_data.transfer_id);
-    check_uint_eq(message.payload.chunk_data.chunk_index,
+    check_equal(message.payload.chunk_data.chunk_index,
                   decoded.payload.chunk_data.chunk_index);
-    check_uint_eq(4, decoded.payload.chunk_data.data_len);
+    check_equal(4, decoded.payload.chunk_data.data_len);
     check(memcmp(decoded.payload.chunk_data.data, "data", 4) == 0);
     free(wire);
     wire = NULL;
@@ -1743,14 +1755,14 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
     message.payload.file_ack.transfer_id = 0x41424344U;
     message.payload.file_ack.success = 1;
     message.header.payload_len = sizeof(p2p_file_ack_payload_t);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_message_serialize(&message, &wire, &wire_length));
-    check_uint_eq(13, wire_length);
-    check_int_eq(P2P_OK, p2p_message_deserialize(
+    check_equal(13, wire_length);
+    check_equal(P2P_OK, p2p_message_deserialize(
                                  wire, wire_length, &decoded, &consumed));
-    check_uint_eq(message.payload.file_ack.transfer_id,
+    check_equal(message.payload.file_ack.transfer_id,
                   decoded.payload.file_ack.transfer_id);
-    check_int_eq(1, decoded.payload.file_ack.success);
+    check_equal(1, decoded.payload.file_ack.success);
     free(wire);
     wire = NULL;
 
@@ -1765,15 +1777,15 @@ static void test_p2p_message_variable_payloads_round_trip(void) {
             p2p_message_init(&message, raw_types[index]);
             memcpy(message.payload.raw, "raw", 3);
             message.header.payload_len = 3;
-            check_int_eq(P2P_OK,
+            check_equal(P2P_OK,
                          p2p_message_serialize(&message, &wire,
                                                &wire_length));
-            check_uint_eq(11, wire_length);
-            check_int_eq(P2P_OK,
+            check_equal(11, wire_length);
+            check_equal(P2P_OK,
                          p2p_message_deserialize(wire, wire_length,
                                                  &decoded, &consumed));
-            check_uint_eq(raw_types[index], decoded.header.type);
-            check_uint_eq(3, decoded.header.payload_len);
+            check_equal(raw_types[index], decoded.header.type);
+            check_equal(3, decoded.header.payload_len);
             check(memcmp(decoded.payload.raw, "raw", 3) == 0);
             free(wire);
             wire = NULL;
@@ -1790,19 +1802,19 @@ static void test_p2p_message_codec_rejects_noncanonical_input(void) {
     size_t wire_length = 0;
     size_t consumed = 99;
 
-    check_int_eq(P2P_ERR_PROTOCOL,
+    check_equal(P2P_ERR_PROTOCOL,
                  p2p_message_deserialize(malformed, 7, &decoded,
                                          &consumed));
-    check_uint_eq(0, consumed);
+    check_equal(0, consumed);
 
     malformed[0] = P2P_MSG_CUSTOM;
     malformed[1] = 1;
-    check_int_eq(P2P_ERR_PROTOCOL,
+    check_equal(P2P_ERR_PROTOCOL,
                  p2p_message_deserialize(malformed, 8, &decoded,
                                          &consumed));
     malformed[1] = 0;
     malformed[0] = P2P_MSG_RESERVED_LEGACY_HANDSHAKE;
-    check_int_eq(P2P_ERR_PROTOCOL,
+    check_equal(P2P_ERR_PROTOCOL,
                  p2p_message_deserialize(malformed, 8, &decoded,
                                          &consumed));
 
@@ -1812,11 +1824,11 @@ static void test_p2p_message_codec_rejects_noncanonical_input(void) {
         oversized[0] = P2P_MSG_CUSTOM;
         oversized[2] = 0xff;
         oversized[3] = 0xff;
-        check_int_eq(P2P_ERR_PROTOCOL,
+        check_equal(P2P_ERR_PROTOCOL,
                      p2p_message_deserialize(
                          oversized, (size_t)UINT16_MAX + 8U,
                          &decoded, &consumed));
-        check_uint_eq(0, consumed);
+        check_equal(0, consumed);
         free(oversized);
     }
 
@@ -1824,15 +1836,15 @@ static void test_p2p_message_codec_rejects_noncanonical_input(void) {
     message.header.payload_len = sizeof(p2p_ping_payload_t);
     memcpy(message.payload.ping.ip, "not-an-ip", 10);
     message.payload.ping.error = 1.0;
-    check_int_eq(P2P_ERR_PROTOCOL,
+    check_equal(P2P_ERR_PROTOCOL,
                  p2p_message_serialize(&message, &wire, &wire_length));
     check_null(wire);
-    check_uint_eq(0, wire_length);
+    check_equal(0, wire_length);
 
     p2p_message_init(&message, P2P_MSG_FILE_ACK);
     message.header.payload_len = sizeof(p2p_file_ack_payload_t);
     message.payload.file_ack.success = 2;
-    check_int_eq(P2P_ERR_PROTOCOL,
+    check_equal(P2P_ERR_PROTOCOL,
                  p2p_message_serialize(&message, &wire, &wire_length));
 }
 
@@ -1842,61 +1854,61 @@ static void test_p2p_message_codec_rejects_noncanonical_input(void) {
 
 void test_p2p_subscribe_valid(void) {
     int ret = p2p_subscribe(test_node, "test_topic");
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 }
 
 void test_p2p_subscribe_null_params(void) {
     int ret = p2p_subscribe(NULL, "test_topic");
-    check_int_eq(P2P_ERR_INVALID_ARG, ret);
+    check_equal(P2P_ERR_INVALID_ARG, ret);
 
     ret = p2p_subscribe(test_node, NULL);
-    check_int_eq(P2P_ERR_INVALID_ARG, ret);
+    check_equal(P2P_ERR_INVALID_ARG, ret);
 }
 
 void test_p2p_unsubscribe_valid(void) {
     /* First subscribe */
     int ret = p2p_subscribe(test_node, "test_topic");
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     /* Then unsubscribe */
     ret = p2p_unsubscribe(test_node, "test_topic");
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 }
 
 void test_p2p_unsubscribe_not_found(void) {
     int ret = p2p_unsubscribe(test_node, "nonexistent_topic");
-    check_int_eq(P2P_ERR_NOT_FOUND, ret);
+    check_equal(P2P_ERR_NOT_FOUND, ret);
 }
 
 void test_p2p_publish_valid(void) {
     /* Subscribe first */
     int ret = p2p_subscribe(test_node, "test_topic");
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     /* Then publish */
     const char *msg = "Test message";
     ret = p2p_publish(test_node, "test_topic", msg, strlen(msg));
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 }
 
 void test_p2p_publish_null_params(void) {
     int ret = p2p_publish(NULL, "topic", "data", 4);
-    check_int_eq(P2P_ERR_INVALID, ret);
+    check_equal(P2P_ERR_INVALID, ret);
 
     ret = p2p_publish(test_node, NULL, "data", 4);
-    check_int_eq(P2P_ERR_INVALID, ret);
+    check_equal(P2P_ERR_INVALID, ret);
 
     ret = p2p_publish(test_node, "topic", NULL, 4);
-    check_int_eq(P2P_ERR_INVALID, ret);
+    check_equal(P2P_ERR_INVALID, ret);
 
     ret = p2p_publish(test_node, "topic", "data", 0);
-    check_int_eq(P2P_ERR_INVALID, ret);
+    check_equal(P2P_ERR_INVALID, ret);
 }
 
 void test_p2p_publish_topic_not_found(void) {
     const char *msg = "Test message";
     int ret = p2p_publish(test_node, "nonexistent_topic", msg, strlen(msg));
-    check_int_eq(P2P_ERR_NOT_FOUND, ret);
+    check_equal(P2P_ERR_NOT_FOUND, ret);
 }
 
 /* =============================================================================
@@ -1908,50 +1920,50 @@ void test_p2p_peer_create_valid(void) {
     p2p_peer_t *peer = p2p_peer_create(test_node, "127.0.0.1", 9999);
     p2p_peer_info_t info = {0};
     check_not_null(peer);
-    check_int_eq(P2P_OK, p2p_peer_get_info(peer, &info));
-    check_str_eq("127.0.0.1", info.ip);
-    check_int_eq(9999, info.port);
-    check_ptr_eq(test_node, peer->node);
-    check_int_eq(0, info.is_connected);
+    check_equal(P2P_OK, p2p_peer_get_info(peer, &info));
+    check_equal("127.0.0.1", info.ip);
+    check_equal(9999, info.port);
+    check(test_node == peer->node);
+    check_equal(0, info.is_connected);
     p2p_peer_destroy(peer);
 }
 
 void test_p2p_peer_stream_metrics_are_bounded_and_read_only(void) {
     p2p_peer_t *peer = p2p_peer_create(test_node, "127.0.0.1", 9999);
     p2p_peer_stream_metrics_t metrics = {0};
-    uint64_t now_ms = turbo_hrtime() / 1000000U;
+    uint64_t now_ms = hrtime() / 1000000U;
     uint64_t sent_ms = now_ms > 10U ? now_ms - 10U : now_ms;
 
     check_not_null(peer);
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_peer_get_stream_metrics(NULL, &metrics));
-    check_int_eq(P2P_ERR_INVALID_ARG,
+    check_equal(P2P_ERR_INVALID_ARG,
                  p2p_peer_get_stream_metrics(peer, NULL));
-    check_int_eq(P2P_OK, p2p_peer_get_stream_metrics(peer, &metrics));
-    check_uint_eq(0, metrics.sample_count);
-    check_uint_eq(UINT32_MAX, metrics.sample_age_ms);
+    check_equal(P2P_OK, p2p_peer_get_stream_metrics(peer, &metrics));
+    check_equal(0, metrics.sample_count);
+    check_equal(UINT32_MAX, metrics.sample_age_ms);
     check_false(metrics.is_fresh);
 
     if (sent_ms > 0) {
-        turbo_mutex_lock(&test_node->mutex);
+        sync_mutex_lock(&test_node->mutex);
         peer->is_connected = 1;
         peer->state = P2P_PEER_STATE_CONNECTED;
         peer->outstanding_ping_ms = sent_ms;
         check(p2p_peer_record_rtt_sample_locked(peer, sent_ms, now_ms));
-        turbo_mutex_unlock(&test_node->mutex);
+        sync_mutex_unlock(&test_node->mutex);
 
-        check_int_eq(P2P_OK, p2p_peer_get_stream_metrics(peer, &metrics));
-        check_uint_eq((uint32_t)(now_ms - sent_ms), metrics.srtt_ms);
-        check_uint_eq((uint32_t)(now_ms - sent_ms) / 2U, metrics.rttvar_ms);
-        check_uint_eq(1, metrics.sample_count);
+        check_equal(P2P_OK, p2p_peer_get_stream_metrics(peer, &metrics));
+        check_equal((uint32_t)(now_ms - sent_ms), metrics.srtt_ms);
+        check_equal((uint32_t)(now_ms - sent_ms) / 2U, metrics.rttvar_ms);
+        check_equal(1, metrics.sample_count);
         check(metrics.sample_age_ms <= P2P_RTT_METRIC_FRESH_MS);
         check(metrics.is_fresh);
 
-        turbo_mutex_lock(&test_node->mutex);
+        sync_mutex_lock(&test_node->mutex);
         peer->is_connected = 0;
         peer->state = P2P_PEER_STATE_DISCONNECTED;
-        turbo_mutex_unlock(&test_node->mutex);
-        check_int_eq(P2P_OK, p2p_peer_get_stream_metrics(peer, &metrics));
+        sync_mutex_unlock(&test_node->mutex);
+        check_equal(P2P_OK, p2p_peer_get_stream_metrics(peer, &metrics));
         check_false(metrics.is_fresh);
     }
 
@@ -1964,26 +1976,26 @@ void test_p2p_rtt_estimator_rejects_unmatched_and_unbounded_samples(void) {
     check_not_null(peer);
     peer->outstanding_ping_ms = 1000;
     check_false(p2p_peer_record_rtt_sample_locked(peer, 999, 1099));
-    check_uint_eq(0, peer->rtt_sample_count);
-    check_uint_eq(1000, peer->outstanding_ping_ms);
+    check_equal(0, peer->rtt_sample_count);
+    check_equal(1000, peer->outstanding_ping_ms);
 
     check(p2p_peer_record_rtt_sample_locked(peer, 1000, 1100));
-    check_uint_eq(100, peer->avg_rtt_ms);
-    check_uint_eq(50, peer->rttvar_ms);
-    check_uint_eq(1, peer->rtt_sample_count);
-    check_uint_eq(0, peer->outstanding_ping_ms);
+    check_equal(100, peer->avg_rtt_ms);
+    check_equal(50, peer->rttvar_ms);
+    check_equal(1, peer->rtt_sample_count);
+    check_equal(0, peer->outstanding_ping_ms);
 
     peer->outstanding_ping_ms = 2000;
     check(p2p_peer_record_rtt_sample_locked(peer, 2000, 2040));
-    check_uint_eq(92, peer->avg_rtt_ms);
-    check_uint_eq(52, peer->rttvar_ms);
-    check_uint_eq(2, peer->rtt_sample_count);
+    check_equal(92, peer->avg_rtt_ms);
+    check_equal(52, peer->rttvar_ms);
+    check_equal(2, peer->rtt_sample_count);
 
     peer->outstanding_ping_ms = 3000;
     check_false(p2p_peer_record_rtt_sample_locked(
         peer, 3000, 3000 + (uint64_t)P2P_RTT_SAMPLE_MAX_MS + 1U));
-    check_uint_eq(2, peer->rtt_sample_count);
-    check_uint_eq(0, peer->outstanding_ping_ms);
+    check_equal(2, peer->rtt_sample_count);
+    check_equal(0, peer->outstanding_ping_ms);
 
     p2p_peer_destroy(peer);
 }
@@ -1994,16 +2006,16 @@ void test_p2p_peer_get_id(void) {
     uint8_t expected[P2P_HASH_SIZE] = {0};
 
     check_not_null(peer);
-    check_int_eq(P2P_ERR_NOT_FOUND, p2p_peer_get_id(peer, id));
+    check_equal(P2P_ERR_NOT_FOUND, p2p_peer_get_id(peer, id));
 
     expected[0] = 0x12;
     expected[1] = 0x34;
     p2p_peer_set_id(peer, expected);
 
-    check_int_eq(P2P_OK, p2p_peer_get_id(peer, id));
+    check_equal(P2P_OK, p2p_peer_get_id(peer, id));
     check(memcmp(id, expected, sizeof(id)) == 0);
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_peer_get_id(NULL, id));
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_peer_get_id(peer, NULL));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_peer_get_id(NULL, id));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_peer_get_id(peer, NULL));
 
     p2p_peer_destroy(peer);
 }
@@ -2014,17 +2026,17 @@ void test_p2p_peer_get_public_key(void) {
     uint8_t expected[P2P_KEY_SIZE] = {0};
 
     check_not_null(peer);
-    check_int_eq(P2P_ERR_NOT_FOUND, p2p_peer_get_public_key(peer, public_key));
+    check_equal(P2P_ERR_NOT_FOUND, p2p_peer_get_public_key(peer, public_key));
 
     expected[0] = 0x56;
     expected[1] = 0x78;
     memcpy(peer->remote_public_key, expected, sizeof(expected));
     peer->remote_public_key_ready = 1;
 
-    check_int_eq(P2P_OK, p2p_peer_get_public_key(peer, public_key));
+    check_equal(P2P_OK, p2p_peer_get_public_key(peer, public_key));
     check(memcmp(public_key, expected, sizeof(public_key)) == 0);
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_peer_get_public_key(NULL, public_key));
-    check_int_eq(P2P_ERR_INVALID_ARG, p2p_peer_get_public_key(peer, NULL));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_peer_get_public_key(NULL, public_key));
+    check_equal(P2P_ERR_INVALID_ARG, p2p_peer_get_public_key(peer, NULL));
 
     p2p_peer_destroy(peer);
 }
@@ -2045,7 +2057,7 @@ void test_p2p_ping_cannot_replace_authenticated_routing_id(void) {
            sizeof(message.payload.ping.node_id));
 
     p2p_handlers_dispatch(test_node, peer, &message);
-    check_mem_eq(authenticated_id, peer->id, sizeof(authenticated_id));
+    check_equal(authenticated_id, peer->id, sizeof(authenticated_id));
     p2p_peer_destroy(peer);
 }
 
@@ -2055,10 +2067,10 @@ void test_p2p_peer_info_ex_preserves_ipv6(void) {
     p2p_peer_info_ex_t info = {0};
 
     check_not_null(peer);
-    check_int_eq(P2P_OK, p2p_peer_get_info_ex(peer, &info));
-    check_str_eq(ipv6, info.ip);
-    check_int_eq(9999, info.port);
-    check_int_eq(0, info.is_connected);
+    check_equal(P2P_OK, p2p_peer_get_info_ex(peer, &info));
+    check_equal(ipv6, info.ip);
+    check_equal(9999, info.port);
+    check_equal(0, info.is_connected);
     p2p_peer_destroy(peer);
 }
 
@@ -2070,18 +2082,18 @@ void test_p2p_get_peer_info_ex_preserves_ipv6(void) {
     check_not_null(peer);
     peer->is_connected = 1;
 
-    turbo_mutex_lock(&test_node->mutex);
+    sync_mutex_lock(&test_node->mutex);
     peer_table_add(&test_node->peers_table, peer);
-    turbo_mutex_unlock(&test_node->mutex);
+    sync_mutex_unlock(&test_node->mutex);
 
-    check_int_eq(P2P_OK, p2p_get_peer_info_ex(test_node, 0, &info));
-    check_str_eq(ipv6, info.ip);
-    check_int_eq(9999, info.port);
-    check_int_eq(1, info.is_connected);
+    check_equal(P2P_OK, p2p_get_peer_info_ex(test_node, 0, &info));
+    check_equal(ipv6, info.ip);
+    check_equal(9999, info.port);
+    check_equal(1, info.is_connected);
 
-    turbo_mutex_lock(&test_node->mutex);
+    sync_mutex_lock(&test_node->mutex);
     peer_table_remove(&test_node->peers_table, ipv6, 9999);
-    turbo_mutex_unlock(&test_node->mutex);
+    sync_mutex_unlock(&test_node->mutex);
     p2p_peer_destroy(peer);
 }
 
@@ -2119,10 +2131,10 @@ void test_p2p_connect_valid(void) {
 
 void test_p2p_connect_invalid(void) {
     int ret = p2p_connect(NULL, "127.0.0.1", 9999);
-    check_int_eq(P2P_ERR_INVALID_ARG, ret);
+    check_equal(P2P_ERR_INVALID_ARG, ret);
 
     ret = p2p_connect(test_node, NULL, 9999);
-    check_int_eq(P2P_ERR_INVALID_ARG, ret);
+    check_equal(P2P_ERR_INVALID_ARG, ret);
 }
 
 /* =============================================================================
@@ -2147,10 +2159,10 @@ static void on_peer_connected_cb(p2p_peer_t *peer, void *user_data) {
     (void)user_data;
     g_connected_count++;
     if (peer && p2p_peer_get_info(peer, &info) == P2P_OK) {
-        TLOG_INFO("[TEST] Peer connected! {}:{} (count={})",
-                  info.ip, info.port, g_connected_count);
+        TLOG_INFOF("[TEST] Peer connected! {}:{} (count={})",
+                   info.ip, info.port, g_connected_count);
     } else {
-        TLOG_INFO("[TEST] Peer connected! (count={})", g_connected_count);
+        TLOG_INFOF("[TEST] Peer connected! (count={})", g_connected_count);
     }
 }
 
@@ -2161,10 +2173,10 @@ static void on_peer_disconnected_cb(p2p_peer_t *peer, void *user_data) {
     (void)user_data;
     g_disconnected_count++;
     if (peer && p2p_peer_get_info(peer, &info) == P2P_OK) {
-        TLOG_INFO("[TEST] Peer disconnected! {}:{} (count={})",
-                  info.ip, info.port, g_disconnected_count);
+        TLOG_INFOF("[TEST] Peer disconnected! {}:{} (count={})",
+                   info.ip, info.port, g_disconnected_count);
     } else {
-        TLOG_INFO("[TEST] Peer disconnected! (count={})", g_disconnected_count);
+        TLOG_INFOF("[TEST] Peer disconnected! (count={})", g_disconnected_count);
     }
 }
 
@@ -2179,16 +2191,7 @@ static void on_message_cb(p2p_node_t *node, p2p_peer_t *peer,
         memcpy(g_last_message, data, len);
         g_last_message[len] = '\0';
     }
-    TLOG_INFO("[TEST] Message received: '{}' (count={})", g_last_message, g_message_count);
-}
-
-static void p2p_test_pump_loop(void *arg) {
-    p2p_loop_thread_ctx_t *ctx = (p2p_loop_thread_ctx_t *)arg;
-
-    while (ctx->running) {
-        coro_context_run(p2p_get_loop(ctx->node), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(10);
-    }
+    TLOG_INFOF("[TEST] Message received: '{}' (count={})", g_last_message, g_message_count);
 }
 
 static int p2p_test_routing_has_endpoint(p2p_node_t *node, const char *ip, uint16_t port) {
@@ -2223,9 +2226,9 @@ static void p2p_test_disconnect_all_peers(p2p_node_t *node) {
     }
 
     for (size_t i = 0; i < count; i++) {
-        turbo_mutex_lock(&node->mutex);
+        sync_mutex_lock(&node->mutex);
         peers[i]->keep_entry = 0;
-        turbo_mutex_unlock(&node->mutex);
+        sync_mutex_unlock(&node->mutex);
         p2p_disconnect_peer(peers[i]);
         p2p_peer_release(peers[i]);
     }
@@ -2239,9 +2242,9 @@ static int p2p_test_peer_table_size(p2p_node_t *node) {
         return 0;
     }
 
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     count = peer_table_count(node->peers_table);
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
     return count;
 }
 
@@ -2351,9 +2354,9 @@ static int p2p_test_lookup_count(p2p_node_t *node) {
         return 0;
     }
 
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     count = HASH_COUNT(node->dht_lookups);
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
     return count;
 }
 
@@ -2367,9 +2370,9 @@ static int p2p_test_route_exists(p2p_node_t *node, const char *ip, int port) {
     }
 
     p2p_endpoint_to_id(ip, port, &target);
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     closest = kademlia_find_node(node->kad_dht, &target, KADEMLIA_K);
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
     if (!closest) {
         return 0;
     }
@@ -2390,7 +2393,7 @@ void test_p2p_dht_lookup_without_candidates_stays_idle(void) {
 
     lookup = p2p_dht_lookup_start(test_node, test_node->id, P2P_MSG_DHT_FIND_NODE);
     check_null(lookup);
-    check_int_eq(0, p2p_test_lookup_count(test_node));
+    check_equal(0, p2p_test_lookup_count(test_node));
 }
 
 void test_p2p_authenticated_duplicate_identity_keeps_single_peer(void) {
@@ -2413,32 +2416,32 @@ void test_p2p_authenticated_duplicate_identity_keeps_single_peer(void) {
     memcpy(peer1->id, peer_id, sizeof(peer_id));
 
     p2p_node_on_peer_authenticated(test_node, peer1);
-    check_int_eq(1, p2p_test_peer_table_size(test_node));
+    check_equal(1, p2p_test_peer_table_size(test_node));
 
     peer2 = p2p_peer_create(test_node, "127.0.0.1", port1 + 2);
     check_not_null(peer2);
     memcpy(peer2->id, peer_id, sizeof(peer_id));
 
-    turbo_mutex_lock(&test_node->mutex);
+    sync_mutex_lock(&test_node->mutex);
     peer2->keep_entry = 1;
     p2p_node_add_peer_locked(test_node, peer2);
-    turbo_mutex_unlock(&test_node->mutex);
+    sync_mutex_unlock(&test_node->mutex);
 
-    check_int_eq(2, p2p_test_peer_table_size(test_node));
+    check_equal(2, p2p_test_peer_table_size(test_node));
 
     p2p_node_on_peer_authenticated(test_node, peer2);
 
-    check_int_eq(1, p2p_test_peer_table_size(test_node));
+    check_equal(1, p2p_test_peer_table_size(test_node));
     connected = p2p_node_snapshot_connected_peers(test_node, &connected_count);
-    check_int_eq(1, (int)connected_count);
-    check_ptr_eq(peer1, connected[0]);
+    check_equal(1, (int)connected_count);
+    check(peer1 == connected[0]);
     p2p_peer_release(connected[0]);
     free(connected);
 
-    turbo_mutex_lock(&test_node->mutex);
-    check_ptr_eq(peer1, p2p_node_find_peer_by_endpoint_locked(test_node, "127.0.0.1", port1 + 1));
+    sync_mutex_lock(&test_node->mutex);
+    check(peer1 == p2p_node_find_peer_by_endpoint_locked(test_node, "127.0.0.1", port1 + 1));
     check_null(p2p_node_find_peer_by_endpoint_locked(test_node, "127.0.0.1", port1 + 2));
-    turbo_mutex_unlock(&test_node->mutex);
+    sync_mutex_unlock(&test_node->mutex);
 }
 
 void test_p2p_authenticated_duplicate_identity_uses_deterministic_direction(void) {
@@ -2478,8 +2481,8 @@ void test_p2p_authenticated_duplicate_identity_uses_deterministic_direction(void
 
     connected = p2p_node_snapshot_connected_peers(test_node,
                                                    &connected_count);
-    check_int_eq(1, (int)connected_count);
-    check_ptr_eq(outbound, connected[0]);
+    check_equal(1, (int)connected_count);
+    check(outbound == connected[0]);
     p2p_peer_release(connected[0]);
     free(connected);
 
@@ -2495,8 +2498,8 @@ void test_p2p_authenticated_duplicate_identity_uses_deterministic_direction(void
 
     connected = p2p_node_snapshot_connected_peers(test_node,
                                                    &connected_count);
-    check_int_eq(1, (int)connected_count);
-    check_ptr_eq(outbound, connected[0]);
+    check_equal(1, (int)connected_count);
+    check(outbound == connected[0]);
     p2p_peer_release(connected[0]);
     free(connected);
 }
@@ -2515,49 +2518,8 @@ void test_p2p_authenticated_inbound_peer_does_not_publish_ephemeral_route(void) 
 
     p2p_node_on_peer_authenticated(test_node, peer);
 
-    check_int_eq(1, p2p_test_peer_table_size(test_node));
+    check_equal(1, p2p_test_peer_table_size(test_node));
     check(!p2p_test_route_exists(test_node, "127.0.0.1", port));
-}
-
-static void p2p_test_shutdown_mesh(p2p_node_t *node1,
-                                   p2p_node_t *node2,
-                                   p2p_node_t *node3,
-                                   p2p_loop_thread_ctx_t *loop1,
-                                   p2p_loop_thread_ctx_t *loop2,
-                                   p2p_loop_thread_ctx_t *loop3,
-                                   turbo_thread_t *thread1,
-                                   turbo_thread_t *thread2,
-                                   turbo_thread_t *thread3) {
-    loop1->running = 0;
-    loop2->running = 0;
-    loop3->running = 0;
-    turbo_thread_join(thread1);
-    turbo_thread_join(thread2);
-    turbo_thread_join(thread3);
-    turbo_thread_destroy(thread1);
-    turbo_thread_destroy(thread2);
-    turbo_thread_destroy(thread3);
-
-    p2p_node_stop_server(node1);
-    p2p_node_stop_server(node2);
-    p2p_node_stop_server(node3);
-
-    p2p_test_disconnect_all_peers(node1);
-    p2p_test_disconnect_all_peers(node2);
-    p2p_test_disconnect_all_peers(node3);
-
-    for (int i = 0; i < 100; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node3), TURBO_RUN_NOWAIT);
-
-        if (p2p_test_peer_table_size(node1) == 0 &&
-            p2p_test_peer_table_size(node2) == 0 &&
-            p2p_test_peer_table_size(node3) == 0) {
-            break;
-        }
-        turbo_sleep_ms(20);
-    }
 }
 
 static void p2p_test_shutdown_nodes(p2p_node_t *node1,
@@ -2576,10 +2538,10 @@ static void p2p_test_shutdown_nodes(p2p_node_t *node1,
     }
 
     for (int i = 0; i < 250; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
         if (node3) {
-            coro_context_run(p2p_get_loop(node3), TURBO_RUN_NOWAIT);
+            p2p_loop_poll(p2p_get_loop(node3), 0u);
         }
 
         if (p2p_test_peer_table_size(node1) == 0 &&
@@ -2590,7 +2552,7 @@ static void p2p_test_shutdown_nodes(p2p_node_t *node1,
                         p2p_test_lookup_count(node3) == 0))) {
             break;
         }
-        turbo_sleep_ms(20);
+        sleep_ms(20);
     }
 }
 
@@ -2598,15 +2560,15 @@ static int p2p_test_pump_three_until_connected(
     p2p_node_t *node1, p2p_node_t *node2, p2p_node_t *node3,
     int expected1, int expected2, int expected3) {
     for (int attempt = 0; attempt < 500; ++attempt) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node3), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        p2p_loop_poll(p2p_get_loop(node3), 0u);
         if (p2p_test_connected_peer_count(node1) == expected1 &&
             p2p_test_connected_peer_count(node2) == expected2 &&
             p2p_test_connected_peer_count(node3) == expected3) {
             return 1;
         }
-        turbo_sleep_ms(10);
+        sleep_ms(10);
     }
     return 0;
 }
@@ -2632,28 +2594,28 @@ static void test_p2p_three_node_hard_cut_simultaneous_dial_and_reconnect(void) {
     }
     {
         p2p_node_t *nodes[] = {node1, node2, node3};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 3));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 3));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(node1));
-    check_int_eq(P2P_OK, p2p_node_start_server(node2));
-    check_int_eq(P2P_OK, p2p_node_start_server(node3));
+    check_equal(P2P_OK, p2p_node_start_server(node1));
+    check_equal(P2P_OK, p2p_node_start_server(node2));
+    check_equal(P2P_OK, p2p_node_start_server(node3));
 
     /* Queue both directions before pumping any owner loop.  Each pair must
      * converge to one authenticated transport according to routing-ID order. */
-    check_int_eq(P2P_OK, p2p_connect(node1, "127.0.0.1", port2));
-    check_int_eq(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
-    check_int_eq(P2P_OK, p2p_connect(node2, "127.0.0.1", port3));
-    check_int_eq(P2P_OK, p2p_connect(node3, "127.0.0.1", port2));
+    check_equal(P2P_OK, p2p_connect(node1, "127.0.0.1", port2));
+    check_equal(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_connect(node2, "127.0.0.1", port3));
+    check_equal(P2P_OK, p2p_connect(node3, "127.0.0.1", port2));
     check(p2p_test_pump_three_until_connected(node1, node2, node3,
                                                1, 2, 1));
 
-    check_int_eq(1, p2p_test_connected_identity_count(node1, node2->id));
-    check_int_eq(1, p2p_test_connected_identity_count(node2, node1->id));
-    check_int_eq(1, p2p_test_connected_identity_count(node2, node3->id));
-    check_int_eq(1, p2p_test_connected_identity_count(node3, node2->id));
-    check_int_eq(0, p2p_test_connected_identity_count(node1, node3->id));
-    check_int_eq(0, p2p_test_connected_identity_count(node3, node1->id));
-    check_int_eq(P2P_OK, p2p_test_first_peer_security(node1, &before));
+    check_equal(1, p2p_test_connected_identity_count(node1, node2->id));
+    check_equal(1, p2p_test_connected_identity_count(node2, node1->id));
+    check_equal(1, p2p_test_connected_identity_count(node2, node3->id));
+    check_equal(1, p2p_test_connected_identity_count(node3, node2->id));
+    check_equal(0, p2p_test_connected_identity_count(node1, node3->id));
+    check_equal(0, p2p_test_connected_identity_count(node3, node1->id));
+    check_equal(P2P_OK, p2p_test_first_peer_security(node1, &before));
     check(before.authenticated);
 
     p2p_test_disconnect_all_peers(node1);
@@ -2663,14 +2625,14 @@ static void test_p2p_three_node_hard_cut_simultaneous_dial_and_reconnect(void) {
     /* Reconnect in both directions again.  A fresh Noise transcript must
      * replace the old channel binding without creating duplicate identity
      * entries or disturbing the independent node2-node3 session. */
-    check_int_eq(P2P_OK, p2p_connect(node1, "127.0.0.1", port2));
-    check_int_eq(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_connect(node1, "127.0.0.1", port2));
+    check_equal(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
     check(p2p_test_pump_three_until_connected(node1, node2, node3,
                                                1, 2, 1));
-    check_int_eq(1, p2p_test_connected_identity_count(node1, node2->id));
-    check_int_eq(1, p2p_test_connected_identity_count(node2, node1->id));
-    check_int_eq(1, p2p_test_connected_identity_count(node2, node3->id));
-    check_int_eq(P2P_OK, p2p_test_first_peer_security(node1, &after));
+    check_equal(1, p2p_test_connected_identity_count(node1, node2->id));
+    check_equal(1, p2p_test_connected_identity_count(node2, node1->id));
+    check_equal(1, p2p_test_connected_identity_count(node2, node3->id));
+    check_equal(P2P_OK, p2p_test_first_peer_security(node1, &after));
     check(after.authenticated);
     check(memcmp(before.channel_binding, after.channel_binding,
                  P2P_SECURITY_ID_SIZE) != 0);
@@ -2703,11 +2665,11 @@ static void test_p2p_handshake_latency_accumulator_is_bounded(void) {
     p2p_node_record_handshake_latency(
         test_node, P2P_SECURITY_ROLE_INITIATOR,
         P2P_SECURITY_LATENCY_NOISE, 100U, 110U);
-    check_uint_eq(1U, accumulator->completed);
-    check_uint_eq(10U, accumulator->total_ms);
-    check_uint_eq(10U, accumulator->maximum_ms);
-    check_uint_eq(1U, accumulator->buckets[2]);
-    check_uint_eq(1U, p2p_test_latency_bucket_total(accumulator));
+    check_equal(1U, accumulator->completed);
+    check_equal(10U, accumulator->total_ms);
+    check_equal(10U, accumulator->maximum_ms);
+    check_equal(1U, accumulator->buckets[2]);
+    check_equal(1U, p2p_test_latency_bucket_total(accumulator));
 
     accumulator->completed = UINT64_MAX;
     accumulator->total_ms = UINT64_MAX;
@@ -2751,22 +2713,22 @@ static void test_p2p_real_handshake_records_each_role_and_stage(void) {
     }
     {
         p2p_node_t *nodes[] = {responder, initiator};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(responder));
-    check_int_eq(P2P_OK, p2p_node_start_server(initiator));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK, p2p_node_start_server(responder));
+    check_equal(P2P_OK, p2p_node_start_server(initiator));
+    check_equal(P2P_OK,
                  p2p_connect(initiator, "127.0.0.1", responder_port));
 
     for (int attempt = 0; attempt < 500; ++attempt) {
-        coro_context_run(p2p_get_loop(responder), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(initiator), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(responder), 0u);
+        p2p_loop_poll(p2p_get_loop(initiator), 0u);
         if (p2p_test_connected_peer_count(responder) == 1 &&
             p2p_test_connected_peer_count(initiator) == 1) {
             connected = 1;
             break;
         }
-        turbo_sleep_ms(10);
+        sleep_ms(10);
     }
     check(connected);
     if (connected) {
@@ -2779,20 +2741,20 @@ static void test_p2p_real_handshake_records_each_role_and_stage(void) {
                 &responder->security_handshake_latency
                     [P2P_SECURITY_ROLE_RESPONDER][stage];
 
-            check_uint_eq(1U, initiator_metric->completed);
-            check_uint_eq(1U,
+            check_equal(1U, initiator_metric->completed);
+            check_equal(1U,
                           p2p_test_latency_bucket_total(initiator_metric));
-            check_uint_eq(initiator_metric->total_ms,
+            check_equal(initiator_metric->total_ms,
                           initiator_metric->maximum_ms);
-            check_uint_eq(1U, responder_metric->completed);
-            check_uint_eq(1U,
+            check_equal(1U, responder_metric->completed);
+            check_equal(1U,
                           p2p_test_latency_bucket_total(responder_metric));
-            check_uint_eq(responder_metric->total_ms,
+            check_equal(responder_metric->total_ms,
                           responder_metric->maximum_ms);
-            check_uint_eq(
+            check_equal(
                 0U, initiator->security_handshake_latency
                         [P2P_SECURITY_ROLE_RESPONDER][stage].completed);
-            check_uint_eq(
+            check_equal(
                 0U, responder->security_handshake_latency
                         [P2P_SECURITY_ROLE_INITIATOR][stage].completed);
         }
@@ -2834,28 +2796,28 @@ void test_p2p_two_nodes_real_connection(void) {
 
     {
         p2p_node_t *nodes[] = {node1, node2};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
     /* Start node 1 server */
     int ret = p2p_node_start_server(node1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     printf("[TEST] ✓ Node 1 server started\n");
 
     /* Start node 2 server */
     ret = p2p_node_start_server(node2);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     printf("[TEST] ✓ Node 2 server started\n");
 
     /* Node 2 connects to node 1 */
     TLOG_INFO("[TEST] Node 2 connecting to node 1...");
     ret = p2p_connect(node2, "127.0.0.1", port1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     /* Wait for connection (poll event loop) */
     TLOG_INFO("[TEST] Waiting for connection (3 seconds)...");
     for (int i = 0; i < 30; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
 
 #ifdef _WIN32
         Sleep(100);
@@ -2871,21 +2833,21 @@ void test_p2p_two_nodes_real_connection(void) {
 
     /* Verify connection */
     check(g_connected_count > 0);
-    check_int_eq(0, g_disconnected_count);
-    TLOG_INFO("[TEST] Connection verified: connected={}, disconnected={}",
-           g_connected_count, g_disconnected_count);
+    check_equal(0, g_disconnected_count);
+    TLOG_INFOF("[TEST] Connection verified: connected={}, disconnected={}",
+               g_connected_count, g_disconnected_count);
 
     /* Send a test message from node 2 to node 1 */
     const char *msg = "Hello from node 2!";
-    TLOG_INFO("[TEST] Sending test message: '{}'", msg);
+    TLOG_INFOF("[TEST] Sending test message: '{}'", msg);
     ret = p2p_broadcast(node2, msg, strlen(msg) + 1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     /* Wait for message */
     TLOG_INFO("[TEST] Waiting for message...");
     for (int i = 0; i < 10; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
 
 #ifdef _WIN32
         Sleep(100);
@@ -2917,40 +2879,40 @@ void test_p2p_two_nodes_real_connection(void) {
     check_not_null(metrics_peer);
     if (metrics_peer) {
         for (int i = 0; i < 100; i++) {
-            coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-            coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-            check_int_eq(P2P_OK,
+            p2p_loop_poll(p2p_get_loop(node1), 0u);
+            p2p_loop_poll(p2p_get_loop(node2), 0u);
+            check_equal(P2P_OK,
                          p2p_peer_get_stream_metrics(metrics_peer, &stream_metrics));
             if (stream_metrics.sample_count > 0) {
                 break;
             }
-            turbo_sleep_ms(10);
+            sleep_ms(10);
         }
         check(stream_metrics.sample_count > 0);
         check(stream_metrics.is_fresh);
         first_sample_count = stream_metrics.sample_count;
 
-        turbo_mutex_lock(&node2->mutex);
-        uint64_t probe_now_ms = turbo_hrtime() / 1000000U;
+        sync_mutex_lock(&node2->mutex);
+        uint64_t probe_now_ms = hrtime() / 1000000U;
         metrics_peer->outstanding_ping_ms = 0;
         metrics_peer->last_ping_sent_ms = probe_now_ms > P2P_RTT_PROBE_INTERVAL_MS
             ? probe_now_ms - P2P_RTT_PROBE_INTERVAL_MS
             : 0;
-        turbo_mutex_unlock(&node2->mutex);
+        sync_mutex_unlock(&node2->mutex);
 
         check_not_null(node2->gossip_timer);
         if (node2->gossip_timer) {
             node_maintenance_cb(node2->gossip_timer);
         }
         for (int i = 0; i < 100; i++) {
-            coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-            coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-            check_int_eq(P2P_OK,
+            p2p_loop_poll(p2p_get_loop(node1), 0u);
+            p2p_loop_poll(p2p_get_loop(node2), 0u);
+            check_equal(P2P_OK,
                          p2p_peer_get_stream_metrics(metrics_peer, &stream_metrics));
             if (stream_metrics.sample_count > first_sample_count) {
                 break;
             }
-            turbo_sleep_ms(10);
+            sleep_ms(10);
         }
         check(stream_metrics.sample_count > first_sample_count);
     }
@@ -2962,16 +2924,56 @@ void test_p2p_two_nodes_real_connection(void) {
     TLOG_INFO("[TEST] Both nodes destroyed");
 }
 
-static void p2p_test_legacy_client_task(coro_t *coroutine, void *argument) {
+static int p2p_test_legacy_client_on_recv(void *handle,
+                                          const p2p_stream_slice_t *slice,
+                                          void *peer) {
+    p2p_cnet_stream_t *stream = (p2p_cnet_stream_t *)handle;
     p2p_test_legacy_client_state_t *state =
-        (p2p_test_legacy_client_state_t *)argument;
+        (p2p_test_legacy_client_state_t *)p2p_cnet_stream_get_user_data(stream);
+
+    (void)peer;
+    if (!state) {
+        return 0;
+    }
+    if (slice && slice->length > 0) {
+        state->received_bytes += slice->length;
+        state->recv_result = 0;
+    } else {
+        state->recv_result = -1;
+        state->done = 1;
+    }
+    return 0;
+}
+
+static void p2p_test_legacy_client_on_close(void *handle) {
+    p2p_cnet_stream_t *stream = (p2p_cnet_stream_t *)handle;
+    p2p_test_legacy_client_state_t *state =
+        (p2p_test_legacy_client_state_t *)p2p_cnet_stream_get_user_data(stream);
+
+    if (state && !state->done) {
+        state->recv_result = -1;
+        state->done = 1;
+    }
+}
+
+static void p2p_test_legacy_client_on_connect(void *handle, int status, void *peer) {
+    p2p_cnet_stream_t *stream = (p2p_cnet_stream_t *)handle;
+    p2p_test_legacy_client_state_t *state =
+        (p2p_test_legacy_client_state_t *)p2p_cnet_stream_get_user_data(stream);
     p2p_msg_header_t header = {0};
     uint8_t frame[P2P_TEST_LEGACY_HANDSHAKE_FRAME_SIZE] = {0};
-    coro_socket_t *socket = NULL;
-    char *received = NULL;
-    size_t received_length = 0;
 
-    (void)coroutine;
+    (void)peer;
+    if (!state) {
+        return;
+    }
+    state->connect_result = status;
+    if (status != 0) {
+        state->done = 1;
+        return;
+    }
+
+    (void)p2p_cnet_stream_recv_start(stream, p2p_test_legacy_client_on_recv);
     header.type = P2P_MSG_RESERVED_LEGACY_HANDSHAKE;
     header.payload_len = P2P_TEST_LEGACY_HANDSHAKE_PAYLOAD_SIZE;
     header.request_id = 1;
@@ -2982,38 +2984,18 @@ static void p2p_test_legacy_client_task(coro_t *coroutine, void *argument) {
         frame[sizeof(header) + 2 + index] = (uint8_t)(index + 1U);
     }
 
-    socket = coro_socket_create_tcpv4(state->context);
-    if (!socket) {
-        goto cleanup;
-    }
-    coro_socket_set_timeout(socket, P2P_TEST_RAW_CLIENT_TIMEOUT_MS);
-    state->connect_result =
-        coro_socket_connect(socket, "127.0.0.1", (unsigned short)state->port);
-    if (state->connect_result != 0) {
-        goto cleanup;
-    }
-    state->send_result =
-        coro_socket_send(socket, (const char *)frame, sizeof(frame));
+    state->send_result = p2p_cnet_stream_send(stream, frame, sizeof(frame));
     if (state->send_result != 0) {
-        goto cleanup;
+        state->done = 1;
+    } else {
+        state->sent_at_ms = monotonic_ms();
     }
-    state->recv_result = coro_socket_recv(socket, &received, &received_length);
-    state->received_bytes = received_length;
-
-cleanup:
-    if (received) {
-        coro_socket_free_recv(received);
-    }
-    if (socket) {
-        coro_socket_destroy(socket);
-    }
-    state->done = 1;
 }
 
 static void test_p2p_v2_listener_rejects_legacy_client_without_fallback(void) {
     const int server_port = p2p_test_alloc_port_block(1);
     p2p_node_t *server = p2p_create("127.0.0.1", server_port);
-    coro_context_t *client_context = coro_context_create(NULL);
+    p2p_cnet_context_t *client_context = p2p_cnet_context_create();
     p2p_test_legacy_client_state_t client = {0};
     p2p_node_security_status_v2_t status = {0};
     int rejected = 0;
@@ -3027,22 +3009,38 @@ static void test_p2p_v2_listener_rejects_legacy_client_without_fallback(void) {
     check_not_null(client_context);
     if (!server || !client_context) {
         if (client_context) {
-            coro_context_destroy(client_context);
+            p2p_cnet_context_destroy(client_context);
         }
         p2p_destroy(server);
         return;
     }
     {
         p2p_node_t *nodes[] = {server};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(server));
-    check_int_eq(0, coro_context_spawn(client_context,
-                                        p2p_test_legacy_client_task, &client));
+    check_equal(P2P_OK, p2p_node_start_server(server));
+    client.stream = p2p_cnet_stream_create(client_context);
+    check_not_null(client.stream);
+    if (!client.stream) {
+        p2p_destroy(server);
+        p2p_cnet_context_destroy(client_context);
+        return;
+    }
+    p2p_cnet_stream_set_user_data(client.stream, &client);
+    check_equal(0, p2p_cnet_stream_connect(client.stream, "127.0.0.1",
+                                           (uint16_t)server_port,
+                                           p2p_test_legacy_client_on_connect,
+                                           p2p_test_legacy_client_on_close));
 
     for (int attempt = 0; attempt < 500; ++attempt) {
-        coro_context_run(client_context, TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(server), TURBO_RUN_NOWAIT);
+        p2p_cnet_context_poll_ms(client_context, 0u);
+        p2p_loop_poll(p2p_get_loop(server), 0u);
+        if (!client.done && client.sent_at_ms > 0u &&
+            monotonic_ms() - client.sent_at_ms >= P2P_TEST_RAW_CLIENT_TIMEOUT_MS) {
+            p2p_cnet_stream_close(client.stream);
+            client.recv_result = -1;
+            client.done = 1;
+        }
         status.struct_size = sizeof(status);
         if (client.done &&
             p2p_node_get_security_status_v2(server, &status) == P2P_OK &&
@@ -3052,20 +3050,23 @@ static void test_p2p_v2_listener_rejects_legacy_client_without_fallback(void) {
             rejected = 1;
             break;
         }
-        turbo_sleep_ms(10);
+        sleep_ms(10);
     }
 
     check(client.done);
-    check_int_eq(0, client.connect_result);
-    check_int_eq(0, client.send_result);
+    check_equal(0, client.connect_result);
+    check_equal(0, client.send_result);
     check(client.recv_result != 0);
-    check_uint_eq(0, client.received_bytes);
+    check_equal((size_t)0, client.received_bytes);
     check(rejected);
-    check_int_eq(0, p2p_test_connected_peer_count(server));
-    check_int_eq(0, p2p_test_peer_table_size(server));
+    check_equal(0, p2p_test_connected_peer_count(server));
+    check_equal(0, p2p_test_peer_table_size(server));
 
+    p2p_cnet_stream_destroy(client.stream);
+    client.stream = NULL;
+    p2p_cnet_context_poll_ms(client_context, 0u);
     p2p_destroy(server);
-    coro_context_destroy(client_context);
+    p2p_cnet_context_destroy(client_context);
 }
 
 static void test_p2p_cookie_gate_precedes_peer_allocation_and_expires(void) {
@@ -3086,41 +3087,41 @@ static void test_p2p_cookie_gate_precedes_peer_allocation_and_expires(void) {
 
     {
         p2p_node_t *nodes[] = {server, client};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
-    check_int_eq(p2p_start_nonblocking(server), P2P_OK);
-    check_int_eq(p2p_start_nonblocking(client), P2P_OK);
-    check_int_eq(p2p_connect(client, "127.0.0.1", server_port), P2P_OK);
+    check_equal(p2p_start_nonblocking(server), P2P_OK);
+    check_equal(p2p_start_nonblocking(client), P2P_OK);
+    check_equal(p2p_connect(client, "127.0.0.1", server_port), P2P_OK);
 
     /* Poll only the server so it accepts the transport before the initiator
      * sends its preface. The fixed cookie gate owns the stream without a peer
      * object or a full transport send-budget reservation. */
     for (int i = 0; i < 100; i++) {
-        coro_context_run(p2p_get_loop(server), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(server), 0u);
         if (server->active_cookie_gates == 1) {
             gate_seen = 1;
             break;
         }
-        turbo_sleep_ms(1);
+        sleep_ms(1);
     }
 
     check(gate_seen);
-    check_int_eq(0, p2p_get_peer_count(server));
-    check_int_eq(0, p2p_test_peer_table_size(server));
+    check_equal(0, p2p_get_peer_count(server));
+    check_equal(0, p2p_test_peer_table_size(server));
     check(server->reserved_send_capacity_bytes == 0);
     check(server->transport_send_reservations == 0);
 
-    turbo_mutex_lock(&server->mutex);
+    sync_mutex_lock(&server->mutex);
     for (size_t index = 0;
          index < server->security_config.cookie_gate_limit; ++index) {
         if (server->cookie_gates[index].state != P2P_COOKIE_GATE_FREE) {
             server->cookie_gates[index].deadline_ms =
-                turbo_hrtime() / 1000000U - 1U;
+                hrtime() / 1000000U - 1U;
             gate_aged = 1;
             break;
         }
     }
-    turbo_mutex_unlock(&server->mutex);
+    sync_mutex_unlock(&server->mutex);
 
     check(gate_aged);
     check_not_null(server->gossip_timer);
@@ -3128,7 +3129,7 @@ static void test_p2p_cookie_gate_precedes_peer_allocation_and_expires(void) {
         node_maintenance_cb(server->gossip_timer);
     }
     check(server->active_cookie_gates == 0);
-    check_int_eq(0, p2p_test_peer_table_size(server));
+    check_equal(0, p2p_test_peer_table_size(server));
 
     p2p_destroy(client);
     p2p_destroy(server);
@@ -3152,31 +3153,31 @@ static void test_p2p_cookie_gate_capacity_is_fixed_and_observable(void) {
     }
     {
         p2p_node_t *nodes[] = {server, client1, client2};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 3));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 3));
     }
     server->security_config.cookie_gate_limit = 1U;
-    check_int_eq(P2P_OK, p2p_node_start_server(server));
-    check_int_eq(P2P_OK, p2p_connect(client1, "127.0.0.1", server_port));
-    check_int_eq(P2P_OK, p2p_connect(client2, "127.0.0.1", server_port));
+    check_equal(P2P_OK, p2p_node_start_server(server));
+    check_equal(P2P_OK, p2p_connect(client1, "127.0.0.1", server_port));
+    check_equal(P2P_OK, p2p_connect(client2, "127.0.0.1", server_port));
 
     for (int index = 0; index < 200; ++index) {
-        coro_context_run(p2p_get_loop(server), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(server), 0u);
         status.struct_size = sizeof(status);
-        check_int_eq(P2P_OK,
+        check_equal(P2P_OK,
                      p2p_node_get_security_status_v2(server, &status));
         if (status.active_cookie_gates == 1U &&
             status.rejection_counts[
                 P2P_SECURITY_REJECTION_COOKIE_GATE_CAPACITY] >= 1U) {
             break;
         }
-        turbo_sleep_ms(1);
+        sleep_ms(1);
     }
 
-    check_uint_eq(1U, status.cookie_gate_limit);
+    check_equal(1U, status.cookie_gate_limit);
     check(status.active_cookie_gates == 1U);
     check(status.rejection_counts[
               P2P_SECURITY_REJECTION_COOKIE_GATE_CAPACITY] >= 1U);
-    check_int_eq(0, p2p_test_peer_table_size(server));
+    check_equal(0, p2p_test_peer_table_size(server));
     check(server->reserved_send_capacity_bytes == 0U);
     p2p_node_stop_server(server);
     check(server->active_cookie_gates == 0U);
@@ -3197,9 +3198,9 @@ static void test_p2p_limits_pending_unauthenticated_peers(void) {
         return;
     }
 
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     capacity_available = p2p_node_pending_peer_capacity_available_locked(node);
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
     check(capacity_available);
 
     for (int i = 0; i < P2P_PENDING_PEER_LIMIT; i++) {
@@ -3209,17 +3210,17 @@ static void test_p2p_limits_pending_unauthenticated_peers(void) {
             break;
         }
         peer->state = P2P_PEER_STATE_HANDSHAKING;
-        peer->connect_time = turbo_hrtime();
-        turbo_mutex_lock(&node->mutex);
+        peer->connect_time = hrtime();
+        sync_mutex_lock(&node->mutex);
         p2p_node_add_peer_locked(node, peer);
-        turbo_mutex_unlock(&node->mutex);
+        sync_mutex_unlock(&node->mutex);
     }
 
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     capacity_available = p2p_node_pending_peer_capacity_available_locked(node);
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
     check_false(capacity_available);
-    check_int_eq(P2P_PENDING_PEER_LIMIT, p2p_test_peer_table_size(node));
+    check_equal(P2P_PENDING_PEER_LIMIT, p2p_test_peer_table_size(node));
 
     p2p_destroy(node);
 }
@@ -3233,9 +3234,9 @@ static void test_p2p_limits_pending_peers_per_source_prefix(void) {
         p2p_peer_t *peer = p2p_peer_create(node, "192.0.2.10", 31000 + i);
         check_not_null(peer);
         peer->state = P2P_PEER_STATE_HANDSHAKING;
-        turbo_mutex_lock(&node->mutex);
+        sync_mutex_lock(&node->mutex);
         p2p_node_add_peer_locked(node, peer);
-        turbo_mutex_unlock(&node->mutex);
+        sync_mutex_unlock(&node->mutex);
     }
     for (int i = 0; i < P2P_PENDING_PEER_SOURCE_LIMIT; ++i) {
         char source_ip[P2P_MAX_IP];
@@ -3245,11 +3246,11 @@ static void test_p2p_limits_pending_peers_per_source_prefix(void) {
         peer = p2p_peer_create(node, source_ip, 32000 + i);
         check_not_null(peer);
         peer->state = P2P_PEER_STATE_HANDSHAKING;
-        turbo_mutex_lock(&node->mutex);
+        sync_mutex_lock(&node->mutex);
         p2p_node_add_peer_locked(node, peer);
-        turbo_mutex_unlock(&node->mutex);
+        sync_mutex_unlock(&node->mutex);
     }
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     check_false(p2p_node_pending_peer_source_capacity_available_locked(
         node, "192.0.2.10"));
     check_true(p2p_node_pending_peer_source_capacity_available_locked(
@@ -3259,7 +3260,7 @@ static void test_p2p_limits_pending_peers_per_source_prefix(void) {
     check_true(p2p_node_pending_peer_source_capacity_available_locked(
         node, "2001:db8:1:3::1"));
     check_true(p2p_node_pending_peer_capacity_available_locked(node));
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
     p2p_destroy(node);
 }
 
@@ -3267,60 +3268,60 @@ static void test_p2p_rate_limits_inbound_sources_with_bounded_buckets(void) {
     p2p_node_t *nodes[] = {test_node};
     p2p_node_security_status_v2_t status = {0};
 
-    check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 1));
+    check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 1));
     test_node->security_config.source_admission_burst = 2u;
     test_node->security_config.source_admission_refill_per_second = 1u;
     test_node->security_config.source_admission_bucket_limit = 2u;
 
-    turbo_mutex_lock(&test_node->mutex);
-    check_int_eq(P2P_OK, p2p_node_source_admission_acquire_locked(
+    sync_mutex_lock(&test_node->mutex);
+    check_equal(P2P_OK, p2p_node_source_admission_acquire_locked(
                               test_node, "192.0.2.10", 1000u));
-    check_int_eq(P2P_OK, p2p_node_source_admission_acquire_locked(
+    check_equal(P2P_OK, p2p_node_source_admission_acquire_locked(
                               test_node, "192.0.2.10", 1000u));
-    check_int_eq(P2P_ERR_RESOURCE_EXHAUSTED,
+    check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
                  p2p_node_source_admission_acquire_locked(
                      test_node, "192.0.2.10", 1000u));
-    check_int_eq(P2P_ERR_RESOURCE_EXHAUSTED,
+    check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
                  p2p_node_source_admission_acquire_locked(
                      test_node, "192.0.2.10", 1999u));
-    check_int_eq(P2P_OK, p2p_node_source_admission_acquire_locked(
+    check_equal(P2P_OK, p2p_node_source_admission_acquire_locked(
                               test_node, "192.0.2.10", 2000u));
 
-    check_int_eq(P2P_OK, p2p_node_source_admission_acquire_locked(
+    check_equal(P2P_OK, p2p_node_source_admission_acquire_locked(
                               test_node, "2001:db8:1:2::1", 2000u));
-    check_int_eq(P2P_OK, p2p_node_source_admission_acquire_locked(
+    check_equal(P2P_OK, p2p_node_source_admission_acquire_locked(
                               test_node, "2001:db8:1:2::2", 2000u));
-    check_int_eq(P2P_ERR_RESOURCE_EXHAUSTED,
+    check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
                  p2p_node_source_admission_acquire_locked(
                      test_node, "2001:db8:1:2::ffff", 2000u));
-    check_int_eq(P2P_ERR_RESOURCE_EXHAUSTED,
+    check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
                  p2p_node_source_admission_acquire_locked(
                      test_node, "2001:db8:1:3::1", 2000u));
-    check_int_eq(P2P_OK, p2p_node_source_admission_acquire_locked(
+    check_equal(P2P_OK, p2p_node_source_admission_acquire_locked(
                               test_node, "2001:db8:1:3::1", 4000u));
-    turbo_mutex_unlock(&test_node->mutex);
+    sync_mutex_unlock(&test_node->mutex);
     p2p_node_record_security_failure(test_node, P2P_SECURITY_STAGE_PREFACE,
                                      P2P_ERR_PROTOCOL);
     p2p_node_record_security_failure(
         test_node, P2P_SECURITY_STAGE_ESTABLISHED, P2P_ERR_KEY_EXHAUSTED);
 
     status.struct_size = sizeof(status);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_security_status_v2(test_node, &status));
-    check_uint_eq(2u, status.source_admission_burst);
-    check_uint_eq(1u, status.source_admission_refill_per_second);
-    check_uint_eq(2u, status.source_admission_bucket_limit);
-    check_uint_eq(2u, status.active_source_admission_buckets);
-    check_uint_eq(
+    check_equal(2u, status.source_admission_burst);
+    check_equal(1u, status.source_admission_refill_per_second);
+    check_equal(2u, status.source_admission_bucket_limit);
+    check_equal(2u, status.active_source_admission_buckets);
+    check_equal(
         3u,
         status.rejection_counts[P2P_SECURITY_REJECTION_SOURCE_RATE]);
-    check_uint_eq(
+    check_equal(
         1u, status.rejection_counts[
                 P2P_SECURITY_REJECTION_SOURCE_BUCKET_CAPACITY]);
-    check_uint_eq(
+    check_equal(
         1u, status.rejection_counts[
                 P2P_SECURITY_REJECTION_HANDSHAKE_PROTOCOL]);
-    check_uint_eq(
+    check_equal(
         1u, status.rejection_counts[
                 P2P_SECURITY_REJECTION_SESSION_KEY_LIMIT]);
 }
@@ -3346,25 +3347,25 @@ void test_p2p_two_nodes_exchange_public_keys(void) {
     check_not_null(node1);
     check_not_null(node2);
 
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node1, node1_public_key));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node2, node2_public_key));
+    check_equal(P2P_OK, p2p_node_get_public_key(node1, node1_public_key));
+    check_equal(P2P_OK, p2p_node_get_public_key(node2, node2_public_key));
 
     {
         p2p_node_t *nodes[] = {node1, node2};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
     ret = p2p_node_start_server(node1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     ret = p2p_node_start_server(node2);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     ret = p2p_connect(node2, "127.0.0.1", port1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     for (int i = 0; i < 50; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(100);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        sleep_ms(100);
 
         if (!node1_saw_node2 &&
             p2p_test_first_peer_public_key(node1, node1_seen_peer_key) == P2P_OK) {
@@ -3389,17 +3390,17 @@ void test_p2p_two_nodes_exchange_public_keys(void) {
     check(node2_saw_node1);
     check(memcmp(node1_seen_peer_key, node2_public_key, sizeof(node1_seen_peer_key)) == 0);
     check(memcmp(node2_seen_peer_key, node1_public_key, sizeof(node2_seen_peer_key)) == 0);
-    check_int_eq(P2P_SECURE_WIRE_VERSION_V2, security1.secure_wire_version);
-    check_int_eq(1, security1.noise_suite);
+    check_equal(P2P_SECURE_WIRE_VERSION_V2, security1.secure_wire_version);
+    check_equal(1, security1.noise_suite);
     check_true(security1.authenticated);
     check_true(security2.authenticated);
-    check_mem_eq(security1.remote_noise_static, node2_public_key,
+    check_equal(security1.remote_noise_static, node2_public_key,
                  sizeof(node2_public_key));
-    check_mem_eq(security2.remote_noise_static, node1_public_key,
+    check_equal(security2.remote_noise_static, node1_public_key,
                  sizeof(node1_public_key));
-    check_mem_ne(security1.channel_binding, zero_security_id,
+    check_not_equal(security1.channel_binding, zero_security_id,
                  sizeof(zero_security_id));
-    check_mem_ne(security2.channel_binding, zero_security_id,
+    check_not_equal(security2.channel_binding, zero_security_id,
                  sizeof(zero_security_id));
     check(security1.session_started_ms != 0);
     check(security2.session_started_ms != 0);
@@ -3410,7 +3411,7 @@ void test_p2p_secure_wire_requires_identity_configuration(void) {
         "127.0.0.1", p2p_test_alloc_port_block(1));
 
     check_not_null(node);
-    check_int_eq(P2P_ERR_AUTH_REQUIRED, p2p_node_start_server(node));
+    check_equal(P2P_ERR_AUTH_REQUIRED, p2p_node_start_server(node));
     p2p_destroy(node);
 }
 
@@ -3427,28 +3428,28 @@ void test_p2p_secure_wire_rejects_network_mismatch(void) {
 
     check_not_null(node1);
     check_not_null(node2);
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node1, keys));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK, p2p_node_get_public_key(node1, keys));
+    check_equal(P2P_OK,
                  p2p_node_get_public_key(node2, keys + P2P_KEY_SIZE));
-    check_int_eq(P2P_OK, p2p_node_configure_pinned_security_v2(
+    check_equal(P2P_OK, p2p_node_configure_pinned_security_v2(
                               node1, network1, keys, 2));
-    check_int_eq(P2P_OK, p2p_node_configure_pinned_security_v2(
+    check_equal(P2P_OK, p2p_node_configure_pinned_security_v2(
                               node2, network2, keys, 2));
-    check_int_eq(P2P_OK, p2p_node_start_server(node1));
-    check_int_eq(P2P_OK, p2p_node_start_server(node2));
-    check_int_eq(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_node_start_server(node1));
+    check_equal(P2P_OK, p2p_node_start_server(node2));
+    check_equal(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
 
     for (int i = 0; i < 30; ++i) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(10);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        sleep_ms(10);
     }
-    check_int_eq(0, p2p_test_connected_peer_count(node1));
-    check_int_eq(0, p2p_test_connected_peer_count(node2));
+    check_equal(0, p2p_test_connected_peer_count(node1));
+    check_equal(0, p2p_test_connected_peer_count(node2));
     status1.struct_size = sizeof(status1);
     status2.struct_size = sizeof(status2);
-    check_int_eq(P2P_OK, p2p_node_get_security_status_v2(node1, &status1));
-    check_int_eq(P2P_OK, p2p_node_get_security_status_v2(node2, &status2));
+    check_equal(P2P_OK, p2p_node_get_security_status_v2(node1, &status1));
+    check_equal(P2P_OK, p2p_node_get_security_status_v2(node2, &status2));
     check_true(status1.rejection_counts[
                    P2P_SECURITY_REJECTION_HANDSHAKE_PROTOCOL] +
                    status2.rejection_counts[
@@ -3475,27 +3476,27 @@ void test_p2p_secure_wire_rejects_unpinned_static_key(void) {
 
     check_not_null(node1);
     check_not_null(node2);
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node1, key1));
-    check_int_eq(P2P_OK, p2p_node_get_public_key(node2, key2));
-    check_int_eq(P2P_OK, p2p_node_configure_pinned_security_v2(
+    check_equal(P2P_OK, p2p_node_get_public_key(node1, key1));
+    check_equal(P2P_OK, p2p_node_get_public_key(node2, key2));
+    check_equal(P2P_OK, p2p_node_configure_pinned_security_v2(
                               node1, network, key1, 1));
-    check_int_eq(P2P_OK, p2p_node_configure_pinned_security_v2(
+    check_equal(P2P_OK, p2p_node_configure_pinned_security_v2(
                               node2, network, key1, 1));
-    check_int_eq(P2P_OK, p2p_node_start_server(node1));
-    check_int_eq(P2P_OK, p2p_node_start_server(node2));
-    check_int_eq(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_node_start_server(node1));
+    check_equal(P2P_OK, p2p_node_start_server(node2));
+    check_equal(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
 
     for (int i = 0; i < 30; ++i) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(10);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        sleep_ms(10);
     }
-    check_int_eq(0, p2p_test_connected_peer_count(node1));
-    check_int_eq(0, p2p_test_connected_peer_count(node2));
+    check_equal(0, p2p_test_connected_peer_count(node1));
+    check_equal(0, p2p_test_connected_peer_count(node2));
     status1.struct_size = sizeof(status1);
     status2.struct_size = sizeof(status2);
-    check_int_eq(P2P_OK, p2p_node_get_security_status_v2(node1, &status1));
-    check_int_eq(P2P_OK, p2p_node_get_security_status_v2(node2, &status2));
+    check_equal(P2P_OK, p2p_node_get_security_status_v2(node1, &status1));
+    check_equal(P2P_OK, p2p_node_get_security_status_v2(node2, &status2));
     check_true(status1.rejection_counts[
                    P2P_SECURITY_REJECTION_HANDSHAKE_IDENTITY] +
                    status2.rejection_counts[
@@ -3510,8 +3511,6 @@ void test_p2p_dht_get_fetches_remote_value(void) {
     const int port2 = port1 + 1;
     p2p_node_t *node1 = NULL;
     p2p_node_t *node2 = NULL;
-    p2p_loop_thread_ctx_t node1_loop = {0};
-    turbo_thread_t node1_thread = NULL;
     const char *key = "test:dht:remote:get";
     const char *value = "hello-from-node1";
     char buf[128] = {0};
@@ -3530,20 +3529,20 @@ void test_p2p_dht_get_fetches_remote_value(void) {
 
     {
         p2p_node_t *nodes[] = {node1, node2};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
     ret = p2p_node_start_server(node1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     ret = p2p_node_start_server(node2);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     ret = p2p_connect(node2, "127.0.0.1", port1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     for (int i = 0; i < 40; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(100);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        sleep_ms(100);
         if (p2p_test_connected_peer_count(node1) > 0 &&
             p2p_test_connected_peer_count(node2) > 0) {
             break;
@@ -3552,20 +3551,17 @@ void test_p2p_dht_get_fetches_remote_value(void) {
     check(p2p_test_connected_peer_count(node1) > 0);
     check(p2p_test_connected_peer_count(node2) > 0);
 
-    node1_loop.node = node1;
-    node1_loop.running = 1;
-    check_int_eq(0, turbo_thread_create(&node1_thread, p2p_test_pump_loop, &node1_loop));
-
     ret = p2p_dht_put(node1, key, value, strlen(value) + 1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
+
+    for (int i = 0; i < 10; i++) {
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        sleep_ms(5);
+    }
 
     ret = p2p_dht_get(node2, key, buf, &buf_len);
-    check_int_eq(P2P_OK, ret);
-    check_str_eq(value, buf);
-
-    node1_loop.running = 0;
-    turbo_thread_join(&node1_thread);
-    turbo_thread_destroy(&node1_thread);
+    check_equal(P2P_OK, ret);
+    check_equal(value, buf);
 
     p2p_test_shutdown_nodes(node1, node2, NULL);
     p2p_destroy(node2);
@@ -3596,20 +3592,20 @@ void test_p2p_dht_put_replicates_to_connected_peer(void) {
 
     {
         p2p_node_t *nodes[] = {node1, node2};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
     ret = p2p_node_start_server(node1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     ret = p2p_node_start_server(node2);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     ret = p2p_connect(node2, "127.0.0.1", port1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     for (int i = 0; i < 30; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(100);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        sleep_ms(100);
         if (p2p_test_connected_peer_count(node1) > 0 &&
             p2p_test_connected_peer_count(node2) > 0) {
             break;
@@ -3619,23 +3615,23 @@ void test_p2p_dht_put_replicates_to_connected_peer(void) {
     check(p2p_test_connected_peer_count(node2) > 0);
 
     ret = p2p_dht_put(node1, key, value, strlen(value) + 1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     kad_id_from_data(key, strlen(key), &kkey);
     for (int i = 0; i < 80; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        turbo_mutex_lock(&node2->mutex);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        sync_mutex_lock(&node2->mutex);
         if (kademlia_find_value(node2->kad_dht, &kkey, buf, &buf_len) == 0) {
-            turbo_mutex_unlock(&node2->mutex);
+            sync_mutex_unlock(&node2->mutex);
             break;
         }
-        turbo_mutex_unlock(&node2->mutex);
+        sync_mutex_unlock(&node2->mutex);
         buf_len = sizeof(buf);
-        turbo_sleep_ms(50);
+        sleep_ms(50);
     }
 
-    check_str_eq(value, buf);
+    check_equal(value, buf);
 
     p2p_test_shutdown_nodes(node1, node2, NULL);
     p2p_destroy(node2);
@@ -3648,14 +3644,14 @@ void test_p2p_dht_entry_count_tracks_cached_values(void) {
     const char *value1 = "value-one";
     const char *value2 = "value-two";
 
-    check_int_eq(0, (int)p2p_dht_get_entry_count(test_node));
-    check_int_eq(P2P_OK, p2p_dht_put_cached(test_node, key1, value1, strlen(value1) + 1));
-    check_int_eq(1, (int)p2p_dht_get_entry_count(test_node));
-    check_int_eq(P2P_OK, p2p_dht_put_cached(test_node, key1, value2, strlen(value2) + 1));
-    check_int_eq(1, (int)p2p_dht_get_entry_count(test_node));
-    check_int_eq(P2P_OK, p2p_dht_put_cached(test_node, key2, value2, strlen(value2) + 1));
-    check_int_eq(2, (int)p2p_dht_get_entry_count(test_node));
-    check_int_eq(0, (int)p2p_dht_get_entry_count(NULL));
+    check_equal(0, (int)p2p_dht_get_entry_count(test_node));
+    check_equal(P2P_OK, p2p_dht_put_cached(test_node, key1, value1, strlen(value1) + 1));
+    check_equal(1, (int)p2p_dht_get_entry_count(test_node));
+    check_equal(P2P_OK, p2p_dht_put_cached(test_node, key1, value2, strlen(value2) + 1));
+    check_equal(1, (int)p2p_dht_get_entry_count(test_node));
+    check_equal(P2P_OK, p2p_dht_put_cached(test_node, key2, value2, strlen(value2) + 1));
+    check_equal(2, (int)p2p_dht_get_entry_count(test_node));
+    check_equal(0, (int)p2p_dht_get_entry_count(NULL));
 }
 
 void test_p2p_dht_put_reaches_discovered_peer(void) {
@@ -3665,12 +3661,6 @@ void test_p2p_dht_put_reaches_discovered_peer(void) {
     p2p_node_t *node1 = NULL;
     p2p_node_t *node2 = NULL;
     p2p_node_t *node3 = NULL;
-    p2p_loop_thread_ctx_t loop1 = {0};
-    p2p_loop_thread_ctx_t loop2 = {0};
-    p2p_loop_thread_ctx_t loop3 = {0};
-    turbo_thread_t thread1 = NULL;
-    turbo_thread_t thread2 = NULL;
-    turbo_thread_t thread3 = NULL;
     const char *key = "test:dht:discover-put";
     const char *value = "value-for-discovered-node";
     kad_id_t kkey;
@@ -3694,20 +3684,20 @@ void test_p2p_dht_put_reaches_discovered_peer(void) {
 
     {
         p2p_node_t *nodes[] = {node1, node2, node3};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 3));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 3));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(node1));
-    check_int_eq(P2P_OK, p2p_node_start_server(node2));
-    check_int_eq(P2P_OK, p2p_node_start_server(node3));
+    check_equal(P2P_OK, p2p_node_start_server(node1));
+    check_equal(P2P_OK, p2p_node_start_server(node2));
+    check_equal(P2P_OK, p2p_node_start_server(node3));
 
-    check_int_eq(P2P_OK, p2p_connect(node1, "127.0.0.1", port2));
-    check_int_eq(P2P_OK, p2p_connect(node3, "127.0.0.1", port2));
+    check_equal(P2P_OK, p2p_connect(node1, "127.0.0.1", port2));
+    check_equal(P2P_OK, p2p_connect(node3, "127.0.0.1", port2));
 
     for (int i = 0; i < 40; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node3), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(100);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        p2p_loop_poll(p2p_get_loop(node3), 0u);
+        sleep_ms(100);
         if (p2p_test_connected_peer_count(node1) > 0 &&
             p2p_test_connected_peer_count(node2) >= 2 &&
             p2p_test_connected_peer_count(node3) > 0) {
@@ -3721,52 +3711,41 @@ void test_p2p_dht_put_reaches_discovered_peer(void) {
     for (int i = 0; i < 20; i++) {
         int node2_has_node3 = 0;
 
-        turbo_mutex_lock(&node2->mutex);
+        sync_mutex_lock(&node2->mutex);
         node2_has_node3 = p2p_test_routing_has_endpoint(node2, "127.0.0.1", port3);
-        turbo_mutex_unlock(&node2->mutex);
+        sync_mutex_unlock(&node2->mutex);
         if (node2_has_node3) {
             break;
         }
 
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node3), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(50);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        p2p_loop_poll(p2p_get_loop(node3), 0u);
+        sleep_ms(50);
     }
 
-    turbo_mutex_lock(&node2->mutex);
+    sync_mutex_lock(&node2->mutex);
     check(p2p_test_routing_has_endpoint(node2, "127.0.0.1", port3));
-    turbo_mutex_unlock(&node2->mutex);
-
-    loop1.node = node1;
-    loop2.node = node2;
-    loop3.node = node3;
-    loop1.running = 1;
-    loop2.running = 1;
-    loop3.running = 1;
-    check_int_eq(0, turbo_thread_create(&thread1, p2p_test_pump_loop, &loop1));
-    check_int_eq(0, turbo_thread_create(&thread2, p2p_test_pump_loop, &loop2));
-    check_int_eq(0, turbo_thread_create(&thread3, p2p_test_pump_loop, &loop3));
+    sync_mutex_unlock(&node2->mutex);
 
     ret = p2p_dht_put(node1, key, value, strlen(value) + 1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     kad_id_from_data(key, strlen(key), &kkey);
-    for (int i = 0; i < 40; i++) {
-        turbo_mutex_lock(&node3->mutex);
+    for (int i = 0; i < 80; i++) {
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        p2p_loop_poll(p2p_get_loop(node3), 0u);
+        sync_mutex_lock(&node3->mutex);
         ret = kademlia_find_value(node3->kad_dht, &kkey, buf, &buf_len);
-        turbo_mutex_unlock(&node3->mutex);
+        sync_mutex_unlock(&node3->mutex);
         if (ret == 0) {
             found = 1;
             break;
         }
         buf_len = sizeof(buf);
-        turbo_sleep_ms(50);
+        sleep_ms(25);
     }
-
-    p2p_test_shutdown_mesh(node1, node2, node3,
-                           &loop1, &loop2, &loop3,
-                           &thread1, &thread2, &thread3);
 
     check(found);
     check(strcmp(buf, value) == 0);
@@ -3814,20 +3793,20 @@ void test_p2p_dht_get_handles_parallel_network_lookups(void) {
 
     {
         p2p_node_t *nodes[] = {node1, node2, node3};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 3));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 3));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(node1));
-    check_int_eq(P2P_OK, p2p_node_start_server(node2));
-    check_int_eq(P2P_OK, p2p_node_start_server(node3));
-    check_int_eq(P2P_OK, p2p_connect(node1, "127.0.0.1", port2));
-    check_int_eq(P2P_OK, p2p_connect(node1, "127.0.0.1", port3));
-    check_int_eq(P2P_OK, p2p_connect(node3, "127.0.0.1", port2));
+    check_equal(P2P_OK, p2p_node_start_server(node1));
+    check_equal(P2P_OK, p2p_node_start_server(node2));
+    check_equal(P2P_OK, p2p_node_start_server(node3));
+    check_equal(P2P_OK, p2p_connect(node1, "127.0.0.1", port2));
+    check_equal(P2P_OK, p2p_connect(node1, "127.0.0.1", port3));
+    check_equal(P2P_OK, p2p_connect(node3, "127.0.0.1", port2));
 
     for (int i = 0; i < 40; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node3), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(100);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        p2p_loop_poll(p2p_get_loop(node3), 0u);
+        sleep_ms(100);
         if (p2p_test_connected_peer_count(node1) >= 2 &&
             p2p_test_connected_peer_count(node2) >= 2 &&
             p2p_test_connected_peer_count(node3) >= 2) {
@@ -3841,10 +3820,10 @@ void test_p2p_dht_get_handles_parallel_network_lookups(void) {
     kad_id_from_data(key1, strlen(key1), &kkey1);
     kad_id_from_data(key2, strlen(key2), &kkey2);
 
-    turbo_mutex_lock(&node3->mutex);
-    check_int_eq(0, kademlia_store(node3->kad_dht, &kkey1, value1, strlen(value1) + 1));
-    check_int_eq(0, kademlia_store(node3->kad_dht, &kkey2, value2, strlen(value2) + 1));
-    turbo_mutex_unlock(&node3->mutex);
+    sync_mutex_lock(&node3->mutex);
+    check_equal(0, kademlia_store(node3->kad_dht, &kkey1, value1, strlen(value1) + 1));
+    check_equal(0, kademlia_store(node3->kad_dht, &kkey2, value2, strlen(value2) + 1));
+    sync_mutex_unlock(&node3->mutex);
 
     lookup1 = p2p_dht_lookup_start(node1, kkey1.bytes, P2P_MSG_DHT_GET);
     lookup2 = p2p_dht_lookup_start(node1, kkey2.bytes, P2P_MSG_DHT_GET);
@@ -3856,11 +3835,11 @@ void test_p2p_dht_get_handles_parallel_network_lookups(void) {
     check(request_id1 != request_id2);
 
     for (int i = 0; i < 200; i++) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node3), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
+        p2p_loop_poll(p2p_get_loop(node3), 0u);
 
-        turbo_mutex_lock(&node1->mutex);
+        sync_mutex_lock(&node1->mutex);
         ret = kademlia_find_value(node1->kad_dht, &kkey1, buf1, &buf1_len);
         if (ret != 0) {
             buf1_len = sizeof(buf1);
@@ -3871,21 +3850,21 @@ void test_p2p_dht_get_handles_parallel_network_lookups(void) {
         } else if (ret == 0) {
             ret = 0;
         }
-        turbo_mutex_unlock(&node1->mutex);
+        sync_mutex_unlock(&node1->mutex);
 
         if (ret == 0) {
             break;
         }
-        turbo_sleep_ms(50);
+        sleep_ms(50);
     }
 
-    check_str_eq(value1, buf1);
-    check_str_eq(value2, buf2);
+    check_equal(value1, buf1);
+    check_equal(value2, buf2);
 
-    turbo_mutex_lock(&node1->mutex);
+    sync_mutex_lock(&node1->mutex);
     check_null(p2p_dht_lookup_find(node1, request_id1));
     check_null(p2p_dht_lookup_find(node1, request_id2));
-    turbo_mutex_unlock(&node1->mutex);
+    sync_mutex_unlock(&node1->mutex);
 
     p2p_test_shutdown_nodes(node1, node2, node3);
     p2p_destroy(node3);
@@ -3932,10 +3911,10 @@ void test_p2p_dht_response_matches_request_id(void) {
     lookup2->active_requests = 1;
     memcpy(lookup2->target, key2.bytes, KADEMLIA_ID_BYTES);
 
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     HASH_ADD(hh, node->dht_lookups, request_id, sizeof(lookup1->request_id), lookup1);
     HASH_ADD(hh, node->dht_lookups, request_id, sizeof(lookup2->request_id), lookup2);
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
 
     p2p_message_init(&msg1, P2P_MSG_DHT_RESPONSE);
     msg1.header.request_id = 1002;
@@ -3955,26 +3934,26 @@ void test_p2p_dht_response_matches_request_id(void) {
                    msg2.payload.dht_response.data_len);
     memcpy(msg2.payload.dht_response.data, value1, strlen(value1) + 1);
 
-    check_int_eq(P2P_OK, p2p_handle_dht_response(node, peer, &msg1));
-    turbo_mutex_lock(&node->mutex);
-    check_int_eq(1, HASH_COUNT(node->dht_lookups));
-    turbo_mutex_unlock(&node->mutex);
-    check_int_eq(P2P_OK, p2p_handle_dht_response(node, peer, &msg2));
-    turbo_mutex_lock(&node->mutex);
-    check_int_eq(0, HASH_COUNT(node->dht_lookups));
-    turbo_mutex_unlock(&node->mutex);
+    check_equal(P2P_OK, p2p_handle_dht_response(node, peer, &msg1));
+    sync_mutex_lock(&node->mutex);
+    check_equal(1, HASH_COUNT(node->dht_lookups));
+    sync_mutex_unlock(&node->mutex);
+    check_equal(P2P_OK, p2p_handle_dht_response(node, peer, &msg2));
+    sync_mutex_lock(&node->mutex);
+    check_equal(0, HASH_COUNT(node->dht_lookups));
+    sync_mutex_unlock(&node->mutex);
 
-    turbo_mutex_lock(&node->mutex);
-    check_int_eq(0, kademlia_find_value(node->kad_dht, &key1, buf, &buf_len));
-    turbo_mutex_unlock(&node->mutex);
-    check_str_eq(value1, buf);
+    sync_mutex_lock(&node->mutex);
+    check_equal(0, kademlia_find_value(node->kad_dht, &key1, buf, &buf_len));
+    sync_mutex_unlock(&node->mutex);
+    check_equal(value1, buf);
 
     buf_len = sizeof(buf);
     memset(buf, 0, sizeof(buf));
-    turbo_mutex_lock(&node->mutex);
-    check_int_eq(0, kademlia_find_value(node->kad_dht, &key2, buf, &buf_len));
-    turbo_mutex_unlock(&node->mutex);
-    check_str_eq(value2, buf);
+    sync_mutex_lock(&node->mutex);
+    check_equal(0, kademlia_find_value(node->kad_dht, &key2, buf, &buf_len));
+    sync_mutex_unlock(&node->mutex);
+    check_equal(value2, buf);
 
     p2p_peer_destroy(peer);
     p2p_destroy(node);
@@ -3987,37 +3966,37 @@ void test_p2p_dht_response_matches_request_id(void) {
 void test_p2p_error_str_valid(void) {
     const char *str = p2p_error_str(P2P_OK);
     check_not_null(str);
-    check_str_eq("Success", str);
+    check_equal("Success", str);
 
     str = p2p_error_str(P2P_ERR_INVALID);
     check_not_null(str);
-    check_str_eq("Invalid argument", str);
+    check_equal("Invalid argument", str);
 
     str = p2p_error_str(P2P_ERR_NO_MEM);
     check_not_null(str);
-    check_str_eq("Out of memory", str);
+    check_equal("Out of memory", str);
 
     str = p2p_error_str(P2P_ERR_NETWORK);
     check_not_null(str);
-    check_str_eq("Network error", str);
+    check_equal("Network error", str);
 
     str = p2p_error_str(P2P_ERR_TIMEOUT);
     check_not_null(str);
-    check_str_eq("Timeout", str);
+    check_equal("Timeout", str);
 
     str = p2p_error_str(P2P_ERR_NOT_FOUND);
     check_not_null(str);
-    check_str_eq("Not found", str);
+    check_equal("Not found", str);
 
     str = p2p_error_str(P2P_ERR_KEY_EXHAUSTED);
     check_not_null(str);
-    check_str_eq("Session key exhausted", str);
+    check_equal("Session key exhausted", str);
 }
 
 void test_p2p_error_str_unknown(void) {
     const char *str = p2p_error_str(9999);
     check_not_null(str);
-    check_str_eq("Unknown error", str);
+    check_equal("Unknown error", str);
 }
 
 enum {
@@ -4088,32 +4067,32 @@ static void test_p2p_private_key_provider_completes_noise_xx(void) {
 
     check_not_null(provider_node);
     p2p_test_private_key_provider_init(&context, &provider, 0x41);
-    check_int_eq(P2P_OK, p2p_node_set_private_key_provider_v3(
+    check_equal(P2P_OK, p2p_node_set_private_key_provider_v3(
                               provider_node, &provider));
-    check_int_eq(P2P_OK, p2p_crypto_generate_identity(&responder_identity));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK, p2p_crypto_generate_identity(&responder_identity));
+    check_equal(P2P_OK,
                  p2p_noise_init_initiator(
                      &initiator, &provider_node->crypto.identity, NULL));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_noise_init_responder(&responder, &responder_identity));
-    check_int_eq(P2P_OK, p2p_noise_write_message(
+    check_equal(P2P_OK, p2p_noise_write_message(
                               &initiator, message, &message_len,
                               sizeof(message)));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_noise_read_message(&responder, message, message_len));
-    check_int_eq(P2P_OK, p2p_noise_write_message(
+    check_equal(P2P_OK, p2p_noise_write_message(
                               &responder, message, &message_len,
                               sizeof(message)));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_noise_read_message(&initiator, message, message_len));
-    check_int_eq(P2P_OK, p2p_noise_write_message(
+    check_equal(P2P_OK, p2p_noise_write_message(
                               &initiator, message, &message_len,
                               sizeof(message)));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_noise_read_message(&responder, message, message_len));
-    check_int_eq(P2P_OK, p2p_noise_split(&initiator, &initiator_session));
-    check_int_eq(P2P_OK, p2p_noise_split(&responder, &responder_session));
-    check_uint_eq(2, context.calculate_calls);
+    check_equal(P2P_OK, p2p_noise_split(&initiator, &initiator_session));
+    check_equal(P2P_OK, p2p_noise_split(&responder, &responder_session));
+    check_equal(2, context.calculate_calls);
     check(memcmp(provider_node->crypto.identity.secret_key, zero,
                  sizeof(zero)) == 0);
 
@@ -4124,7 +4103,7 @@ static void test_p2p_private_key_provider_completes_noise_xx(void) {
     p2p_crypto_wipe(&responder_identity, sizeof(responder_identity));
     p2p_crypto_wipe(message, sizeof(message));
     p2p_destroy(provider_node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_private_key_provider_propagates_dh_failure(void) {
@@ -4140,32 +4119,32 @@ static void test_p2p_private_key_provider_propagates_dh_failure(void) {
 
     check_not_null(provider_node);
     p2p_test_private_key_provider_init(&context, &provider, 0x51);
-    check_int_eq(P2P_OK, p2p_node_set_private_key_provider_v3(
+    check_equal(P2P_OK, p2p_node_set_private_key_provider_v3(
                               provider_node, &provider));
     context.calculate_result = P2P_ERR_TIMEOUT;
-    check_int_eq(P2P_OK, p2p_crypto_generate_identity(&initiator_identity));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK, p2p_crypto_generate_identity(&initiator_identity));
+    check_equal(P2P_OK,
                  p2p_noise_init_initiator(&initiator, &initiator_identity,
                                           NULL));
-    check_int_eq(P2P_OK, p2p_noise_init_responder(
+    check_equal(P2P_OK, p2p_noise_init_responder(
                               &responder, &provider_node->crypto.identity));
-    check_int_eq(P2P_OK, p2p_noise_write_message(
+    check_equal(P2P_OK, p2p_noise_write_message(
                               &initiator, message, &message_len,
                               sizeof(message)));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_noise_read_message(&responder, message, message_len));
-    check_int_eq(P2P_ERR_TIMEOUT, p2p_noise_write_message(
+    check_equal(P2P_ERR_TIMEOUT, p2p_noise_write_message(
                                       &responder, message, &message_len,
                                       sizeof(message)));
-    check_uint_eq(2, context.calculate_calls);
-    check_uint_eq(0, message_len);
+    check_equal(2, context.calculate_calls);
+    check_equal(0, message_len);
 
     p2p_noise_handshake_destroy(&initiator);
     p2p_noise_handshake_destroy(&responder);
     p2p_crypto_wipe(&initiator_identity, sizeof(initiator_identity));
     p2p_crypto_wipe(message, sizeof(message));
     p2p_destroy(provider_node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_provider_completes_both_xx_roles(void) {
@@ -4192,49 +4171,49 @@ static void test_p2p_blocking_private_key_provider_completes_both_xx_roles(void)
     context2.calculate_delay_ms = 10;
     provider1.operation_timeout_ms = 500;
     provider2.operation_timeout_ms = 500;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      node1, &provider1));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      node2, &provider2));
     {
         p2p_node_t *nodes[] = {node1, node2};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(node1));
-    check_int_eq(P2P_OK, p2p_node_start_server(node2));
-    check_int_eq(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_node_start_server(node1));
+    check_equal(P2P_OK, p2p_node_start_server(node2));
+    check_equal(P2P_OK, p2p_connect(node2, "127.0.0.1", port1));
 
     security1.struct_size = sizeof(security1);
     security2.struct_size = sizeof(security2);
     for (index = 0; index < 200; ++index) {
-        coro_context_run(p2p_get_loop(node1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(node2), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(node1), 0u);
+        p2p_loop_poll(p2p_get_loop(node2), 0u);
         if (p2p_test_first_peer_security(node1, &security1) == P2P_OK &&
             p2p_test_first_peer_security(node2, &security2) == P2P_OK &&
             security1.authenticated && security2.authenticated) {
             connected = 1;
             break;
         }
-        turbo_sleep_ms(10);
+        sleep_ms(10);
     }
 
     check_true(connected);
-    check_uint_eq(2, atomic_load_explicit(&context1.calculate_calls,
+    check_equal(2, atomic_load_explicit(&context1.calculate_calls,
                                          memory_order_relaxed));
-    check_uint_eq(2, atomic_load_explicit(&context2.calculate_calls,
+    check_equal(2, atomic_load_explicit(&context2.calculate_calls,
                                          memory_order_relaxed));
-    check_uint_eq(1, node1->private_key_executor->completed);
-    check_uint_eq(1, node2->private_key_executor->completed);
-    check_uint_eq(0, node1->private_key_executor->active_operations);
-    check_uint_eq(0, node2->private_key_executor->active_operations);
+    check_equal(1, node1->private_key_executor->completed);
+    check_equal(1, node2->private_key_executor->completed);
+    check_equal(0, node1->private_key_executor->active_operations);
+    check_equal(0, node2->private_key_executor->active_operations);
 
     p2p_test_shutdown_nodes(node1, node2, NULL);
     p2p_destroy(node2);
     p2p_destroy(node1);
-    turbo_crypto_wipe(&context2, sizeof(context2));
-    turbo_crypto_wipe(&context1, sizeof(context1));
+    salts_crypto_clear(&context2, sizeof(context2));
+    salts_crypto_clear(&context1, sizeof(context1));
 }
 
 static void test_p2p_blocking_private_key_provider_runtime_timeout_is_closed(void) {
@@ -4251,41 +4230,41 @@ static void test_p2p_blocking_private_key_provider_runtime_timeout_is_closed(voi
     check_not_null(client);
     p2p_test_blocking_private_key_provider_init(&context, &provider, 0x81);
     provider.operation_timeout_ms = 10;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      server, &provider));
     context.calculate_delay_ms = 40;
     context.honor_cancel = 0;
     {
         p2p_node_t *nodes[] = {server, client};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(server));
-    check_int_eq(P2P_OK, p2p_node_start_server(client));
-    check_int_eq(P2P_OK, p2p_connect(client, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_node_start_server(server));
+    check_equal(P2P_OK, p2p_node_start_server(client));
+    check_equal(P2P_OK, p2p_connect(client, "127.0.0.1", port1));
 
     status.struct_size = sizeof(status);
     for (index = 0; index < 200; ++index) {
-        coro_context_run(p2p_get_loop(server), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(client), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(server), 0u);
+        p2p_loop_poll(p2p_get_loop(client), 0u);
         if (p2p_node_get_private_key_executor_status_v4(server, &status) ==
                 P2P_OK &&
             status.timed_out == 1 && status.active_operations == 0) {
             break;
         }
-        turbo_sleep_ms(5);
+        sleep_ms(5);
     }
-    check_uint_eq(1, status.submitted);
-    check_uint_eq(1, status.completed);
-    check_uint_eq(1, status.timed_out);
-    check_uint_eq(0, status.active_operations);
-    check_uint_eq(2, atomic_load_explicit(&context.calculate_calls,
+    check_equal(1, status.submitted);
+    check_equal(1, status.completed);
+    check_equal(1, status.timed_out);
+    check_equal(0, status.active_operations);
+    check_equal(2, atomic_load_explicit(&context.calculate_calls,
                                          memory_order_relaxed));
 
     p2p_test_shutdown_nodes(server, client, NULL);
     p2p_destroy(client);
     p2p_destroy(server);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_provider_destroy_cancels_and_drains(void) {
@@ -4304,22 +4283,22 @@ static void test_p2p_blocking_private_key_provider_destroy_cancels_and_drains(vo
     check_not_null(client);
     p2p_test_blocking_private_key_provider_init(&context, &provider, 0x91);
     provider.operation_timeout_ms = 2000;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      server, &provider));
     context.calculate_delay_ms = 1000;
     {
         p2p_node_t *nodes[] = {server, client};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(server));
-    check_int_eq(P2P_OK, p2p_node_start_server(client));
-    check_int_eq(P2P_OK, p2p_connect(client, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_node_start_server(server));
+    check_equal(P2P_OK, p2p_node_start_server(client));
+    check_equal(P2P_OK, p2p_connect(client, "127.0.0.1", port1));
 
     status.struct_size = sizeof(status);
     for (index = 0; index < 200; ++index) {
-        coro_context_run(p2p_get_loop(server), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(client), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(server), 0u);
+        p2p_loop_poll(p2p_get_loop(client), 0u);
         if (p2p_node_get_private_key_executor_status_v4(server, &status) ==
                 P2P_OK &&
             status.active_operations == 1 &&
@@ -4327,24 +4306,24 @@ static void test_p2p_blocking_private_key_provider_destroy_cancels_and_drains(vo
                                  memory_order_relaxed) >= 2) {
             break;
         }
-        turbo_sleep_ms(5);
+        sleep_ms(5);
     }
-    check_uint_eq(1, status.active_operations);
-    destroy_started_ms = turbo_hrtime() / 1000000U;
+    check_equal(1, status.active_operations);
+    destroy_started_ms = hrtime() / 1000000U;
     p2p_destroy(server);
-    destroy_elapsed_ms = turbo_hrtime() / 1000000U - destroy_started_ms;
+    destroy_elapsed_ms = hrtime() / 1000000U - destroy_started_ms;
     check(destroy_elapsed_ms < 500U);
-    check_uint_eq(1, atomic_load_explicit(&context.cancel_calls,
+    check_equal(1, atomic_load_explicit(&context.cancel_calls,
                                          memory_order_relaxed));
 
     p2p_node_stop_server(client);
     p2p_test_disconnect_all_peers(client);
     for (index = 0; index < 50; ++index) {
-        coro_context_run(p2p_get_loop(client), TURBO_RUN_NOWAIT);
-        turbo_sleep_ms(2);
+        p2p_loop_poll(p2p_get_loop(client), 0u);
+        sleep_ms(2);
     }
     p2p_destroy(client);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_provider_rejects_at_capacity(void) {
@@ -4364,44 +4343,44 @@ static void test_p2p_blocking_private_key_provider_rejects_at_capacity(void) {
     provider.executor_workers = 1;
     provider.executor_capacity = 1;
     provider.operation_timeout_ms = 1000;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      server, &provider));
     context.calculate_delay_ms = 250;
     {
         p2p_node_t *nodes[] = {server, client1, client2};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 3));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 3));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(server));
-    check_int_eq(P2P_OK, p2p_node_start_server(client1));
-    check_int_eq(P2P_OK, p2p_node_start_server(client2));
-    check_int_eq(P2P_OK, p2p_connect(client1, "127.0.0.1", port1));
-    check_int_eq(P2P_OK, p2p_connect(client2, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_node_start_server(server));
+    check_equal(P2P_OK, p2p_node_start_server(client1));
+    check_equal(P2P_OK, p2p_node_start_server(client2));
+    check_equal(P2P_OK, p2p_connect(client1, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_connect(client2, "127.0.0.1", port1));
 
     status.struct_size = sizeof(status);
     for (index = 0; index < 300; ++index) {
-        coro_context_run(p2p_get_loop(server), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(client1), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(client2), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(server), 0u);
+        p2p_loop_poll(p2p_get_loop(client1), 0u);
+        p2p_loop_poll(p2p_get_loop(client2), 0u);
         if (p2p_node_get_private_key_executor_status_v4(server, &status) ==
                 P2P_OK &&
             status.rejected >= 1 && status.completed >= 1 &&
             status.active_operations == 0) {
             break;
         }
-        turbo_sleep_ms(5);
+        sleep_ms(5);
     }
-    check_uint_eq(1, status.operation_capacity);
-    check_uint_eq(1, status.submitted);
-    check_uint_eq(1, status.completed);
+    check_equal(1, status.operation_capacity);
+    check_equal(1, status.submitted);
+    check_equal(1, status.completed);
     check(status.rejected >= 1);
-    check_uint_eq(0, status.active_operations);
+    check_equal(0, status.active_operations);
 
     p2p_test_shutdown_nodes(server, client1, client2);
     p2p_destroy(client2);
     p2p_destroy(client1);
     p2p_destroy(server);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_executor_enforces_64_65_boundary(
@@ -4430,7 +4409,7 @@ static void test_p2p_blocking_private_key_executor_enforces_64_65_boundary(
     provider.executor_workers = 1;
     provider.executor_capacity = P2P_TEST_PRIVATE_KEY_ADMITTED;
     provider.operation_timeout_ms = 5000;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      node, &provider));
     context.calculate_delay_ms = 1000;
@@ -4446,31 +4425,31 @@ static void test_p2p_blocking_private_key_executor_enforces_64_65_boundary(
         submit_result = p2p_private_key_executor_submit(
             peers[index], NULL, 0, 2, 0);
         if (index < P2P_TEST_PRIVATE_KEY_ADMITTED) {
-            check_int_eq(P2P_OK, submit_result);
+            check_equal(P2P_OK, submit_result);
         } else {
-            check_int_eq(P2P_ERR_RESOURCE_EXHAUSTED, submit_result);
+            check_equal(P2P_ERR_RESOURCE_EXHAUSTED, submit_result);
         }
     }
 
     status.struct_size = sizeof(status);
-    check_uint_eq(P2P_TEST_PRIVATE_KEY_ATTEMPTS, prepared);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_TEST_PRIVATE_KEY_ATTEMPTS, prepared);
+    check_equal(P2P_OK,
                  p2p_node_get_private_key_executor_status_v4(node,
                                                               &status));
-    check_uint_eq(P2P_TEST_PRIVATE_KEY_ADMITTED,
+    check_equal(P2P_TEST_PRIVATE_KEY_ADMITTED,
                   status.operation_capacity);
-    check_uint_eq(P2P_TEST_PRIVATE_KEY_ADMITTED, status.submitted);
-    check_uint_eq(P2P_TEST_PRIVATE_KEY_ADMITTED,
+    check_equal(P2P_TEST_PRIVATE_KEY_ADMITTED, status.submitted);
+    check_equal(P2P_TEST_PRIVATE_KEY_ADMITTED,
                   status.active_operations);
-    check_uint_eq(1, status.rejected);
+    check_equal(1, status.rejected);
 
     p2p_private_key_executor_shutdown(node->private_key_executor);
-    coro_context_run(p2p_get_loop(node), TURBO_RUN_NOWAIT);
+    p2p_loop_poll(p2p_get_loop(node), 0u);
     for (index = 0; index < prepared; ++index) {
         p2p_peer_destroy(peers[index]);
     }
     p2p_destroy(node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_stale_generation_is_isolated(void) {
@@ -4502,7 +4481,7 @@ static void test_p2p_blocking_private_key_stale_generation_is_isolated(void) {
     atomic_init(&connection_context.sent_bytes, 0);
     p2p_test_blocking_private_key_provider_init(&context, &provider, 0xd1);
     provider.operation_timeout_ms = 1000;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      node, &provider));
     context.calculate_delay_ms = 20;
@@ -4525,51 +4504,51 @@ static void test_p2p_blocking_private_key_stale_generation_is_isolated(void) {
     connection = NULL;
     peer->state = P2P_PEER_STATE_HANDSHAKING;
     peer->security_stage = P2P_SECURITY_STAGE_NOISE;
-    check_int_eq(P2P_OK, p2p_private_key_executor_submit(
+    check_equal(P2P_OK, p2p_private_key_executor_submit(
                               peer, NULL, 0, 2, 0));
 
     for (index = 0; index < P2P_TEST_PRIVATE_KEY_WAIT_ATTEMPTS; ++index) {
-        turbo_mutex_lock(&node->mutex);
+        sync_mutex_lock(&node->mutex);
         operation = peer->private_key_operation;
         worker_completed =
             operation && atomic_load_explicit(&operation->completed,
                                               memory_order_acquire) != 0;
-        turbo_mutex_unlock(&node->mutex);
+        sync_mutex_unlock(&node->mutex);
         if (worker_completed) {
             break;
         }
-        turbo_sleep_ms(P2P_TEST_PRIVATE_KEY_WAIT_MS);
+        sleep_ms(P2P_TEST_PRIVATE_KEY_WAIT_MS);
     }
     check_true(worker_completed);
     if (!worker_completed) {
         goto cleanup;
     }
 
-    turbo_mutex_lock(&node->mutex);
+    sync_mutex_lock(&node->mutex);
     old_handshake = peer->handshake;
     peer->handshake = replacement_handshake;
     replacement_handshake = NULL;
     peer->handshake_generation++;
     replacement_generation = peer->handshake_generation;
-    turbo_mutex_unlock(&node->mutex);
+    sync_mutex_unlock(&node->mutex);
 
     p2p_private_key_executor_pump(node);
     status.struct_size = sizeof(status);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_private_key_executor_status_v4(node,
                                                               &status));
-    check_uint_eq(1, status.completed);
-    check_uint_eq(0, status.active_operations);
-    check_uint_eq(0, atomic_load_explicit(&connection_context.send_calls,
+    check_equal(1, status.completed);
+    check_equal(0, status.active_operations);
+    check_equal(0, atomic_load_explicit(&connection_context.send_calls,
                                          memory_order_relaxed));
-    check_uint_eq(0, atomic_load_explicit(&connection_context.sent_bytes,
+    check_equal(0, atomic_load_explicit(&connection_context.sent_bytes,
                                          memory_order_relaxed));
     check_null(peer->private_key_operation);
     check_not_null(peer->handshake);
-    check_uint_eq(replacement_generation, peer->handshake_generation);
-    check_int_eq(P2P_PEER_STATE_HANDSHAKING, peer->state);
-    check_int_eq(P2P_SECURITY_STAGE_NOISE, peer->security_stage);
-    coro_context_run(p2p_get_loop(node), TURBO_RUN_NOWAIT);
+    check_equal(replacement_generation, peer->handshake_generation);
+    check_equal(P2P_PEER_STATE_HANDSHAKING, peer->state);
+    check_equal(P2P_SECURITY_STAGE_NOISE, peer->security_stage);
+    p2p_loop_poll(p2p_get_loop(node), 0u);
 
 cleanup:
     if (old_handshake) {
@@ -4587,7 +4566,7 @@ cleanup:
         free(replacement_handshake);
     }
     p2p_destroy(node);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static void test_p2p_blocking_private_key_late_completion_fails_closed(void) {
@@ -4606,21 +4585,21 @@ static void test_p2p_blocking_private_key_late_completion_fails_closed(void) {
     check_not_null(client);
     p2p_test_blocking_private_key_provider_init(&context, &provider, 0xb1);
     provider.operation_timeout_ms = 300;
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_set_blocking_private_key_provider_v4(
                      server, &provider));
     context.calculate_delay_ms = 200;
     {
         p2p_node_t *nodes[] = {server, client};
-        check_int_eq(P2P_OK, p2p_test_configure_pinned(nodes, 2));
+        check_equal(P2P_OK, p2p_test_configure_pinned(nodes, 2));
     }
-    check_int_eq(P2P_OK, p2p_node_start_server(server));
-    check_int_eq(P2P_OK, p2p_node_start_server(client));
-    check_int_eq(P2P_OK, p2p_connect(client, "127.0.0.1", port1));
+    check_equal(P2P_OK, p2p_node_start_server(server));
+    check_equal(P2P_OK, p2p_node_start_server(client));
+    check_equal(P2P_OK, p2p_connect(client, "127.0.0.1", port1));
     status.struct_size = sizeof(status);
     for (index = 0; index < 200; ++index) {
-        coro_context_run(p2p_get_loop(server), TURBO_RUN_NOWAIT);
-        coro_context_run(p2p_get_loop(client), TURBO_RUN_NOWAIT);
+        p2p_loop_poll(p2p_get_loop(server), 0u);
+        p2p_loop_poll(p2p_get_loop(client), 0u);
         if (p2p_node_get_private_key_executor_status_v4(server, &status) ==
                 P2P_OK &&
             status.active_operations == 1 &&
@@ -4628,19 +4607,19 @@ static void test_p2p_blocking_private_key_late_completion_fails_closed(void) {
                                  memory_order_relaxed) >= 2) {
             break;
         }
-        turbo_sleep_ms(2);
+        sleep_ms(2);
     }
-    check_uint_eq(1, status.active_operations);
+    check_equal(1, status.active_operations);
 
     for (post_count = 0; post_count < 20000; ++post_count) {
-        post_result = coro_post(p2p_get_loop(server), p2p_test_noop_post,
+        post_result = p2p_loop_post(p2p_get_loop(server), p2p_test_noop_post,
                                 NULL, NULL);
         if (post_result != 0) {
             break;
         }
     }
     check(post_count > 0);
-    check_int_eq(TURBO_ENOMEM, post_result);
+    check_equal(SALTS_ENOMEM, post_result);
     for (index = 0; index < 500; ++index) {
         status_result = p2p_node_get_private_key_executor_status_v4(
             server, &status);
@@ -4650,32 +4629,32 @@ static void test_p2p_blocking_private_key_late_completion_fails_closed(void) {
         if (status.completion_post_failures == 1) {
             break;
         }
-        turbo_sleep_ms(2);
+        sleep_ms(2);
     }
-    check_int_eq(P2P_OK, status_result);
-    check_uint_eq(1, status.completion_post_failures);
+    check_equal(P2P_OK, status_result);
+    check_equal(1, status.completion_post_failures);
     p2p_private_key_executor_pump(server);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_node_get_private_key_executor_status_v4(server,
                                                               &status));
-    check_uint_eq(1, status.completed);
-    check_uint_eq(1, status.timed_out);
-    check_uint_eq(1, status.completion_post_failures);
-    check_uint_eq(0, status.active_operations);
+    check_equal(1, status.completed);
+    check_equal(1, status.timed_out);
+    check_equal(1, status.completion_post_failures);
+    check_equal(0, status.active_operations);
 
-    coro_context_run(p2p_get_loop(server), TURBO_RUN_NOWAIT);
-    coro_context_run(p2p_get_loop(client), TURBO_RUN_NOWAIT);
+    p2p_loop_poll(p2p_get_loop(server), 0u);
+    p2p_loop_poll(p2p_get_loop(client), 0u);
     p2p_test_shutdown_nodes(server, client, NULL);
     p2p_destroy(client);
     p2p_destroy(server);
-    turbo_crypto_wipe(&context, sizeof(context));
+    salts_crypto_clear(&context, sizeof(context));
 }
 
 static int p2p_test_send_enobufs(void *handle, const void *data, size_t len) {
     (void)handle;
     (void)data;
     (void)len;
-    return TURBO_ENOBUFS;
+    return SALTS_ENOBUFS;
 }
 
 static void p2p_test_connection_close_noop(void *handle) {
@@ -4713,7 +4692,7 @@ static p2p_peer_t *p2p_test_create_established_peer(
     peer->conn->ops.close = p2p_test_connection_close_noop;
     peer->state = P2P_PEER_STATE_CONNECTED;
     peer->security_stage = P2P_SECURITY_STAGE_ESTABLISHED;
-    peer->session_started_ms = turbo_hrtime() / 1000000U;
+    peer->session_started_ms = hrtime() / 1000000U;
     test_node->security_config.session_max_age_ms =
         P2P_SECURITY_SESSION_MAX_AGE_DEFAULT_MS;
     test_node->security_config.session_max_bytes_per_direction =
@@ -4731,9 +4710,9 @@ static void test_p2p_send_hwm_rejection_closes_advanced_session(void) {
     if (peer) {
         p2p_message_init(&message, P2P_MSG_CUSTOM);
 
-        check_int_eq(P2P_ERR_RESOURCE_EXHAUSTED,
+        check_equal(P2P_ERR_RESOURCE_EXHAUSTED,
                      p2p_peer_send(peer, &message));
-        check_int_eq(P2P_PEER_STATE_DISCONNECTED, peer->state);
+        check_equal(P2P_PEER_STATE_DISCONNECTED, peer->state);
         check_null(peer->conn);
         check_false(p2p_crypto_session_is_ready(&peer->crypto));
     }
@@ -4750,11 +4729,11 @@ static void test_p2p_session_age_limit_closes_before_encrypt(void) {
     check_not_null(peer);
     if (peer) {
         test_node->security_config.session_max_age_ms = 1U;
-        turbo_sleep_ms(2U);
+        sleep_ms(2U);
         p2p_message_init(&message, P2P_MSG_CUSTOM);
-        check_int_eq(P2P_ERR_KEY_EXHAUSTED,
+        check_equal(P2P_ERR_KEY_EXHAUSTED,
                      p2p_peer_send(peer, &message));
-        check_int_eq(P2P_PEER_STATE_DISCONNECTED, peer->state);
+        check_equal(P2P_PEER_STATE_DISCONNECTED, peer->state);
     }
     p2p_crypto_session_destroy(&receiver);
     p2p_peer_destroy(peer);
@@ -4770,9 +4749,9 @@ static void test_p2p_session_byte_limit_closes_before_encrypt(void) {
     if (peer) {
         peer->sent_bytes = P2P_SECURITY_SESSION_MAX_BYTES_DEFAULT - 1U;
         p2p_message_init(&message, P2P_MSG_CUSTOM);
-        check_int_eq(P2P_ERR_KEY_EXHAUSTED,
+        check_equal(P2P_ERR_KEY_EXHAUSTED,
                      p2p_peer_send(peer, &message));
-        check_int_eq(P2P_PEER_STATE_DISCONNECTED, peer->state);
+        check_equal(P2P_PEER_STATE_DISCONNECTED, peer->state);
     }
     p2p_crypto_session_destroy(&receiver);
     p2p_peer_destroy(peer);
@@ -4885,13 +4864,13 @@ void test_p2p_noise_xx_matches_pinned_upstream_vector(void) {
 
     result = noise_handshakestate_new_by_name(
         &initiator, protocol_name, NOISE_ROLE_INITIATOR);
-    check_int_eq(NOISE_ERROR_NONE, result);
+    check_equal(NOISE_ERROR_NONE, result);
     if (result != NOISE_ERROR_NONE) {
         goto cleanup;
     }
     result = noise_handshakestate_new_by_name(
         &responder, protocol_name, NOISE_ROLE_RESPONDER);
-    check_int_eq(NOISE_ERROR_NONE, result);
+    check_equal(NOISE_ERROR_NONE, result);
     if (result != NOISE_ERROR_NONE) {
         goto cleanup;
     }
@@ -4905,7 +4884,7 @@ void test_p2p_noise_xx_matches_pinned_upstream_vector(void) {
             goto cleanup;                                                        \
         }                                                                        \
         result = noise_dhstate_set_keypair_private(dh, key, key_len);            \
-        check_int_eq(NOISE_ERROR_NONE, result);                                  \
+        check_equal(NOISE_ERROR_NONE, result);                                  \
         if (result != NOISE_ERROR_NONE) {                                        \
             goto cleanup;                                                        \
         }                                                                        \
@@ -4929,23 +4908,23 @@ void test_p2p_noise_xx_matches_pinned_upstream_vector(void) {
                               &prologue_len));
     result = noise_handshakestate_set_prologue(
         initiator, prologue, prologue_len);
-    check_int_eq(NOISE_ERROR_NONE, result);
+    check_equal(NOISE_ERROR_NONE, result);
     if (result != NOISE_ERROR_NONE) {
         goto cleanup;
     }
     result = noise_handshakestate_set_prologue(
         responder, prologue, prologue_len);
-    check_int_eq(NOISE_ERROR_NONE, result);
+    check_equal(NOISE_ERROR_NONE, result);
     if (result != NOISE_ERROR_NONE) {
         goto cleanup;
     }
     result = noise_handshakestate_start(initiator);
-    check_int_eq(NOISE_ERROR_NONE, result);
+    check_equal(NOISE_ERROR_NONE, result);
     if (result != NOISE_ERROR_NONE) {
         goto cleanup;
     }
     result = noise_handshakestate_start(responder);
-    check_int_eq(NOISE_ERROR_NONE, result);
+    check_equal(NOISE_ERROR_NONE, result);
     if (result != NOISE_ERROR_NONE) {
         goto cleanup;
     }
@@ -4953,9 +4932,9 @@ void test_p2p_noise_xx_matches_pinned_upstream_vector(void) {
     for (index = 0; index < sizeof(messages) / sizeof(messages[0]); ++index) {
         sender = (index == 1U) ? responder : initiator;
         receiver = (index == 1U) ? initiator : responder;
-        check_int_eq(NOISE_ACTION_WRITE_MESSAGE,
+        check_equal(NOISE_ACTION_WRITE_MESSAGE,
                      noise_handshakestate_get_action(sender));
-        check_int_eq(NOISE_ACTION_READ_MESSAGE,
+        check_equal(NOISE_ACTION_READ_MESSAGE,
                      noise_handshakestate_get_action(receiver));
         check(p2p_test_decode_hex(messages[index].payload_hex,
                                   expected_payload,
@@ -4972,41 +4951,41 @@ void test_p2p_noise_xx_matches_pinned_upstream_vector(void) {
                                expected_payload_len);
         result = noise_handshakestate_write_message(
             sender, &message_buffer, &payload_buffer);
-        check_int_eq(NOISE_ERROR_NONE, result);
+        check_equal(NOISE_ERROR_NONE, result);
         if (result != NOISE_ERROR_NONE) {
             goto cleanup;
         }
-        check_int_eq((int)expected_ciphertext_len, (int)message_buffer.size);
+        check_equal((int)expected_ciphertext_len, (int)message_buffer.size);
         check(memcmp(message, expected_ciphertext, expected_ciphertext_len) == 0);
 
         noise_buffer_set_input(message_buffer, message, message_buffer.size);
         noise_buffer_set_output(payload_buffer, plaintext, sizeof(plaintext));
         result = noise_handshakestate_read_message(
             receiver, &message_buffer, &payload_buffer);
-        check_int_eq(NOISE_ERROR_NONE, result);
+        check_equal(NOISE_ERROR_NONE, result);
         if (result != NOISE_ERROR_NONE) {
             goto cleanup;
         }
-        check_int_eq((int)expected_payload_len, (int)payload_buffer.size);
+        check_equal((int)expected_payload_len, (int)payload_buffer.size);
         check(memcmp(plaintext, expected_payload, expected_payload_len) == 0);
     }
 
-    check_int_eq(NOISE_ACTION_SPLIT,
+    check_equal(NOISE_ACTION_SPLIT,
                  noise_handshakestate_get_action(initiator));
-    check_int_eq(NOISE_ACTION_SPLIT,
+    check_equal(NOISE_ACTION_SPLIT,
                  noise_handshakestate_get_action(responder));
     check(p2p_test_decode_hex(handshake_hash_hex,
                               expected_hash,
                               sizeof(expected_hash),
                               &expected_hash_len));
-    check_int_eq((int)sizeof(actual_hash), (int)expected_hash_len);
+    check_equal((int)sizeof(actual_hash), (int)expected_hash_len);
     result = noise_handshakestate_get_handshake_hash(
         initiator, actual_hash, sizeof(actual_hash));
-    check_int_eq(NOISE_ERROR_NONE, result);
+    check_equal(NOISE_ERROR_NONE, result);
     check(memcmp(actual_hash, expected_hash, sizeof(actual_hash)) == 0);
     result = noise_handshakestate_get_handshake_hash(
         responder, actual_hash, sizeof(actual_hash));
-    check_int_eq(NOISE_ERROR_NONE, result);
+    check_equal(NOISE_ERROR_NONE, result);
     check(memcmp(actual_hash, expected_hash, sizeof(actual_hash)) == 0);
 
 cleanup:
@@ -5030,19 +5009,19 @@ void test_p2p_crypto_rejects_replayed_ciphertext(void) {
     p2p_crypto_session_t sender;
     p2p_crypto_session_t receiver;
 
-    check_int_eq(P2P_OK, p2p_test_crypto_sessions(&sender, &receiver));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK, p2p_test_crypto_sessions(&sender, &receiver));
+    check_equal(P2P_OK,
                  p2p_crypto_encrypt(&sender, plaintext, sizeof(plaintext),
                                     ciphertext, &ciphertext_len));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_crypto_decrypt(&receiver, ciphertext, ciphertext_len,
                                     output, sizeof(output), &output_len));
-    check_int_eq((int)sizeof(plaintext), (int)output_len);
+    check_equal((int)sizeof(plaintext), (int)output_len);
     check(memcmp(plaintext, output, sizeof(plaintext)) == 0);
-    check_int_eq(P2P_ERR_CRYPTO,
+    check_equal(P2P_ERR_CRYPTO,
                  p2p_crypto_decrypt(&receiver, ciphertext, ciphertext_len,
                                     output, sizeof(output), &output_len));
-    check_int_eq(1, (int)receiver.received_frames);
+    check_equal(1, (int)receiver.received_frames);
     p2p_crypto_session_destroy(&sender);
     p2p_crypto_session_destroy(&receiver);
 }
@@ -5059,30 +5038,30 @@ void test_p2p_crypto_rejects_out_of_order_without_advancing(void) {
     p2p_crypto_session_t sender;
     p2p_crypto_session_t receiver;
 
-    check_int_eq(P2P_OK, p2p_test_crypto_sessions(&sender, &receiver));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK, p2p_test_crypto_sessions(&sender, &receiver));
+    check_equal(P2P_OK,
                  p2p_crypto_encrypt(&sender, first, sizeof(first),
                                     first_ciphertext, &first_ciphertext_len));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_crypto_encrypt(&sender, second, sizeof(second),
                                     second_ciphertext, &second_ciphertext_len));
 
-    check_int_eq(P2P_ERR_CRYPTO,
+    check_equal(P2P_ERR_CRYPTO,
                  p2p_crypto_decrypt(&receiver, second_ciphertext,
                                     second_ciphertext_len, output,
                                     sizeof(output), &output_len));
-    check_int_eq(0, (int)receiver.received_frames);
-    check_int_eq(P2P_OK,
+    check_equal(0, (int)receiver.received_frames);
+    check_equal(P2P_OK,
                  p2p_crypto_decrypt(&receiver, first_ciphertext,
                                     first_ciphertext_len, output,
                                     sizeof(output), &output_len));
-    check_int_eq((int)sizeof(first), (int)output_len);
+    check_equal((int)sizeof(first), (int)output_len);
     check(memcmp(first, output, sizeof(first)) == 0);
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_crypto_decrypt(&receiver, second_ciphertext,
                                     second_ciphertext_len, output,
                                     sizeof(output), &output_len));
-    check_int_eq((int)sizeof(second), (int)output_len);
+    check_equal((int)sizeof(second), (int)output_len);
     check(memcmp(second, output, sizeof(second)) == 0);
     p2p_crypto_session_destroy(&sender);
     p2p_crypto_session_destroy(&receiver);
@@ -5097,13 +5076,13 @@ void test_p2p_crypto_rejects_counter_exhaustion(void) {
     p2p_crypto_session_t sender;
     p2p_crypto_session_t receiver;
 
-    check_int_eq(P2P_OK, p2p_test_crypto_sessions(&sender, &receiver));
+    check_equal(P2P_OK, p2p_test_crypto_sessions(&sender, &receiver));
     sender.sent_frames = P2P_NOISE_SESSION_FRAME_LIMIT;
     receiver.received_frames = P2P_NOISE_SESSION_FRAME_LIMIT;
-    check_int_eq(P2P_ERR_KEY_EXHAUSTED,
+    check_equal(P2P_ERR_KEY_EXHAUSTED,
                  p2p_crypto_encrypt(&sender, plaintext, sizeof(plaintext),
                                     ciphertext, &ciphertext_len));
-    check_int_eq(P2P_ERR_KEY_EXHAUSTED,
+    check_equal(P2P_ERR_KEY_EXHAUSTED,
                  p2p_crypto_decrypt(&receiver, ciphertext, sizeof(ciphertext),
                                     output, sizeof(output), &output_len));
     check(sender.sent_frames == P2P_NOISE_SESSION_FRAME_LIMIT);

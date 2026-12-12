@@ -80,13 +80,16 @@ This file is the operational truth. Older design docs in this folder still conta
   core are component-tested. Authenticated H1/H2 status/event pull is present;
   a bounded prestaged builtin/Native provider registry and reconciler are also
   component-tested. A typed `meshctl` client and Iris northbound adapter now
-  provide bounded `nodes list/get`, `operations get`, placement plan and
-  Network list/get/plan/apply/drain-delete integration contracts over explicit
-  H2+mTLS. Network mutation handlers remain injected callbacks. A durable
-  Controller outbox/session, bounded identity registry, typed outbound H2 agent
-  state machine and durable agent runtime composition are component-tested.
-  A Controller application with authoritative inventory/database, active
-  observation/audit aggregation and service-manager units remains absent.
+  provide bounded node, Network, Artifact, Deployment, Function, placement and
+  operation contracts over explicit H2+mTLS, including bounded SSE watch. A
+  Product SQLite transaction store/backend, resource compiler, online-gated
+  dispatcher, durable Controller outbox/session, bounded workers and shared
+  runtime composition are component/integration-tested. A bounded immutable
+  Controller-authored inventory adapter now provides deterministic Selector V1
+  placement without trusting HELLO metadata. A deployable Product Controller,
+  persistent inventory update source/session mirroring and service-manager units
+  remain absent. Strict durable-receipt and provider/terminal-observation
+  writeback are now covered by the Product SQLite V3 composition tests.
 
 ## What Works
 
@@ -142,15 +145,17 @@ Debug package must be rebuilt from the matching CoroNet revision. Substituting
 the Release DLL into the Debug/ASan process is not a valid workaround.
 
 This is management transport and identity infrastructure, not a complete product
-control plane. The new Product Controller adapter has injected callbacks but no
-deployable authoritative state source. The CLI now has a bounded re2c/Lemon
-Selector V1 compiler and a typed `placements plan` H2+mTLS POST path. The Iris
-adapter authorizes and authoritatively recompiles the selector, then exposes an
-immutable program to an injected read-only inventory planner. No deployable
-inventory source is wired, so this is an integration surface rather than a
-functioning global planner. The CLI still has no mutation/apply, request-ID
-recovery, SSE watch, Ctrl-C cancellation, context key store or transfer
-implementation. The diagnostic WebSocket path is currently inbound-only and
+control plane. The CLI now has typed Network, Artifact, Deployment, Function,
+placement and operation routes, request-ID mutation recovery, and bounded SSE
+watch. The Iris adapter authorizes and authoritatively recompiles Selector V1;
+the immutable inventory adapter evaluates it over Controller-authored metadata
+and returns deterministic targets. The Product SQLite store/backend and shared
+runtime composition form a tested desired-state-to-offline-session chain, but
+there is no deployable Product Controller or persistent inventory update/session
+mirroring path. Strict receipt and terminal-observation writeback are present;
+multi-node aggregation, Ctrl-C cancellation, production key store and transfer
+integration remain incomplete.
+The diagnostic WebSocket path is currently inbound-only and
 does not actively push snapshot/observation/operation/event/receipt state.
 Direct mTLS H1/H2 polling is an operational view, not a signed audit artifact.
 The production direction now uses a typed H2 POST sync loop: Controller commands
@@ -162,8 +167,9 @@ bridge signed Network intents into the default-off `meshd` FlowMQ/mTLS owner
 and run explicitly prestaged Native/TurboWASM providers. The latter owns
 the authenticated durable outbox and accepts only pinned-mTLS, cryptographically
 valid signed-MMP commands for configured mesh/controller/target/lifetime
-bindings, returning 202 only after persistence. There is still no product
-Controller database, user/approval application or service-manager unit. The local boundary now includes the
+bindings, returning 202 only after persistence. There is now an internal Product
+Controller database, but no deployable Product Controller process, user/approval
+application or service-manager unit. The local boundary now includes the
 standalone `FlowMQ::FlowMQ` ROUTER/DEALER mTLS adapter, bounded client/server
 runtimes, and a prestaged builtin/Native provider adapter exercised through the
 real reconciler. The Network path additionally has an internal `meshd`
@@ -178,6 +184,12 @@ Raw WASM accepts only the exact `core|utils|app` profile. Production requires a 
 sandbox launcher with bounded shell-free argv; service accounts, Windows/Linux sandbox profiles, audit and
 cross-platform fault validation remain incomplete. Neither the reconciler nor
 the remote contract permits paths, argv, executable bytes or dynamic loading.
+The agent now publishes bounded canonical snapshots for its registered
+Native/TurboWASM providers and committed terminal operations. The Controller
+persists those observations before ACK, fences stale sessions/generations, and
+drives Function catalog/status from Product SQLite V3 instead of an external
+catalog callback. Lost observation ACKs are replayed with the exact retained
+message ID and payload.
 Membership gossip/anti-entropy, policy compiler/
 signed rollout, revocation, Controller and audit closure remain incomplete.
 Older incremental notes later in this document describe the state when

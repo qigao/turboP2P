@@ -152,12 +152,12 @@ static void test_fec_codec(void) {
   uint8_t parity[8];
   size_t parity_len = 0u;
 
-  check_int_eq(MESH_STREAM_LIVE_OK,
+  check_equal(MESH_STREAM_LIVE_OK,
                mesh_stream_live_fec_xor_encode(ptrs, lens, 3u, parity,
                                                sizeof(parity), &parity_len));
-  check_size_eq(parity_len, 5u);
+  check_equal(parity_len, 5u);
   for (size_t j = 0u; j < 5u; j++)
-    check_uint_eq(parity[j], (uint8_t)(a[j] ^ b[j] ^ c[j]));
+    check_equal(parity[j], (uint8_t)(a[j] ^ b[j] ^ c[j]));
 
   /* Recover the missing middle shard. */
   {
@@ -165,10 +165,10 @@ static void test_fec_codec(void) {
     uint8_t *shards[3] = {a, rec, c};
     uint8_t present[3] = {1u, 0u, 1u};
 
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_fec_xor_recover(shards, lens, 3u, present,
                                                   parity_len, parity));
-    check_mem_eq(rec, b, 5u);
+    check_equal(rec, b, 5u);
   }
 
   /* Variable shard lengths: parity is max length, shorter shards zero-pad. */
@@ -179,14 +179,14 @@ static void test_fec_codec(void) {
     uint8_t p2[8];
     size_t p2_len = 0u;
 
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_fec_xor_encode(ptrs2, lens2, 2u, p2,
                                                  sizeof(p2), &p2_len));
-    check_size_eq(p2_len, 5u);
-    check_uint_eq(p2[0], (uint8_t)(a[0] ^ short_b[0]));
-    check_uint_eq(p2[2], (uint8_t)(a[2] ^ short_b[2]));
-    check_uint_eq(p2[3], a[3]); /* beyond short_b: zero-padded */
-    check_uint_eq(p2[4], a[4]);
+    check_equal(p2_len, 5u);
+    check_equal(p2[0], (uint8_t)(a[0] ^ short_b[0]));
+    check_equal(p2[2], (uint8_t)(a[2] ^ short_b[2]));
+    check_equal(p2[3], a[3]); /* beyond short_b: zero-padded */
+    check_equal(p2[4], a[4]);
   }
 
   /* Zero or two missing shards exceed the XOR capability. */
@@ -197,21 +197,21 @@ static void test_fec_codec(void) {
     uint8_t *shards2[3] = {a, rec, NULL};
     uint8_t present_one[3] = {1u, 0u, 0u};
 
-    check_int_eq(MESH_STREAM_LIVE_INTEGRITY,
+    check_equal(MESH_STREAM_LIVE_INTEGRITY,
                  mesh_stream_live_fec_xor_recover(shards0, lens, 3u, present_all,
                                                   parity_len, parity));
-    check_int_eq(MESH_STREAM_LIVE_INTEGRITY,
+    check_equal(MESH_STREAM_LIVE_INTEGRITY,
                  mesh_stream_live_fec_xor_recover(shards2, lens, 3u, present_one,
                                                   parity_len, parity));
   }
 
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_fec_xor_encode(NULL, lens, 3u, parity, 8u, &parity_len));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_fec_xor_encode(ptrs, NULL, 3u, parity, 8u, &parity_len));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_fec_xor_encode(ptrs, lens, 0u, parity, 8u, &parity_len));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_fec_xor_encode(ptrs, lens, 3u, parity, 2u, &parity_len));
 }
 
@@ -245,12 +245,12 @@ static void test_ordered_delivery(void) {
 
   for (size_t i = 0u; i < 8u; i++) {
     fill_block(block, lens[i], i);
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_sender_produce(tx, block, lens[i], &seq));
-    check_uint_eq(seq, i);
+    check_equal(seq, i);
   }
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
-  check_uint_eq(mesh_stream_live_live_edge(tx), 7u);
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(mesh_stream_live_live_edge(tx), 7u);
   check_true(mesh_stream_live_complete(tx));
 
   /* Deliver until END (CLOSE was already drained, so no AGAIN). */
@@ -260,22 +260,22 @@ static void test_ordered_delivery(void) {
 
     if (rc == MESH_STREAM_LIVE_END || delivered >= 8u)
       break;
-    check_int_eq(MESH_STREAM_LIVE_OK, rc);
+    check_equal(MESH_STREAM_LIVE_OK, rc);
     memcpy(got[delivered], out, len);
     seqs[delivered] = seq;
-    check_size_eq(len, lens[delivered]);
+    check_equal(len, lens[delivered]);
     delivered++;
   }
-  check_size_eq(delivered, 8u);
+  check_equal(delivered, 8u);
   for (size_t i = 0u; i < 8u; i++) {
-    check_uint_eq(seqs[i], i);
+    check_equal(seqs[i], i);
     fill_block(block, lens[i], i);
-    check_mem_eq(got[i], block, lens[i]);
+    check_equal(got[i], block, lens[i]);
   }
-  check_uint_eq(mesh_stream_live_delivered(rx), 8u);
-  check_uint_eq(mesh_stream_live_skipped(rx), 0u);
-  check_uint_eq(mesh_stream_live_recovered(rx), 0u);
-  check_uint_eq(mesh_stream_live_live_edge(rx), 7u);
+  check_equal(mesh_stream_live_delivered(rx), 8u);
+  check_equal(mesh_stream_live_skipped(rx), 0u);
+  check_equal(mesh_stream_live_recovered(rx), 0u);
+  check_equal(mesh_stream_live_live_edge(rx), 7u);
   check_true(mesh_stream_live_complete(rx));
 
   mesh_stream_live_destroy(tx);
@@ -310,10 +310,10 @@ static void test_reorder(void) {
 
   for (size_t i = 0u; i < 5u; i++) {
     fill_block(block, 128u, i);
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_sender_produce(tx, block, 128u, &seq));
   }
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
   /* Frames 1 and 2 arrive out of order; the receiver buffers group 2 while
    * waiting for group 1. */
   pipe_swap(&pipe, 1u, 2u);
@@ -321,22 +321,22 @@ static void test_reorder(void) {
     mesh_stream_live_result_t rc =
         pump_once(rx, got[i], sizeof(got[i]), &len, &seq);
 
-    check_int_eq(MESH_STREAM_LIVE_OK, rc);
+    check_equal(MESH_STREAM_LIVE_OK, rc);
     seqs[i] = seq;
-    check_size_eq(len, 128u);
+    check_equal(len, 128u);
     delivered++;
   }
-  check_size_eq(delivered, 5u);
+  check_equal(delivered, 5u);
   for (size_t i = 0u; i < 5u; i++) {
-    check_uint_eq(seqs[i], i);
+    check_equal(seqs[i], i);
     fill_block(block, 128u, i);
-    check_mem_eq(got[i], block, 128u);
+    check_equal(got[i], block, 128u);
   }
   {
     mesh_stream_live_result_t rc =
         pump_once(rx, block, sizeof(block), &len, &seq);
 
-    check_int_eq(MESH_STREAM_LIVE_END, rc);
+    check_equal(MESH_STREAM_LIVE_END, rc);
   }
   mesh_stream_live_destroy(tx);
   mesh_stream_live_destroy(rx);
@@ -372,10 +372,10 @@ static void test_live_skip_on_loss(void) {
 
   for (size_t i = 0u; i < 8u; i++) {
     fill_block(block, 128u, i);
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_sender_produce(tx, block, 128u, &seq));
   }
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
 
   while (delivered < 8u) {
     mesh_stream_live_result_t rc =
@@ -383,19 +383,19 @@ static void test_live_skip_on_loss(void) {
 
     if (rc == MESH_STREAM_LIVE_END)
       break;
-    check_int_eq(MESH_STREAM_LIVE_OK, rc);
+    check_equal(MESH_STREAM_LIVE_OK, rc);
     seqs[delivered] = seq;
     delivered++;
   }
-  check_size_eq(delivered, 7u); /* block 3 skipped */
-  check_uint_eq(mesh_stream_live_skipped(rx), 1u);
-  check_uint_eq(mesh_stream_live_delivered(rx), 7u);
+  check_equal(delivered, 7u); /* block 3 skipped */
+  check_equal(mesh_stream_live_skipped(rx), 1u);
+  check_equal(mesh_stream_live_delivered(rx), 7u);
   /* seqs 0,1,2 then 4..7 */
-  check_uint_eq(seqs[0], 0u);
-  check_uint_eq(seqs[1], 1u);
-  check_uint_eq(seqs[2], 2u);
-  check_uint_eq(seqs[3], 4u);
-  check_uint_eq(seqs[6], 7u);
+  check_equal(seqs[0], 0u);
+  check_equal(seqs[1], 1u);
+  check_equal(seqs[2], 2u);
+  check_equal(seqs[3], 4u);
+  check_equal(seqs[6], 7u);
   check_true(mesh_stream_live_complete(rx));
 
   mesh_stream_live_destroy(tx);
@@ -430,10 +430,10 @@ static void test_join_at_live_edge(void) {
 
   for (size_t i = 0u; i < 8u; i++) {
     fill_block(block, 128u, i);
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_sender_produce(tx, block, 128u, &seq));
   }
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
 
   while (delivered < 8u) {
     mesh_stream_live_result_t rc =
@@ -441,17 +441,17 @@ static void test_join_at_live_edge(void) {
 
     if (rc == MESH_STREAM_LIVE_END)
       break;
-    check_int_eq(MESH_STREAM_LIVE_OK, rc);
+    check_equal(MESH_STREAM_LIVE_OK, rc);
     seqs[delivered] = seq;
     delivered++;
   }
-  check_size_eq(delivered, 5u); /* seqs 3..7 */
+  check_equal(delivered, 5u); /* seqs 3..7 */
   for (size_t i = 0u; i < 5u; i++) {
-    check_uint_eq(seqs[i], i + 3u);
+    check_equal(seqs[i], i + 3u);
     fill_block(block, 128u, i + 3u);
-    check_mem_eq(got[i], block, 128u);
+    check_equal(got[i], block, 128u);
   }
-  check_uint_eq(mesh_stream_live_skipped(rx), 0u); /* ignored, not skipped */
+  check_equal(mesh_stream_live_skipped(rx), 0u); /* ignored, not skipped */
   check_true(mesh_stream_live_complete(rx));
 
   mesh_stream_live_destroy(tx);
@@ -488,10 +488,10 @@ static void test_fec_recovery(void) {
 
   for (size_t i = 0u; i < 6u; i++) {
     fill_block(block, 64u, i);
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_sender_produce(tx, block, 64u, &seq));
   }
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
 
   for (;;) {
     mesh_stream_live_result_t rc =
@@ -499,23 +499,23 @@ static void test_fec_recovery(void) {
 
     if (rc == MESH_STREAM_LIVE_END || delivered >= 6u)
       break;
-    check_int_eq(MESH_STREAM_LIVE_OK, rc);
+    check_equal(MESH_STREAM_LIVE_OK, rc);
     seqs[delivered] = seq;
     delivered++;
   }
-  check_size_eq(delivered, 6u);
+  check_equal(delivered, 6u);
   {
     static const uint64_t exp_seqs[6] = {0u, 1u, 3u, 4u, 6u, 7u};
 
     for (size_t i = 0u; i < 6u; i++) {
-      check_uint_eq(seqs[i], exp_seqs[i]);
+      check_equal(seqs[i], exp_seqs[i]);
       fill_block(block, 64u, fec_block_index(seqs[i]));
-      check_mem_eq(got[i], block, 64u); /* seq 1 reconstructed via parity */
+      check_equal(got[i], block, 64u); /* seq 1 reconstructed via parity */
     }
   }
-  check_uint_eq(mesh_stream_live_recovered(rx), 1u);
-  check_uint_eq(mesh_stream_live_skipped(rx), 0u);
-  check_uint_eq(mesh_stream_live_delivered(rx), 6u);
+  check_equal(mesh_stream_live_recovered(rx), 1u);
+  check_equal(mesh_stream_live_skipped(rx), 0u);
+  check_equal(mesh_stream_live_delivered(rx), 6u);
   check_true(mesh_stream_live_complete(rx));
 
   mesh_stream_live_destroy(tx);
@@ -553,10 +553,10 @@ static void test_fec_skip_unrecoverable(void) {
 
   for (size_t i = 0u; i < 6u; i++) {
     fill_block(block, 64u, i);
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_sender_produce(tx, block, 64u, &seq));
   }
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
 
   for (;;) {
     mesh_stream_live_result_t rc =
@@ -564,18 +564,18 @@ static void test_fec_skip_unrecoverable(void) {
 
     if (rc == MESH_STREAM_LIVE_END || delivered >= 6u)
       break;
-    check_int_eq(MESH_STREAM_LIVE_OK, rc);
+    check_equal(MESH_STREAM_LIVE_OK, rc);
     seqs[delivered] = seq;
     delivered++;
   }
-  check_size_eq(delivered, 4u); /* groups 1..2 (data seqs 3,4,6,7) */
-  check_uint_eq(mesh_stream_live_skipped(rx), 2u);
-  check_uint_eq(mesh_stream_live_recovered(rx), 0u);
+  check_equal(delivered, 4u); /* groups 1..2 (data seqs 3,4,6,7) */
+  check_equal(mesh_stream_live_skipped(rx), 2u);
+  check_equal(mesh_stream_live_recovered(rx), 0u);
   {
     static const uint64_t exp_seqs[4] = {3u, 4u, 6u, 7u};
 
     for (size_t i = 0u; i < 4u; i++)
-      check_uint_eq(seqs[i], exp_seqs[i]);
+      check_equal(seqs[i], exp_seqs[i]);
   }
   check_true(mesh_stream_live_complete(rx));
 
@@ -617,16 +617,16 @@ static void test_corrupt_and_out_of_window(void) {
   frame[12] = 4u;
   memset(frame + TEST_FRAME_HEADER, 0xAB, 4u);
   pipe_push_raw(&pipe, frame, sizeof(frame));
-  check_int_eq(MESH_STREAM_LIVE_AGAIN,
+  check_equal(MESH_STREAM_LIVE_AGAIN,
                pump_once(rx, out, sizeof(out), &len, &seq));
-  check_size_eq(len, 0u);
-  check_uint_eq(mesh_stream_live_delivered(rx), 0u);
+  check_equal(len, 0u);
+  check_equal(mesh_stream_live_delivered(rx), 0u);
 
   /* A frame with a bad magic is a hard corruption error. */
   pipe_reset(&pipe);
   frame[0] = 'X';
   pipe_push_raw(&pipe, frame, sizeof(frame));
-  check_int_eq(MESH_STREAM_LIVE_CORRUPT,
+  check_equal(MESH_STREAM_LIVE_CORRUPT,
                pump_once(rx, out, sizeof(out), &len, &seq));
 
   mesh_stream_live_destroy(rx);
@@ -670,36 +670,36 @@ static void test_invalid_args(void) {
   check_not_null(rx);
 
   fill_block(block, 64u, 0u);
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_sender_produce(NULL, block, 64u, &seq));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_sender_produce(rx, block, 64u, &seq));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_sender_produce(tx, NULL, 64u, &seq));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_sender_produce(tx, block, 0u, &seq));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_sender_produce(tx, block, TEST_MAX_BLOCK + 1u, &seq));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_sender_produce(tx, block, 64u, NULL));
-  check_int_eq(MESH_STREAM_LIVE_OK,
+  check_equal(MESH_STREAM_LIVE_OK,
                mesh_stream_live_sender_produce(tx, block, 64u, &seq));
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_sender_produce(tx, block, 64u, &seq));
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
 
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_receiver_pump(NULL, block, sizeof(block), &len, &seq));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_receiver_pump(tx, block, sizeof(block), &len, &seq));
-  check_int_eq(MESH_STREAM_LIVE_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_INVALID_ARG,
                mesh_stream_live_receiver_pump(rx, block, sizeof(block), NULL, &seq));
 
-  check_uint_eq(mesh_stream_live_delivered(NULL), 0u);
-  check_uint_eq(mesh_stream_live_skipped(NULL), 0u);
-  check_uint_eq(mesh_stream_live_recovered(NULL), 0u);
-  check_uint_eq(mesh_stream_live_live_edge(NULL), 0u);
+  check_equal(mesh_stream_live_delivered(NULL), 0u);
+  check_equal(mesh_stream_live_skipped(NULL), 0u);
+  check_equal(mesh_stream_live_recovered(NULL), 0u);
+  check_equal(mesh_stream_live_live_edge(NULL), 0u);
   check_true(!mesh_stream_live_complete(NULL));
 
   mesh_stream_live_destroy(tx);

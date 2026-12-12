@@ -4,8 +4,8 @@
 #include "m3_object_manifest.h"
 #include "m3_raft_node.h"
 
-#include <platform.h>
-#include <turbo_error.h>
+#include <core/clock.h>
+#include <core/error_codes.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -24,9 +24,9 @@
 #endif
 
 static const char k_node1_fingerprint[] =
-    "sha256:a9a12784e612bd3ced3dbc4ec6b9f1f58b84a4592650fda8be88f5d777f49800";
+    "sha256:290e39f6f252afda94ac4e7fecc9eea62771093e614c8c49a3aeb6180d5013d9";
 static const char k_node2_fingerprint[] =
-    "sha256:66a4ee96d3c72dacc600ecda40ff0d3a308e2bf06a1ff2d45e74d36d88e7f465";
+    "sha256:23dff65c978254df149516a081250a6a9c8506358bd8cf9e1190bc1d87042368";
 
 static void fill_credential(m3_sigv4_credential_v1_t *cred) {
   memset(cred, 0, sizeof(*cred));
@@ -152,7 +152,7 @@ static void create_gateway(m3_gateway_t *gateway, tr_raft_node_id_t node_id,
   config.max_pending_reads = 64u;
 
   fill_credential(&credential);
-  check_int_eq(0, m3_gateway_init_node_v1(gateway, store_root, UINT64_C(1024) * 1024,
+  check_equal(0, m3_gateway_init_node_v1(gateway, store_root, UINT64_C(1024) * 1024,
                                           &credential, 1024u, &config));
 }
 
@@ -163,15 +163,15 @@ static void drive_both(m3_gateway_t *g1, m3_gateway_t *g2) {
 
 static m3_gateway_t *drive_until_leader(m3_gateway_t *g1, m3_gateway_t *g2,
                                         uint64_t timeout_ms) {
-  uint64_t deadline = turbo_monotonic_ms() + timeout_ms;
-  while (turbo_monotonic_ms() < deadline) {
+  uint64_t deadline = monotonic_ms() + timeout_ms;
+  while (monotonic_ms() < deadline) {
     int l1 = 0;
     int l2 = 0;
     drive_both(g1, g2);
-    if (m3_raft_node_is_leader(g1->node, &l1) == TURBO_OK && l1) {
+    if (m3_raft_node_is_leader(g1->node, &l1) == SALTS_OK && l1) {
       return g1;
     }
-    if (m3_raft_node_is_leader(g2->node, &l2) == TURBO_OK && l2) {
+    if (m3_raft_node_is_leader(g2->node, &l2) == SALTS_OK && l2) {
       return g2;
     }
   }
@@ -195,12 +195,12 @@ static void test_two_gateway_leader_routing(void) {
 
   memset(&gateway1, 0, sizeof(gateway1));
   memset(&gateway2, 0, sizeof(gateway2));
-  check_int_eq(0, make_manifest(&manifest, &manifest_size));
+  check_equal(0, make_manifest(&manifest, &manifest_size));
   {
     /* Sanity: the manifest must decode under the store's limits (empty
      * object with zero chunks) before it can be applied. */
     m3_object_manifest_owned_v1_t dec = {0};
-    check_int_eq(M3_OBJECT_MANIFEST_OK,
+    check_equal(M3_OBJECT_MANIFEST_OK,
                  m3_object_manifest_decode_v1(manifest, manifest_size,
                                               UINT64_C(1) << 30, 4096u, &dec));
     m3_object_manifest_owned_destroy_v1(&dec);
@@ -220,16 +220,16 @@ static void test_two_gateway_leader_routing(void) {
 
   /* A follower rejects metadata mutations with NOT_LEADER (1). */
   put_rc = m3_gateway_meta_put_v1(follower, "bkt", "obj", manifest, manifest_size);
-  check_int_eq(1, put_rc);
+  check_equal(1, put_rc);
 
   /* The leader starts the PUT; both node loops are driven until the proposal
    * applies locally (quorum needs the follower's ack, which requires pumping
    * the follower's loop too). */
-  check_int_eq(0, m3_gateway_meta_put_start_v1(leader, "bkt", "obj", manifest,
+  check_equal(0, m3_gateway_meta_put_start_v1(leader, "bkt", "obj", manifest,
                                                manifest_size));
   {
-    uint64_t deadline = turbo_monotonic_ms() + 10000u;
-    while (turbo_monotonic_ms() < deadline &&
+    uint64_t deadline = monotonic_ms() + 10000u;
+    while (monotonic_ms() < deadline &&
            m3_gateway_meta_mutation_pending_v1(leader)) {
       drive_both(&gateway1, &gateway2);
     }
@@ -237,69 +237,69 @@ static void test_two_gateway_leader_routing(void) {
   }
   {
     int done = 0;
-    uint64_t deadline = turbo_monotonic_ms() + 10000u;
+    uint64_t deadline = monotonic_ms() + 10000u;
     memset(&lr, 0, sizeof(lr));
-    check_int_eq(0, m3_gateway_meta_lookup_start_v1(leader, "bkt", "obj", out,
+    check_equal(0, m3_gateway_meta_lookup_start_v1(leader, "bkt", "obj", out,
                                                     sizeof(out), &out_size, &lr));
-    while (turbo_monotonic_ms() < deadline && !done) {
+    while (monotonic_ms() < deadline && !done) {
       drive_both(&gateway1, &gateway2);
       (void)m3_gateway_meta_lookup_try_v1(leader, &lr, &done);
     }
     check_true(done);
   }
-  check_int_eq(1, lr.found);
-  check_size_eq(manifest_size, out_size);
-  check_mem_eq(manifest, out, manifest_size);
+  check_equal(1, lr.found);
+  check_equal(manifest_size, out_size);
+  check_equal(manifest, out, manifest_size);
 
   /* The leader lists the committed object; the follower routes lists to the
    * leader (NOT_LEADER). */
   {
     list_capture_v1_t cap;
     memset(&cap, 0, sizeof(cap));
-    check_int_eq(0, m3_gateway_meta_list_v1(leader, "bkt", NULL, list_capture_cb, &cap));
-    check_int_eq(1, cap.count);
-    check_str_eq("obj", cap.key);
+    check_equal(0, m3_gateway_meta_list_v1(leader, "bkt", NULL, list_capture_cb, &cap));
+    check_equal(1, cap.count);
+    check_equal("obj", cap.key);
   }
   {
     list_capture_v1_t cap;
     memset(&cap, 0, sizeof(cap));
-    check_int_eq(1, m3_gateway_meta_list_v1(follower, "bkt", NULL, list_capture_cb, &cap));
-    check_int_eq(0, cap.count);
+    check_equal(1, m3_gateway_meta_list_v1(follower, "bkt", NULL, list_capture_cb, &cap));
+    check_equal(0, cap.count);
   }
 
   /* Bucket enumeration routes to the leader too. */
   {
     list_capture_v1_t cap;
     memset(&cap, 0, sizeof(cap));
-    check_int_eq(0, m3_gateway_meta_list_v1(leader, NULL, NULL, list_bucket_capture_cb, &cap));
-    check_int_eq(1, cap.count);
-    check_str_eq("bkt", cap.key);
+    check_equal(0, m3_gateway_meta_list_v1(leader, NULL, NULL, list_bucket_capture_cb, &cap));
+    check_equal(1, cap.count);
+    check_equal("bkt", cap.key);
   }
   {
     list_capture_v1_t cap;
     memset(&cap, 0, sizeof(cap));
-    check_int_eq(1, m3_gateway_meta_list_v1(follower, NULL, NULL, list_bucket_capture_cb, &cap));
-    check_int_eq(0, cap.count);
+    check_equal(1, m3_gateway_meta_list_v1(follower, NULL, NULL, list_bucket_capture_cb, &cap));
+    check_equal(0, cap.count);
   }
 
   /* The follower routes reads: NOT_LEADER with the current leader id. */
   memset(&lr, 0, sizeof(lr));
   out_size = 0u;
-  check_int_eq(1, m3_gateway_meta_lookup_v1(follower, "bkt", "obj", out, sizeof(out),
+  check_equal(1, m3_gateway_meta_lookup_v1(follower, "bkt", "obj", out, sizeof(out),
                                             &out_size, &lr));
-  check_int_eq(1, lr.not_leader);
+  check_equal(1, lr.not_leader);
   {
     tr_raft_node_id_t reported = 0u;
-    check_int_eq(0, m3_gateway_leader_v1(follower, &reported));
-    check_int_eq((int)reported, (int)lr.leader_id);
-    check_int_eq((int)leader_id, (int)reported);
+    check_equal(0, m3_gateway_leader_v1(follower, &reported));
+    check_equal((int)reported, (int)lr.leader_id);
+    check_equal((int)leader_id, (int)reported);
   }
 
   /* Tombstone on the leader converges; the object is then gone. */
-  check_int_eq(0, m3_gateway_meta_tombstone_start_v1(leader, "bkt", "obj"));
+  check_equal(0, m3_gateway_meta_tombstone_start_v1(leader, "bkt", "obj"));
   {
-    uint64_t deadline = turbo_monotonic_ms() + 10000u;
-    while (turbo_monotonic_ms() < deadline &&
+    uint64_t deadline = monotonic_ms() + 10000u;
+    while (monotonic_ms() < deadline &&
            m3_gateway_meta_mutation_pending_v1(leader)) {
       drive_both(&gateway1, &gateway2);
     }
@@ -307,17 +307,17 @@ static void test_two_gateway_leader_routing(void) {
   }
   {
     int done = 0;
-    uint64_t deadline = turbo_monotonic_ms() + 10000u;
+    uint64_t deadline = monotonic_ms() + 10000u;
     memset(&lr, 0, sizeof(lr));
-    check_int_eq(0, m3_gateway_meta_lookup_start_v1(leader, "bkt", "obj", out,
+    check_equal(0, m3_gateway_meta_lookup_start_v1(leader, "bkt", "obj", out,
                                                     sizeof(out), &out_size, &lr));
-    while (turbo_monotonic_ms() < deadline && !done) {
+    while (monotonic_ms() < deadline && !done) {
       drive_both(&gateway1, &gateway2);
       (void)m3_gateway_meta_lookup_try_v1(leader, &lr, &done);
     }
     check_true(done);
   }
-  check_int_eq(0, lr.found);
+  check_equal(0, lr.found);
 
   m3_gateway_destroy_v1(&gateway2);
   m3_gateway_destroy_v1(&gateway1);

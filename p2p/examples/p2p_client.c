@@ -13,13 +13,13 @@
 
 #include "../include/p2p.h"
 #include "p2p_example_security.h"
-#include <CoroNet/turbo_coro_context.h>
+#include <core/clock.h>
+#include <core/tlog.h>
+#include <file/fs.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <tlog.h>
-#include <turbo_fs.h>
-#include <turbo_thread.h>
+#include <threads/threads.h>
 
 #define MAX_MESSAGE_LEN 1024
 #define DOWNLOAD_PATH_SIZE 512
@@ -84,7 +84,7 @@ static void on_download_complete(p2p_transfer_t *transfer, int success,
     if (success) {
         printf("\nFile downloaded and verified: %s\n", request->output_path);
     } else {
-        (void)turbo_fs_unlink(request->output_path);
+        (void)fs_unlink(request->output_path);
         printf("\nDownload failed for %s: %s\n", request->output_path,
                error ? error : "unknown transfer error");
     }
@@ -99,7 +99,7 @@ static void cleanup_download_requests(void) {
     g_download_requests = NULL;
     while (request) {
         download_request_t *next = request->next;
-        (void)turbo_fs_unlink(request->output_path);
+        (void)fs_unlink(request->output_path);
         free(request);
         request = next;
     }
@@ -131,7 +131,7 @@ void stdin_thread(void *arg) {
                 continue;
             }
 
-            if (coro_post(p2p_get_loop(ctx->node), process_stdin_command, ctx->node,
+            if (p2p_loop_post(p2p_get_loop(ctx->node), process_stdin_command, ctx->node,
                           command) != 0) {
                 free(command);
                 continue;
@@ -265,7 +265,7 @@ void cmd_upload_multi(p2p_node_t *node, const char* args) {
     /* Simulate API call to Initiate */
     char upload_id[64];
     snprintf(upload_id, sizeof(upload_id), "up-%llx",
-             (unsigned long long)turbo_hrtime());
+             (unsigned long long)hrtime());
 
     /* 2. Split and Upload Parts */
     FILE *fp = fopen(filepath, "rb");
@@ -441,7 +441,7 @@ static void process_stdin_command(void *arg1, void *arg2) {
 
     handle_command(node, cmd);
     if (strcmp(cmd, "quit") == 0 || strcmp(cmd, "exit") == 0) {
-        coro_context_stop(p2p_get_loop(node));
+        p2p_loop_stop(p2p_get_loop(node));
     } else {
         printf("p2p> ");
         fflush(stdout);
@@ -475,18 +475,18 @@ int main(int argc, char *argv[]) {
 
     /* Initialize Logger */
     tlog_config_t log_config = {0};
-    log_config.min_level = TURBO_LOG_LEVEL_DEBUG;
+    log_config.min_level = SALTS_LOG_LEVEL_DEBUG;
     tlog_t *logger = tlog_create(&log_config);
     if (logger) {
-        turbo_file_sink_opts_t opts = {0};
+        file_sink_opts_t opts = {0};
         opts.path = "p2p_client.log";
-        turbo_log_sink_t *sink = turbo_sink_file_create(&opts);
+        log_sink_t *sink = sink_file_create(&opts);
         tlog_add_sink(logger, sink);
         
-        turbo_console_sink_opts_t console_opts = {0};
+        console_sink_opts_t console_opts = {0};
         console_opts.output = stdout;
         console_opts.use_colors = 1;
-        turbo_log_sink_t *console = turbo_sink_console_create(&console_opts);
+        log_sink_t *console = sink_console_create(&console_opts);
         tlog_add_sink(logger, console);
 
         tlog_set_default(logger);
@@ -503,7 +503,7 @@ int main(int argc, char *argv[]) {
             TLOG_INFO("Connected to bootstrap!");
             printf("Connected to bootstrap!\n");
         } else {
-            TLOG_ERROR("Failed to connect: {}", p2p_error_str(ret));
+            TLOG_ERRORF("Failed to connect: {}", p2p_error_str(ret));
             printf("Failed to connect: %s\n", p2p_error_str(ret));
         }
     }
@@ -520,8 +520,8 @@ int main(int argc, char *argv[]) {
     stdin_ctx.should_exit = 0;
 
     /* Start stdin thread */
-    turbo_thread_t stdin_tid = NULL;
-    turbo_thread_create(&stdin_tid, stdin_thread, &stdin_ctx);
+    sync_thread_t stdin_tid = NULL;
+    sync_thread_create(&stdin_tid, stdin_thread, &stdin_ctx);
 
     printf("p2p> ");
     fflush(stdout);
@@ -530,14 +530,16 @@ int main(int argc, char *argv[]) {
     if (p2p_start(node) != P2P_OK) {
         TLOG_ERROR("Failed to start node");
         stdin_ctx.should_exit = 1;
-        turbo_thread_join(&stdin_tid);
+        sync_thread_join(&stdin_tid);
+        sync_thread_destroy(&stdin_tid);
         p2p_destroy(node);
         cleanup_download_requests();
         return 1;
     }
 
     /* Cleanup */
-    turbo_thread_join(&stdin_tid);
+    sync_thread_join(&stdin_tid);
+        sync_thread_destroy(&stdin_tid);
     p2p_destroy(node);
     cleanup_download_requests();
     tlog_destroy(tlog_get_default());

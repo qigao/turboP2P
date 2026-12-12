@@ -88,30 +88,30 @@ static void test_typed_schema_rejects_ambiguous_authority(void) {
   mesh_mgmt_execution_grant_v1_t grant = test_grant();
   mesh_mgmt_execution_request_v1_t request = test_request(&grant);
 
-  check_int_eq(mesh_mgmt_execution_grant_validate_v1(&grant, TEST_NOW_MS),
+  check_equal(mesh_mgmt_execution_grant_validate_v1(&grant, TEST_NOW_MS),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_request_validate_v1(&request, TEST_NOW_MS),
+  check_equal(mesh_mgmt_execution_request_validate_v1(&request, TEST_NOW_MS),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_request_bind_v1(&grant, &request),
+  check_equal(mesh_mgmt_execution_request_bind_v1(&grant, &request),
                MESH_MGMT_EXECUTION_OK);
 
   grant.operation = MESH_MGMT_EXECUTION_OPERATION_RUN_PRESTAGED_NATIVE;
-  check_int_eq(mesh_mgmt_execution_grant_validate_v1(&grant, TEST_NOW_MS),
+  check_equal(mesh_mgmt_execution_grant_validate_v1(&grant, TEST_NOW_MS),
                MESH_MGMT_EXECUTION_OK);
 
   grant.capabilities |= 1u << 31;
-  check_int_eq(mesh_mgmt_execution_grant_validate_v1(&grant, TEST_NOW_MS),
+  check_equal(mesh_mgmt_execution_grant_validate_v1(&grant, TEST_NOW_MS),
                MESH_MGMT_EXECUTION_INVALID_SCHEMA);
   grant = test_grant();
   memcpy(grant.mount_ids[1], grant.mount_ids[0], sizeof(grant.mount_ids[1]));
   grant.mount_count = 2u;
-  check_int_eq(mesh_mgmt_execution_grant_validate_v1(&grant, TEST_NOW_MS),
+  check_equal(mesh_mgmt_execution_grant_validate_v1(&grant, TEST_NOW_MS),
                MESH_MGMT_EXECUTION_INVALID_SCHEMA);
 
   grant = test_grant();
   request = test_request(&grant);
   request.deployment_generation++;
-  check_int_eq(mesh_mgmt_execution_request_bind_v1(&grant, &request),
+  check_equal(mesh_mgmt_execution_request_bind_v1(&grant, &request),
                MESH_MGMT_EXECUTION_BINDING_MISMATCH);
 }
 
@@ -129,16 +129,16 @@ static void test_effective_policy_is_intersection_not_union(void) {
   input.requested_limits = test_limits(800u);
   input.host_limits = test_limits(700u);
   input.hard_limits = test_limits(600u);
-  check_int_eq(mesh_mgmt_execution_authorize_v1(&grant, &input, &effective),
+  check_equal(mesh_mgmt_execution_authorize_v1(&grant, &input, &effective),
                MESH_MGMT_EXECUTION_OK);
-  check_uint_eq(effective.capabilities, input.requested_capabilities);
-  check_uint_eq(effective.limits.module_bytes, 500u);
-  check_hex64_eq(effective.limits.timeout_ms, 503u);
+  check_equal(effective.capabilities, input.requested_capabilities);
+  check_equal(effective.limits.module_bytes, 500u);
+  check_equal(effective.limits.timeout_ms, 503u);
 
   input.requested_capabilities |= MESH_MGMT_EXECUTION_CAP_HTTP;
-  check_int_eq(mesh_mgmt_execution_authorize_v1(&grant, &input, &effective),
+  check_equal(mesh_mgmt_execution_authorize_v1(&grant, &input, &effective),
                MESH_MGMT_EXECUTION_DENIED);
-  check_uint_eq(effective.capabilities, 0u);
+  check_equal(effective.capabilities, 0u);
 }
 
 static void test_journal_deduplicates_and_detects_conflicts(void) {
@@ -152,22 +152,22 @@ static void test_journal_deduplicates_and_detects_conflicts(void) {
   fill_bytes(command_id, sizeof(command_id), 0x10u);
   fill_bytes(digest, sizeof(digest), 0x20u);
   fill_bytes(other_digest, sizeof(other_digest), 0x21u);
-  check_int_eq(mesh_mgmt_execution_journal_init_v1(&journal, 1u),
+  check_equal(mesh_mgmt_execution_journal_init_v1(&journal, 1u),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_submit_v1(
+  check_equal(mesh_mgmt_execution_journal_submit_v1(
                    &journal, command_id, digest, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(entry.state, MESH_MGMT_EXECUTION_STATE_ACCEPTED);
-  check_size_eq(journal.count, 1u);
-  check_int_eq(mesh_mgmt_execution_journal_submit_v1(
+  check_equal(entry.state, MESH_MGMT_EXECUTION_STATE_ACCEPTED);
+  check_equal(journal.count, 1u);
+  check_equal(mesh_mgmt_execution_journal_submit_v1(
                    &journal, command_id, digest, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_size_eq(journal.count, 1u);
-  check_int_eq(mesh_mgmt_execution_journal_submit_v1(
+  check_equal(journal.count, 1u);
+  check_equal(mesh_mgmt_execution_journal_submit_v1(
                    &journal, command_id, other_digest, &entry),
                MESH_MGMT_EXECUTION_CONFLICT);
   command_id[0]++;
-  check_int_eq(mesh_mgmt_execution_journal_submit_v1(
+  check_equal(mesh_mgmt_execution_journal_submit_v1(
                    &journal, command_id, digest, &entry),
                MESH_MGMT_EXECUTION_RESOURCE_EXHAUSTED);
   mesh_mgmt_execution_journal_destroy_v1(&journal);
@@ -182,29 +182,29 @@ static void test_journal_enforces_terminal_state_monotonicity(void) {
   memset(&journal, 0, sizeof(journal));
   fill_bytes(command_id, sizeof(command_id), 0x30u);
   fill_bytes(digest, sizeof(digest), 0x40u);
-  check_int_eq(mesh_mgmt_execution_journal_init_v1(&journal, 2u),
+  check_equal(mesh_mgmt_execution_journal_init_v1(&journal, 2u),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_submit_v1(
+  check_equal(mesh_mgmt_execution_journal_submit_v1(
                    &journal, command_id, digest, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_transition_v1(
+  check_equal(mesh_mgmt_execution_journal_transition_v1(
                    &journal, command_id, MESH_MGMT_EXECUTION_STATE_RUNNING,
                    0, &entry),
                MESH_MGMT_EXECUTION_INVALID_STATE);
-  check_int_eq(mesh_mgmt_execution_journal_transition_v1(
+  check_equal(mesh_mgmt_execution_journal_transition_v1(
                    &journal, command_id, MESH_MGMT_EXECUTION_STATE_STAGING,
                    0, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_transition_v1(
+  check_equal(mesh_mgmt_execution_journal_transition_v1(
                    &journal, command_id, MESH_MGMT_EXECUTION_STATE_RUNNING,
                    0, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_transition_v1(
+  check_equal(mesh_mgmt_execution_journal_transition_v1(
                    &journal, command_id, MESH_MGMT_EXECUTION_STATE_SUCCEEDED,
                    0, &entry),
                MESH_MGMT_EXECUTION_OK);
   check_true(mesh_mgmt_execution_state_is_terminal_v1(entry.state));
-  check_int_eq(mesh_mgmt_execution_journal_transition_v1(
+  check_equal(mesh_mgmt_execution_journal_transition_v1(
                    &journal, command_id, MESH_MGMT_EXECUTION_STATE_FAILED,
                    -1, &entry),
                MESH_MGMT_EXECUTION_INVALID_STATE);
@@ -225,37 +225,37 @@ static void test_snapshot_recovery_marks_running_indeterminate(void) {
   memset(&restored, 0, sizeof(restored));
   fill_bytes(command_id, sizeof(command_id), 0x50u);
   fill_bytes(digest, sizeof(digest), 0x60u);
-  check_int_eq(mesh_mgmt_execution_journal_init_v1(&source, 2u),
+  check_equal(mesh_mgmt_execution_journal_init_v1(&source, 2u),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_submit_v1(
+  check_equal(mesh_mgmt_execution_journal_submit_v1(
                    &source, command_id, digest, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_transition_v1(
+  check_equal(mesh_mgmt_execution_journal_transition_v1(
                    &source, command_id, MESH_MGMT_EXECUTION_STATE_STAGING,
                    0, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_transition_v1(
+  check_equal(mesh_mgmt_execution_journal_transition_v1(
                    &source, command_id, MESH_MGMT_EXECUTION_STATE_RUNNING,
                    0, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_export_v1(
+  check_equal(mesh_mgmt_execution_journal_export_v1(
                    &source, snapshot, 2u, &snapshot_count),
                MESH_MGMT_EXECUTION_OK);
-  check_size_eq(snapshot_count, 1u);
+  check_equal(snapshot_count, 1u);
 
-  check_int_eq(mesh_mgmt_execution_journal_init_v1(&restored, 2u),
+  check_equal(mesh_mgmt_execution_journal_init_v1(&restored, 2u),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_import_v1(
+  check_equal(mesh_mgmt_execution_journal_import_v1(
                    &restored, snapshot, snapshot_count),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(mesh_mgmt_execution_journal_recover_v1(
+  check_equal(mesh_mgmt_execution_journal_recover_v1(
                    &restored, &recovered),
                MESH_MGMT_EXECUTION_OK);
-  check_size_eq(recovered, 1u);
-  check_int_eq(mesh_mgmt_execution_journal_get_v1(
+  check_equal(recovered, 1u);
+  check_equal(mesh_mgmt_execution_journal_get_v1(
                    &restored, command_id, &entry),
                MESH_MGMT_EXECUTION_OK);
-  check_int_eq(entry.state,
+  check_equal(entry.state,
                MESH_MGMT_EXECUTION_STATE_FAILED_INDETERMINATE);
   check_true(mesh_mgmt_execution_state_is_terminal_v1(entry.state));
 

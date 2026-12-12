@@ -13,9 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <CoroNet/turbo_coro_context.h>
-#include <tlog.h>
-#include <turbo_crypto.h>
+#include <core/tlog.h>
+#include <monocypher.h>
 #ifdef _WIN32
 #include <windows.h>
 #define sleep_ms(ms) Sleep(ms)
@@ -133,16 +132,16 @@ static void mesh_test_logger_init(void) {
     }
 
     tlog_config_t log_config = {0};
-    log_config.min_level = TURBO_LOG_LEVEL_INFO;
+    log_config.min_level = SALTS_LOG_LEVEL_INFO;
     g_test_logger = tlog_create(&log_config);
     if (!g_test_logger) {
         return;
     }
 
-    turbo_console_sink_opts_t opts = {0};
+    console_sink_opts_t opts = {0};
     opts.output = stdout;
     opts.use_colors = 1;
-    turbo_log_sink_t *sink = turbo_sink_console_create(&opts);
+    log_sink_t *sink = sink_console_create(&opts);
     tlog_add_sink(g_test_logger, sink);
     tlog_set_default(g_test_logger);
 }
@@ -299,19 +298,19 @@ static void test_mesh_forwards_bounded_security_status_v3(void) {
     }
 
     status.struct_size = sizeof(status) - 1U;
-    check_int_eq(MESH_ERR_INVALID_ARG,
+    check_equal(MESH_ERR_INVALID_ARG,
                  mesh_get_security_status_v3(mesh, &status));
     status.struct_size = sizeof(status);
-    check_int_eq(MESH_ERR_INVALID_ARG,
+    check_equal(MESH_ERR_INVALID_ARG,
                  mesh_get_security_status_v3(NULL, &status));
-    check_int_eq(MESH_OK, mesh_get_security_status_v3(mesh, &status));
-    check_uint_eq(sizeof(status), status.struct_size);
-    check_int_eq(P2P_SECURE_WIRE_VERSION_V2, status.secure_wire_version);
-    check_int_eq(P2P_NOISE_SUITE_XX_25519_CHACHAPOLY_BLAKE2S,
+    check_equal(MESH_OK, mesh_get_security_status_v3(mesh, &status));
+    check_equal(sizeof(status), status.struct_size);
+    check_equal(P2P_SECURE_WIRE_VERSION_V2, status.secure_wire_version);
+    check_equal(P2P_NOISE_SUITE_XX_25519_CHACHAPOLY_BLAKE2S,
                  status.noise_suite);
-    check_uint_eq(sizeof(status.security), status.security.struct_size);
+    check_equal(sizeof(status.security), status.security.struct_size);
     check(status.security.send_budget_bytes > 0U);
-    check_uint_eq(P2P_SECURITY_LATENCY_BUCKET_COUNT_V3,
+    check_equal(P2P_SECURITY_LATENCY_BUCKET_COUNT_V3,
                   sizeof(status.latency_bucket_upper_bounds_ms) /
                       sizeof(status.latency_bucket_upper_bounds_ms[0]));
 
@@ -332,7 +331,7 @@ static void test_mesh_accepts_borrowed_binary_identity(void) {
     memset(public_key, 0, sizeof(public_key));
     memset(expected_node_id, 0, sizeof(expected_node_id));
     memset(actual_node_id, 0, sizeof(actual_node_id));
-    check_int_eq(p2p_public_key_from_private_key(private_key, public_key),
+    check_equal(p2p_public_key_from_private_key(private_key, public_key),
                  P2P_OK);
     for (index = 0u; index < sizeof(public_key); ++index) {
         expected_node_id[index * 2u] = hex[public_key[index] >> 4u];
@@ -347,10 +346,10 @@ static void test_mesh_accepts_borrowed_binary_identity(void) {
     mesh = mesh_create(&config);
     check_not_null(mesh);
     if (mesh) {
-        check_int_eq(mesh_get_node_id(mesh, actual_node_id,
+        check_equal(mesh_get_node_id(mesh, actual_node_id,
                                       sizeof(actual_node_id)),
                      MESH_OK);
-        check_str_eq(actual_node_id, expected_node_id);
+        check_equal(actual_node_id, expected_node_id);
         mesh_destroy(mesh);
     }
     memset(private_key, 0, sizeof(private_key));
@@ -381,10 +380,9 @@ static int mesh_test_provider_calculate(
         (mesh_test_private_key_provider_context_t *)context;
 
     provider_context->calculate_calls++;
-    return turbo_crypto_x25519(shared_key_out, provider_context->private_key,
-                               remote_public_key) == TURBO_CRYPTO_OK
-               ? P2P_OK
-               : P2P_ERR_CRYPTO;
+    crypto_x25519(shared_key_out, provider_context->private_key,
+                  remote_public_key);
+    return P2P_OK;
 }
 
 static int mesh_test_blocking_provider_calculate(
@@ -410,7 +408,7 @@ static void test_mesh_accepts_opaque_identity_provider(void) {
 
     memset(provider_context.private_key, 0x7cu,
            sizeof(provider_context.private_key));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_public_key_from_private_key(
                      provider_context.private_key,
                      provider_context.public_key));
@@ -431,15 +429,15 @@ static void test_mesh_accepts_opaque_identity_provider(void) {
     config.identity_private_key_provider = &provider;
     mesh = mesh_create(&config);
     check_not_null(mesh);
-    check_uint_eq(1, provider_context.public_key_calls);
-    check_uint_eq(1, provider_context.calculate_calls);
+    check_equal(1, provider_context.public_key_calls);
+    check_equal(1, provider_context.calculate_calls);
     if (mesh) {
-        check_int_eq(MESH_OK, mesh_get_node_id(mesh, actual_node_id,
+        check_equal(MESH_OK, mesh_get_node_id(mesh, actual_node_id,
                                                sizeof(actual_node_id)));
-        check_str_eq(expected_node_id, actual_node_id);
+        check_equal(expected_node_id, actual_node_id);
         mesh_destroy(mesh);
     }
-    turbo_crypto_wipe(&provider_context, sizeof(provider_context));
+    crypto_wipe(&provider_context, sizeof(provider_context));
 }
 
 static void test_mesh_accepts_blocking_identity_provider(void) {
@@ -450,7 +448,7 @@ static void test_mesh_accepts_blocking_identity_provider(void) {
 
     memset(provider_context.private_key, 0x5du,
            sizeof(provider_context.private_key));
-    check_int_eq(P2P_OK,
+    check_equal(P2P_OK,
                  p2p_public_key_from_private_key(
                      provider_context.private_key,
                      provider_context.public_key));
@@ -467,12 +465,12 @@ static void test_mesh_accepts_blocking_identity_provider(void) {
     config.identity_blocking_private_key_provider = &provider;
     mesh = mesh_create(&config);
     check_not_null(mesh);
-    check_uint_eq(1, provider_context.public_key_calls);
-    check_uint_eq(1, provider_context.calculate_calls);
+    check_equal(1, provider_context.public_key_calls);
+    check_equal(1, provider_context.calculate_calls);
     if (mesh) {
         mesh_destroy(mesh);
     }
-    turbo_crypto_wipe(&provider_context, sizeof(provider_context));
+    crypto_wipe(&provider_context, sizeof(provider_context));
 }
 
 static void test_mesh_rejects_ambiguous_or_malformed_binary_identity(void) {
@@ -576,7 +574,7 @@ void test_mesh_start_stop(void) {
 
     /* Start mesh */
     int ret = mesh_start(mesh);
-    check_int_eq(MESH_OK, ret);
+    check_equal(MESH_OK, ret);
     printf("[TEST] ✓ Mesh started\n");
 
     /* Wait a bit for P2P thread to start */
@@ -585,7 +583,7 @@ void test_mesh_start_stop(void) {
     /* Get stats */
     mesh_stats_t stats;
     ret = mesh_get_stats(mesh, &stats);
-    check_int_eq(MESH_OK, ret);
+    check_equal(MESH_OK, ret);
     printf("[TEST] Mesh stats: peers=%u, tx=%llu, rx=%llu\n",
            stats.peer_count, (unsigned long long)stats.packets_tx, (unsigned long long)stats.packets_rx);
 
@@ -608,18 +606,17 @@ void test_p2p_server_listening(void) {
     p2p_node_t *node = p2p_create("127.0.0.1", 31001);
     check_not_null(node);
     nodes[0] = node;
-    check_int_eq(P2P_OK, mesh_test_configure_p2p_trust(nodes, 1));
+    check_equal(P2P_OK, mesh_test_configure_p2p_trust(nodes, 1));
     printf("[TEST] ✓ P2P node created on port 31001\n");
 
     /* Start P2P server */
     int ret = p2p_start_nonblocking(node);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     printf("[TEST] ✓ P2P server started\n");
 
     /* Poll a few times to ensure server is running */
-    coro_context_t *ctx = p2p_get_loop(node);
     for (int i = 0; i < 3; i++) {
-        coro_context_run(ctx, TURBO_RUN_NOWAIT);
+        (void)p2p_poll(node, 0u);
         sleep_ms(100);
     }
 
@@ -678,16 +675,16 @@ void test_p2p_peer_callbacks(void) {
 
     nodes[0] = server;
     nodes[1] = client;
-    check_int_eq(P2P_OK, mesh_test_configure_p2p_trust(nodes, 2));
+    check_equal(P2P_OK, mesh_test_configure_p2p_trust(nodes, 2));
 
     /* Start server */
     int ret = p2p_start_nonblocking(server);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     printf("[TEST] ✓ Server started on port 32001\n");
 
     /* Start client */
     ret = p2p_start_nonblocking(client);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     printf("[TEST] ✓ Client started on port 32002\n");
 
     /* Wait for server to be ready */
@@ -696,16 +693,13 @@ void test_p2p_peer_callbacks(void) {
     /* Client connects to server */
     printf("[TEST] Client connecting to server...\n");
     ret = p2p_connect(client, "127.0.0.1", 32001);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
 
     /* Wait for connection */
     printf("[TEST] Waiting for connection (up to 5 seconds)...\n");
-    coro_context_t *server_ctx = p2p_get_loop(server);
-    coro_context_t *client_ctx = p2p_get_loop(client);
-
     for (int i = 0; i < 50; i++) {  /* 5 seconds max */
-        coro_context_run(server_ctx, TURBO_RUN_NOWAIT);
-        coro_context_run(client_ctx, TURBO_RUN_NOWAIT);
+        (void)p2p_poll(server, 0u);
+        (void)p2p_poll(client, 0u);
         sleep_ms(100);
 
         if (g_peer_connected_count > 0) {
@@ -747,18 +741,18 @@ void test_dht_put_get(void) {
     const char *key = "test_key";
     const char *value = "test_value";
     int ret = p2p_dht_put(node, key, value, strlen(value) + 1);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     printf("[TEST] ✓ DHT put: %s = %s\n", key, value);
 
     /* Get value from DHT */
     char buffer[256];
     size_t buffer_len = sizeof(buffer);
     ret = p2p_dht_get(node, key, buffer, &buffer_len);
-    check_int_eq(P2P_OK, ret);
+    check_equal(P2P_OK, ret);
     printf("[TEST] ✓ DHT get: %s = %s\n", key, buffer);
 
     /* Verify value matches */
-    check_str_eq(value, buffer);
+    check_equal(value, buffer);
     printf("[TEST] ✓ DHT value matches!\n");
 
     /* Cleanup */
@@ -791,19 +785,19 @@ void test_virtual_ip_dht_registration(void) {
 
     /* Start mesh */
     int ret = mesh_start(mesh);
-    check_int_eq(MESH_OK, ret);
+    check_equal(MESH_OK, ret);
     printf("[TEST] ✓ Mesh started on port %d\n", config.listen_port);
 
     /* Registration is local and synchronous; one poll is enough to flush startup work. */
     mesh_poll(mesh, 0);
 
-    check_int_eq(MESH_OK, mesh_get_stats(mesh, &stats));
+    check_equal(MESH_OK, mesh_get_stats(mesh, &stats));
     check(stats.dht_entries >= 1);
 
     snprintf(vip_key, sizeof(vip_key), "mesh:%s:ip:%s", config.network_id, config.virtual_ip);
     buffer_len = sizeof(buffer);
-    check_int_eq(MESH_OK, mesh_get_cached_dht_value(mesh, vip_key, buffer, &buffer_len));
-    check_str_eq("10.42.0.99", buffer);
+    check_equal(MESH_OK, mesh_get_cached_dht_value(mesh, vip_key, buffer, &buffer_len));
+    check_equal("10.42.0.99", buffer);
 
     for (int i = 0; i < 100; i++) {
         mesh_poll(mesh, 0);
@@ -812,8 +806,8 @@ void test_virtual_ip_dht_registration(void) {
     snprintf(routes_key, sizeof(routes_key), "mesh:%s:routes:%s",
              config.network_id, config.virtual_ip);
     buffer_len = sizeof(buffer);
-    check_int_eq(MESH_OK, mesh_get_cached_dht_value(mesh, routes_key, buffer, &buffer_len));
-    check_str_eq("", buffer);
+    check_equal(MESH_OK, mesh_get_cached_dht_value(mesh, routes_key, buffer, &buffer_len));
+    check_equal("", buffer);
 
     printf("[TEST] ✓ Virtual IP should be registered in cached DHT\n");
 
@@ -949,7 +943,7 @@ void test_mesh_two_nodes_connect(void) {
     check_not_null(mesh1);
 
     int ret = mesh_start(mesh1);
-    check_int_eq(MESH_OK, ret);
+    check_equal(MESH_OK, ret);
     printf("[TEST] ✓ Node 1 (10.42.0.1) started on port 19995\n");
 
     /* Wait for node 1 to be ready */
@@ -974,7 +968,7 @@ void test_mesh_two_nodes_connect(void) {
     check_not_null(mesh2);
 
     ret = mesh_start(mesh2);
-    check_int_eq(MESH_OK, ret);
+    check_equal(MESH_OK, ret);
     printf("[TEST] ✓ Node 2 (10.42.0.2) started on port 19996\n");
     printf("[TEST] ✓ Node 2 attempting to connect to 127.0.0.1:19995\n");
 
@@ -1078,7 +1072,7 @@ void test_hello_handshake(void) {
     mesh_peer_info_t info1;
     if (mesh_get_peer_info(mesh1, 0, &info1) == MESH_OK) {
         printf("[TEST] Node 1 peer virtual IP: %s\n", info1.virtual_ip);
-        check_str_eq("10.42.0.200", info1.virtual_ip);
+        check_equal("10.42.0.200", info1.virtual_ip);
         printf("[TEST] ✓ Node 1 peer has correct virtual IP!\n");
     }
 
@@ -1086,7 +1080,7 @@ void test_hello_handshake(void) {
     mesh_peer_info_t info2;
     if (mesh_get_peer_info(mesh2, 0, &info2) == MESH_OK) {
         printf("[TEST] Node 2 peer virtual IP: %s\n", info2.virtual_ip);
-        check_str_eq("10.42.0.100", info2.virtual_ip);
+        check_equal("10.42.0.100", info2.virtual_ip);
         printf("[TEST] ✓ Node 2 peer has correct virtual IP!\n");
     }
 
@@ -1313,7 +1307,7 @@ void test_route_learning(void) {
 
     leader = mesh_create(&leader_cfg);
     check_not_null(leader);
-    check_int_eq(MESH_OK, mesh_start(leader));
+    check_equal(MESH_OK, mesh_start(leader));
     sleep_ms(500);
 
     mesh_config_t node2_cfg;
@@ -1327,7 +1321,7 @@ void test_route_learning(void) {
 
     node2 = mesh_create(&node2_cfg);
     check_not_null(node2);
-    check_int_eq(MESH_OK, mesh_start(node2));
+    check_equal(MESH_OK, mesh_start(node2));
 
     mesh_config_t node3_cfg;
     mesh_config_init(&node3_cfg);
@@ -1340,7 +1334,7 @@ void test_route_learning(void) {
 
     node3 = mesh_create(&node3_cfg);
     check_not_null(node3);
-    check_int_eq(MESH_OK, mesh_start(node3));
+    check_equal(MESH_OK, mesh_start(node3));
 
     for (int i = 0; i < 80; i++) {
         mesh_poll(leader, 100);
@@ -1388,8 +1382,8 @@ void test_route_learning(void) {
 
         if (strcmp(route_info.dest_ip, "10.42.3.3") == 0) {
             found_node3_from_node2 = 1;
-            check_str_eq("10.42.3.1", route_info.next_hop_virtual_ip);
-            check_int_eq(1, route_info.hop_count);
+            check_equal("10.42.3.1", route_info.next_hop_virtual_ip);
+            check_equal(1, route_info.hop_count);
             break;
         }
     }
@@ -1401,8 +1395,8 @@ void test_route_learning(void) {
 
         if (strcmp(route_info.dest_ip, "10.42.3.2") == 0) {
             found_node2_from_node3 = 1;
-            check_str_eq("10.42.3.1", route_info.next_hop_virtual_ip);
-            check_int_eq(1, route_info.hop_count);
+            check_equal("10.42.3.1", route_info.next_hop_virtual_ip);
+            check_equal(1, route_info.hop_count);
             break;
         }
     }
@@ -1528,9 +1522,9 @@ static void test_stream_capability_requires_authenticated_bilateral_admission(vo
 
     printf("\n[TEST] test_stream_capability_requires_authenticated_bilateral_admission\n");
 
-    check_int_eq(MESH_ERR_INVALID_ARG, mesh_stream_admission_enable(NULL));
-    check_int_eq(MESH_ERR_INVALID_ARG, mesh_stream_admission_disable(NULL));
-    check_int_eq(0, mesh_peer_stream_ready(NULL));
+    check_equal(MESH_ERR_INVALID_ARG, mesh_stream_admission_enable(NULL));
+    check_equal(MESH_ERR_INVALID_ARG, mesh_stream_admission_disable(NULL));
+    check_equal(0, mesh_peer_stream_ready(NULL));
 
     mesh_config_t leader_cfg;
     mesh_config_init(&leader_cfg);
@@ -1543,8 +1537,8 @@ static void test_stream_capability_requires_authenticated_bilateral_admission(vo
     leader = mesh_create(&leader_cfg);
     check_not_null(leader);
     if (leader) {
-        check_int_eq(MESH_OK, mesh_stream_admission_enable(leader));
-        check_int_eq(MESH_OK, mesh_stream_admission_enable(leader));
+        check_equal(MESH_OK, mesh_stream_admission_enable(leader));
+        check_equal(MESH_OK, mesh_stream_admission_enable(leader));
         leader_started = (mesh_start(leader) == MESH_OK);
     }
 
@@ -1559,10 +1553,10 @@ static void test_stream_capability_requires_authenticated_bilateral_admission(vo
     enabled = mesh_create(&enabled_cfg);
     check_not_null(enabled);
     if (enabled) {
-        check_int_eq(MESH_OK, mesh_stream_admission_enable(enabled));
-        check_int_eq(MESH_OK, mesh_stream_admission_disable(enabled));
-        check_int_eq(MESH_OK, mesh_stream_admission_disable(enabled));
-        check_int_eq(MESH_OK, mesh_stream_admission_enable(enabled));
+        check_equal(MESH_OK, mesh_stream_admission_enable(enabled));
+        check_equal(MESH_OK, mesh_stream_admission_disable(enabled));
+        check_equal(MESH_OK, mesh_stream_admission_disable(enabled));
+        check_equal(MESH_OK, mesh_stream_admission_enable(enabled));
         enabled_started = (mesh_start(enabled) == MESH_OK);
     }
 
@@ -1627,16 +1621,16 @@ static void test_stream_capability_requires_authenticated_bilateral_admission(vo
     check_not_null(disabled_leader_peer);
     check(mesh_peer_stream_ready(leader_enabled_peer));
     check(mesh_peer_stream_ready(enabled_leader_peer));
-    check_int_eq(0, mesh_peer_stream_ready(leader_disabled_peer));
-    check_int_eq(0, mesh_peer_stream_ready(disabled_leader_peer));
+    check_equal(0, mesh_peer_stream_ready(leader_disabled_peer));
+    check_equal(0, mesh_peer_stream_ready(disabled_leader_peer));
     check((leader_enabled_info.capabilities & MESH_CAP_STREAM_V1) != 0u);
     check((enabled_leader_info.capabilities & MESH_CAP_STREAM_V1) != 0u);
     check((leader_enabled_info.negotiated_capabilities & MESH_CAP_STREAM_V1) != 0u);
     check((enabled_leader_info.negotiated_capabilities & MESH_CAP_STREAM_V1) != 0u);
-    check_uint_eq(0u, leader_disabled_info.capabilities & MESH_CAP_STREAM_V1);
+    check_equal(0u, leader_disabled_info.capabilities & MESH_CAP_STREAM_V1);
     check((disabled_leader_info.capabilities & MESH_CAP_STREAM_V1) != 0u);
-    check_uint_eq(0u, leader_disabled_info.negotiated_capabilities & MESH_CAP_STREAM_V1);
-    check_uint_eq(0u, disabled_leader_info.negotiated_capabilities & MESH_CAP_STREAM_V1);
+    check_equal(0u, leader_disabled_info.negotiated_capabilities & MESH_CAP_STREAM_V1);
+    check_equal(0u, disabled_leader_info.negotiated_capabilities & MESH_CAP_STREAM_V1);
 
     if (leader && leader_disabled_peer) {
         mesh_disconnect_peer(leader, leader_disabled_peer);
@@ -1646,7 +1640,7 @@ static void test_stream_capability_requires_authenticated_bilateral_admission(vo
     }
 
     check(observer.disconnect_count >= 2);
-    check_int_eq(0, observer.ready_during_disconnect);
+    check_equal(0, observer.ready_during_disconnect);
 
     mesh_test_stop_destroy(&disabled);
     mesh_test_stop_destroy(&enabled);
@@ -1884,10 +1878,10 @@ void test_ice_signaling_two_nodes(void) {
     mesh_test_stop_destroy(&node2);
     mesh_test_stop_destroy(&node1);
 
-    check_int_eq(1, diag1.ice_enabled);
-    check_int_eq(1, diag2.ice_enabled);
-    check_int_eq(1, diag1.ice_peer_count);
-    check_int_eq(1, diag2.ice_peer_count);
+    check_equal(1, diag1.ice_enabled);
+    check_equal(1, diag2.ice_enabled);
+    check_equal(1, diag1.ice_peer_count);
+    check_equal(1, diag2.ice_peer_count);
     check(auth_seen);
     check(candidate_seen);
     check(eoc_seen);
@@ -1897,8 +1891,8 @@ void test_ice_signaling_two_nodes(void) {
     check(diag2.ice_candidate_messages_tx >= diag2.ice_last_check_local_candidate_count);
     check(diag1.ice_candidate_messages_rx >= diag1.ice_last_check_remote_candidate_count);
     check(diag2.ice_candidate_messages_rx >= diag2.ice_last_check_remote_candidate_count);
-    check_int_eq(1, (int)diag1.peer_connect_events);
-    check_int_eq(1, (int)diag2.peer_connect_events);
+    check_equal(1, (int)diag1.peer_connect_events);
+    check_equal(1, (int)diag2.peer_connect_events);
     check(packet_sent);
     check(packet_delivered);
 
@@ -2247,9 +2241,9 @@ void test_direct_path_preferred_over_relay(void) {
     check(node3_packets.packet_received_count > 0);
     check(leader_peer_found_after_fallback);
     check(relay_bytes_after_fallback);
-    check_str_eq("127.0.0.1:20703", direct_peer_before.real_ip);
+    check_equal("127.0.0.1:20703", direct_peer_before.real_ip);
     check(direct_peer_before.is_connected);
-    check_str_eq("10.42.7.1", route_info.next_hop_virtual_ip);
+    check_equal("10.42.7.1", route_info.next_hop_virtual_ip);
 
     printf("[TEST] ✓ direct path preferred over relay test completed\n");
 }
@@ -2429,9 +2423,9 @@ void test_pinned_route_overrides_direct_path(void) {
     check(direct_ready);
     check(rule_count_ok);
     check(rule_info_ok);
-    check_str_eq("10.42.11.3/32", rule_info.dest_cidr);
-    check_str_eq("10.42.11.1", rule_info.next_hop_virtual_ip);
-    check_uint_eq(MESH_ROUTE_RULE_PINNED, rule_info.flags);
+    check_equal("10.42.11.3/32", rule_info.dest_cidr);
+    check_equal("10.42.11.1", rule_info.next_hop_virtual_ip);
+    check_equal(MESH_ROUTE_RULE_PINNED, rule_info.flags);
     check(pinned_send_ok);
     check(pinned_packet_delivered);
     check(leader_peer_found);
@@ -2441,7 +2435,7 @@ void test_pinned_route_overrides_direct_path(void) {
     check(leader_stopped);
     check(direct_still_ready);
     check(pinned_fail_no_fallback);
-    check_int_eq(0, node3_packets.packet_received_count);
+    check_equal(0, node3_packets.packet_received_count);
 
     printf("[TEST] ✓ pinned route overrides direct path test completed\n");
 }
@@ -2551,8 +2545,8 @@ void test_peer_admission_allowlist(void) {
     check(leader_only_has_allowed_peer);
     check(denied_connect_blocked);
     check(denied_send_blocked);
-    check_str_eq("10.42.14.2", leader_peer_info.virtual_ip);
-    check_str_eq("10.42.14.1", node2_peer_info.virtual_ip);
+    check_equal("10.42.14.2", leader_peer_info.virtual_ip);
+    check_equal("10.42.14.1", node2_peer_info.virtual_ip);
 
     printf("[TEST] ✓ peer admission allowlist test completed\n");
 }
@@ -2636,7 +2630,7 @@ void test_peer_admission_allowlist_blocks_relay_forwarding(void) {
         mesh_test_poll_many(nodes, 2, 10, 100, 50);
         leader_peer_found = mesh_test_find_peer_info(leader, "10.42.15.2",
                                                      &leader_peer_after);
-        check_int_eq(MESH_OK, mesh_get_stats(leader, &leader_stats));
+        check_equal(MESH_OK, mesh_get_stats(leader, &leader_stats));
     }
 
     mesh_test_stop_destroy(&node2);
@@ -2648,8 +2642,8 @@ void test_peer_admission_allowlist_blocks_relay_forwarding(void) {
     check(node2_send_ok);
     check(leader_peer_found);
     check(leader_peer_after.bytes_rx > 0);
-    check_int_eq(0, (int)leader_peer_after.bytes_tx);
-    check_int_eq(0, (int)leader_stats.packets_tx);
+    check_equal(0, (int)leader_peer_after.bytes_tx);
+    check_equal(0, (int)leader_stats.packets_tx);
 
     printf("[TEST] ✓ peer admission allowlist relay forwarding test completed\n");
 }

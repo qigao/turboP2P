@@ -48,10 +48,10 @@ static void prepare_fixture(ticket_fixture_t *fixture) {
   fixture->request.stream_epoch = 7u;
   fixture->request.admission_generation = 9u;
   fixture->request.ttl_ms = TEST_TTL_MS;
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(INITIATOR_PRIVATE_KEY,
+  check_equal(mesh_mgmt_ed25519_public_from_private(INITIATOR_PRIVATE_KEY,
                                                      fixture->initiator_principal_key),
                MESH_MGMT_CRYPTO_OK);
-  check_int_eq(mesh_mgmt_ed25519_public_from_private(RESPONDER_PRIVATE_KEY,
+  check_equal(mesh_mgmt_ed25519_public_from_private(RESPONDER_PRIVATE_KEY,
                                                      fixture->responder_principal_key),
                MESH_MGMT_CRYPTO_OK);
 }
@@ -108,14 +108,14 @@ static void test_ticket_payloads_round_trip_canonically(void) {
   size_t payload_len = 0;
 
   prepare_fixture(&fixture);
-  check_int_eq(mesh_stream_mgmt_ticket_request_encode_v1(&fixture.request, request_payload,
+  check_equal(mesh_stream_mgmt_ticket_request_encode_v1(&fixture.request, request_payload,
                                                          sizeof(request_payload), &payload_len),
                MESH_STREAM_MGMT_TICKET_OK);
-  check_size_eq(payload_len, sizeof(request_payload));
-  check_int_eq(
+  check_equal(payload_len, sizeof(request_payload));
+  check_equal(
       mesh_stream_mgmt_ticket_request_decode_v1(request_payload, payload_len, &decoded_request),
       MESH_STREAM_MGMT_TICKET_OK);
-  check_mem_eq(&decoded_request, &fixture.request, sizeof(decoded_request));
+  check_equal(&decoded_request, &fixture.request, sizeof(decoded_request));
 
   memset(&ticket, 0, sizeof(ticket));
   fill_bytes(ticket.ticket_id, sizeof(ticket.ticket_id), 0x22);
@@ -129,16 +129,16 @@ static void test_ticket_payloads_round_trip_canonically(void) {
   ticket.claims.admission_generation = fixture.request.admission_generation;
   ticket.issued_at_ms = TEST_NOW_MS;
   ticket.expires_at_ms = TEST_NOW_MS + TEST_TTL_MS;
-  check_int_eq(mesh_stream_mgmt_ticket_issued_encode_v1(fixture.request_message_id, &ticket,
+  check_equal(mesh_stream_mgmt_ticket_issued_encode_v1(fixture.request_message_id, &ticket,
                                                         ticket_payload, sizeof(ticket_payload),
                                                         &payload_len),
                MESH_STREAM_MGMT_TICKET_OK);
-  check_size_eq(payload_len, sizeof(ticket_payload));
-  check_int_eq(mesh_stream_mgmt_ticket_issued_decode_v1(ticket_payload, payload_len,
+  check_equal(payload_len, sizeof(ticket_payload));
+  check_equal(mesh_stream_mgmt_ticket_issued_decode_v1(ticket_payload, payload_len,
                                                         decoded_message_id, &decoded_ticket),
                MESH_STREAM_MGMT_TICKET_OK);
-  check_mem_eq(decoded_message_id, fixture.request_message_id, 16);
-  check_mem_eq(&decoded_ticket, &ticket, sizeof(ticket));
+  check_equal(decoded_message_id, fixture.request_message_id, 16);
+  check_equal(&decoded_ticket, &ticket, sizeof(ticket));
 }
 
 static void test_authenticated_request_issues_and_delivers_one_ticket(void) {
@@ -165,35 +165,35 @@ static void test_authenticated_request_issues_and_delivers_one_ticket(void) {
   prepare_dispatcher(&initiator_dispatcher, &fixture, fixture.responder_node_id,
                      fixture.responder_principal_key);
   memset(&store, 0, sizeof(store));
-  check_int_eq(mesh_stream_bind_store_init_v1(&store, &store_config), MESH_STREAM_BIND_OK);
-  check_int_eq(mesh_stream_mgmt_ticket_request_encode_v1(&fixture.request, request_payload,
+  check_equal(mesh_stream_bind_store_init_v1(&store, &store_config), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_mgmt_ticket_request_encode_v1(&fixture.request, request_payload,
                                                          sizeof(request_payload), &request_len),
                MESH_STREAM_MGMT_TICKET_OK);
   prepare_event(&request_event, &responder_dispatcher, MESH_MGMT_KIND_STREAM_TICKET_REQUEST,
                 MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_REQUEST, request_payload, request_len,
                 fixture.request_message_id);
-  check_int_eq(mesh_stream_mgmt_ticket_issue_from_event_v1(
+  check_equal(mesh_stream_mgmt_ticket_issue_from_event_v1(
                    &store, &responder_dispatcher, &request_event, fixture.responder_node_id,
                    fixture.responder_principal_key, TEST_NOW_MS, issued_payload,
                    sizeof(issued_payload), &issued_len, &issued_ticket),
                MESH_STREAM_MGMT_TICKET_OK);
-  check_size_eq(issued_len, sizeof(issued_payload));
-  check_int_eq(store.entries[0].state, MESH_STREAM_BIND_TICKET_ISSUED);
+  check_equal(issued_len, sizeof(issued_payload));
+  check_equal(store.entries[0].state, MESH_STREAM_BIND_TICKET_ISSUED);
 
   prepare_event(&issued_event, &initiator_dispatcher, MESH_MGMT_KIND_STREAM_TICKET_ISSUED,
                 MESH_MGMT_DISPATCH_EVENT_STREAM_TICKET_ISSUED, issued_payload, issued_len,
                 fixture.request_message_id);
   issued_event.envelope.header.issued_at_ms = TEST_NOW_MS;
-  check_int_eq(mesh_stream_mgmt_ticket_accept_from_event_v1(
+  check_equal(mesh_stream_mgmt_ticket_accept_from_event_v1(
                    &initiator_dispatcher, &issued_event, fixture.initiator_node_id,
                    fixture.initiator_principal_key, fixture.request_message_id, &fixture.request,
                    1000u, TEST_ACCEPT_NOW_MS, &accepted_ticket),
                MESH_STREAM_MGMT_TICKET_OK);
-  check_mem_eq(&accepted_ticket, &issued_ticket, sizeof(accepted_ticket));
+  check_equal(&accepted_ticket, &issued_ticket, sizeof(accepted_ticket));
 
   memset(&initiator, 0, sizeof(initiator));
   fill_bytes(channel_binding, sizeof(channel_binding), 0x70);
-  check_int_eq(mesh_stream_bind_initiator_start_v1(&initiator, &accepted_ticket,
+  check_equal(mesh_stream_bind_initiator_start_v1(&initiator, &accepted_ticket,
                                                    INITIATOR_PRIVATE_KEY, channel_binding,
                                                    init_frame),
                MESH_STREAM_BIND_OK);
@@ -216,8 +216,8 @@ static void test_invalid_request_cannot_allocate_or_broaden_ticket(void) {
   prepare_dispatcher(&responder_dispatcher, &fixture, fixture.initiator_node_id,
                      fixture.initiator_principal_key);
   memset(&store, 0, sizeof(store));
-  check_int_eq(mesh_stream_bind_store_init_v1(&store, &store_config), MESH_STREAM_BIND_OK);
-  check_int_eq(mesh_stream_mgmt_ticket_request_encode_v1(&fixture.request, request_payload,
+  check_equal(mesh_stream_bind_store_init_v1(&store, &store_config), MESH_STREAM_BIND_OK);
+  check_equal(mesh_stream_mgmt_ticket_request_encode_v1(&fixture.request, request_payload,
                                                          sizeof(request_payload), &request_len),
                MESH_STREAM_MGMT_TICKET_OK);
   prepare_event(&request_event, &responder_dispatcher, MESH_MGMT_KIND_STREAM_TICKET_REQUEST,
@@ -225,30 +225,30 @@ static void test_invalid_request_cannot_allocate_or_broaden_ticket(void) {
                 fixture.request_message_id);
 
   memset(output, 0xa5, sizeof(output));
-  check_int_eq(mesh_stream_mgmt_ticket_issue_from_event_v1(
+  check_equal(mesh_stream_mgmt_ticket_issue_from_event_v1(
                    &store, &responder_dispatcher, &request_event, fixture.responder_node_id,
                    fixture.responder_principal_key, TEST_NOW_MS, output, sizeof(output) - 1u,
                    &output_len, &ticket),
                MESH_STREAM_MGMT_TICKET_RESOURCE_EXHAUSTED);
-  check_int_eq(store.entries[0].state, MESH_STREAM_BIND_TICKET_FREE);
-  check_uint_eq(output[0], 0xa5);
-  check_mem_eq(&ticket, &(mesh_stream_bind_ticket_v1_t){0}, sizeof(ticket));
+  check_equal(store.entries[0].state, MESH_STREAM_BIND_TICKET_FREE);
+  check_equal(output[0], 0xa5);
+  check_equal(&ticket, &(mesh_stream_bind_ticket_v1_t){0}, sizeof(ticket));
 
   request_event.envelope.header.origin_node_id[0] ^= 1u;
-  check_int_eq(mesh_stream_mgmt_ticket_issue_from_event_v1(
+  check_equal(mesh_stream_mgmt_ticket_issue_from_event_v1(
                    &store, &responder_dispatcher, &request_event, fixture.responder_node_id,
                    fixture.responder_principal_key, TEST_NOW_MS, output, sizeof(output),
                    &output_len, &ticket),
                MESH_STREAM_MGMT_TICKET_AUTH_FAILED);
-  check_int_eq(store.entries[0].state, MESH_STREAM_BIND_TICKET_FREE);
+  check_equal(store.entries[0].state, MESH_STREAM_BIND_TICKET_FREE);
   request_event.envelope.header.origin_node_id[0] ^= 1u;
   responder_dispatcher.session.remote_certificate.roles = MESH_MGMT_ROLE_OBSERVER;
-  check_int_eq(mesh_stream_mgmt_ticket_issue_from_event_v1(
+  check_equal(mesh_stream_mgmt_ticket_issue_from_event_v1(
                    &store, &responder_dispatcher, &request_event, fixture.responder_node_id,
                    fixture.responder_principal_key, TEST_NOW_MS, output, sizeof(output),
                    &output_len, &ticket),
                MESH_STREAM_MGMT_TICKET_AUTH_FAILED);
-  check_int_eq(store.entries[0].state, MESH_STREAM_BIND_TICKET_FREE);
+  check_equal(store.entries[0].state, MESH_STREAM_BIND_TICKET_FREE);
   mesh_stream_bind_store_destroy_v1(&store);
 }
 
@@ -277,7 +277,7 @@ static void test_delivery_rejects_wrong_correlation_expiry_and_schema(void) {
   ticket.claims.admission_generation = fixture.request.admission_generation;
   ticket.issued_at_ms = TEST_NOW_MS;
   ticket.expires_at_ms = TEST_NOW_MS + TEST_TTL_MS;
-  check_int_eq(mesh_stream_mgmt_ticket_issued_encode_v1(fixture.request_message_id, &ticket,
+  check_equal(mesh_stream_mgmt_ticket_issued_encode_v1(fixture.request_message_id, &ticket,
                                                         payload, sizeof(payload), &payload_len),
                MESH_STREAM_MGMT_TICKET_OK);
   prepare_event(&event, &initiator_dispatcher, MESH_MGMT_KIND_STREAM_TICKET_ISSUED,
@@ -287,22 +287,22 @@ static void test_delivery_rejects_wrong_correlation_expiry_and_schema(void) {
 
   memcpy(wrong_message_id, fixture.request_message_id, 16);
   wrong_message_id[0] ^= 1u;
-  check_int_eq(mesh_stream_mgmt_ticket_accept_from_event_v1(
+  check_equal(mesh_stream_mgmt_ticket_accept_from_event_v1(
                    &initiator_dispatcher, &event, fixture.initiator_node_id,
                    fixture.initiator_principal_key, wrong_message_id, &fixture.request, 1000u,
                    TEST_ACCEPT_NOW_MS, &output),
                MESH_STREAM_MGMT_TICKET_AUTH_FAILED);
-  check_mem_eq(&output, &(mesh_stream_bind_ticket_v1_t){0}, sizeof(output));
+  check_equal(&output, &(mesh_stream_bind_ticket_v1_t){0}, sizeof(output));
 
-  check_int_eq(mesh_stream_mgmt_ticket_accept_from_event_v1(
+  check_equal(mesh_stream_mgmt_ticket_accept_from_event_v1(
                    &initiator_dispatcher, &event, fixture.initiator_node_id,
                    fixture.initiator_principal_key, fixture.request_message_id, &fixture.request,
                    1000u, TEST_NOW_MS + TEST_TTL_MS, &output),
                MESH_STREAM_MGMT_TICKET_EXPIRED);
-  check_int_eq(mesh_stream_mgmt_ticket_issued_decode_v1(payload, payload_len - 1u, wrong_message_id,
+  check_equal(mesh_stream_mgmt_ticket_issued_decode_v1(payload, payload_len - 1u, wrong_message_id,
                                                         &output),
                MESH_STREAM_MGMT_TICKET_INVALID_SCHEMA);
-  check_mem_eq(&output, &(mesh_stream_bind_ticket_v1_t){0}, sizeof(output));
+  check_equal(&output, &(mesh_stream_bind_ticket_v1_t){0}, sizeof(output));
 }
 
 spec("mesh stream MMP ticket delivery") {

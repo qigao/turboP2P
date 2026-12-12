@@ -20,14 +20,14 @@ static void prepare_gate(mesh_mgmt_replay_gate_v1_t *gate,
     memset(&config, 0, sizeof(config));
     config.capacity = capacity;
     config.ttl_ms = ttl_ms;
-    check_int_eq(mesh_mgmt_replay_init_v1(gate, &config),
+    check_equal(mesh_mgmt_replay_init_v1(gate, &config),
                  MESH_MGMT_REPLAY_OK);
     memset(&binding, 0, sizeof(binding));
     fill_bytes(binding.principal_key, sizeof(binding.principal_key), 0x31);
     binding.principal_epoch = 7u;
     binding.incarnation = 3u;
     fill_bytes(binding.session_id, sizeof(binding.session_id), 0x41);
-    check_int_eq(mesh_mgmt_replay_bind_v1(gate, &binding),
+    check_equal(mesh_mgmt_replay_bind_v1(gate, &binding),
                  MESH_MGMT_REPLAY_OK);
 }
 
@@ -66,19 +66,19 @@ static void test_accepts_newer_sequence_and_rejects_replay(void) {
 
     prepare_gate(&gate, 4u, 100u);
     prepare_header(&header, 10u, 0x51, 900u, 2000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_OK);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_REPLAYED);
 
     prepare_header(&header, 12u, 0x52, 900u, 2000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_OK);
     prepare_header(&header, 11u, 0x53, 900u, 2000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_REPLAYED);
     prepare_header(&header, 13u, 0x51, 900u, 2000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_REPLAYED);
     mesh_mgmt_replay_destroy_v1(&gate);
 }
@@ -89,14 +89,14 @@ static void test_uses_rfc1982_wrap_and_session_binding(void) {
 
     prepare_gate(&gate, 4u, 100u);
     prepare_header(&header, UINT64_MAX, 0x61, 900u, 2000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_OK);
     prepare_header(&header, 0u, 0x62, 900u, 2000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_OK);
     prepare_header(&header, 1u, 0x63, 900u, 2000u);
     header.incarnation++;
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_BINDING_MISMATCH);
     mesh_mgmt_replay_destroy_v1(&gate);
 }
@@ -107,20 +107,20 @@ static void test_fails_closed_at_capacity_then_reuses_expired_slot(void) {
 
     prepare_gate(&gate, 2u, 100u);
     prepare_header(&header, 1u, 0x71, 900u, 5000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_OK);
     prepare_header(&header, 2u, 0x72, 900u, 5000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_OK);
     prepare_header(&header, 3u, 0x73, 900u, 5000u);
-    check_int_eq(prepare_and_commit(&gate, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&gate, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_RESOURCE_EXHAUSTED);
-    check_hex64_eq(gate.last_sequence, 2u);
+    check_equal(gate.last_sequence, 2u);
 
     prepare_header(&header, 3u, 0x73, 900u, 5000u);
-    check_int_eq(prepare_and_commit(&gate, &header, 1101u),
+    check_equal(prepare_and_commit(&gate, &header, 1101u),
                  MESH_MGMT_REPLAY_OK);
-    check_hex64_eq(gate.last_sequence, 3u);
+    check_equal(gate.last_sequence, 3u);
     mesh_mgmt_replay_destroy_v1(&gate);
 }
 
@@ -134,18 +134,18 @@ static void test_prepare_is_nonmutating_and_commit_rejects_stale_token(void) {
     prepare_gate(&gate, 2u, 100u);
     prepare_header(&first, 1u, 0x81, 900u, 2000u);
     prepare_header(&second, 2u, 0x82, 900u, 2000u);
-    check_int_eq(mesh_mgmt_replay_prepare_v1(
+    check_equal(mesh_mgmt_replay_prepare_v1(
                      &gate, &first, TEST_NOW_MS, &first_preparation),
                  MESH_MGMT_REPLAY_OK);
     check_false(gate.has_sequence);
-    check_int_eq(mesh_mgmt_replay_prepare_v1(
+    check_equal(mesh_mgmt_replay_prepare_v1(
                      &gate, &second, TEST_NOW_MS, &second_preparation),
                  MESH_MGMT_REPLAY_OK);
-    check_int_eq(mesh_mgmt_replay_commit_v1(&gate, &first_preparation),
+    check_equal(mesh_mgmt_replay_commit_v1(&gate, &first_preparation),
                  MESH_MGMT_REPLAY_OK);
-    check_int_eq(mesh_mgmt_replay_commit_v1(&gate, &second_preparation),
+    check_equal(mesh_mgmt_replay_commit_v1(&gate, &second_preparation),
                  MESH_MGMT_REPLAY_STALE_PREPARATION);
-    check_hex64_eq(gate.last_sequence, 1u);
+    check_equal(gate.last_sequence, 1u);
     mesh_mgmt_replay_destroy_v1(&gate);
 }
 
@@ -158,33 +158,33 @@ static void test_checkpoint_round_trip_preserves_sequence_and_live_ids(void) {
 
     prepare_gate(&source, 4u, 100u);
     prepare_header(&header, 1u, 0x91, 900u, 5000u);
-    check_int_eq(prepare_and_commit(&source, &header, 1000u),
+    check_equal(prepare_and_commit(&source, &header, 1000u),
                  MESH_MGMT_REPLAY_OK);
     prepare_header(&header, 2u, 0x92, 900u, 5000u);
-    check_int_eq(prepare_and_commit(&source, &header, 1050u),
+    check_equal(prepare_and_commit(&source, &header, 1050u),
                  MESH_MGMT_REPLAY_OK);
-    check_int_eq(mesh_mgmt_replay_export_v1(
+    check_equal(mesh_mgmt_replay_export_v1(
                      &source, entries, 4u, &snapshot),
                  MESH_MGMT_REPLAY_OK);
-    check_size_eq(snapshot.entry_count, 2u);
+    check_equal(snapshot.entry_count, 2u);
 
     prepare_gate(&restored, 4u, 100u);
-    check_int_eq(mesh_mgmt_replay_import_v1(
+    check_equal(mesh_mgmt_replay_import_v1(
                      &restored, &snapshot, entries, 1120u),
                  MESH_MGMT_REPLAY_OK);
     check_true(restored.has_sequence);
-    check_hex64_eq(restored.last_sequence, 2u);
+    check_equal(restored.last_sequence, 2u);
     check_true(restored.generation > snapshot.generation);
     check_true(restored.entries[0].occupied);
     check_false(restored.entries[1].occupied);
     prepare_header(&header, 2u, 0x93, 1100u, 2000u);
-    check_int_eq(prepare_and_commit(&restored, &header, 1120u),
+    check_equal(prepare_and_commit(&restored, &header, 1120u),
                  MESH_MGMT_REPLAY_REPLAYED);
     prepare_header(&header, 3u, 0x92, 1100u, 2000u);
-    check_int_eq(prepare_and_commit(&restored, &header, 1120u),
+    check_equal(prepare_and_commit(&restored, &header, 1120u),
                  MESH_MGMT_REPLAY_REPLAYED);
     prepare_header(&header, 3u, 0x94, 1100u, 2000u);
-    check_int_eq(prepare_and_commit(&restored, &header, 1120u),
+    check_equal(prepare_and_commit(&restored, &header, 1120u),
                  MESH_MGMT_REPLAY_OK);
     mesh_mgmt_replay_destroy_v1(&restored);
     mesh_mgmt_replay_destroy_v1(&source);
@@ -199,18 +199,18 @@ static void test_checkpoint_import_rejects_duplicate_ids_atomically(void) {
 
     prepare_gate(&source, 2u, 100u);
     prepare_header(&header, 1u, 0xa1, 900u, 5000u);
-    check_int_eq(prepare_and_commit(&source, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&source, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_OK);
     prepare_header(&header, 2u, 0xa2, 900u, 5000u);
-    check_int_eq(prepare_and_commit(&source, &header, TEST_NOW_MS),
+    check_equal(prepare_and_commit(&source, &header, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_OK);
-    check_int_eq(mesh_mgmt_replay_export_v1(
+    check_equal(mesh_mgmt_replay_export_v1(
                      &source, entries, 2u, &snapshot),
                  MESH_MGMT_REPLAY_OK);
     memcpy(entries[1].message_id, entries[0].message_id,
            sizeof(entries[1].message_id));
     prepare_gate(&restored, 2u, 100u);
-    check_int_eq(mesh_mgmt_replay_import_v1(
+    check_equal(mesh_mgmt_replay_import_v1(
                      &restored, &snapshot, entries, TEST_NOW_MS),
                  MESH_MGMT_REPLAY_INVALID_SCHEMA);
     check_false(restored.has_sequence);

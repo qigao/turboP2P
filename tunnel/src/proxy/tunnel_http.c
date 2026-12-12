@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <fmt.h>
+#include <core/fmt.h>
 
 #ifdef _WIN32
 #define strncasecmp _strnicmp
@@ -87,7 +87,7 @@ int tunnel_http_build_connect_request(const char *host, int port, const char *us
   }
 
   /* Build CONNECT request */
-  tstr_t request = tstr_format(
+  tstr request = tstr_format(
       "CONNECT {}:{} HTTP/1.1\r\n"
       "Host: {}:{}\r\n"
       "{}"

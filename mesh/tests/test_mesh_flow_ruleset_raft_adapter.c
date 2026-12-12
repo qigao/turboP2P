@@ -2,7 +2,7 @@
 #include "tinytest.h"
 
 #include <string.h>
-#include <turbo_error.h>
+#include <core/error_codes.h>
 
 static mesh_flow_rule_v1_t make_rule(uint64_t id) {
   mesh_flow_rule_v1_t rule;
@@ -23,7 +23,7 @@ typedef struct {
 static int capture_require(void *context, uint64_t required_index) {
   publisher_capture_t *capture = (publisher_capture_t *)context;
   capture->required_index = required_index;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static int capture_publish(void *context,
@@ -32,10 +32,10 @@ static int capture_publish(void *context,
   ++capture->publish_calls;
   if (capture->fail_first_publish) {
     capture->fail_first_publish = 0u;
-    return TURBO_EPROTO;
+    return SALTS_EPROTO;
   }
   capture->published_index = ruleset->applied_index;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static void apply_command(tr_raft_state_machine_t *state_machine,
@@ -44,13 +44,13 @@ static void apply_command(tr_raft_state_machine_t *state_machine,
   tr_raft_entry_t entry;
   size_t size = 0u;
   memset(&entry, 0, sizeof(entry));
-  check_int_eq(mesh_flow_ruleset_raft_encode_v1(
+  check_equal(mesh_flow_ruleset_raft_encode_v1(
                    command, entry.data, sizeof(entry.data), &size),
                MESH_FLOW_RULESET_OK);
   entry.index = index;
   entry.data_length = size;
-  check_int_eq(state_machine->apply_batch(state_machine->context, &entry, 1u),
-               TURBO_OK);
+  check_equal(state_machine->apply_batch(state_machine->context, &entry, 1u),
+               SALTS_OK);
 }
 
 static void test_state_machine_commits_only_complete_transaction(void) {
@@ -66,16 +66,16 @@ static void test_state_machine_commits_only_complete_transaction(void) {
   memset(&store, 0, sizeof(store));
   memset(&capture, 0, sizeof(capture));
   capture.fail_first_publish = 1u;
-  check_int_eq(mesh_flow_ruleset_init_v1(&active, 2u,
+  check_equal(mesh_flow_ruleset_init_v1(&active, 2u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_raft_store_init_v1(&store, &active),
+  check_equal(mesh_flow_ruleset_raft_store_init_v1(&store, &active),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_raft_adapter_create_v1(&store, &adapter),
-               TURBO_OK);
-  check_int_eq(mesh_flow_ruleset_raft_adapter_set_publisher_v1(
+  check_equal(mesh_flow_ruleset_raft_adapter_create_v1(&store, &adapter),
+               SALTS_OK);
+  check_equal(mesh_flow_ruleset_raft_adapter_set_publisher_v1(
                    adapter, capture_require, capture_publish, &capture),
-               TURBO_OK);
+               SALTS_OK);
   state_machine = mesh_flow_ruleset_raft_state_machine_v1(adapter);
 
   memset(&command, 0, sizeof(command));
@@ -84,7 +84,7 @@ static void test_state_machine_commits_only_complete_transaction(void) {
   command.total_rule_count = 1u;
   command.default_action = MESH_FLOW_ACTION_DENY;
   apply_command(&state_machine, 30u, &command);
-  check_uint_eq(active.applied_index, 0u);
+  check_equal(active.applied_index, 0u);
 
   memset(&command, 0, sizeof(command));
   command.operation = MESH_FLOW_RULESET_RAFT_CHUNK;
@@ -93,7 +93,7 @@ static void test_state_machine_commits_only_complete_transaction(void) {
   command.rule_count = 1u;
   command.rules[0] = make_rule(301u);
   apply_command(&state_machine, 31u, &command);
-  check_uint_eq(active.applied_index, 0u);
+  check_equal(active.applied_index, 0u);
 
   memset(&command, 0, sizeof(command));
   command.operation = MESH_FLOW_RULESET_RAFT_COMMIT;
@@ -101,17 +101,17 @@ static void test_state_machine_commits_only_complete_transaction(void) {
   command.total_rule_count = 1u;
   command.rule_offset = 1u;
   apply_command(&state_machine, 32u, &command);
-  check_uint_eq(active.applied_index, 32u);
-  check_uint_eq(active.policy_epoch, 3u);
-  check_uint_eq(active.rule_count, 1u);
-  check_uint_eq(capture.required_index, 32u);
-  check_uint_eq(capture.published_index, 0u);
-  check_int_eq(mesh_flow_ruleset_raft_adapter_poll_publish_v1(adapter,
+  check_equal(active.applied_index, 32u);
+  check_equal(active.policy_epoch, 3u);
+  check_equal(active.rule_count, 1u);
+  check_equal(capture.required_index, 32u);
+  check_equal(capture.published_index, 0u);
+  check_equal(mesh_flow_ruleset_raft_adapter_poll_publish_v1(adapter,
                                                               &published),
-               TURBO_OK);
-  check_uint_eq(published, 1u);
-  check_uint_eq(capture.published_index, 32u);
-  check_uint_eq(capture.publish_calls, 2u);
+               SALTS_OK);
+  check_equal(published, 1u);
+  check_equal(capture.published_index, 32u);
+  check_equal(capture.publish_calls, 2u);
 
   mesh_flow_ruleset_raft_adapter_destroy_v1(adapter);
   mesh_flow_ruleset_raft_store_destroy_v1(&store);

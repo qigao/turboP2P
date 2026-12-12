@@ -1,0 +1,806 @@
+{
+  "targets": {
+    "mesh_mgmt_codec": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_codec.c"
+        ]
+      }
+    },
+    "mesh_mgmt_crypto": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto",
+          "monocypher"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_crypto.c"
+        ]
+      }
+    },
+    "mesh_mgmt_envelope": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_codec",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_envelope.c"
+        ]
+      }
+    },
+    "mesh_mgmt_identity": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_codec",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_identity.c"
+        ]
+      }
+    },
+    "mesh_mgmt_replay": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_envelope"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_replay.c"
+        ]
+      }
+    },
+    "mesh_mgmt_session": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_envelope",
+          "mesh_mgmt_identity"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_session.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_result": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_result.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_wire": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution_result",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_wire.c"
+        ]
+      }
+    },
+    "mesh_mgmt_dispatch": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_replay",
+          "mesh_mgmt_session",
+          "mesh_mgmt_execution_wire",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_dispatch.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_consumer": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_dispatch",
+          "mesh_mgmt_execution_wire",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_consumer.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_response_consumer": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_dispatch",
+          "mesh_mgmt_execution_wire",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_response_consumer.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_rpc_registry": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution_response_consumer"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_rpc_registry.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_rpc_control": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution_rpc_registry",
+          "mesh_mgmt_execution_wire"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_rpc_control.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_store": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution",
+          "mesh_mgmt_execution_result",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_store.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_runner": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "libs": [
+          "${envPath:TURBOWASM_ROOT}/lib/libturbowasm_wasi.a",
+          "${envPath:TURBOWASM_ROOT}/lib/libturbowasm.a"
+        ],
+        "deps": [
+          "mesh_mgmt_execution",
+          "cmeta_cmeta",
+          "simd",
+          "salts"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "${envPath:TURBOWASM_ROOT}/include"
+        ],
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_runner.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_orchestrator": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution_result",
+          "mesh_mgmt_execution_runner",
+          "mesh_mgmt_execution_store"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_orchestrator.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_process": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution_orchestrator",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_execution_result",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_process.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution_consumer",
+          "mesh_mgmt_execution_orchestrator",
+          "mesh_mgmt_execution_wire"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_service.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_worker": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution_service",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_worker.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_egress": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution_worker",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_egress.c"
+        ]
+      }
+    },
+    "mesh_mgmt_transport": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_codec"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_transport.c"
+        ]
+      }
+    },
+    "mesh_mgmt_connection": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_dispatch",
+          "mesh_mgmt_transport"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_connection.c"
+        ]
+      }
+    },
+    "mesh_mgmt_peer": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_connection",
+          "mesh_mgmt_session"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_peer.c"
+        ]
+      }
+    },
+    "mesh_mgmt_peer_signer": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_peer"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_peer_signer.c"
+        ]
+      }
+    },
+    "mesh_mgmt_service_record": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_identity"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "mesh_mgmt_envelope"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_service_record.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_disabled_responder": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_connection",
+          "mesh_mgmt_execution_consumer",
+          "mesh_mgmt_peer_signer"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_disabled_responder.c"
+        ]
+      }
+    },
+    "mesh_mgmt_coronet_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_cnet_conn",
+          "mesh_mgmt_transport"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_coronet_adapter.c"
+        ]
+      }
+    },
+    "mesh_mgmt_p2p_security": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_identity",
+          "p2p"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_p2p_security.c"
+        ]
+      }
+    },
+    "mesh_mgmt_p2p_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_transport",
+          "p2p"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_p2p_adapter.c"
+        ]
+      }
+    },
+    "mesh_mgmt_p2p_peer": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_p2p_adapter",
+          "mesh_mgmt_peer_signer"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_p2p_peer.c"
+        ]
+      }
+    },
+    "mesh_mgmt_endpoint_pool": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "p2p",
+          "cmeta_cstl"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_endpoint_pool.c"
+        ]
+      }
+    },
+    "mesh_mgmt_endpoint_record": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_endpoint_pool",
+          "mesh_mgmt_identity"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "mesh_mgmt_envelope"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_endpoint_record.c"
+        ]
+      }
+    },
+    "mesh_mgmt_endpoint_publisher": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_endpoint_record",
+          "mesh_mgmt_peer_signer"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_endpoint_publisher.c"
+        ]
+      }
+    },
+    "mesh_mgmt_service_publisher": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_peer_signer",
+          "mesh_mgmt_service_record",
+          "p2p"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_service_publisher.c"
+        ]
+      }
+    },
+    "mesh_mgmt_agent_router": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_p2p_peer",
+          "mesh_mgmt_execution_disabled_responder",
+          "mesh_mgmt_execution_consumer",
+          "mesh_mgmt_execution_response_consumer",
+          "cmeta_cstl"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_agent_router.c"
+        ]
+      }
+    },
+    "mesh_mgmt_agent_runtime": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "defines": {
+          "MESH_MGMT_WITH_SHARED_MESH": "1"
+        },
+        "deps": [
+          "mesh",
+          "mesh_mgmt_agent_router",
+          "mesh_mgmt_endpoint_publisher",
+          "mesh_mgmt_p2p_security",
+          "mesh_mgmt_service_publisher"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_agent_runtime.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_sender": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_agent_runtime",
+          "mesh_mgmt_connection",
+          "mesh_mgmt_execution_egress",
+          "mesh_mgmt_peer_signer"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_sender.c"
+        ]
+      }
+    },
+    "mesh_mgmt_execution_node": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_agent_runtime",
+          "mesh_mgmt_execution_egress",
+          "mesh_mgmt_execution_sender",
+          "mesh_mgmt_execution_service",
+          "mesh_mgmt_execution_worker"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_execution_node.c"
+        ]
+      }
+    }
+  }
+}

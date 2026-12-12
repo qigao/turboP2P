@@ -1,0 +1,38 @@
+{
+  "include": ["Toolchains.json"],
+  "platforms": {
+    "windows-x64": {
+      "os": "windows",
+      "arch": "x64",
+      "toolchains": [
+        {
+          "id": "llvm-mingw-x64",
+          "vcpkgTriplet": "qigao-x64-windows-llvm-mingw",
+          "vcpkgRoot": "${envPath:VCPKG_INSTALLED_DIR}"
+        }
+      ]
+    },
+    "linux-x64": {
+      "os": "linux",
+      "arch": "x64",
+      "toolchains": [
+        {
+          "id": "clang",
+          "vcpkgTriplet": "x64-linux",
+          "vcpkgRoot": "${envPath:VCPKG_INSTALLED_DIR}"
+        }
+      ]
+    },
+    "macos-arm64": {
+      "os": "macos",
+      "arch": "arm64",
+      "toolchains": [
+        {
+          "id": "clang",
+          "vcpkgTriplet": "arm64-osx",
+          "vcpkgRoot": "${envPath:VCPKG_INSTALLED_DIR}"
+        }
+      ]
+    }
+  }
+}

@@ -96,8 +96,11 @@ struct tunnel_proxy_conn_s {
     int target_port;
     int is_udp;
 
-    /* Underlying CoroNet stream */
-    turbo_stream_t *stream;
+    /* Underlying CNet connection */
+    cnet_connection conn;
+    int conn_open;
+    int cnet_active;
+    int destroyed;
 
     /* Callbacks */
     tunnel_proxy_connect_cb connect_cb;

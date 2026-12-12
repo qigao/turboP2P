@@ -1,7 +1,7 @@
 #include "m3_namespace_raft_adapter.h"
 
 #include <tinytest.h>
-#include <turbo_error.h>
+#include <core/error_codes.h>
 
 #include <string.h>
 
@@ -29,7 +29,7 @@ typedef struct {
 
 static int storage_begin(void *context) {
   ++((raft_test_io_t *)context)->transaction_count;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static int storage_write_hard_state(void *context, tr_raft_term_t term,
@@ -37,42 +37,42 @@ static int storage_write_hard_state(void *context, tr_raft_term_t term,
   (void)context;
   (void)term;
   (void)voted_for;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static int storage_truncate(void *context, tr_raft_index_t from_index) {
   (void)context;
   (void)from_index;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static int storage_append(void *context, const tr_raft_entry_t *entries,
                           size_t entry_count) {
   (void)context;
-  return entries && entry_count != 0u ? TURBO_OK : TURBO_EINVAL;
+  return entries && entry_count != 0u ? SALTS_OK : SALTS_EINVAL;
 }
 
 static int storage_write_commit_index(void *context,
                                       tr_raft_index_t commit_index) {
   (void)context;
   (void)commit_index;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static int storage_commit(void *context) {
   ++((raft_test_io_t *)context)->commit_count;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static int storage_rollback(void *context) {
   (void)context;
-  return TURBO_OK;
+  return SALTS_OK;
 }
 
 static int transport_enqueue(void *context,
                              const tr_raft_message_t *message) {
   (void)context;
-  return message ? TURBO_OK : TURBO_EINVAL;
+  return message ? SALTS_OK : SALTS_EINVAL;
 }
 
 static void configure_service(
@@ -118,7 +118,7 @@ static uint8_t *make_manifest(size_t *out_size) {
          sizeof(manifest.object_cid.digest));
   manifest.chunks = &chunk;
   manifest.chunk_count = 1u;
-  check_int_eq(m3_object_manifest_encode_v1(
+  check_equal(m3_object_manifest_encode_v1(
                    &manifest, TEST_MAX_OBJECT_BYTES, TEST_MAX_CHUNKS, &bytes,
                    out_size),
                M3_OBJECT_MANIFEST_OK);
@@ -158,26 +158,26 @@ static void test_codec_is_canonical_and_bounded(void) {
   command.bucket_size = 6u;
   command.object_key = (const uint8_t *)"object";
   command.object_key_size = 6u;
-  check_int_eq(m3_namespace_raft_command_encode_v1(
+  check_equal(m3_namespace_raft_command_encode_v1(
                    &command, bytes, sizeof(bytes), &size),
-               TURBO_OK);
-  check_int_eq(m3_namespace_raft_command_decode_v1(bytes, size, &decoded),
-               TURBO_OK);
-  check_int_eq(decoded.type, M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE);
-  check_size_eq(decoded.bucket_size, command.bucket_size);
-  check_size_eq(decoded.object_key_size, command.object_key_size);
-  check_mem_eq(decoded.tenant_id, tenant_id, sizeof(tenant_id));
+               SALTS_OK);
+  check_equal(m3_namespace_raft_command_decode_v1(bytes, size, &decoded),
+               SALTS_OK);
+  check_equal(decoded.type, M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE);
+  check_equal(decoded.bucket_size, command.bucket_size);
+  check_equal(decoded.object_key_size, command.object_key_size);
+  check_equal(decoded.tenant_id, tenant_id, sizeof(tenant_id));
 
   bytes[0] ^= 1u;
-  check_int_eq(m3_namespace_raft_command_decode_v1(bytes, size, &decoded),
-               TURBO_EPROTO);
+  check_equal(m3_namespace_raft_command_decode_v1(bytes, size, &decoded),
+               SALTS_EPROTO);
   bytes[0] ^= 1u;
-  check_int_eq(m3_namespace_raft_command_decode_v1(bytes, size - 1u, &decoded),
-               TURBO_EPROTO);
+  check_equal(m3_namespace_raft_command_decode_v1(bytes, size - 1u, &decoded),
+               SALTS_EPROTO);
   command.type = M3_NAMESPACE_RAFT_COMMAND_PUT;
-  check_int_eq(m3_namespace_raft_command_encode_v1(
+  check_equal(m3_namespace_raft_command_encode_v1(
                    &command, bytes, sizeof(bytes), &size),
-               TURBO_EINVAL);
+               SALTS_EINVAL);
 }
 
 static void test_service_applies_and_reads_with_quorum_fence(void) {
@@ -203,20 +203,20 @@ static void test_service_applies_and_reads_with_quorum_fence(void) {
   memset(&io, 0, sizeof(io));
   memset(tenant_id, 9, sizeof(tenant_id));
   manifest = make_manifest(&manifest_size);
-  check_int_eq(m3_namespace_local_store_init_v1(
+  check_equal(m3_namespace_local_store_init_v1(
                    &store, 4u, TEST_MAX_BUCKET_BYTES,
                    TEST_MAX_OBJECT_KEY_BYTES, TEST_MAX_MANIFEST_BYTES,
                    TEST_MAX_OBJECT_BYTES, TEST_MAX_CHUNKS),
                M3_NAMESPACE_LOCAL_OK);
-  check_int_eq(m3_namespace_raft_adapter_create_v1(&store, 2u, &adapter),
-               TURBO_OK);
+  check_equal(m3_namespace_raft_adapter_create_v1(&store, 2u, &adapter),
+               SALTS_OK);
   configure_service(&config, &io, adapter, voters);
-  check_int_eq(tr_raft_service_create(&config, &service), TURBO_OK);
-  check_int_eq(m3_namespace_raft_adapter_bind_service_v1(adapter, service),
-               TURBO_OK);
-  check_int_eq(tr_raft_service_tick(service, &tick), TURBO_OK);
-  check_int_eq(tr_raft_service_status(service, &status), TURBO_OK);
-  check_int_eq(status.core.role, TR_RAFT_LEADER);
+  check_equal(tr_raft_service_create(&config, &service), SALTS_OK);
+  check_equal(m3_namespace_raft_adapter_bind_service_v1(adapter, service),
+               SALTS_OK);
+  check_equal(tr_raft_service_tick(service, &tick), SALTS_OK);
+  check_equal(tr_raft_service_status(service, &status), SALTS_OK);
+  check_equal(status.core.role, TR_RAFT_LEADER);
 
   memset(&command, 0, sizeof(command));
   command.type = M3_NAMESPACE_RAFT_COMMAND_PUT;
@@ -227,10 +227,10 @@ static void test_service_applies_and_reads_with_quorum_fence(void) {
   command.object_key_size = 6u;
   command.manifest_bytes = manifest;
   command.manifest_size = manifest_size;
-  check_int_eq(m3_namespace_raft_propose_v1(adapter, 1u, &command, &receipt),
-               TURBO_OK);
-  check_int_eq(receipt.state, TR_RAFT_OPERATION_APPLIED);
-  check_long_eq(receipt.index, 1u);
+  check_equal(m3_namespace_raft_propose_v1(adapter, 1u, &command, &receipt),
+               SALTS_OK);
+  check_equal(receipt.state, TR_RAFT_OPERATION_APPLIED);
+  check_equal(receipt.index, 1u);
 
   memset(&request, 0, sizeof(request));
   memcpy(request.tenant_id, tenant_id, sizeof(tenant_id));
@@ -241,33 +241,33 @@ static void test_service_applies_and_reads_with_quorum_fence(void) {
   request.require_linearizable = 1u;
   memset(&capture, 0, sizeof(capture));
   lookup = m3_namespace_raft_lookup_adapter_v1(adapter);
-  check_int_eq(lookup.start(lookup.context, &request, capture_lookup, &capture),
+  check_equal(lookup.start(lookup.context, &request, capture_lookup, &capture),
                M3_NAMESPACE_LOOKUP_OK);
-  check_size_eq(capture.calls, 0u);
-  check_int_eq(m3_namespace_raft_adapter_poll_v1(adapter, &completed),
-               TURBO_OK);
-  check_size_eq(completed, 1u);
-  check_size_eq(capture.calls, 1u);
-  check_int_eq(capture.result, M3_NAMESPACE_LOOKUP_OK);
+  check_equal(capture.calls, 0u);
+  check_equal(m3_namespace_raft_adapter_poll_v1(adapter, &completed),
+               SALTS_OK);
+  check_equal(completed, 1u);
+  check_equal(capture.calls, 1u);
+  check_equal(capture.result, M3_NAMESPACE_LOOKUP_OK);
   check(capture.linearizable);
-  check_long_eq(capture.applied_index, receipt.index);
-  check_size_eq(capture.manifest_size, manifest_size);
-  check_mem_eq(capture.manifest, manifest, manifest_size);
+  check_equal(capture.applied_index, receipt.index);
+  check_equal(capture.manifest_size, manifest_size);
+  check_equal(capture.manifest, manifest, manifest_size);
 
   command.type = M3_NAMESPACE_RAFT_COMMAND_TOMBSTONE;
   command.manifest_bytes = NULL;
   command.manifest_size = 0u;
-  check_int_eq(m3_namespace_raft_propose_v1(adapter, 2u, &command, &receipt),
-               TURBO_OK);
-  check_int_eq(receipt.state, TR_RAFT_OPERATION_APPLIED);
-  check_long_eq(receipt.index, 2u);
+  check_equal(m3_namespace_raft_propose_v1(adapter, 2u, &command, &receipt),
+               SALTS_OK);
+  check_equal(receipt.state, TR_RAFT_OPERATION_APPLIED);
+  check_equal(receipt.index, 2u);
   memset(&capture, 0, sizeof(capture));
-  check_int_eq(lookup.start(lookup.context, &request, capture_lookup, &capture),
+  check_equal(lookup.start(lookup.context, &request, capture_lookup, &capture),
                M3_NAMESPACE_LOOKUP_OK);
-  check_int_eq(m3_namespace_raft_adapter_poll_v1(adapter, &completed),
-               TURBO_OK);
-  check_size_eq(capture.calls, 1u);
-  check_int_eq(capture.result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
+  check_equal(m3_namespace_raft_adapter_poll_v1(adapter, &completed),
+               SALTS_OK);
+  check_equal(capture.calls, 1u);
+  check_equal(capture.result, M3_NAMESPACE_LOOKUP_NOT_FOUND);
 
   {
     tr_raft_entry_t stale_entry;
@@ -277,14 +277,14 @@ static void test_service_applies_and_reads_with_quorum_fence(void) {
 
     memset(&stale_entry, 0, sizeof(stale_entry));
     stale_entry.index = receipt.index;
-    check_int_eq(m3_namespace_raft_command_encode_v1(
+    check_equal(m3_namespace_raft_command_encode_v1(
                      &command, stale_entry.data, sizeof(stale_entry.data),
                      &encoded_size),
-                 TURBO_OK);
+                 SALTS_OK);
     stale_entry.data_length = encoded_size;
-    check_int_eq(state_machine.apply_batch(state_machine.context, &stale_entry,
+    check_equal(state_machine.apply_batch(state_machine.context, &stale_entry,
                                            1u),
-                 TURBO_EPROTO);
+                 SALTS_EPROTO);
   }
 
   tr_raft_service_destroy(service);

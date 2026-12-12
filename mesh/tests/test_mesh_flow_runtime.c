@@ -51,46 +51,46 @@ static void test_published_snapshot_controls_packet_decisions(void) {
   uint8_t packet[40];
 
   memset(&runtime, 0, sizeof(runtime));
-  check_int_eq(mesh_flow_runtime_init_v1(&runtime, 4u,
+  check_equal(mesh_flow_runtime_init_v1(&runtime, 4u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RUNTIME_OK);
   make_tcp_packet(packet, 443u);
-  check_int_eq(mesh_flow_runtime_evaluate_ipv4_v1(
+  check_equal(mesh_flow_runtime_evaluate_ipv4_v1(
                    &runtime, MESH_FLOW_DIRECTION_OUT, packet, sizeof(packet),
                    NULL, &decision),
                MESH_FLOW_RUNTIME_DISABLED);
-  check_int_eq(mesh_flow_runtime_publish_v1(
+  check_equal(mesh_flow_runtime_publish_v1(
                    &runtime, 41u, 9u, MESH_FLOW_ACTION_DENY, &rule, 1u),
                MESH_FLOW_RUNTIME_OK);
-  check_int_eq(mesh_flow_runtime_evaluate_ipv4_v1(
+  check_equal(mesh_flow_runtime_evaluate_ipv4_v1(
                    &runtime, MESH_FLOW_DIRECTION_OUT, packet, sizeof(packet),
                    NULL, &decision),
                MESH_FLOW_RUNTIME_OK);
-  check_int_eq(decision.action, MESH_FLOW_ACTION_ALLOW);
-  check_uint_eq(decision.rule_id, 701u);
-  check_uint_eq(decision.applied_index, 41u);
+  check_equal(decision.action, MESH_FLOW_ACTION_ALLOW);
+  check_equal(decision.rule_id, 701u);
+  check_equal(decision.applied_index, 41u);
 
-  check_int_eq(mesh_flow_runtime_require_index_v1(&runtime, 42u),
+  check_equal(mesh_flow_runtime_require_index_v1(&runtime, 42u),
                MESH_FLOW_RUNTIME_OK);
-  check_int_eq(mesh_flow_runtime_evaluate_ipv4_v1(
+  check_equal(mesh_flow_runtime_evaluate_ipv4_v1(
                    &runtime, MESH_FLOW_DIRECTION_OUT, packet, sizeof(packet),
                    NULL, &decision),
                MESH_FLOW_RUNTIME_INVALID_STATE);
-  check_int_eq(mesh_flow_runtime_publish_v1(
+  check_equal(mesh_flow_runtime_publish_v1(
                    &runtime, 42u, 10u, MESH_FLOW_ACTION_DENY, &rule, 1u),
                MESH_FLOW_RUNTIME_OK);
-  check_int_eq(mesh_flow_runtime_evaluate_ipv4_v1(
+  check_equal(mesh_flow_runtime_evaluate_ipv4_v1(
                    &runtime, MESH_FLOW_DIRECTION_OUT, packet, sizeof(packet),
                    NULL, &decision),
                MESH_FLOW_RUNTIME_OK);
 
   make_tcp_packet(packet, 80u);
-  check_int_eq(mesh_flow_runtime_evaluate_ipv4_v1(
+  check_equal(mesh_flow_runtime_evaluate_ipv4_v1(
                    &runtime, MESH_FLOW_DIRECTION_OUT, packet, sizeof(packet),
                    NULL, &decision),
                MESH_FLOW_RUNTIME_OK);
-  check_int_eq(decision.action, MESH_FLOW_ACTION_DENY);
-  check_int_eq(decision.reason, MESH_FLOW_REASON_DEFAULT);
+  check_equal(decision.action, MESH_FLOW_ACTION_DENY);
+  check_equal(decision.reason, MESH_FLOW_REASON_DEFAULT);
   mesh_flow_runtime_destroy_v1(&runtime);
 }
 
@@ -101,18 +101,18 @@ static void test_publication_is_monotonic_and_malformed_packets_fail(void) {
   uint8_t packet[40];
 
   memset(&runtime, 0, sizeof(runtime));
-  check_int_eq(mesh_flow_runtime_init_v1(&runtime, 2u,
+  check_equal(mesh_flow_runtime_init_v1(&runtime, 2u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RUNTIME_OK);
-  check_int_eq(mesh_flow_runtime_publish_v1(
+  check_equal(mesh_flow_runtime_publish_v1(
                    &runtime, 5u, 3u, MESH_FLOW_ACTION_DENY, &rule, 1u),
                MESH_FLOW_RUNTIME_OK);
-  check_int_eq(mesh_flow_runtime_publish_v1(
+  check_equal(mesh_flow_runtime_publish_v1(
                    &runtime, 5u, 4u, MESH_FLOW_ACTION_ALLOW, NULL, 0u),
                MESH_FLOW_RUNTIME_OUT_OF_ORDER);
   make_tcp_packet(packet, 443u);
   packet[0] = 0x46u;
-  check_int_eq(mesh_flow_runtime_evaluate_ipv4_v1(
+  check_equal(mesh_flow_runtime_evaluate_ipv4_v1(
                    &runtime, MESH_FLOW_DIRECTION_OUT, packet, 20u, NULL,
                    &decision),
                MESH_FLOW_RUNTIME_INVALID_ARG);

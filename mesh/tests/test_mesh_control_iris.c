@@ -17,7 +17,7 @@ typedef struct {
 
 static mesh_control_result_t allow_transport(
     void *context,
-    const char peer_certificate_sha256[CORO_TLS_PEER_CERT_SHA256_CAPACITY]) {
+    const char peer_certificate_sha256[MESH_CONTROL_PEER_CERT_SHA256_CAPACITY]) {
   (void)context;
   (void)peer_certificate_sha256;
   return MESH_CONTROL_OK;
@@ -32,7 +32,7 @@ static mesh_control_result_t admit_message(
   check_not_null(verified);
   check_not_null(envelope);
   check_not_null(body);
-  check_int_eq(body_size, 3u);
+  check_equal(body_size, 3u);
   auth->admissions++;
   return auth->admission_result;
 }
@@ -66,13 +66,13 @@ static size_t make_signed_frame(uint8_t frame[MESH_MGMT_FRAME_MAX]) {
     envelope.resource_id[index] = (uint8_t)(0x50u + index);
     envelope.origin_principal[index] = (uint8_t)(0x60u + index);
   }
-  check_int_eq(mesh_control_mmp_body_digest_v1(
-                   body, sizeof(body), envelope.payload_digest),
-               MESH_CONTROL_MMP_OK);
-  check_int_eq(mesh_control_mmp_payload_encode_v1(
-                   &envelope, body, sizeof(body), payload, sizeof(payload),
-                   &payload_size),
-               MESH_CONTROL_MMP_OK);
+  check_equal(mesh_control_mmp_body_digest_v1(
+                  body, sizeof(body), envelope.payload_digest),
+              MESH_CONTROL_MMP_OK);
+  check_equal(mesh_control_mmp_payload_encode_v1(
+                  &envelope, body, sizeof(body), payload, sizeof(payload),
+                  &payload_size),
+              MESH_CONTROL_MMP_OK);
 
   memset(&sign_input, 0, sizeof(sign_input));
   sign_input.minor = MESH_MGMT_MINOR_V1;
@@ -95,9 +95,9 @@ static size_t make_signed_frame(uint8_t frame[MESH_MGMT_FRAME_MAX]) {
   sign_input.header.issued_at_ms = envelope.issued_at_ms;
   sign_input.header.expires_at_ms = envelope.expires_at_ms;
   sign_input.header.certificate_serial = 1u;
-  check_int_eq(mesh_mgmt_envelope_sign_v1(
-                   &sign_input, frame, MESH_MGMT_FRAME_MAX, &frame_size),
-               MESH_MGMT_ENVELOPE_OK);
+  check_equal(mesh_mgmt_envelope_sign_v1(
+                  &sign_input, frame, MESH_MGMT_FRAME_MAX, &frame_size),
+              MESH_MGMT_ENVELOPE_OK);
   return frame_size;
 }
 
@@ -107,42 +107,40 @@ static void test_verified_frame_is_admitted_and_copied_to_owner(void) {
   mesh_control_iris_config_v1_t config;
   mesh_control_iris_stats_v1_t stats;
   mesh_control_message_view_v1_t view;
+  chttp_controller controller;
   test_auth_context_t auth = {MESH_CONTROL_OK, 0u};
-  iris_app_t *app = iris_app_create();
   uint8_t frame[MESH_MGMT_FRAME_MAX];
   size_t frame_size;
 
-  check_not_null(app);
-  check_int_eq(mesh_control_channel_init_v1(&channel, 2u, 4096u, 1024u),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&channel, 2u, 4096u, 1024u),
+              MESH_CONTROL_OK);
   memset(&config, 0, sizeof(config));
   config.inbound = &channel;
   config.authorize_transport = allow_transport;
   config.admit = admit_message;
   config.auth_context = &auth;
-  check_int_eq(mesh_control_iris_register_v1(&adapter, app, &config),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_iris_init_v1(&adapter, &config), MESH_CONTROL_OK);
+  check_equal(mesh_control_iris_export_controller_v1(&adapter, "mesh.iris",
+                                                     &controller),
+              MESH_CONTROL_OK);
+  check_equal(controller.websocket_count, 1u);
   frame_size = make_signed_frame(frame);
 
-  check_int_eq(mesh_control_iris_receive_frame_v1(
-                   &adapter, frame, frame_size),
-               MESH_CONTROL_OK);
-  check_int_eq(auth.admissions, 1u);
-  check_int_eq(mesh_control_channel_peek_v1(&channel, &view),
-               MESH_CONTROL_OK);
-  check_int_eq(view.envelope.resource_kind,
-               MESH_CONTROL_RESOURCE_NETWORK);
-  check_int_eq(view.payload_size, 3u);
-  check_int_eq(view.payload[2], 3u);
-  check_int_eq(mesh_control_channel_consume_v1(&channel), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_iris_get_stats_v1(&adapter, &stats),
-               MESH_CONTROL_OK);
-  check_int_eq(stats.received, 1u);
-  check_int_eq(stats.queued, 1u);
+  check_equal(mesh_control_iris_receive_frame_v1(&adapter, frame, frame_size),
+              MESH_CONTROL_OK);
+  check_equal(auth.admissions, 1u);
+  check_equal(mesh_control_channel_peek_v1(&channel, &view), MESH_CONTROL_OK);
+  check_equal(view.envelope.resource_kind, MESH_CONTROL_RESOURCE_NETWORK);
+  check_equal(view.payload_size, 3u);
+  check_equal(view.payload[2], 3u);
+  check_equal(mesh_control_channel_consume_v1(&channel), MESH_CONTROL_OK);
+  check_equal(mesh_control_iris_get_stats_v1(&adapter, &stats),
+              MESH_CONTROL_OK);
+  check_equal(stats.received, 1u);
+  check_equal(stats.queued, 1u);
 
   mesh_control_iris_destroy_v1(&adapter);
   mesh_control_channel_destroy_v1(&channel);
-  iris_app_destroy(app);
 }
 
 static void test_invalid_signature_admission_and_backpressure_fail_closed(void) {
@@ -151,71 +149,59 @@ static void test_invalid_signature_admission_and_backpressure_fail_closed(void) 
   mesh_control_iris_config_v1_t config;
   mesh_control_iris_stats_v1_t stats;
   test_auth_context_t auth = {MESH_CONTROL_OK, 0u};
-  iris_app_t *app = iris_app_create();
   uint8_t frame[MESH_MGMT_FRAME_MAX];
   size_t frame_size;
 
-  check_not_null(app);
-  check_int_eq(mesh_control_channel_init_v1(&channel, 1u, 4096u, 1024u),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&channel, 1u, 4096u, 1024u),
+              MESH_CONTROL_OK);
   memset(&config, 0, sizeof(config));
   config.inbound = &channel;
   config.authorize_transport = allow_transport;
   config.admit = admit_message;
   config.auth_context = &auth;
-  check_int_eq(mesh_control_iris_register_v1(&adapter, app, &config),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_iris_init_v1(&adapter, &config), MESH_CONTROL_OK);
   frame_size = make_signed_frame(frame);
 
   frame[frame_size - 1u] ^= 1u;
-  check_int_eq(mesh_control_iris_receive_frame_v1(
-                   &adapter, frame, frame_size),
-               MESH_CONTROL_INVALID_ARG);
+  check_equal(mesh_control_iris_receive_frame_v1(&adapter, frame, frame_size),
+              MESH_CONTROL_INVALID_ARG);
   frame[frame_size - 1u] ^= 1u;
   auth.admission_result = MESH_CONTROL_CONFLICT;
-  check_int_eq(mesh_control_iris_receive_frame_v1(
-                   &adapter, frame, frame_size),
-               MESH_CONTROL_CONFLICT);
+  check_equal(mesh_control_iris_receive_frame_v1(&adapter, frame, frame_size),
+              MESH_CONTROL_CONFLICT);
   auth.admission_result = MESH_CONTROL_OK;
-  check_int_eq(mesh_control_iris_receive_frame_v1(
-                   &adapter, frame, frame_size),
-               MESH_CONTROL_OK);
-  check_int_eq(mesh_control_iris_receive_frame_v1(
-                   &adapter, frame, frame_size),
-               MESH_CONTROL_RESOURCE_EXHAUSTED);
-  check_int_eq(mesh_control_iris_close_v1(&adapter), MESH_CONTROL_OK);
-  check_int_eq(mesh_control_iris_receive_frame_v1(
-                   &adapter, frame, frame_size),
-               MESH_CONTROL_CLOSED);
-  check_int_eq(mesh_control_iris_get_stats_v1(&adapter, &stats),
-               MESH_CONTROL_OK);
-  check_int_eq(stats.rejected_protocol, 1u);
-  check_int_eq(stats.rejected_admission, 1u);
-  check_int_eq(stats.rejected_backpressure, 1u);
+  check_equal(mesh_control_iris_receive_frame_v1(&adapter, frame, frame_size),
+              MESH_CONTROL_OK);
+  check_equal(mesh_control_iris_receive_frame_v1(&adapter, frame, frame_size),
+              MESH_CONTROL_RESOURCE_EXHAUSTED);
+  check_equal(mesh_control_iris_close_v1(&adapter), MESH_CONTROL_OK);
+  check_equal(mesh_control_iris_receive_frame_v1(&adapter, frame, frame_size),
+              MESH_CONTROL_CLOSED);
+  check_equal(mesh_control_iris_get_stats_v1(&adapter, &stats),
+              MESH_CONTROL_OK);
+  check_equal(stats.rejected_protocol, 1u);
+  check_equal(stats.rejected_admission, 1u);
+  check_equal(stats.rejected_backpressure, 1u);
 
   mesh_control_iris_destroy_v1(&adapter);
   mesh_control_channel_destroy_v1(&channel);
-  iris_app_destroy(app);
 }
 
 static void test_register_requires_both_authentication_layers(void) {
   mesh_control_channel_v1_t channel;
   mesh_control_iris_v1_t adapter;
   mesh_control_iris_config_v1_t config;
-  iris_app_t *app = iris_app_create();
 
-  check_not_null(app);
-  check_int_eq(mesh_control_channel_init_v1(&channel, 1u, 4096u, 1024u),
-               MESH_CONTROL_OK);
+  check_equal(mesh_control_channel_init_v1(&channel, 1u, 4096u, 1024u),
+              MESH_CONTROL_OK);
   memset(&config, 0, sizeof(config));
   config.inbound = &channel;
-  check_int_eq(mesh_control_iris_register_v1(&adapter, app, &config),
-               MESH_CONTROL_INVALID_ARG);
+  check_equal(mesh_control_iris_init_v1(&adapter, &config),
+              MESH_CONTROL_INVALID_ARG);
   config.authorize_transport = allow_transport;
-  check_int_eq(mesh_control_iris_register_v1(&adapter, app, &config),
-               MESH_CONTROL_INVALID_ARG);
+  check_equal(mesh_control_iris_init_v1(&adapter, &config),
+              MESH_CONTROL_INVALID_ARG);
   mesh_control_channel_destroy_v1(&channel);
-  iris_app_destroy(app);
 }
 
 spec("mesh Iris H2 WebSocket control adapter") {

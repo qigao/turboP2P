@@ -27,7 +27,7 @@ static const uint8_t ipv4_tcp_syn[] = {
 void setUp(void)
 {
     mock_tunnel = (tunnel_t *)calloc(1, sizeof(tunnel_t));
-    mock_tunnel->ctx = coro_context_create(NULL);
+    check_equal(TUNNEL_OK, tunnel_cnet_init(mock_tunnel));
     mock_tunnel->nat = tunnel_nat_create(mock_tunnel);
     mock_tunnel->proxy = (tunnel_proxy_t *)calloc(1, sizeof(tunnel_proxy_t));
     mock_tunnel->proxy->tunnel = mock_tunnel;
@@ -43,9 +43,7 @@ void tearDown(void)
     if (mock_tunnel->nat) {
         tunnel_nat_destroy(mock_tunnel->nat);
     }
-    if (mock_tunnel->ctx) {
-        coro_context_destroy(mock_tunnel->ctx);
-    }
+    tunnel_cnet_destroy(mock_tunnel);
     free(mock_tunnel->proxy);
     free(mock_tunnel);
     mock_tunnel = NULL;
@@ -55,10 +53,10 @@ void test_packet_mode_skips_tcp_sessions(void)
 {
     mock_tunnel->config.mode = TUNNEL_MODE_PACKET;
 
-    check_int_eq(TUNNEL_OK, tunnel_handle_tun_packet(mock_tunnel, ipv4_tcp_syn,
+    check_equal(TUNNEL_OK, tunnel_handle_tun_packet(mock_tunnel, ipv4_tcp_syn,
                                                      sizeof(ipv4_tcp_syn)));
-    check_int_eq(0, (int)tunnel_session_count(mock_tunnel));
-    check_int_eq(1, (int)mock_tunnel->stats.packets_rx);
+    check_equal(0, (int)tunnel_session_count(mock_tunnel));
+    check_equal(1, (int)mock_tunnel->stats.packets_rx);
 }
 
 void test_domain_routes_fail_closed_until_domain_identity_is_available(void)
@@ -69,7 +67,7 @@ void test_domain_routes_fail_closed_until_domain_identity_is_available(void)
     route.include_domains = domains;
     route.include_domain_count = 1;
 
-    check_int_eq(TUNNEL_ERR_NOT_SUPPORTED, tunnel_set_routes(mock_tunnel, &route));
+    check_equal(TUNNEL_ERR_NOT_SUPPORTED, tunnel_set_routes(mock_tunnel, &route));
     check_null(mock_tunnel->include_rules);
     check_null(mock_tunnel->exclude_rules);
 }

@@ -34,30 +34,30 @@ static void test_window_and_playlist(void) {
   config.segment_duration_ms = TEST_DURATION_MS;
   config.max_segment_bytes = TEST_MAX_SEGMENT;
   memset(&hls, 0, sizeof(hls));
-  check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+  check_equal(MESH_STREAM_LIVE_HLS_OK,
                mesh_stream_live_hls_init_v1(&hls, &config));
 
   /* Empty live playlist is OK with no content. */
-  check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+  check_equal(MESH_STREAM_LIVE_HLS_OK,
                mesh_stream_live_hls_playlist_v1(&hls, playlist, sizeof(playlist),
                                                 &playlist_len));
-  check_size_eq(playlist_len, 0u);
+  check_equal(playlist_len, 0u);
   check_true(mesh_stream_live_hls_live_edge(&hls) == UINT64_MAX);
 
   for (uint64_t i = 0u; i < 5u; i++) {
     fill_block(block, 64u + (size_t)i * 4u, i);
-    check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+    check_equal(MESH_STREAM_LIVE_HLS_OK,
                  mesh_stream_live_hls_push_v1(&hls, block, 64u + (size_t)i * 4u,
                                               &index));
-    check_uint_eq(index, i);
+    check_equal(index, i);
   }
-  check_uint_eq(mesh_stream_live_hls_live_edge(&hls), 4u);
-  check_uint_eq(mesh_stream_live_hls_first_index(&hls), 2u); /* window 3 */
+  check_equal(mesh_stream_live_hls_live_edge(&hls), 4u);
+  check_equal(mesh_stream_live_hls_first_index(&hls), 2u); /* window 3 */
 
-  check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+  check_equal(MESH_STREAM_LIVE_HLS_OK,
                mesh_stream_live_hls_playlist_v1(&hls, playlist, sizeof(playlist),
                                                 &playlist_len));
-  check_str_eq(playlist,
+  check_equal(playlist,
                "#EXTM3U\n"
                "#EXT-X-VERSION:3\n"
                "#EXT-X-MEDIA-SEQUENCE:2\n"
@@ -73,22 +73,22 @@ static void test_window_and_playlist(void) {
   /* In-window segments are served; evicted ones are NOT_FOUND (LIVE_SKIP). */
   for (uint64_t i = 2u; i <= 4u; i++) {
     fill_block(block, 64u + (size_t)i * 4u, i);
-    check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+    check_equal(MESH_STREAM_LIVE_HLS_OK,
                  mesh_stream_live_hls_segment_v1(&hls, i, out, sizeof(out),
                                                  &out_len));
-    check_size_eq(out_len, 64u + (size_t)i * 4u);
-    check_mem_eq(out, block, out_len);
+    check_equal(out_len, 64u + (size_t)i * 4u);
+    check_equal(out, block, out_len);
   }
-  check_int_eq(MESH_STREAM_LIVE_HLS_NOT_FOUND,
+  check_equal(MESH_STREAM_LIVE_HLS_NOT_FOUND,
                mesh_stream_live_hls_segment_v1(&hls, 1u, out, sizeof(out), &out_len));
-  check_int_eq(MESH_STREAM_LIVE_HLS_NOT_FOUND,
+  check_equal(MESH_STREAM_LIVE_HLS_NOT_FOUND,
                mesh_stream_live_hls_segment_v1(&hls, 5u, out, sizeof(out), &out_len));
 
   /* Oversized segments are rejected. */
   {
     uint8_t big[TEST_MAX_SEGMENT + 1u];
 
-    check_int_eq(MESH_STREAM_LIVE_HLS_RESOURCE_EXHAUSTED,
+    check_equal(MESH_STREAM_LIVE_HLS_RESOURCE_EXHAUSTED,
                  mesh_stream_live_hls_push_v1(&hls, big, sizeof(big), &index));
   }
 
@@ -109,32 +109,32 @@ static void test_invalid_args(void) {
   config.segment_duration_ms = TEST_DURATION_MS;
   config.max_segment_bytes = TEST_MAX_SEGMENT;
 
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_init_v1(NULL, &config));
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_init_v1(&hls, NULL));
   config.window = 0u;
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_init_v1(&hls, &config));
   config.window = TEST_WINDOW;
   config.max_segment_bytes = 0u;
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_init_v1(&hls, &config));
   config.max_segment_bytes = TEST_MAX_SEGMENT;
 
-  check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+  check_equal(MESH_STREAM_LIVE_HLS_OK,
                mesh_stream_live_hls_init_v1(&hls, &config));
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_push_v1(&hls, NULL, 4u, &index));
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_push_v1(&hls, block, 0u, &index));
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_push_v1(&hls, block, 4u, NULL));
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_playlist_v1(&hls, NULL, sizeof(playlist), &len));
-  check_int_eq(MESH_STREAM_LIVE_HLS_INVALID_ARG,
+  check_equal(MESH_STREAM_LIVE_HLS_INVALID_ARG,
                mesh_stream_live_hls_segment_v1(&hls, 0u, NULL, sizeof(out), &len));
-  check_int_eq(MESH_STREAM_LIVE_HLS_NOT_FOUND,
+  check_equal(MESH_STREAM_LIVE_HLS_NOT_FOUND,
                mesh_stream_live_hls_segment_v1(&hls, 0u, out, sizeof(out), &len));
   check_true(mesh_stream_live_hls_live_edge(NULL) == UINT64_MAX);
   mesh_stream_live_hls_destroy_v1(&hls);
@@ -216,15 +216,15 @@ static void test_live_session_to_hls(void) {
   hls_config.segment_duration_ms = 2000u;
   hls_config.max_segment_bytes = 1024u;
   memset(&hls, 0, sizeof(hls));
-  check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+  check_equal(MESH_STREAM_LIVE_HLS_OK,
                mesh_stream_live_hls_init_v1(&hls, &hls_config));
 
   for (uint64_t i = 0u; i < 6u; i++) {
     fill_block(block, 256u, i);
-    check_int_eq(MESH_STREAM_LIVE_OK,
+    check_equal(MESH_STREAM_LIVE_OK,
                  mesh_stream_live_sender_produce(tx, block, 256u, &seq));
   }
-  check_int_eq(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
+  check_equal(MESH_STREAM_LIVE_OK, mesh_stream_live_sender_finish(tx));
 
   /* Drain the receiver into the HLS adapter. */
   for (;;) {
@@ -234,15 +234,15 @@ static void test_live_session_to_hls(void) {
 
     if (rc == MESH_STREAM_LIVE_END)
       break;
-    check_int_eq(MESH_STREAM_LIVE_OK, rc);
-    check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+    check_equal(MESH_STREAM_LIVE_OK, rc);
+    check_equal(MESH_STREAM_LIVE_HLS_OK,
                  mesh_stream_live_hls_push_v1(&hls, block, len, &pushed));
     delivered++;
   }
-  check_size_eq(delivered, 6u);
-  check_uint_eq(mesh_stream_live_hls_live_edge(&hls), 5u);
+  check_equal(delivered, 6u);
+  check_equal(mesh_stream_live_hls_live_edge(&hls), 5u);
 
-  check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+  check_equal(MESH_STREAM_LIVE_HLS_OK,
                mesh_stream_live_hls_playlist_v1(&hls, playlist, sizeof(playlist),
                                                 &playlist_len));
   check_true(strstr(playlist, "#EXT-X-MEDIA-SEQUENCE:0") != NULL);
@@ -252,11 +252,11 @@ static void test_live_session_to_hls(void) {
   /* Each live segment is served through the HLS window. */
   for (uint64_t i = 0u; i < 6u; i++) {
     fill_block(block, 256u, i);
-    check_int_eq(MESH_STREAM_LIVE_HLS_OK,
+    check_equal(MESH_STREAM_LIVE_HLS_OK,
                  mesh_stream_live_hls_segment_v1(&hls, i, out, sizeof(out),
                                                  &out_len));
-    check_size_eq(out_len, 256u);
-    check_mem_eq(out, block, 256u);
+    check_equal(out_len, 256u);
+    check_equal(out, block, 256u);
   }
 
   mesh_stream_live_hls_destroy_v1(&hls);

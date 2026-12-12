@@ -1,0 +1,84 @@
+{
+  "modules": [
+    "tests"
+  ],
+  "targets": {
+    "turbo_tunnel": {
+      "kind": "static",
+      "public": {
+        "includeDirs": ["include"],
+        "deps": ["salts", "cnet"]
+      },
+      "private": {
+        "includeDirs": ["src"]
+      },
+      "sources": {
+        "files": [
+          "src/core/tunnel.c",
+          "src/core/tunnel_config.c",
+          "src/dns/tunnel_fake_dns.c",
+          "src/nat/tunnel_nat.c",
+          "src/session/tunnel_session.c",
+          "src/proxy/tunnel_proxy.c",
+          "src/proxy/tunnel_http.c",
+          "src/proxy/tunnel_socks5.c",
+          "src/stack/tunnel_checksum.c",
+          "src/stack/tunnel_ip_stack.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": ["windows"]
+          },
+          "public": {
+            "libs": ["ws2_32", "ole32"]
+          },
+          "sources": {
+            "files": [
+              "src/tun/tunnel_tun_windows.c"
+            ]
+          }
+        },
+        {
+          "when": {
+            "os": ["linux"]
+          },
+          "sources": {
+            "files": [
+              "src/tun/tunnel_tun_linux.c"
+            ]
+          }
+        },
+        {
+          "when": {
+            "os": ["macos"]
+          },
+          "sources": {
+            "files": [
+              "src/tun/tunnel_tun_macos.c"
+            ]
+          }
+        }
+      ]
+    },
+    "tunnel_example": {
+      "kind": "executable",
+      "private": {
+        "deps": ["turbo_tunnel", "salts"]
+      },
+      "sources": {
+        "files": ["examples/tunnel_example.c"]
+      }
+    },
+    "tunnel_socks5": {
+      "kind": "executable",
+      "private": {
+        "deps": ["turbo_tunnel", "salts"]
+      },
+      "sources": {
+        "files": ["examples/tunnel_socks5.c"]
+      }
+    }
+  }
+}

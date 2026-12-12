@@ -2,7 +2,7 @@
 
 #include "m3_object_manifest.h"
 
-#include <openssl/evp.h>
+#include <crypto/sha256.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -57,20 +57,21 @@ static void make_manifest(m3_object_manifest_v2_t *manifest,
 
 static void rewrite_envelope_digest(uint8_t *bytes, size_t size) {
   static const uint8_t zeros[M3_CHUNK_CID_DIGEST_SIZE] = {0};
-  EVP_MD_CTX *context = EVP_MD_CTX_new();
+  salts_crypto_sha256_ctx_t context;
   uint8_t digest[M3_CHUNK_CID_DIGEST_SIZE];
-  unsigned int digest_size = 0u;
 
-  check_true(context != NULL);
-  check_int_eq(EVP_DigestInit_ex(context, EVP_sha256(), NULL), 1);
-  check_int_eq(EVP_DigestUpdate(context, bytes, V2_ENVELOPE_DIGEST_OFFSET), 1);
-  check_int_eq(EVP_DigestUpdate(context, zeros, sizeof(zeros)), 1);
-  check_int_eq(EVP_DigestUpdate(context, bytes + V2_HEADER_RESERVED_OFFSET,
-                                size - V2_HEADER_RESERVED_OFFSET), 1);
-  check_int_eq(EVP_DigestFinal_ex(context, digest, &digest_size), 1);
-  check_size_eq(digest_size, sizeof(digest));
+  check_equal(salts_crypto_sha256_init(&context), SALTS_CRYPTO_OK);
+  check_equal(salts_crypto_sha256_update(&context, bytes,
+                                         V2_ENVELOPE_DIGEST_OFFSET),
+              SALTS_CRYPTO_OK);
+  check_equal(salts_crypto_sha256_update(&context, zeros, sizeof(zeros)),
+              SALTS_CRYPTO_OK);
+  check_equal(salts_crypto_sha256_update(&context,
+                                         bytes + V2_HEADER_RESERVED_OFFSET,
+                                         size - V2_HEADER_RESERVED_OFFSET),
+              SALTS_CRYPTO_OK);
+  check_equal(salts_crypto_sha256_final(&context, digest), SALTS_CRYPTO_OK);
   memcpy(bytes + V2_ENVELOPE_DIGEST_OFFSET, digest, sizeof(digest));
-  EVP_MD_CTX_free(context);
 }
 
 static void test_manifest_v2_round_trip_and_canonical_order(void) {
@@ -82,18 +83,18 @@ static void test_manifest_v2_round_trip_and_canonical_order(void) {
   size_t encoded_size = 0u;
 
   make_manifest(&manifest, chunks, placements);
-  check_int_eq(m3_object_manifest_encode_v2(
+  check_equal(m3_object_manifest_encode_v2(
                    &manifest, 4096u, 64u, 64u, &encoded, &encoded_size),
                M3_OBJECT_MANIFEST_OK);
-  check_int_eq(m3_object_manifest_decode_v2(
+  check_equal(m3_object_manifest_decode_v2(
                    encoded, encoded_size, 4096u, 64u, 64u, &decoded),
                M3_OBJECT_MANIFEST_OK);
-  check_uint_eq(decoded.manifest.version, M3_OBJECT_MANIFEST_VERSION_2);
-  check_uint_eq(decoded.manifest.chunk_count, TEST_CHUNK_COUNT);
-  check_uint_eq(decoded.manifest.placement_count, TEST_PLACEMENT_COUNT);
-  check_mem_eq(&decoded.manifest.object_cid, &manifest.object_cid,
+  check_equal(decoded.manifest.version, M3_OBJECT_MANIFEST_VERSION_2);
+  check_equal(decoded.manifest.chunk_count, TEST_CHUNK_COUNT);
+  check_equal(decoded.manifest.placement_count, TEST_PLACEMENT_COUNT);
+  check_equal(&decoded.manifest.object_cid, &manifest.object_cid,
                sizeof(manifest.object_cid));
-  check_mem_eq(decoded.manifest.chunks, chunks,
+  check_equal(decoded.manifest.chunks, chunks,
                sizeof(chunks));
   /* Encode canonicalizes: chunk_index then store_node_id. */
   for (size_t i = 1u; i < TEST_PLACEMENT_COUNT; i++) {
@@ -107,8 +108,8 @@ static void test_manifest_v2_round_trip_and_canonical_order(void) {
                 memcmp(prev->store_node_id, cur->store_node_id,
                        sizeof(prev->store_node_id)) < 0));
   }
-  check_uint_eq(decoded.manifest.placements[0].chunk_index, 0u);
-  check_uint_eq(decoded.manifest.placements[0].store_node_id[0], 0xa0u);
+  check_equal(decoded.manifest.placements[0].chunk_index, 0u);
+  check_equal(decoded.manifest.placements[0].store_node_id[0], 0xa0u);
   m3_object_manifest_owned_destroy_v2(&decoded);
   m3_object_manifest_bytes_free_v2(encoded);
 }
@@ -137,16 +138,16 @@ static void test_manifest_v2_decodes_v1(void) {
                  (uint8_t)(0x20u + i * 16u));
     }
   }
-  check_int_eq(m3_object_manifest_encode_v1(&v1, 4096u, 64u, &encoded,
+  check_equal(m3_object_manifest_encode_v1(&v1, 4096u, 64u, &encoded,
                                             &encoded_size),
                M3_OBJECT_MANIFEST_OK);
-  check_int_eq(m3_object_manifest_decode_v2(encoded, encoded_size, 4096u, 64u,
+  check_equal(m3_object_manifest_decode_v2(encoded, encoded_size, 4096u, 64u,
                                             64u, &decoded),
                M3_OBJECT_MANIFEST_OK);
-  check_uint_eq(decoded.manifest.version, M3_OBJECT_MANIFEST_VERSION_2);
-  check_uint_eq(decoded.manifest.chunk_count, TEST_CHUNK_COUNT);
-  check_uint_eq(decoded.manifest.placement_count, 0u);
-  check_mem_eq(decoded.manifest.chunks, chunks, sizeof(chunks));
+  check_equal(decoded.manifest.version, M3_OBJECT_MANIFEST_VERSION_2);
+  check_equal(decoded.manifest.chunk_count, TEST_CHUNK_COUNT);
+  check_equal(decoded.manifest.placement_count, 0u);
+  check_equal(decoded.manifest.chunks, chunks, sizeof(chunks));
   m3_object_manifest_owned_destroy_v2(&decoded);
   m3_object_manifest_bytes_free_v2(encoded);
 }
@@ -161,12 +162,12 @@ static void test_manifest_v2_rejects_tampering_and_bad_order(void) {
   size_t placements_offset;
 
   make_manifest(&manifest, chunks, placements);
-  check_int_eq(m3_object_manifest_encode_v2(
+  check_equal(m3_object_manifest_encode_v2(
                    &manifest, 4096u, 64u, 64u, &encoded, &encoded_size),
                M3_OBJECT_MANIFEST_OK);
 
   encoded[V2_HEADER_SIZE + 1u] ^= 0x01u;
-  check_int_eq(m3_object_manifest_decode_v2(
+  check_equal(m3_object_manifest_decode_v2(
                    encoded, encoded_size, 4096u, 64u, 64u, &decoded),
                M3_OBJECT_MANIFEST_INTEGRITY);
   encoded[V2_HEADER_SIZE + 1u] ^= 0x01u;
@@ -174,7 +175,7 @@ static void test_manifest_v2_rejects_tampering_and_bad_order(void) {
   placements_offset =
       V2_HEADER_SIZE + TEST_CHUNK_COUNT * V2_CHUNK_RECORD_SIZE;
   encoded[placements_offset + V2_PLACEMENT_RECORD_SIZE + 8u] ^= 0x40u;
-  check_int_eq(m3_object_manifest_decode_v2(
+  check_equal(m3_object_manifest_decode_v2(
                    encoded, encoded_size, 4096u, 64u, 64u, &decoded),
                M3_OBJECT_MANIFEST_INTEGRITY);
   encoded[placements_offset + V2_PLACEMENT_RECORD_SIZE + 8u] ^= 0x40u;
@@ -191,7 +192,7 @@ static void test_manifest_v2_rejects_tampering_and_bad_order(void) {
     memcpy(second, tmp, sizeof(tmp));
     rewrite_envelope_digest(encoded, encoded_size);
   }
-  check_int_eq(m3_object_manifest_decode_v2(
+  check_equal(m3_object_manifest_decode_v2(
                    encoded, encoded_size, 4096u, 64u, 64u, &decoded),
                M3_OBJECT_MANIFEST_CORRUPT);
   m3_object_manifest_owned_destroy_v2(&decoded);
@@ -207,9 +208,9 @@ static void test_manifest_v2_structural_validation(void) {
   m3_object_manifest_v2_t bad;
 
   make_manifest(&manifest, chunks, placements);
-  check_int_eq(m3_object_manifest_validate_v2(&manifest, 4096u, 64u, 64u),
+  check_equal(m3_object_manifest_validate_v2(&manifest, 4096u, 64u, 64u),
                M3_OBJECT_MANIFEST_OK);
-  check_int_eq(m3_object_manifest_validate_v2(NULL, 4096u, 64u, 64u),
+  check_equal(m3_object_manifest_validate_v2(NULL, 4096u, 64u, 64u),
                M3_OBJECT_MANIFEST_INVALID_ARG);
 
   memcpy(bad_chunks, chunks, sizeof(chunks));
@@ -219,29 +220,29 @@ static void test_manifest_v2_structural_validation(void) {
   bad.placements = bad_placements;
 
   bad_placements[0].chunk_index = TEST_CHUNK_COUNT;
-  check_int_eq(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
+  check_equal(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
                M3_OBJECT_MANIFEST_INVALID_ARG);
   bad_placements[0] = placements[0];
 
   memset(bad_placements[1].store_node_id, 0,
          sizeof(bad_placements[1].store_node_id));
-  check_int_eq(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
+  check_equal(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
                M3_OBJECT_MANIFEST_INVALID_ARG);
   bad_placements[1] = placements[1];
 
   memset(bad_placements[2].receipt_digest, 0,
          sizeof(bad_placements[2].receipt_digest));
-  check_int_eq(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
+  check_equal(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
                M3_OBJECT_MANIFEST_INVALID_ARG);
   bad_placements[2] = placements[2];
 
   bad_placements[3] = bad_placements[0];
-  check_int_eq(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
+  check_equal(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
                M3_OBJECT_MANIFEST_INVALID_ARG);
   bad_placements[3] = placements[3];
 
   bad_chunks[1].size = 999u;
-  check_int_eq(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
+  check_equal(m3_object_manifest_validate_v2(&bad, 4096u, 64u, 64u),
                M3_OBJECT_MANIFEST_INVALID_ARG);
 }
 
@@ -254,31 +255,31 @@ static void test_manifest_v2_placement_policy(void) {
 
   make_manifest(&manifest, chunks, placements);
   /* Each chunk has exactly 2 receipts: min=2,target=3 leaves debt 1/chunk. */
-  check_int_eq(m3_object_manifest_placement_policy_v2(
+  check_equal(m3_object_manifest_placement_policy_v2(
                    &manifest, 2u, 3u, debt, TEST_CHUNK_COUNT, &debt_count),
                M3_OBJECT_MANIFEST_OK);
-  check_size_eq(debt_count, TEST_CHUNK_COUNT);
+  check_equal(debt_count, TEST_CHUNK_COUNT);
   for (size_t i = 0u; i < debt_count; i++) {
-    check_size_eq(debt[i].receipt_count, 2u);
-    check_size_eq(debt[i].missing, 1u);
+    check_equal(debt[i].receipt_count, 2u);
+    check_equal(debt[i].missing, 1u);
   }
 
   /* min=2,target=2 is fully satisfied: no debt. */
-  check_int_eq(m3_object_manifest_placement_policy_v2(
+  check_equal(m3_object_manifest_placement_policy_v2(
                    &manifest, 2u, 2u, NULL, 0u, &debt_count),
                M3_OBJECT_MANIFEST_OK);
-  check_size_eq(debt_count, 0u);
+  check_equal(debt_count, 0u);
 
   /* Over-replication is a structural anomaly. */
-  check_int_eq(m3_object_manifest_placement_policy_v2(
+  check_equal(m3_object_manifest_placement_policy_v2(
                    &manifest, 1u, 1u, NULL, 0u, &debt_count),
                M3_OBJECT_MANIFEST_INVALID_ARG);
 
   /* Invalid policy bounds. */
-  check_int_eq(m3_object_manifest_placement_policy_v2(
+  check_equal(m3_object_manifest_placement_policy_v2(
                    &manifest, 0u, 3u, NULL, 0u, &debt_count),
                M3_OBJECT_MANIFEST_INVALID_ARG);
-  check_int_eq(m3_object_manifest_placement_policy_v2(
+  check_equal(m3_object_manifest_placement_policy_v2(
                    &manifest, 4u, 3u, NULL, 0u, &debt_count),
                M3_OBJECT_MANIFEST_INVALID_ARG);
 }

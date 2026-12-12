@@ -20,10 +20,10 @@ static void encode_apply(mesh_flow_ruleset_raft_store_v1_t *store,
                          const mesh_flow_ruleset_raft_command_v1_t *command) {
   uint8_t bytes[MESH_FLOW_RULESET_RAFT_MAX_COMMAND_SIZE];
   size_t size = 0u;
-  check_int_eq(mesh_flow_ruleset_raft_encode_v1(
+  check_equal(mesh_flow_ruleset_raft_encode_v1(
                    command, bytes, sizeof(bytes), &size),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_raft_apply_v1(store, index, bytes, size),
+  check_equal(mesh_flow_ruleset_raft_apply_v1(store, index, bytes, size),
                MESH_FLOW_RULESET_OK);
 }
 
@@ -79,15 +79,15 @@ static void test_segmented_snapshot_replays_atomically(void) {
   memset(&replay_active, 0, sizeof(replay_active));
   memset(&first, 0, sizeof(first));
   memset(&replay, 0, sizeof(replay));
-  check_int_eq(mesh_flow_ruleset_init_v1(&first_active, 16u,
+  check_equal(mesh_flow_ruleset_init_v1(&first_active, 16u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_init_v1(&replay_active, 16u,
+  check_equal(mesh_flow_ruleset_init_v1(&replay_active, 16u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_raft_store_init_v1(&first, &first_active),
+  check_equal(mesh_flow_ruleset_raft_store_init_v1(&first, &first_active),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_raft_store_init_v1(&replay, &replay_active),
+  check_equal(mesh_flow_ruleset_raft_store_init_v1(&replay, &replay_active),
                MESH_FLOW_RULESET_OK);
   apply_snapshot(&first, 20u);
   apply_snapshot(&replay, 20u);
@@ -97,16 +97,16 @@ static void test_segmented_snapshot_replays_atomically(void) {
   query.ip_proto = 6u;
   query.has_ports = 1u;
   query.dst_port = 8015u;
-  check_int_eq(mesh_flow_ruleset_evaluate_v1(&first_active, &query,
+  check_equal(mesh_flow_ruleset_evaluate_v1(&first_active, &query,
                                              &first_decision),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_evaluate_v1(&replay_active, &query,
+  check_equal(mesh_flow_ruleset_evaluate_v1(&replay_active, &query,
                                              &replay_decision),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(first_decision.action, MESH_FLOW_ACTION_ALLOW);
-  check_uint_eq(first_decision.rule_id, 115u);
-  check_uint_eq(first_decision.applied_index, 23u);
-  check_mem_eq(&first_decision, &replay_decision, sizeof(first_decision));
+  check_equal(first_decision.action, MESH_FLOW_ACTION_ALLOW);
+  check_equal(first_decision.rule_id, 115u);
+  check_equal(first_decision.applied_index, 23u);
+  check_equal(&first_decision, &replay_decision, sizeof(first_decision));
 
   mesh_flow_ruleset_raft_store_destroy_v1(&replay);
   mesh_flow_ruleset_raft_store_destroy_v1(&first);
@@ -123,10 +123,10 @@ static void test_out_of_order_chunk_does_not_publish(void) {
 
   memset(&active, 0, sizeof(active));
   memset(&store, 0, sizeof(store));
-  check_int_eq(mesh_flow_ruleset_init_v1(&active, 2u,
+  check_equal(mesh_flow_ruleset_init_v1(&active, 2u,
                                          MESH_FLOW_ACTION_DENY),
                MESH_FLOW_RULESET_OK);
-  check_int_eq(mesh_flow_ruleset_raft_store_init_v1(&store, &active),
+  check_equal(mesh_flow_ruleset_raft_store_init_v1(&store, &active),
                MESH_FLOW_RULESET_OK);
   memset(&command, 0, sizeof(command));
   command.operation = MESH_FLOW_RULESET_RAFT_BEGIN;
@@ -142,11 +142,11 @@ static void test_out_of_order_chunk_does_not_publish(void) {
   command.rule_offset = 1u;
   command.rule_count = 1u;
   command.rules[0] = make_rule(9u, 443u);
-  check_int_eq(mesh_flow_ruleset_raft_encode_v1(
+  check_equal(mesh_flow_ruleset_raft_encode_v1(
                    &command, bytes, sizeof(bytes), &size),
                MESH_FLOW_RULESET_INVALID_ARG);
-  check_uint_eq(active.applied_index, 0u);
-  check_uint_eq(active.rule_count, 0u);
+  check_equal(active.applied_index, 0u);
+  check_equal(active.rule_count, 0u);
 
   mesh_flow_ruleset_raft_store_destroy_v1(&store);
   mesh_flow_ruleset_destroy_v1(&active);

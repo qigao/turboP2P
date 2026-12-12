@@ -83,7 +83,7 @@ static size_t encode_frame(const mesh_stream_receiver_config_v1_t *config, uint8
   input.metadata_len = metadata_len;
   input.payload = payload;
   input.payload_len = payload_len;
-  check_int_eq(mesh_stream_frame_encode(&input, config->max_frame_size, output, output_capacity,
+  check_equal(mesh_stream_frame_encode(&input, config->max_frame_size, output, output_capacity,
                                         &output_len),
                MESH_STREAM_CODEC_OK);
   return output_len;
@@ -99,10 +99,10 @@ prepare_frame(const mesh_stream_receiver_session_v1_t *session, const uint8_t *f
       session, frame, frame_len, event, preparation, &consumed, &required);
 
   if (result == MESH_STREAM_SESSION_OK) {
-    check_size_eq(consumed, frame_len);
-    check_size_eq(required, frame_len);
+    check_equal(consumed, frame_len);
+    check_equal(required, frame_len);
   } else {
-    check_size_eq(consumed, 0u);
+    check_equal(consumed, 0u);
   }
   return result;
 }
@@ -119,27 +119,27 @@ static void open_and_accept(mesh_stream_receiver_session_v1_t *session,
   size_t frame_len = encode_frame(config, MESH_STREAM_FRAME_OPEN, 0u, 0u, 0u, metadata,
                                   metadata_len, NULL, 0u, frame, sizeof(frame));
 
-  check_int_eq(mesh_stream_receiver_init_v1(session, config), MESH_STREAM_SESSION_OK);
-  check_int_eq(prepare_frame(session, frame, frame_len, &event, &receive_preparation),
+  check_equal(mesh_stream_receiver_init_v1(session, config), MESH_STREAM_SESSION_OK);
+  check_equal(prepare_frame(session, frame, frame_len, &event, &receive_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(session->state, MESH_STREAM_SESSION_AWAIT_OPEN);
-  check_int_eq(event.open.stream_class, MESH_STREAM_CLASS_MEDIA);
-  check_int_eq(event.open.total_size_known, 1);
-  check_hex64_eq(event.open.total_size, total_size);
-  check_str_eq(event.open.content_type, "video/h264");
-  check_int_eq(mesh_stream_receiver_commit_v1(session, &receive_preparation),
+  check_equal(session->state, MESH_STREAM_SESSION_AWAIT_OPEN);
+  check_equal(event.open.stream_class, MESH_STREAM_CLASS_MEDIA);
+  check_equal(event.open.total_size_known, 1);
+  check_equal(event.open.total_size, total_size);
+  check_equal(event.open.content_type, "video/h264");
+  check_equal(mesh_stream_receiver_commit_v1(session, &receive_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(session->state, MESH_STREAM_SESSION_AWAIT_ACCEPT_SEND);
+  check_equal(session->state, MESH_STREAM_SESSION_AWAIT_ACCEPT_SEND);
 
-  check_int_eq(mesh_stream_receiver_prepare_accept_v1(session, &control_preparation),
+  check_equal(mesh_stream_receiver_prepare_accept_v1(session, &control_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(control_preparation.frame.type, MESH_STREAM_FRAME_ACCEPT);
-  check_hex64_eq(control_preparation.frame.sequence, 0u);
-  check_hex64_eq(control_preparation.frame.offset, session->receive_limit);
-  check_int_eq(session->state, MESH_STREAM_SESSION_AWAIT_ACCEPT_SEND);
-  check_int_eq(mesh_stream_receiver_commit_control_v1(session, &control_preparation),
+  check_equal(control_preparation.frame.type, MESH_STREAM_FRAME_ACCEPT);
+  check_equal(control_preparation.frame.sequence, 0u);
+  check_equal(control_preparation.frame.offset, session->receive_limit);
+  check_equal(session->state, MESH_STREAM_SESSION_AWAIT_ACCEPT_SEND);
+  check_equal(mesh_stream_receiver_commit_control_v1(session, &control_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(session->state, MESH_STREAM_SESSION_ACTIVE);
+  check_equal(session->state, MESH_STREAM_SESSION_ACTIVE);
 }
 
 static void test_runs_authorized_stream_with_absolute_credit(void) {
@@ -154,45 +154,46 @@ static void test_runs_authorized_stream_with_absolute_credit(void) {
   open_and_accept(&session, &config, 12u);
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_DATA, 0u, 1u, 0u, NULL, 0u, TEST_PAYLOAD,
                            sizeof(TEST_PAYLOAD), frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &receive_preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &receive_preparation),
                MESH_STREAM_SESSION_OK);
-  check_ptr_eq(event.frame.payload, frame + MESH_STREAM_FIXED_HEADER_SIZE);
-  check_size_eq(event.frame.payload_len, sizeof(TEST_PAYLOAD));
-  check_hex64_eq(session.committed_offset, 0u);
-  check_int_eq(mesh_stream_receiver_commit_v1(&session, &receive_preparation),
+  check_equal((const void *)event.frame.payload,
+              (const void *)(frame + MESH_STREAM_FIXED_HEADER_SIZE));
+  check_equal(event.frame.payload_len, sizeof(TEST_PAYLOAD));
+  check_equal(session.committed_offset, 0u);
+  check_equal(mesh_stream_receiver_commit_v1(&session, &receive_preparation),
                MESH_STREAM_SESSION_OK);
-  check_hex64_eq(session.committed_offset, 6u);
+  check_equal(session.committed_offset, 6u);
 
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_DATA, MESH_STREAM_FLAG_END_STREAM, 2u, 6u,
                            NULL, 0u, TEST_PAYLOAD, sizeof(TEST_PAYLOAD), frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &receive_preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &receive_preparation),
                MESH_STREAM_SESSION_FLOW_CONTROL);
-  check_hex64_eq(session.committed_offset, 6u);
+  check_equal(session.committed_offset, 6u);
 
-  check_int_eq(mesh_stream_receiver_prepare_window_v1(&session, 4u, &control_preparation),
+  check_equal(mesh_stream_receiver_prepare_window_v1(&session, 4u, &control_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(control_preparation.frame.type, MESH_STREAM_FRAME_WINDOW_UPDATE);
-  check_hex64_eq(control_preparation.frame.sequence, 1u);
-  check_hex64_eq(control_preparation.frame.offset, 12u);
-  check_hex64_eq(session.receive_limit, 8u);
-  check_int_eq(mesh_stream_receiver_commit_control_v1(&session, &control_preparation),
+  check_equal(control_preparation.frame.type, MESH_STREAM_FRAME_WINDOW_UPDATE);
+  check_equal(control_preparation.frame.sequence, 1u);
+  check_equal(control_preparation.frame.offset, 12u);
+  check_equal(session.receive_limit, 8u);
+  check_equal(mesh_stream_receiver_commit_control_v1(&session, &control_preparation),
                MESH_STREAM_SESSION_OK);
-  check_hex64_eq(session.receive_limit, 12u);
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &receive_preparation),
+  check_equal(session.receive_limit, 12u);
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &receive_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(mesh_stream_receiver_commit_v1(&session, &receive_preparation),
+  check_equal(mesh_stream_receiver_commit_v1(&session, &receive_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(session.state, MESH_STREAM_SESSION_END_RECEIVED);
-  check_hex64_eq(session.committed_offset, 12u);
+  check_equal(session.state, MESH_STREAM_SESSION_END_RECEIVED);
+  check_equal(session.committed_offset, 12u);
 
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_CLOSE, 0u, 3u, 12u, REASON_NORMAL,
                            sizeof(REASON_NORMAL), NULL, 0u, frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &receive_preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &receive_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(event.reason_code, 0);
-  check_int_eq(mesh_stream_receiver_commit_v1(&session, &receive_preparation),
+  check_equal(event.reason_code, 0);
+  check_equal(mesh_stream_receiver_commit_v1(&session, &receive_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(session.state, MESH_STREAM_SESSION_CLOSED);
+  check_equal(session.state, MESH_STREAM_SESSION_CLOSED);
 }
 
 static void test_rejects_binding_order_and_stale_commit(void) {
@@ -207,19 +208,19 @@ static void test_rejects_binding_order_and_stale_commit(void) {
   open_and_accept(&session, &config, 12u);
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_DATA, 0u, 2u, 0u, NULL, 0u, TEST_PAYLOAD,
                            sizeof(TEST_PAYLOAD), frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &first),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &first),
                MESH_STREAM_SESSION_OUT_OF_ORDER);
 
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_DATA, 0u, 1u, 0u, NULL, 0u, TEST_PAYLOAD,
                            sizeof(TEST_PAYLOAD), frame, sizeof(frame));
   frame[8] ^= 0x01u;
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &first),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &first),
                MESH_STREAM_SESSION_BINDING_MISMATCH);
   frame[8] ^= 0x01u;
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &first), MESH_STREAM_SESSION_OK);
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &second), MESH_STREAM_SESSION_OK);
-  check_int_eq(mesh_stream_receiver_commit_v1(&session, &first), MESH_STREAM_SESSION_OK);
-  check_int_eq(mesh_stream_receiver_commit_v1(&session, &second),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &first), MESH_STREAM_SESSION_OK);
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &second), MESH_STREAM_SESSION_OK);
+  check_equal(mesh_stream_receiver_commit_v1(&session, &first), MESH_STREAM_SESSION_OK);
+  check_equal(mesh_stream_receiver_commit_v1(&session, &second),
                MESH_STREAM_SESSION_STALE_PREPARATION);
 }
 
@@ -233,26 +234,26 @@ static void test_rejects_unauthorized_and_unbounded_open(void) {
   size_t metadata_len = 0u;
   size_t frame_len = 0u;
 
-  check_int_eq(mesh_stream_receiver_init_v1(&session, &config), MESH_STREAM_SESSION_OK);
+  check_equal(mesh_stream_receiver_init_v1(&session, &config), MESH_STREAM_SESSION_OK);
   metadata_len = make_open_metadata(metadata, MESH_STREAM_CLASS_DIAGNOSTIC, 12u, NULL);
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_OPEN, 0u, 0u, 0u, metadata, metadata_len,
                            NULL, 0u, frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &preparation),
                MESH_STREAM_SESSION_UNAUTHORIZED);
 
   metadata_len = make_open_metadata(metadata, MESH_STREAM_CLASS_MEDIA, UINT64_MAX, NULL);
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_OPEN, 0u, 0u, 0u, metadata, metadata_len,
                            NULL, 0u, frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &preparation),
                MESH_STREAM_SESSION_UNAUTHORIZED);
 
   metadata_len =
       make_open_metadata(metadata, MESH_STREAM_CLASS_MEDIA, config.max_total_size + 1u, NULL);
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_OPEN, 0u, 0u, 0u, metadata, metadata_len,
                            NULL, 0u, frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &preparation),
                MESH_STREAM_SESSION_RESOURCE_EXHAUSTED);
-  check_int_eq(session.state, MESH_STREAM_SESSION_AWAIT_OPEN);
+  check_equal(session.state, MESH_STREAM_SESSION_AWAIT_OPEN);
 }
 
 static void test_cancel_is_terminal_and_reason_is_strict(void) {
@@ -266,16 +267,16 @@ static void test_cancel_is_terminal_and_reason_is_strict(void) {
   open_and_accept(&session, &config, 12u);
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_CANCEL, 0u, 1u, 0u, NULL, 0u, NULL, 0u, frame,
                            sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &preparation),
                MESH_STREAM_SESSION_INVALID_SCHEMA);
 
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_CANCEL, 0u, 1u, 0u, REASON_NORMAL,
                            sizeof(REASON_NORMAL), NULL, 0u, frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(mesh_stream_receiver_commit_v1(&session, &preparation), MESH_STREAM_SESSION_OK);
-  check_int_eq(session.state, MESH_STREAM_SESSION_CANCELLED);
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &preparation),
+  check_equal(mesh_stream_receiver_commit_v1(&session, &preparation), MESH_STREAM_SESSION_OK);
+  check_equal(session.state, MESH_STREAM_SESSION_CANCELLED);
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &preparation),
                MESH_STREAM_SESSION_INVALID_STATE);
 }
 
@@ -292,14 +293,14 @@ static void test_reports_fragment_requirement_without_state_change(void) {
   size_t consumed = 99u;
   size_t required = 99u;
 
-  check_int_eq(mesh_stream_receiver_init_v1(&session, &config), MESH_STREAM_SESSION_OK);
-  check_int_eq(mesh_stream_receiver_prepare_v1(&session, frame, frame_len - 1u, &event,
+  check_equal(mesh_stream_receiver_init_v1(&session, &config), MESH_STREAM_SESSION_OK);
+  check_equal(mesh_stream_receiver_prepare_v1(&session, frame, frame_len - 1u, &event,
                                                &preparation, &consumed, &required),
                MESH_STREAM_SESSION_NEED_MORE);
-  check_size_eq(consumed, 0u);
-  check_size_eq(required, frame_len);
-  check_int_eq(session.state, MESH_STREAM_SESSION_AWAIT_OPEN);
-  check_hex64_eq(session.generation, 0u);
+  check_equal(consumed, 0u);
+  check_equal(required, frame_len);
+  check_equal(session.state, MESH_STREAM_SESSION_AWAIT_OPEN);
+  check_equal(session.generation, 0u);
 }
 
 static void test_control_credit_is_bounded_and_transactional(void) {
@@ -309,17 +310,17 @@ static void test_control_credit_is_bounded_and_transactional(void) {
   mesh_stream_control_preparation_v1_t second;
 
   open_and_accept(&session, &config, 100u);
-  check_int_eq(mesh_stream_receiver_prepare_window_v1(&session, 9u, &first),
+  check_equal(mesh_stream_receiver_prepare_window_v1(&session, 9u, &first),
                MESH_STREAM_SESSION_FLOW_CONTROL);
-  check_hex64_eq(session.receive_limit, 8u);
-  check_int_eq(mesh_stream_receiver_prepare_window_v1(&session, 8u, &first),
+  check_equal(session.receive_limit, 8u);
+  check_equal(mesh_stream_receiver_prepare_window_v1(&session, 8u, &first),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(mesh_stream_receiver_prepare_window_v1(&session, 8u, &second),
+  check_equal(mesh_stream_receiver_prepare_window_v1(&session, 8u, &second),
                MESH_STREAM_SESSION_OK);
-  check_hex64_eq(session.receive_limit, 8u);
-  check_int_eq(mesh_stream_receiver_commit_control_v1(&session, &first), MESH_STREAM_SESSION_OK);
-  check_hex64_eq(session.receive_limit, 16u);
-  check_int_eq(mesh_stream_receiver_commit_control_v1(&session, &second),
+  check_equal(session.receive_limit, 8u);
+  check_equal(mesh_stream_receiver_commit_control_v1(&session, &first), MESH_STREAM_SESSION_OK);
+  check_equal(session.receive_limit, 16u);
+  check_equal(mesh_stream_receiver_commit_control_v1(&session, &second),
                MESH_STREAM_SESSION_STALE_PREPARATION);
 }
 
@@ -336,20 +337,20 @@ static void test_unknown_size_requires_explicit_local_policy(void) {
 
   config.allow_unknown_total_size = 1u;
   config.max_total_size = 12u;
-  check_int_eq(mesh_stream_receiver_init_v1(&session, &config), MESH_STREAM_SESSION_OK);
+  check_equal(mesh_stream_receiver_init_v1(&session, &config), MESH_STREAM_SESSION_OK);
   metadata_len = make_open_metadata(metadata, MESH_STREAM_CLASS_BLOB, UINT64_MAX, NULL);
   frame_len = encode_frame(&config, MESH_STREAM_FRAME_OPEN, 0u, 0u, 0u, metadata, metadata_len,
                            NULL, 0u, frame, sizeof(frame));
-  check_int_eq(prepare_frame(&session, frame, frame_len, &event, &preparation),
+  check_equal(prepare_frame(&session, frame, frame_len, &event, &preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(event.open.total_size_known, 0);
-  check_int_eq(mesh_stream_receiver_commit_v1(&session, &preparation), MESH_STREAM_SESSION_OK);
-  check_hex64_eq(session.receive_limit, config.initial_receive_window);
-  check_int_eq(mesh_stream_receiver_prepare_accept_v1(&session, &control_preparation),
+  check_equal(event.open.total_size_known, 0);
+  check_equal(mesh_stream_receiver_commit_v1(&session, &preparation), MESH_STREAM_SESSION_OK);
+  check_equal(session.receive_limit, config.initial_receive_window);
+  check_equal(mesh_stream_receiver_prepare_accept_v1(&session, &control_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(mesh_stream_receiver_commit_control_v1(&session, &control_preparation),
+  check_equal(mesh_stream_receiver_commit_control_v1(&session, &control_preparation),
                MESH_STREAM_SESSION_OK);
-  check_int_eq(mesh_stream_receiver_prepare_window_v1(
+  check_equal(mesh_stream_receiver_prepare_window_v1(
                    &session, config.max_total_size - config.initial_receive_window + 1u,
                    &control_preparation),
                MESH_STREAM_SESSION_RESOURCE_EXHAUSTED);

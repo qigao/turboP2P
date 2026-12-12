@@ -336,24 +336,24 @@ static void test_ice_runtime_lifecycle(void) {
         return;
     }
 
-    check_int_eq(mesh_ice_setup(mesh, &ice_config), MESH_OK);
-    check_int_eq(mesh_ice_enable(mesh), MESH_OK);
-    check_int_eq(mesh_ice_enable(mesh), MESH_OK);
-    check_int_eq(mesh_get_diag_info(mesh, &diagnostics), MESH_OK);
-    check_int_eq(diagnostics.ice_enabled, 1);
-    check_int_eq(mesh_ice_setup(mesh, &ice_config), MESH_ERR_BUSY);
+    check_equal(mesh_ice_setup(mesh, &ice_config), MESH_OK);
+    check_equal(mesh_ice_enable(mesh), MESH_OK);
+    check_equal(mesh_ice_enable(mesh), MESH_OK);
+    check_equal(mesh_get_diag_info(mesh, &diagnostics), MESH_OK);
+    check_equal(diagnostics.ice_enabled, 1);
+    check_equal(mesh_ice_setup(mesh, &ice_config), MESH_ERR_BUSY);
 
-    check_int_eq(mesh_ice_disable(mesh), MESH_OK);
-    check_int_eq(mesh_ice_disable(mesh), MESH_OK);
-    check_int_eq(mesh_get_diag_info(mesh, &diagnostics), MESH_OK);
-    check_int_eq(diagnostics.ice_enabled, 0);
+    check_equal(mesh_ice_disable(mesh), MESH_OK);
+    check_equal(mesh_ice_disable(mesh), MESH_OK);
+    check_equal(mesh_get_diag_info(mesh, &diagnostics), MESH_OK);
+    check_equal(diagnostics.ice_enabled, 0);
 
     ice_config.stun_servers = NULL;
     ice_config.stun_server_count = 0;
     ice_config.allow_loopback = 1;
-    check_int_eq(mesh_ice_setup(mesh, &ice_config), MESH_OK);
-    check_int_eq(mesh_ice_enable(mesh), MESH_OK);
-    check_int_eq(mesh_ice_disable(mesh), MESH_OK);
+    check_equal(mesh_ice_setup(mesh, &ice_config), MESH_OK);
+    check_equal(mesh_ice_enable(mesh), MESH_OK);
+    check_equal(mesh_ice_disable(mesh), MESH_OK);
 
     mesh_destroy(mesh);
 }
@@ -423,10 +423,10 @@ static void test_ice_signaling_two_nodes(void) {
     }
     check(peers_ready);
     if (peers_ready) {
-        check_int_eq(mesh_ice_setup(node1, &ice_config), MESH_OK);
-        check_int_eq(mesh_ice_setup(node2, &ice_config), MESH_OK);
-        check_int_eq(mesh_ice_enable(node1), MESH_OK);
-        check_int_eq(mesh_ice_enable(node2), MESH_OK);
+        check_equal(mesh_ice_setup(node1, &ice_config), MESH_OK);
+        check_equal(mesh_ice_setup(node2, &ice_config), MESH_OK);
+        check_equal(mesh_ice_enable(node1), MESH_OK);
+        check_equal(mesh_ice_enable(node2), MESH_OK);
     }
 
     memset(&progress, 0, sizeof(progress));
@@ -517,10 +517,10 @@ static void test_ice_signaling_two_nodes(void) {
                progress.diag2.last_ice_selected_remote_endpoint);
     }
 
-    check_int_eq(1, progress.diag1.ice_enabled);
-    check_int_eq(1, progress.diag2.ice_enabled);
-    check_int_eq(1, progress.diag1.ice_peer_count);
-    check_int_eq(1, progress.diag2.ice_peer_count);
+    check_equal(1, progress.diag1.ice_enabled);
+    check_equal(1, progress.diag2.ice_enabled);
+    check_equal(1, progress.diag1.ice_peer_count);
+    check_equal(1, progress.diag2.ice_peer_count);
     check(progress.auth_seen);
     check(progress.candidate_seen);
     check(progress.eoc_seen);
@@ -535,8 +535,8 @@ static void test_ice_signaling_two_nodes(void) {
           progress.diag1.ice_last_check_remote_candidate_count);
     check(progress.diag2.ice_candidate_messages_rx >=
           progress.diag2.ice_last_check_remote_candidate_count);
-    check_int_eq(1, (int)progress.diag1.peer_connect_events);
-    check_int_eq(1, (int)progress.diag2.peer_connect_events);
+    check_equal(1, (int)progress.diag1.peer_connect_events);
+    check_equal(1, (int)progress.diag2.peer_connect_events);
     check(packet_sent);
     check(packet_delivered);
 }
@@ -698,10 +698,10 @@ static void test_routed_ice_fails_closed_without_end_to_end_identity(void) {
     check_false(direct_packet_delivered);
     check_false(leader_peer_found);
     check_false(relay_bytes_stayed_zero);
-    check_uint_eq(0, diag2.ice_auth_messages_tx);
-    check_uint_eq(0, diag2.ice_candidate_messages_tx);
-    check_uint_eq(0, diag3.ice_auth_messages_rx);
-    check_uint_eq(0, diag3.ice_candidate_messages_rx);
+    check_equal(0, diag2.ice_auth_messages_tx);
+    check_equal(0, diag2.ice_candidate_messages_tx);
+    check_equal(0, diag3.ice_auth_messages_rx);
+    check_equal(0, diag3.ice_candidate_messages_rx);
 }
 
 static void test_direct_path_preferred_over_relay(void) {
@@ -923,9 +923,9 @@ static void test_direct_path_preferred_over_relay(void) {
     check(trace_destination_found);
     check(trace_authenticated_metric_found);
     check_false(trace_page.gap_detected);
-    check_str_eq("127.0.0.1:20703", direct_peer_before.real_ip);
+    check_equal("127.0.0.1:20703", direct_peer_before.real_ip);
     check(direct_peer_before.is_connected);
-    check_str_eq("10.42.7.1", route_info.next_hop_virtual_ip);
+    check_equal("10.42.7.1", route_info.next_hop_virtual_ip);
 }
 
 static void test_pinned_route_overrides_direct_path(void) {
@@ -1103,9 +1103,9 @@ static void test_pinned_route_overrides_direct_path(void) {
     check(direct_ready);
     check(rule_count_ok);
     check(rule_info_ok);
-    check_str_eq("10.42.11.3/32", rule_info.dest_cidr);
-    check_str_eq("10.42.11.1", rule_info.next_hop_virtual_ip);
-    check_uint_eq(MESH_ROUTE_RULE_PINNED, rule_info.flags);
+    check_equal("10.42.11.3/32", rule_info.dest_cidr);
+    check_equal("10.42.11.1", rule_info.next_hop_virtual_ip);
+    check_equal(MESH_ROUTE_RULE_PINNED, rule_info.flags);
     check(pinned_send_ok);
     check(pinned_packet_delivered);
     check(leader_peer_found);
@@ -1115,7 +1115,7 @@ static void test_pinned_route_overrides_direct_path(void) {
     check(leader_stopped);
     check(direct_still_ready);
     check(pinned_fail_no_fallback);
-    check_int_eq(0, node3_packets.packet_received_count);
+    check_equal(0, node3_packets.packet_received_count);
 }
 
 static void test_non_mesh_pinned_route_requires_explicit_egress_role(void) {
@@ -1144,15 +1144,15 @@ static void test_non_mesh_pinned_route_requires_explicit_egress_role(void) {
 
     node = mesh_create(&cfg);
     check_not_null(node);
-    check_int_eq(1, mesh_get_route_rule_count(node));
-    check_int_eq(MESH_OK, mesh_get_route_rule_info(node, 0, &rule_info));
-    check_str_eq("0.0.0.0/0", rule_info.dest_cidr);
-    check_str_eq("10.42.12.1", rule_info.next_hop_virtual_ip);
+    check_equal(1, mesh_get_route_rule_count(node));
+    check_equal(MESH_OK, mesh_get_route_rule_info(node, 0, &rule_info));
+    check_equal("0.0.0.0/0", rule_info.dest_cidr);
+    check_equal("10.42.12.1", rule_info.next_hop_virtual_ip);
 
     send_ret = mesh_send_packet(node, packet, sizeof(packet));
-    check_int_eq(MESH_ERR_NOT_FOUND, send_ret);
-    check_int_eq(MESH_OK, mesh_get_stats(node, &stats));
-    check_int_eq(0, (int)stats.packets_tx);
+    check_equal(MESH_ERR_NOT_FOUND, send_ret);
+    check_equal(MESH_OK, mesh_get_stats(node, &stats));
+    check_equal(0, (int)stats.packets_tx);
 
     mesh_destroy(node);
 }
@@ -1438,8 +1438,8 @@ static void test_peer_admission_allowlist(void) {
     check(leader_only_has_allowed_peer);
     check(denied_connect_blocked);
     check(denied_send_blocked);
-    check_str_eq("10.42.14.2", leader_peer_info.virtual_ip);
-    check_str_eq("10.42.14.1", node2_peer_info.virtual_ip);
+    check_equal("10.42.14.2", leader_peer_info.virtual_ip);
+    check_equal("10.42.14.1", node2_peer_info.virtual_ip);
 }
 
 static void test_peer_admission_blocks_learned_routes(void) {
@@ -1568,10 +1568,10 @@ static void test_peer_admission_blocks_learned_routes(void) {
     check(node2_node3_connected);
     check(learned_route_blocked);
     check(denied_send_blocked);
-    check_str_eq("10.42.15.2", leader_node2_info.virtual_ip);
-    check_str_eq("10.42.15.1", node2_leader_info.virtual_ip);
-    check_str_eq("10.42.15.3", node2_node3_info.virtual_ip);
-    check_str_eq("10.42.15.2", node3_node2_info.virtual_ip);
+    check_equal("10.42.15.2", leader_node2_info.virtual_ip);
+    check_equal("10.42.15.1", node2_leader_info.virtual_ip);
+    check_equal("10.42.15.3", node2_node3_info.virtual_ip);
+    check_equal("10.42.15.2", node3_node2_info.virtual_ip);
 }
 
 static void test_peer_admission_rejects_duplicate_virtual_ip(void) {
@@ -1698,9 +1698,9 @@ static void test_peer_admission_rejects_duplicate_virtual_ip(void) {
     check(existing_peer_retained);
     check(leader_kept_single_peer);
     check(duplicate_rejected);
-    check_str_eq("10.42.16.2", leader_peer_before.virtual_ip);
-    check_str_eq("10.42.16.2", leader_peer_after.virtual_ip);
-    check_str_eq("10.42.16.1", node2_peer_info.virtual_ip);
+    check_equal("10.42.16.2", leader_peer_before.virtual_ip);
+    check_equal("10.42.16.2", leader_peer_after.virtual_ip);
+    check_equal("10.42.16.1", node2_peer_info.virtual_ip);
 }
 
 static void test_peer_admission_identity_allowlist(void) {
@@ -1834,18 +1834,18 @@ static void test_peer_admission_identity_allowlist(void) {
     check(allowed_connected);
     check(denied_rejected);
     check(leader_only_has_allowed_peer);
-    check_str_eq("10.42.18.2", leader_peer_info.virtual_ip);
-    check_str_eq("10.42.18.1", node2_peer_info.virtual_ip);
-    check_str_eq(node2_id, leader_peer_info.node_id);
-    check_str_eq(leader_id, node2_peer_info.node_id);
-    check_uint_eq(MESH_PROTOCOL_MAJOR, leader_peer_info.protocol_major);
-    check_uint_eq(MESH_PROTOCOL_MINOR, leader_peer_info.protocol_minor);
-    check_uint_eq(MESH_CAP_LOCAL_DEFAULT, leader_peer_info.capabilities);
-    check_uint_eq(MESH_CAP_LOCAL_DEFAULT, leader_peer_info.negotiated_capabilities);
-    check_uint_eq(MESH_PROTOCOL_MAJOR, node2_peer_info.protocol_major);
-    check_uint_eq(MESH_PROTOCOL_MINOR, node2_peer_info.protocol_minor);
-    check_uint_eq(MESH_CAP_LOCAL_DEFAULT, node2_peer_info.capabilities);
-    check_uint_eq(MESH_CAP_LOCAL_DEFAULT, node2_peer_info.negotiated_capabilities);
+    check_equal("10.42.18.2", leader_peer_info.virtual_ip);
+    check_equal("10.42.18.1", node2_peer_info.virtual_ip);
+    check_equal(node2_id, leader_peer_info.node_id);
+    check_equal(leader_id, node2_peer_info.node_id);
+    check_equal(MESH_PROTOCOL_MAJOR, leader_peer_info.protocol_major);
+    check_equal(MESH_PROTOCOL_MINOR, leader_peer_info.protocol_minor);
+    check_equal(MESH_CAP_LOCAL_DEFAULT, leader_peer_info.capabilities);
+    check_equal(MESH_CAP_LOCAL_DEFAULT, leader_peer_info.negotiated_capabilities);
+    check_equal(MESH_PROTOCOL_MAJOR, node2_peer_info.protocol_major);
+    check_equal(MESH_PROTOCOL_MINOR, node2_peer_info.protocol_minor);
+    check_equal(MESH_CAP_LOCAL_DEFAULT, node2_peer_info.capabilities);
+    check_equal(MESH_CAP_LOCAL_DEFAULT, node2_peer_info.negotiated_capabilities);
 }
 
 static void test_peer_admission_protocol_major(void) {
@@ -2171,8 +2171,8 @@ static void test_mesh_identity_secret_config_validation(void) {
 
     mesh = mesh_create(&cfg);
     check_not_null(mesh);
-    check_int_eq(MESH_OK, mesh_get_node_id(mesh, node_id, sizeof(node_id)));
-    check_str_eq(expected_node_id, node_id);
+    check_equal(MESH_OK, mesh_get_node_id(mesh, node_id, sizeof(node_id)));
+    check_equal(expected_node_id, node_id);
     mesh_destroy(mesh);
 
     cfg.identity_secret_hex = "not-a-64-byte-hex-secret";
@@ -2284,31 +2284,31 @@ static void test_magic_dns_static_records(void) {
 
     mesh = mesh_create(&cfg);
     check_not_null(mesh);
-    check_int_eq(3, mesh_get_magic_dns_count(mesh));
-    check_int_eq(MESH_OK, mesh_get_magic_dns_info(mesh, 0, &info));
-    check_str_eq("router", info.name);
-    check_str_eq("10.42.20.1", info.virtual_ip);
-    check_int_eq(MESH_ERR_INVALID_ARG, mesh_get_magic_dns_info(mesh, 3, &info));
+    check_equal(3, mesh_get_magic_dns_count(mesh));
+    check_equal(MESH_OK, mesh_get_magic_dns_info(mesh, 0, &info));
+    check_equal("router", info.name);
+    check_equal("10.42.20.1", info.virtual_ip);
+    check_equal(MESH_ERR_INVALID_ARG, mesh_get_magic_dns_info(mesh, 3, &info));
 
-    check_int_eq(MESH_OK, mesh_resolve_magic_dns(mesh, "router", resolved_ip, sizeof(resolved_ip)));
-    check_str_eq("10.42.20.1", resolved_ip);
-    check_int_eq(MESH_OK,
+    check_equal(MESH_OK, mesh_resolve_magic_dns(mesh, "router", resolved_ip, sizeof(resolved_ip)));
+    check_equal("10.42.20.1", resolved_ip);
+    check_equal(MESH_OK,
                  mesh_resolve_magic_dns(mesh, "LAPTOP.mesh.test.", resolved_ip, sizeof(resolved_ip)));
-    check_str_eq("10.42.20.2", resolved_ip);
-    check_int_eq(MESH_OK, mesh_resolve_magic_dns(mesh, "db", resolved_ip, sizeof(resolved_ip)));
-    check_str_eq("10.42.20.3", resolved_ip);
-    check_int_eq(MESH_ERR_NOT_FOUND,
+    check_equal("10.42.20.2", resolved_ip);
+    check_equal(MESH_OK, mesh_resolve_magic_dns(mesh, "db", resolved_ip, sizeof(resolved_ip)));
+    check_equal("10.42.20.3", resolved_ip);
+    check_equal(MESH_ERR_NOT_FOUND,
                  mesh_resolve_magic_dns(mesh, "missing", resolved_ip, sizeof(resolved_ip)));
-    check_int_eq(MESH_ERR_INVALID_ARG,
+    check_equal(MESH_ERR_INVALID_ARG,
                  mesh_resolve_magic_dns(mesh, "bad_name", resolved_ip, sizeof(resolved_ip)));
 
-    check_int_eq(MESH_OK,
+    check_equal(MESH_OK,
                  mesh_reverse_magic_dns(mesh, "10.42.20.2", resolved_name, sizeof(resolved_name)));
-    check_str_eq("laptop.mesh.test", resolved_name);
-    check_int_eq(MESH_OK,
+    check_equal("laptop.mesh.test", resolved_name);
+    check_equal(MESH_OK,
                  mesh_reverse_magic_dns(mesh, "10.42.20.3", resolved_name, sizeof(resolved_name)));
-    check_str_eq("db.mesh.test", resolved_name);
-    check_int_eq(MESH_ERR_NOT_FOUND,
+    check_equal("db.mesh.test", resolved_name);
+    check_equal(MESH_ERR_NOT_FOUND,
                  mesh_reverse_magic_dns(mesh, "10.42.20.99", resolved_name, sizeof(resolved_name)));
     mesh_destroy(mesh);
 
@@ -2354,10 +2354,10 @@ static void test_path_metric_recommends_lower_bounded_cost(void) {
                                  MESH_PATH_METRIC_KIND_DIRECT, 0);
 
     check_true(observation.recommended_available);
-    check_int_eq(observation.recommended_kind, MESH_PATH_METRIC_KIND_LEARNED);
+    check_equal(observation.recommended_kind, MESH_PATH_METRIC_KIND_LEARNED);
     check_true(observation.differs);
-    check_uint_eq(observation.current_cost, 1140);
-    check_uint_eq(observation.recommended_cost, 688);
+    check_equal(observation.current_cost, 1140);
+    check_equal(observation.recommended_cost, 688);
 }
 
 static void test_path_metric_penalizes_unknown_measurements(void) {
@@ -2391,7 +2391,7 @@ static void test_path_metric_penalizes_unknown_measurements(void) {
         mesh_path_metric_observe(candidates, 2,
                                  MESH_PATH_METRIC_KIND_DIRECT, 0);
 
-    check_int_eq(observation.recommended_kind, MESH_PATH_METRIC_KIND_LEARNED);
+    check_equal(observation.recommended_kind, MESH_PATH_METRIC_KIND_LEARNED);
     check_true(observation.recommended_cost < observation.current_cost);
     check_true(observation.differs);
 }
@@ -2422,12 +2422,12 @@ static void test_path_metric_distinguishes_learned_next_hop_identity(void) {
     mesh_path_metric_observation_t observation = mesh_path_metric_observe(
         candidates, 2, MESH_PATH_METRIC_KIND_LEARNED, 0x0A2A0102u);
 
-    check_int_eq(observation.current_kind, MESH_PATH_METRIC_KIND_LEARNED);
-    check_uint_eq(observation.current_identity, 0x0A2A0102u);
-    check_int_eq(observation.recommended_kind, MESH_PATH_METRIC_KIND_LEARNED);
-    check_uint_eq(observation.recommended_identity, 0x0A2A0103u);
-    check_uint_eq(observation.current_cost, 1440);
-    check_uint_eq(observation.recommended_cost, 688);
+    check_equal(observation.current_kind, MESH_PATH_METRIC_KIND_LEARNED);
+    check_equal(observation.current_identity, 0x0A2A0102u);
+    check_equal(observation.recommended_kind, MESH_PATH_METRIC_KIND_LEARNED);
+    check_equal(observation.recommended_identity, 0x0A2A0103u);
+    check_equal(observation.current_cost, 1440);
+    check_equal(observation.recommended_cost, 688);
     check_true(observation.differs);
 }
 
@@ -2458,9 +2458,9 @@ static void test_path_metric_preserves_authenticated_stream_provenance(void) {
     mesh_path_metric_observation_t observation = mesh_path_metric_observe(
         candidates, 2, MESH_PATH_METRIC_KIND_DIRECT, 0x0A2A0110u);
 
-    check_uint_eq(observation.current_metric_provenance,
+    check_equal(observation.current_metric_provenance,
                   MESH_PATH_METRIC_PROVENANCE_AUTHENTICATED_STREAM);
-    check_uint_eq(observation.recommended_metric_provenance,
+    check_equal(observation.recommended_metric_provenance,
                   MESH_PATH_METRIC_PROVENANCE_AUTHENTICATED_STREAM);
 }
 
@@ -2480,7 +2480,7 @@ static void test_path_metric_scores_only_available_measurements(void) {
     uint32_t cost = 0;
 
     check(mesh_path_metric_candidate_cost(&candidate, &cost));
-    check_uint_eq(188, cost);
+    check_equal(188, cost);
 }
 
 static void test_path_metric_keeps_unavailable_policy_fail_closed(void) {
@@ -2516,8 +2516,8 @@ static void test_path_metric_keeps_unavailable_policy_fail_closed(void) {
 
     check_true(observation.policy_forced);
     check_false(observation.recommended_available);
-    check_int_eq(observation.recommended_kind, MESH_PATH_METRIC_KIND_POLICY);
-    check_uint_eq(observation.recommended_cost, MESH_PATH_METRIC_INFINITY);
+    check_equal(observation.recommended_kind, MESH_PATH_METRIC_KIND_POLICY);
+    check_equal(observation.recommended_cost, MESH_PATH_METRIC_INFINITY);
     check_false(observation.differs);
 }
 
@@ -2537,7 +2537,7 @@ static void test_path_metric_cost_saturates_without_overflow(void) {
     uint32_t cost = 0;
 
     check_true(mesh_path_metric_candidate_cost(&candidate, &cost));
-    check_uint_eq(cost, MESH_PATH_METRIC_MAX_FINITE);
+    check_equal(cost, MESH_PATH_METRIC_MAX_FINITE);
 }
 
 static mesh_path_metric_observation_t mesh_test_metric_observation(
@@ -2568,21 +2568,21 @@ static void test_path_hysteresis_requires_sustained_improvement(void) {
     const uint64_t started_ms = 1000;
 
     result = mesh_path_hysteresis_observe(&state, &observation, started_ms);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
     check_true(result.suppressed);
     check_false(result.switch_ready);
 
     result = mesh_path_hysteresis_observe(
         &state, &observation,
         started_ms + MESH_PATH_HYSTERESIS_WINDOW_MS - 1);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
     check_true(result.suppressed);
     check_false(result.switch_ready);
 
     result = mesh_path_hysteresis_observe(
         &state, &observation,
         started_ms + MESH_PATH_HYSTERESIS_WINDOW_MS);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_READY);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_READY);
     check_false(result.suppressed);
     check_true(result.switch_ready);
 }
@@ -2605,13 +2605,13 @@ static void test_path_hysteresis_rejects_small_improvements(void) {
 
     result = mesh_path_hysteresis_observe(
         &state, &absolute_gain_too_small, 1000);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_INSUFFICIENT_GAIN);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_INSUFFICIENT_GAIN);
     check_true(result.suppressed);
     check_false(state.pending);
 
     result = mesh_path_hysteresis_observe(
         &state, &relative_gain_too_small, 2000);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_INSUFFICIENT_GAIN);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_INSUFFICIENT_GAIN);
     check_true(result.suppressed);
     check_false(state.pending);
 }
@@ -2631,23 +2631,23 @@ static void test_path_hysteresis_resets_when_recommendation_changes(void) {
     mesh_path_hysteresis_result_t result;
 
     result = mesh_path_hysteresis_observe(&state, &learned, 1000);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
-    check_int_eq(state.pending_kind, MESH_PATH_METRIC_KIND_LEARNED);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
+    check_equal(state.pending_kind, MESH_PATH_METRIC_KIND_LEARNED);
 
     result = mesh_path_hysteresis_observe(
         &state, &direct, 1000 + MESH_PATH_HYSTERESIS_WINDOW_MS);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
     check_true(result.suppressed);
     check_false(result.switch_ready);
-    check_int_eq(state.pending_kind, MESH_PATH_METRIC_KIND_DIRECT);
-    check_uint_eq(state.pending_since_ms,
+    check_equal(state.pending_kind, MESH_PATH_METRIC_KIND_DIRECT);
+    check_equal(state.pending_since_ms,
                   1000 + MESH_PATH_HYSTERESIS_WINDOW_MS);
 
     result = mesh_path_hysteresis_observe(&state, &direct, 5000);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
     check_true(result.suppressed);
     check_false(result.switch_ready);
-    check_uint_eq(state.pending_since_ms, 5000);
+    check_equal(state.pending_since_ms, 5000);
 }
 
 static void test_path_hysteresis_tracks_current_and_recommended_identity(void) {
@@ -2663,25 +2663,25 @@ static void test_path_hysteresis_tracks_current_and_recommended_identity(void) {
     observation.recommended_identity = 0x0A2A0102u;
     observation.differs = 1;
     result = mesh_path_hysteresis_observe(&state, &observation, 1000);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
-    check_uint_eq(state.pending_identity, 0x0A2A0102u);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
+    check_equal(state.pending_identity, 0x0A2A0102u);
 
     observation.recommended_identity = 0x0A2A0103u;
     result = mesh_path_hysteresis_observe(
         &state, &observation, 1000 + MESH_PATH_HYSTERESIS_WINDOW_MS);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
     check_false(result.switch_ready);
-    check_uint_eq(state.pending_identity, 0x0A2A0103u);
-    check_uint_eq(state.pending_since_ms,
+    check_equal(state.pending_identity, 0x0A2A0103u);
+    check_equal(state.pending_since_ms,
                   1000 + MESH_PATH_HYSTERESIS_WINDOW_MS);
 
     observation.current_identity = 0x0A2A0104u;
     result = mesh_path_hysteresis_observe(
         &state, &observation, 1000 + 2 * MESH_PATH_HYSTERESIS_WINDOW_MS);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_WINDOW);
     check_false(result.switch_ready);
-    check_uint_eq(state.pending_current_identity, 0x0A2A0104u);
-    check_uint_eq(state.pending_since_ms,
+    check_equal(state.pending_current_identity, 0x0A2A0104u);
+    check_equal(state.pending_since_ms,
                   1000 + 2 * MESH_PATH_HYSTERESIS_WINDOW_MS);
 }
 
@@ -2695,7 +2695,7 @@ static void test_path_hysteresis_bypasses_window_only_for_hard_failure(void) {
     mesh_path_hysteresis_result_t result =
         mesh_path_hysteresis_observe(&state, &observation, 1000);
 
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_HARD_FAIL);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_HARD_FAIL);
     check_true(result.switch_ready);
     check_true(result.hard_fail);
     check_false(result.suppressed);
@@ -2704,7 +2704,7 @@ static void test_path_hysteresis_bypasses_window_only_for_hard_failure(void) {
     observation.policy_forced = 1;
     observation.recommended_available = 0;
     result = mesh_path_hysteresis_observe(&state, &observation, 2000);
-    check_int_eq(result.reason, MESH_PATH_HYSTERESIS_POLICY);
+    check_equal(result.reason, MESH_PATH_HYSTERESIS_POLICY);
     check_false(result.switch_ready);
     check_false(result.hard_fail);
 }
@@ -2736,9 +2736,9 @@ static void test_path_observer_retains_multiple_next_hops_without_churn(void) {
 
     update = mesh_path_observer_upsert(&store, 0x0A2A0101u,
                                        0x0A2A0102u, 3, 1000, 60000);
-    check_int_eq(update, MESH_PATH_OBSERVER_INSERTED);
-    check_size_eq(store.count, 1);
-    check_size_eq(store.candidate_count, 1);
+    check_equal(update, MESH_PATH_OBSERVER_INSERTED);
+    check_equal(store.count, 1);
+    check_equal(store.candidate_count, 1);
     entry = &store.entries[0];
     entry->hysteresis.pending = 1;
     entry->hysteresis.pending_kind = MESH_PATH_METRIC_KIND_LEARNED;
@@ -2749,31 +2749,31 @@ static void test_path_observer_retains_multiple_next_hops_without_churn(void) {
 
     update = mesh_path_observer_upsert(&store, 0x0A2A0101u,
                                        0x0A2A0102u, 3, 2000, 60000);
-    check_int_eq(update, MESH_PATH_OBSERVER_REFRESHED);
+    check_equal(update, MESH_PATH_OBSERVER_REFRESHED);
     check_true(entry->hysteresis.pending);
-    check_hex64_eq(candidate->expires_at_ms, 62000);
+    check_equal(candidate->expires_at_ms, 62000);
 
     update = mesh_path_observer_upsert(&store, 0x0A2A0101u,
                                        0x0A2A0102u, 4, 2500, 60000);
-    check_int_eq(update, MESH_PATH_OBSERVER_IGNORED);
-    check_uint_eq(candidate->hop_count, 3);
+    check_equal(update, MESH_PATH_OBSERVER_IGNORED);
+    check_equal(candidate->hop_count, 3);
     check_true(entry->hysteresis.pending);
-    check_hex64_eq(candidate->expires_at_ms, 62000);
+    check_equal(candidate->expires_at_ms, 62000);
 
     update = mesh_path_observer_upsert(&store, 0x0A2A0101u,
                                        0x0A2A0103u, 3, 3000, 60000);
-    check_int_eq(update, MESH_PATH_OBSERVER_INSERTED);
-    check_size_eq(entry->candidate_count, 2);
-    check_size_eq(store.candidate_count, 2);
+    check_equal(update, MESH_PATH_OBSERVER_INSERTED);
+    check_equal(entry->candidate_count, 2);
+    check_equal(store.candidate_count, 2);
     check_not_null(mesh_test_observer_candidate_find(entry, 0x0A2A0102u));
     check_not_null(mesh_test_observer_candidate_find(entry, 0x0A2A0103u));
     check_true(entry->hysteresis.pending);
 
     update = mesh_path_observer_upsert(&store, 0x0A2A0101u,
                                        0x0A2A0104u, 2, 4000, 60000);
-    check_int_eq(update, MESH_PATH_OBSERVER_INSERTED);
-    check_size_eq(entry->candidate_count, 3);
-    check_size_eq(store.candidate_count, 3);
+    check_equal(update, MESH_PATH_OBSERVER_INSERTED);
+    check_equal(entry->candidate_count, 3);
+    check_equal(store.candidate_count, 3);
 }
 
 static void test_path_observer_bounds_and_replaces_per_destination(void) {
@@ -2787,20 +2787,20 @@ static void test_path_observer_bounds_and_replaces_per_destination(void) {
         update = mesh_path_observer_upsert(
             &store, 0x0A2A0301u, 0x0A2A0310u + (uint32_t)i,
             hops[i], 1000 + (uint64_t)i, 60000);
-        check_int_eq(update, MESH_PATH_OBSERVER_INSERTED);
+        check_equal(update, MESH_PATH_OBSERVER_INSERTED);
     }
     entry = mesh_path_observer_find(&store, 0x0A2A0301u);
     check_not_null(entry);
-    check_size_eq(entry->candidate_count,
+    check_equal(entry->candidate_count,
                   MESH_PATH_OBSERVER_NEXT_HOP_LIMIT);
-    check_size_eq(store.candidate_count,
+    check_equal(store.candidate_count,
                   MESH_PATH_OBSERVER_NEXT_HOP_LIMIT);
 
     update = mesh_path_observer_upsert(&store, 0x0A2A0301u,
                                        0x0A2A0320u, 4, 2000, 60000);
-    check_int_eq(update, MESH_PATH_OBSERVER_FULL);
-    check_hex64_eq(store.capacity_drops, 1);
-    check_hex64_eq(store.per_destination_drops, 1);
+    check_equal(update, MESH_PATH_OBSERVER_FULL);
+    check_equal(store.capacity_drops, 1);
+    check_equal(store.per_destination_drops, 1);
     check_null(mesh_test_observer_candidate_find(entry, 0x0A2A0320u));
 
     entry->hysteresis.pending = 1;
@@ -2808,11 +2808,11 @@ static void test_path_observer_bounds_and_replaces_per_destination(void) {
     entry->hysteresis.pending_identity = 0x0A2A0310u;
     update = mesh_path_observer_upsert(&store, 0x0A2A0301u,
                                        0x0A2A0321u, 1, 3000, 60000);
-    check_int_eq(update, MESH_PATH_OBSERVER_REPLACED);
+    check_equal(update, MESH_PATH_OBSERVER_REPLACED);
     check_null(mesh_test_observer_candidate_find(entry, 0x0A2A0310u));
     check_not_null(mesh_test_observer_candidate_find(entry, 0x0A2A0321u));
     check_false(entry->hysteresis.pending);
-    check_size_eq(entry->candidate_count,
+    check_equal(entry->candidate_count,
                   MESH_PATH_OBSERVER_NEXT_HOP_LIMIT);
 }
 
@@ -2825,17 +2825,17 @@ static void test_path_observer_enforces_destination_capacity(void) {
         update = mesh_path_observer_upsert(
             &store, 0x0A2B0001u + (uint32_t)i,
             0x0A2C0001u + (uint32_t)i, 1, 1000, 60000);
-        check_int_eq(update, MESH_PATH_OBSERVER_INSERTED);
+        check_equal(update, MESH_PATH_OBSERVER_INSERTED);
     }
 
-    check_size_eq(store.count, MESH_PATH_OBSERVER_LIMIT);
-    check_size_eq(store.candidate_count, MESH_PATH_OBSERVER_LIMIT);
+    check_equal(store.count, MESH_PATH_OBSERVER_LIMIT);
+    check_equal(store.candidate_count, MESH_PATH_OBSERVER_LIMIT);
     update = mesh_path_observer_upsert(&store, 0x0A2D0001u,
                                        0x0A2E0001u, 1, 1000, 60000);
-    check_int_eq(update, MESH_PATH_OBSERVER_FULL);
-    check_size_eq(store.count, MESH_PATH_OBSERVER_LIMIT);
-    check_size_eq(store.candidate_count, MESH_PATH_OBSERVER_LIMIT);
-    check_hex64_eq(store.capacity_drops, 1);
+    check_equal(update, MESH_PATH_OBSERVER_FULL);
+    check_equal(store.count, MESH_PATH_OBSERVER_LIMIT);
+    check_equal(store.candidate_count, MESH_PATH_OBSERVER_LIMIT);
+    check_equal(store.capacity_drops, 1);
 }
 
 static void test_path_observer_expires_and_reuses_entries(void) {
@@ -2846,36 +2846,36 @@ static void test_path_observer_expires_and_reuses_entries(void) {
 
     update = mesh_path_observer_upsert(&store, 0x0A2A0201u,
                                        0x0A2A0202u, 1, 1000, 5000);
-    check_int_eq(update, MESH_PATH_OBSERVER_INSERTED);
+    check_equal(update, MESH_PATH_OBSERVER_INSERTED);
     update = mesh_path_observer_upsert(&store, 0x0A2A0201u,
                                        0x0A2A0203u, 2, 1000, 10000);
-    check_int_eq(update, MESH_PATH_OBSERVER_INSERTED);
-    check_size_eq(mesh_path_observer_expire(&store, 5999), 0);
-    check_size_eq(store.count, 1);
-    check_size_eq(store.candidate_count, 2);
-    check_size_eq(mesh_path_observer_expire(&store, 6000), 1);
-    check_size_eq(store.count, 1);
-    check_size_eq(store.candidate_count, 1);
-    check_hex64_eq(store.expirations, 1);
+    check_equal(update, MESH_PATH_OBSERVER_INSERTED);
+    check_equal(mesh_path_observer_expire(&store, 5999), 0);
+    check_equal(store.count, 1);
+    check_equal(store.candidate_count, 2);
+    check_equal(mesh_path_observer_expire(&store, 6000), 1);
+    check_equal(store.count, 1);
+    check_equal(store.candidate_count, 1);
+    check_equal(store.expirations, 1);
     entry = mesh_path_observer_find(&store, 0x0A2A0201u);
     check_not_null(entry);
     check_null(mesh_test_observer_candidate_find(entry, 0x0A2A0202u));
     check_not_null(mesh_test_observer_candidate_find(entry, 0x0A2A0203u));
-    check_size_eq(mesh_path_observer_expire(&store, 11000), 1);
-    check_size_eq(store.count, 0);
-    check_size_eq(store.candidate_count, 0);
-    check_hex64_eq(store.expirations, 2);
+    check_equal(mesh_path_observer_expire(&store, 11000), 1);
+    check_equal(store.count, 0);
+    check_equal(store.candidate_count, 0);
+    check_equal(store.expirations, 2);
 
     update = mesh_path_observer_upsert(&store, 0x0A2A0204u,
                                        0x0A2A0205u, 2, 12000, UINT64_MAX);
-    check_int_eq(update, MESH_PATH_OBSERVER_INSERTED);
-    check_size_eq(store.count, 1);
-    check_size_eq(store.candidate_count, 1);
+    check_equal(update, MESH_PATH_OBSERVER_INSERTED);
+    check_equal(store.count, 1);
+    check_equal(store.candidate_count, 1);
     entry = mesh_path_observer_find(&store, 0x0A2A0204u);
     check_not_null(entry);
     candidate = mesh_test_observer_candidate_find(entry, 0x0A2A0205u);
     check_not_null(candidate);
-    check_hex64_eq(candidate->expires_at_ms, UINT64_MAX);
+    check_equal(candidate->expires_at_ms, UINT64_MAX);
 }
 
 static void test_path_observer_snapshots_identity_aware_diagnostics(void) {
@@ -2891,7 +2891,7 @@ static void test_path_observer_snapshots_identity_aware_diagnostics(void) {
         MESH_PATH_HYSTERESIS_READY, 0, 1, 0
     };
 
-    check_int_eq(mesh_path_observer_upsert(
+    check_equal(mesh_path_observer_upsert(
                      &store, 0x0A2A0401u, 0x0A2A0402u,
                      2, 1000, 60000),
                  MESH_PATH_OBSERVER_INSERTED);
@@ -2906,14 +2906,14 @@ static void test_path_observer_snapshots_identity_aware_diagnostics(void) {
     check_true(mesh_path_observer_diagnostic_snapshot(
         &store, 0x0A2A0401u, &snapshot));
     check_true(snapshot.valid);
-    check_uint_eq(snapshot.current_identity, 0x0A2A0402u);
-    check_uint_eq(snapshot.recommended_identity, 0x0A2A0403u);
-    check_uint_eq(snapshot.candidate_count, 3);
-    check_hex64_eq(snapshot.observed_at_ms, 5000);
-    check_int_eq(snapshot.hysteresis_reason, MESH_PATH_HYSTERESIS_READY);
+    check_equal(snapshot.current_identity, 0x0A2A0402u);
+    check_equal(snapshot.recommended_identity, 0x0A2A0403u);
+    check_equal(snapshot.candidate_count, 3);
+    check_equal(snapshot.observed_at_ms, 5000);
+    check_equal(snapshot.hysteresis_reason, MESH_PATH_HYSTERESIS_READY);
     check_true(snapshot.switch_ready);
 
-    check_int_eq(mesh_path_observer_upsert(
+    check_equal(mesh_path_observer_upsert(
                      &store, 0x0A2A0401u, 0x0A2A0402u,
                      2, 6000, 60000),
                  MESH_PATH_OBSERVER_REFRESHED);
@@ -2952,18 +2952,18 @@ static void test_path_trace_records_only_semantic_changes(void) {
     diagnostic.observed_at_ms = 2000;
     check_false(mesh_path_trace_append_if_changed(
         &store, 0x0A2A0503u, &diagnostic, &baseline));
-    check_size_eq(store.count, 1);
+    check_equal(store.count, 1);
 
     diagnostic.recommended_cost = 900;
     diagnostic.hysteresis_reason = MESH_PATH_HYSTERESIS_READY;
     diagnostic.switch_ready = 1;
     check_true(mesh_path_trace_append_if_changed(
         &store, 0x0A2A0503u, &diagnostic, &baseline));
-    check_size_eq(mesh_path_trace_snapshot(&store, records, 2), 2);
-    check_hex64_eq(records[0].sequence, 1);
-    check_hex64_eq(records[1].sequence, 2);
-    check_hex64_eq(records[1].diagnostic.observed_at_ms, 2000);
-    check_uint_eq(records[1].diagnostic.recommended_metric_provenance,
+    check_equal(mesh_path_trace_snapshot(&store, records, 2), 2);
+    check_equal(records[0].sequence, 1);
+    check_equal(records[1].sequence, 2);
+    check_equal(records[1].diagnostic.observed_at_ms, 2000);
+    check_equal(records[1].diagnostic.recommended_metric_provenance,
                   MESH_PATH_METRIC_PROVENANCE_AUTHENTICATED_STREAM);
     check_true(records[1].diagnostic.switch_ready);
 
@@ -2972,8 +2972,8 @@ static void test_path_trace_records_only_semantic_changes(void) {
     diagnostic.recommended_cost = 800;
     check_false(mesh_path_trace_append_if_changed(
         &saturated_store, 0x0A2A0503u, &diagnostic, &saturated_baseline));
-    check_size_eq(saturated_store.count, 1);
-    check_hex64_eq(saturated_store.records[0].sequence, UINT64_MAX);
+    check_equal(saturated_store.count, 1);
+    check_equal(saturated_store.records[0].sequence, UINT64_MAX);
 }
 
 static void test_path_trace_bounds_and_snapshots_newest_window(void) {
@@ -2999,41 +2999,41 @@ static void test_path_trace_bounds_and_snapshots_newest_window(void) {
             &store, 0x0A2A0601u, &diagnostic, &baseline));
     }
 
-    check_size_eq(store.count, MESH_PATH_TRACE_LIMIT);
-    check_hex64_eq(store.overwrites, 3);
-    check_size_eq(mesh_path_trace_snapshot(&store, records, 4), 4);
-    check_hex64_eq(records[0].sequence, (uint64_t)total - 3u);
-    check_hex64_eq(records[3].sequence, (uint64_t)total);
-    check_uint_eq(records[0].diagnostic.current_cost,
+    check_equal(store.count, MESH_PATH_TRACE_LIMIT);
+    check_equal(store.overwrites, 3);
+    check_equal(mesh_path_trace_snapshot(&store, records, 4), 4);
+    check_equal(records[0].sequence, (uint64_t)total - 3u);
+    check_equal(records[3].sequence, (uint64_t)total);
+    check_equal(records[0].diagnostic.current_cost,
                   (uint32_t)total - 4u);
-    check_uint_eq(records[3].diagnostic.current_cost,
+    check_equal(records[3].diagnostic.current_cost,
                   (uint32_t)total - 1u);
 
-    check_size_eq(mesh_path_trace_snapshot_after(
+    check_equal(mesh_path_trace_snapshot_after(
                       &store, 0, page_records, 4, &page),
                   4);
     check_false(page.gap_detected);
     check_true(page.has_more);
-    check_hex64_eq(page.oldest_sequence, 4);
-    check_hex64_eq(page.latest_sequence, (uint64_t)total);
-    check_hex64_eq(page_records[0].sequence, 4);
-    check_hex64_eq(page.next_after_sequence, 7);
+    check_equal(page.oldest_sequence, 4);
+    check_equal(page.latest_sequence, (uint64_t)total);
+    check_equal(page_records[0].sequence, 4);
+    check_equal(page.next_after_sequence, 7);
 
-    check_size_eq(mesh_path_trace_snapshot_after(
+    check_equal(mesh_path_trace_snapshot_after(
                       &store, 1, page_records, 4, &page),
                   4);
     check_true(page.gap_detected);
-    check_hex64_eq(page_records[0].sequence, 4);
+    check_equal(page_records[0].sequence, 4);
 
-    check_size_eq(mesh_path_trace_snapshot_after(
+    check_equal(mesh_path_trace_snapshot_after(
                       &store, (uint64_t)total - 2u,
                       page_records, 4, &page),
                   2);
     check_false(page.gap_detected);
     check_false(page.has_more);
-    check_hex64_eq(page_records[0].sequence, (uint64_t)total - 1u);
-    check_hex64_eq(page_records[1].sequence, (uint64_t)total);
-    check_hex64_eq(page.next_after_sequence, (uint64_t)total);
+    check_equal(page_records[0].sequence, (uint64_t)total - 1u);
+    check_equal(page_records[1].sequence, (uint64_t)total);
+    check_equal(page.next_after_sequence, (uint64_t)total);
 }
 
 static void test_path_trace_public_v1_validates_and_returns_empty_page(void) {
@@ -3051,51 +3051,51 @@ static void test_path_trace_public_v1_validates_and_returns_empty_page(void) {
 
     memset(&record, 0xFF, sizeof(record));
     memset(&page, 0xFF, sizeof(page));
-    check_int_eq(mesh_get_path_trace_v1(NULL, 0, &record, 1, &page),
+    check_equal(mesh_get_path_trace_v1(NULL, 0, &record, 1, &page),
                  MESH_ERR_INVALID_ARG);
-    check_int_eq(mesh_get_path_trace_v1(mesh, 0, NULL, 1, &page),
+    check_equal(mesh_get_path_trace_v1(mesh, 0, NULL, 1, &page),
                  MESH_ERR_INVALID_ARG);
-    check_int_eq(mesh_get_path_trace_v1(
+    check_equal(mesh_get_path_trace_v1(
                      mesh, 0, &record, MESH_PATH_TRACE_PAGE_MAX + 1u, &page),
                  MESH_ERR_INVALID_ARG);
-    check_int_eq(mesh_get_path_trace_v1(mesh, 0, &record, 1, NULL),
+    check_equal(mesh_get_path_trace_v1(mesh, 0, &record, 1, NULL),
                  MESH_ERR_INVALID_ARG);
 
-    check_int_eq(mesh_get_path_trace_v1(mesh, 0, &record, 1, &page),
+    check_equal(mesh_get_path_trace_v1(mesh, 0, &record, 1, &page),
                  MESH_OK);
-    check_uint_eq(page.version, MESH_PATH_TRACE_API_VERSION_V1);
-    check_uint_eq(page.returned_count, 0);
+    check_equal(page.version, MESH_PATH_TRACE_API_VERSION_V1);
+    check_equal(page.returned_count, 0);
     check_false(page.has_more);
     check_false(page.gap_detected);
-    check_hex64_eq(page.next_after_sequence, 0);
-    check_uint_eq(record.version, 0);
+    check_equal(page.next_after_sequence, 0);
+    check_equal(record.version, 0);
 
-    check_int_eq(mesh_get_path_trace_v1(mesh, 7, NULL, 0, &page),
+    check_equal(mesh_get_path_trace_v1(mesh, 7, NULL, 0, &page),
                  MESH_OK);
-    check_hex64_eq(page.next_after_sequence, 7);
+    check_equal(page.next_after_sequence, 7);
     mesh_destroy(mesh);
 }
 
 static void test_path_observer_rejects_invalid_observations(void) {
     mesh_path_observer_store_t store = {0};
 
-    check_int_eq(mesh_path_observer_upsert(NULL, 1, 2, 1, 1000, 60000),
+    check_equal(mesh_path_observer_upsert(NULL, 1, 2, 1, 1000, 60000),
                  MESH_PATH_OBSERVER_INVALID);
-    check_int_eq(mesh_path_observer_upsert(&store, 0, 2, 1, 1000, 60000),
+    check_equal(mesh_path_observer_upsert(&store, 0, 2, 1, 1000, 60000),
                  MESH_PATH_OBSERVER_INVALID);
-    check_int_eq(mesh_path_observer_upsert(&store, 1, 0, 1, 1000, 60000),
+    check_equal(mesh_path_observer_upsert(&store, 1, 0, 1, 1000, 60000),
                  MESH_PATH_OBSERVER_INVALID);
-    check_int_eq(mesh_path_observer_upsert(&store, 1, 1, 1, 1000, 60000),
+    check_equal(mesh_path_observer_upsert(&store, 1, 1, 1, 1000, 60000),
                  MESH_PATH_OBSERVER_INVALID);
-    check_int_eq(mesh_path_observer_upsert(&store, 1, 2, 0, 1000, 60000),
+    check_equal(mesh_path_observer_upsert(&store, 1, 2, 0, 1000, 60000),
                  MESH_PATH_OBSERVER_INVALID);
-    check_int_eq(mesh_path_observer_upsert(
+    check_equal(mesh_path_observer_upsert(
                      &store, 1, 2, MESH_PATH_METRIC_MAX_HOPS + 1u,
                      1000, 60000),
                  MESH_PATH_OBSERVER_INVALID);
-    check_int_eq(mesh_path_observer_upsert(&store, 1, 2, 1, 1000, 0),
+    check_equal(mesh_path_observer_upsert(&store, 1, 2, 1, 1000, 0),
                  MESH_PATH_OBSERVER_INVALID);
-    check_size_eq(store.count, 0);
+    check_equal(store.count, 0);
 }
 
 spec("mesh path regressions") {

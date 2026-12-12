@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <fmt.h>
+#include <core/fmt.h>
 
 
 /* =============================================================================
@@ -479,7 +479,7 @@ int tunnel_config_to_string(const tunnel_config_t *config, char *buf, size_t buf
   const char *proxy_types[] = {"none", "socks5", "http", "shadowsocks", "vmess", "trojan"};
   const char *udp_modes[] = {"disabled", "tcp", "native", "fullcone"};
 
-  tstr_t text = tstr_format(
+  tstr text = tstr_format(
       "# Tunnel Configuration\n"
       "tun.name = {}\n"
       "tun.ipv4 = {}\n"
@@ -499,7 +499,7 @@ int tunnel_config_to_string(const tunnel_config_t *config, char *buf, size_t buf
     return TUNNEL_ERR_NO_MEMORY;
   }
 
-  tstr_t updated = tstr_append_format(
+  tstr updated = tstr_append_format(
       text,
       "\n"
       "udp.mode = {}\n"

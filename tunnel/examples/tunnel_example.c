@@ -15,7 +15,7 @@
  */
 
 #include <turbo_tunnel.h>
-#include <tlog.h>
+#include <core/tlog.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,10 +78,10 @@ static void log_callback(int level, const char *message, void *user_data)
     /* Bridge tunnel logs to tlog if needed, though tunnel.c now uses tlog directly */
     /* Since we removed TUNNEL_LOG custom macros, this callback might be deprecated soon. */
     /* But for now, let's log it via TLOG */
-    if (level == 0) TLOG_ERROR("[Tunnel] {}", message);
-    else if (level == 1) TLOG_WARN("[Tunnel] {}", message);
-    else if (level == 2) TLOG_INFO("[Tunnel] {}", message);
-    else TLOG_DEBUG("[Tunnel] {}", message);
+    if (level == 0) TLOG_ERRORF("[Tunnel] {}", message);
+    else if (level == 1) TLOG_WARNF("[Tunnel] {}", message);
+    else if (level == 2) TLOG_INFOF("[Tunnel] {}", message);
+    else TLOG_DEBUGF("[Tunnel] {}", message);
 }
 
 static void session_callback(tunnel_t *tunnel, tunnel_session_t *session,
@@ -95,7 +95,7 @@ static void session_callback(tunnel_t *tunnel, tunnel_session_t *session,
     const char *dst = tunnel_session_get_dst_addr(session);
     int dst_port = tunnel_session_get_dst_port(session);
 
-    TLOG_INFO("[SESSION] {}: {}:{} -> {}:{}",
+    TLOG_INFOF("[SESSION] {}: {}:{} -> {}:{}",
            event, src, src_port, dst, dst_port);
 }
 
@@ -150,20 +150,20 @@ int main(int argc, char *argv[])
 
     /* Initialize tunnel library */
     tlog_config_t log_config = {0};
-    log_config.min_level = TURBO_LOG_LEVEL_INFO;
+    log_config.min_level = SALTS_LOG_LEVEL_INFO;
     tlog_t *logger = tlog_create(&log_config);
     if (logger) {
-        turbo_console_sink_opts_t opts = {0};
+        console_sink_opts_t opts = {0};
         opts.output = stdout;
         opts.use_colors = 1;
-        turbo_log_sink_t *sink = turbo_sink_console_create(&opts);
+        log_sink_t *sink = sink_console_create(&opts);
         tlog_add_sink(logger, sink);
         tlog_set_default(logger);
     }
 
     ret = tunnel_init();
     if (ret != TUNNEL_OK) {
-        TLOG_ERROR("Failed to initialize tunnel: {}", tunnel_error_string(ret));
+        TLOG_ERRORF("Failed to initialize tunnel: {}", tunnel_error_string(ret));
         return 1;
     }
 
@@ -234,7 +234,7 @@ int main(int argc, char *argv[])
     /* Start the tunnel */
     ret = tunnel_start(g_tunnel);
     if (ret != TUNNEL_OK) {
-        TLOG_ERROR("Failed to start tunnel: {}", tunnel_error_string(ret));
+        TLOG_ERRORF("Failed to start tunnel: {}", tunnel_error_string(ret));
         tunnel_destroy(g_tunnel);
         tunnel_shutdown();
         return 1;

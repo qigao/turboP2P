@@ -65,18 +65,18 @@ static int set_private_permissions(const char *path, int allow_everyone) {
 #endif
 }
 
-static void path(char output[TURBO_FS_MAX_PATH], const char *name) {
-  (void)snprintf(output, TURBO_FS_MAX_PATH, "%s/%s",
+static void path(char output[SALTS_FS_MAX_PATH], const char *name) {
+  (void)snprintf(output, SALTS_FS_MAX_PATH, "%s/%s",
                  MESH_TEST_CERTIFICATE_DIR, name);
 }
 
 static void configure(mesh_certificate_lifecycle_config_v1_t *config,
                       uint64_t generation) {
-  static char ca[TURBO_FS_MAX_PATH];
-  static char current_cert[TURBO_FS_MAX_PATH];
-  static char current_key[TURBO_FS_MAX_PATH];
-  static char next_cert[TURBO_FS_MAX_PATH];
-  static char next_key[TURBO_FS_MAX_PATH];
+  static char ca[SALTS_FS_MAX_PATH];
+  static char current_cert[SALTS_FS_MAX_PATH];
+  static char current_key[SALTS_FS_MAX_PATH];
+  static char next_cert[SALTS_FS_MAX_PATH];
+  static char next_key[SALTS_FS_MAX_PATH];
   path(ca, "ca.pem");
   path(current_cert, "client-current-cert.pem");
   path(current_key, "client-current-key.pem");
@@ -98,19 +98,19 @@ static void test_loads_current_next_and_authorizes_overlap(void) {
   mesh_certificate_lifecycle_config_v1_t config;
   uint64_t generation = 0u;
   configure(&config, 1u);
-  check_int_eq(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
-               MESH_CONTROL_OK);
-  check_int_eq(lifecycle.current.serial, 2001u);
-  check_int_eq(lifecycle.next.serial, 2002u);
-  check_int_eq(mesh_certificate_lifecycle_authorize_v1(
-                   &lifecycle, lifecycle.current.certificate_sha256,
-                   lifecycle.current.serial, config.now_ms, &generation),
-               MESH_CONTROL_OK);
-  check_uint_eq(generation, 1u);
-  check_int_eq(mesh_certificate_lifecycle_authorize_v1(
-                   &lifecycle, lifecycle.next.certificate_sha256,
-                   lifecycle.next.serial, config.now_ms, &generation),
-               MESH_CONTROL_OK);
+  check_equal(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
+              MESH_CONTROL_OK);
+  check_equal(lifecycle.current.serial, 2001u);
+  check_equal(lifecycle.next.serial, 2002u);
+  check_equal(mesh_certificate_lifecycle_authorize_v1(
+                  &lifecycle, lifecycle.current.certificate_sha256,
+                  lifecycle.current.serial, config.now_ms, &generation),
+              MESH_CONTROL_OK);
+  check_equal(generation, 1u);
+  check_equal(mesh_certificate_lifecycle_authorize_v1(
+                  &lifecycle, lifecycle.next.certificate_sha256,
+                  lifecycle.next.serial, config.now_ms, &generation),
+              MESH_CONTROL_OK);
   mesh_certificate_lifecycle_destroy_v1(&lifecycle);
 }
 
@@ -121,8 +121,8 @@ static void test_reload_revokes_old_without_corrupting_failed_candidate(void) {
   uint64_t revoked = 2001u;
   uint64_t generation = 0u;
   configure(&config, 1u);
-  check_int_eq(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
-               MESH_CONTROL_OK);
+  check_equal(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
+              MESH_CONTROL_OK);
   memcpy(old_digest, lifecycle.current.certificate_sha256,
          sizeof(old_digest));
   configure(&config, 2u);
@@ -130,18 +130,18 @@ static void test_reload_revokes_old_without_corrupting_failed_candidate(void) {
   memset(&config.next, 0, sizeof(config.next));
   config.revoked_serials = &revoked;
   config.revoked_serial_count = 1u;
-  check_int_eq(mesh_certificate_lifecycle_reload_v1(&lifecycle, &config),
-               MESH_CONTROL_OK);
-  check_uint_eq(lifecycle.policy_generation, 2u);
-  check_int_eq(mesh_certificate_lifecycle_authorize_v1(
-                   &lifecycle, old_digest, revoked, config.now_ms,
-                   &generation),
-               MESH_CONTROL_UNAUTHORIZED);
+  check_equal(mesh_certificate_lifecycle_reload_v1(&lifecycle, &config),
+              MESH_CONTROL_OK);
+  check_equal(lifecycle.policy_generation, 2u);
+  check_equal(mesh_certificate_lifecycle_authorize_v1(
+                  &lifecycle, old_digest, revoked, config.now_ms,
+                  &generation),
+              MESH_CONTROL_UNAUTHORIZED);
   configure(&config, 3u);
   config.current.private_key_file = config.next.private_key_file;
-  check_int_ne(mesh_certificate_lifecycle_reload_v1(&lifecycle, &config),
-               MESH_CONTROL_OK);
-  check_uint_eq(lifecycle.policy_generation, 2u);
+  check_not_equal(mesh_certificate_lifecycle_reload_v1(&lifecycle, &config),
+                  MESH_CONTROL_OK);
+  check_equal(lifecycle.policy_generation, 2u);
   mesh_certificate_lifecycle_destroy_v1(&lifecycle);
 }
 
@@ -150,14 +150,14 @@ static void test_rejects_wrong_eku_for_role(void) {
   mesh_certificate_lifecycle_config_v1_t config;
   configure(&config, 1u);
   config.role = MESH_CERTIFICATE_ROLE_SERVER_V1;
-  check_int_ne(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
-               MESH_CONTROL_OK);
+  check_not_equal(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
+                  MESH_CONTROL_OK);
 }
 
 static void test_enforces_private_key_file_security_when_required(void) {
   mesh_certificate_lifecycle_v1_t lifecycle = {0};
   mesh_certificate_lifecycle_config_v1_t config;
-  char source_path[TURBO_FS_MAX_PATH];
+  char source_path[SALTS_FS_MAX_PATH];
   char *private_key = NULL;
   char *temp_path = tt_make_temp_file("mesh-certificate-private", ".pem");
   size_t private_key_size = 0u;
@@ -167,19 +167,19 @@ static void test_enforces_private_key_file_security_when_required(void) {
   private_key = tt_read_file(source_path, &private_key_size);
   check_not_null(private_key);
   if (!private_key) goto cleanup;
-  check_int_eq(tt_write_file(temp_path, private_key, private_key_size), 0);
-  check_int_eq(set_private_permissions(temp_path, 0), 0);
+  check_equal(tt_write_file(temp_path, private_key, private_key_size), 0);
+  check_equal(set_private_permissions(temp_path, 0), 0);
   configure(&config, 1u);
   config.current.private_key_file = temp_path;
   memset(&config.next, 0, sizeof(config.next));
   config.require_private_key_file_security = 1u;
-  check_int_eq(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
-               MESH_CONTROL_OK);
+  check_equal(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
+              MESH_CONTROL_OK);
   mesh_certificate_lifecycle_destroy_v1(&lifecycle);
 
-  check_int_eq(set_private_permissions(temp_path, 1), 0);
-  check_int_eq(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
-               MESH_CONTROL_UNAUTHORIZED);
+  check_equal(set_private_permissions(temp_path, 1), 0);
+  check_equal(mesh_certificate_lifecycle_init_v1(&lifecycle, &config),
+              MESH_CONTROL_UNAUTHORIZED);
 
 cleanup:
   free(private_key);

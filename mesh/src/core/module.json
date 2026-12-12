@@ -1,0 +1,366 @@
+{
+  "targets": {
+    "mesh_network_resource_id": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_network_resource_id.c"
+        ]
+      }
+    },
+    "mesh_secure_file": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "public": {
+            "libs": [
+              "advapi32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "mesh_secure_file.c"
+        ]
+      }
+    },
+    "mesh_certificate_lifecycle": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "mesh_secure_file",
+          "salts_crypto",
+          "asn1"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_certificate_lifecycle.c"
+        ]
+      }
+    },
+    "mesh_task_lease": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_execution"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_task_lease.c"
+        ]
+      }
+    },
+    "mesh_task_execution_guard": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_task_lease",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_task_execution_guard.c"
+        ]
+      }
+    },
+    "mesh_flow_ruleset": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_flow_ruleset.c"
+        ]
+      }
+    },
+    "mesh_flow_runtime": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_flow_ruleset"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_flow_runtime.c"
+        ]
+      }
+    },
+    "mesh_cnet_conn": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "cnet",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_cnet_conn.c"
+        ]
+      }
+    },
+    "meshd_key_file": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "meshd_key_file.c"
+        ]
+      }
+    },
+    "meshd_execution_config": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "defines": {
+          "TURBO_P2P_WITH_P2P": "1"
+        },
+        "deps": [
+          "mesh_mgmt_execution_node",
+          "mesh_mgmt_execution_process",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "meshd_execution_config.c"
+        ]
+      }
+    },
+    "mesh": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "../../include"
+        ],
+        "defines": {
+          "MESH_HAS_TURBO_ICE": "1"
+        },
+        "deps": [
+          "p2p",
+          "salts"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "."
+        ],
+        "defines": {
+          "MESH_HAS_TURBO_ICE_CLOSE": "1"
+        },
+        "deps": [
+          "mesh_mgmt_agent_router",
+          "mesh_mgmt_crypto",
+          "mesh_flow_ruleset",
+          "mesh_flow_runtime",
+          "salts_ice",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh.c",
+          "mesh_multi_network.c"
+        ]
+      }
+    },
+    "mesh_network_reconciler": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh",
+          "mesh_control_document",
+          "mesh_network_resource_id",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_network_reconciler.c"
+        ]
+      }
+    },
+    "mesh_flow_ruleset_raft": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_flow_ruleset"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_flow_ruleset_raft.c"
+        ]
+      }
+    },
+    "mesh_flow_ruleset_raft_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_flow_ruleset_raft",
+          "turboraft_service"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_flow_ruleset_raft_adapter.c"
+        ]
+      }
+    },
+    "mesh_task_lease_raft": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_task_lease"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_task_lease_raft.c"
+        ]
+      }
+    },
+    "mesh_task_lease_raft_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_task_lease_raft",
+          "turboraft_service"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_task_lease_raft_adapter.c"
+        ]
+      }
+    },
+    "mesh_config": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          ".",
+          "../../include"
+        ],
+        "deps": [
+          "p2p"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_config.c"
+        ]
+      }
+    },
+    "mesh_runtime_health": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          ".",
+          "../../include"
+        ],
+        "deps": [
+          "mesh"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_runtime_health.c"
+        ]
+      }
+    }
+  }
+}

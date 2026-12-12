@@ -1,0 +1,250 @@
+{
+  "targets": {
+    "mesh_product_intent_job": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_intent_author",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_intent_job.c"
+        ]
+      }
+    },
+    "mesh_product_controller_store": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "mesh_control_status",
+          "mesh_control_agent_sync"
+        ]
+      },
+      "private": {
+        "deps": [
+          "sqlite3",
+          "salts",
+          "salts_crypto",
+          "json_parser",
+          "mesh_control_mmp",
+          "mesh_product_intent_job",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_controller_store.c"
+        ]
+      }
+    },
+    "mesh_product_resource_compiler": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_product_controller_store",
+          "mesh_control_document",
+          "mesh_control_artifact",
+          "mesh_network_resource_id",
+          "json_parser"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_resource_compiler.c"
+        ]
+      }
+    },
+    "mesh_product_intent_dispatcher": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_product_controller_store",
+          "mesh_product_intent_job",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_intent_dispatcher.c"
+        ]
+      }
+    },
+    "mesh_product_intent_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_controller_session",
+          "mesh_product_intent_dispatcher",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_intent_service.c"
+        ]
+      }
+    },
+    "mesh_product_controller_iris": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives",
+          "chttp_app",
+          "chttp_server",
+          "cmeta_cmeta",
+          "selector",
+          "json_parser",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_controller_iris.c"
+        ]
+      }
+    },
+    "mesh_product_inventory": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_product_controller_iris",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_inventory.c"
+        ]
+      }
+    },
+    "mesh_product_controller_backend": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_product_controller_iris",
+          "mesh_product_controller_store",
+          "mesh_product_resource_compiler",
+          "mesh_product_intent_job",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_controller_backend.c"
+        ]
+      }
+    },
+    "mesh_product_controller_backend_worker": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_product_controller_backend",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_controller_backend_worker.c"
+        ]
+      }
+    },
+    "mesh_product_intent_runtime_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_controller_runtime",
+          "mesh_product_intent_dispatcher"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_control_mmp",
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_intent_runtime_adapter.c"
+        ]
+      }
+    },
+    "mesh_product_controller_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_controller_runtime",
+          "mesh_product_controller_backend_worker",
+          "mesh_product_intent_runtime_adapter",
+          "mesh_product_intent_service"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_product_controller_service.c"
+        ]
+      }
+    }
+  }
+}

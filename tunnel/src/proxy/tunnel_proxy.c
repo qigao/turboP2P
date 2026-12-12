@@ -1,6 +1,6 @@
 /**
  * @file tunnel_proxy.c
- * @brief Proxy client implementation using CoroNet streams.
+ * @brief Proxy client implementation using CNet connections.
  */
 #if defined(_MSC_VER) && !defined(__clang__)
 #define WIN32_LEAN_AND_MEAN
@@ -9,7 +9,9 @@
 
 #include "tunnel_proxy.h"
 #include "../core/tunnel_types.h"
-#include <CoroNet/turbo_stream.h>
+#include <cnet/cnet.h>
+#include <core/fmt.h>
+#include <memory/buffer.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,9 +20,11 @@
  * Forward Declarations
  * ============================================================================= */
 
-static void proxy_conn_on_connect(void *handle, int status, void *peer);
-static int proxy_conn_on_recv(void *handle, const mem_slice_t *slice, void *peer);
-static void proxy_conn_on_close(void *handle);
+static void proxy_conn_on_state(void *user, cnet_connection connection,
+                                cnet_connection_state state, const cnet_error *error);
+static void proxy_conn_on_receive(void *user, cnet_connection connection,
+                                  const cnet_receive_view *view);
+static void proxy_conn_on_close_internal(tunnel_proxy_conn_t *conn);
 static void proxy_conn_process_handshake(tunnel_proxy_conn_t *conn, const uint8_t *data,
                                          size_t len);
 static void proxy_conn_send_greeting(tunnel_proxy_conn_t *conn);
@@ -31,14 +35,24 @@ static void proxy_conn_send_connect(tunnel_proxy_conn_t *conn);
  * Helpers
  * ============================================================================= */
 
-static turbo_stream_kind_t proxy_stream_kind_for_host(const char *host, int use_tls) {
-  if (use_tls) {
-    return TURBO_STREAM_TLS;
+static int proxy_conn_format_uri(char *buf, size_t cap, int use_tls, const char *host, int port) {
+  const char *scheme = use_tls ? "tls" : "tcp";
+  int written;
+
+  if (!buf || cap == 0u || !host || host[0] == '\0' || port <= 0 || port > 65535) {
+    return TUNNEL_ERR_INVALID_ARG;
   }
-  if (host && strchr(host, ':')) {
-    return TURBO_STREAM_TCP6;
+
+  if (strchr(host, ':') && host[0] != '[') {
+    written = fmt(buf, cap, "{}://[{}]:{}", scheme, host, port);
+  } else {
+    written = fmt(buf, cap, "{}://{}:{}", scheme, host, port);
   }
-  return TURBO_STREAM_TCP4;
+
+  if (written <= 0 || (size_t)written >= cap) {
+    return TUNNEL_ERR_INVALID_ARG;
+  }
+  return TUNNEL_OK;
 }
 
 static void proxy_conn_notify_connect(tunnel_proxy_conn_t *conn, int status) {
@@ -58,11 +72,71 @@ static void proxy_conn_notify_close(tunnel_proxy_conn_t *conn) {
 }
 
 static int proxy_conn_stream_send(tunnel_proxy_conn_t *conn, const uint8_t *data, size_t len) {
-  if (!conn || !conn->stream) {
+  mem_buffer_t *buffer;
+  int rc;
+
+  if (!conn || !conn->conn_open || !conn->proxy || !conn->proxy->tunnel ||
+      !conn->proxy->tunnel->cnet_initialized) {
     return TUNNEL_ERR_NETWORK;
   }
-  return turbo_stream_send(conn->stream, (const char *)data, len) == 0 ? TUNNEL_OK
-                                                                        : TUNNEL_ERR_NETWORK;
+  if (len == 0u) {
+    return TUNNEL_OK;
+  }
+  if (!data) {
+    return TUNNEL_ERR_INVALID_ARG;
+  }
+
+  buffer = mem_get_buffer(mem_global(), len);
+  if (!buffer) {
+    return TUNNEL_ERR_NO_MEMORY;
+  }
+  memcpy(buffer->data, data, len);
+  buffer->used = len;
+  rc = cnet_send_buffer(&conn->proxy->tunnel->cnet, conn->conn, buffer);
+  mem_buffer_release(buffer);
+  return rc == SALTS_OK ? TUNNEL_OK : TUNNEL_ERR_NETWORK;
+}
+
+static int proxy_conn_connect_cnet(tunnel_proxy_conn_t *conn, const char *connect_host,
+                                   int connect_port, int use_tls) {
+  char uri[320];
+  cnet_connect_options opts;
+  cnet_tls_client_config tls_cfg;
+  int rc;
+
+  if (!conn || !conn->proxy || !conn->proxy->tunnel || !conn->proxy->tunnel->cnet_initialized) {
+    return TUNNEL_ERR_INVALID_ARG;
+  }
+
+  rc = proxy_conn_format_uri(uri, sizeof(uri), use_tls, connect_host, connect_port);
+  if (rc != TUNNEL_OK) {
+    return rc;
+  }
+
+  memset(&opts, 0, sizeof(opts));
+  opts.uri = uri;
+  opts.observer.on_state = proxy_conn_on_state;
+  opts.observer.on_receive = proxy_conn_on_receive;
+  opts.observer.user = conn;
+
+  if (use_tls) {
+    memset(&tls_cfg, 0, sizeof(tls_cfg));
+    tls_cfg.size = sizeof(tls_cfg);
+    tls_cfg.server_name = conn->proxy->tls_sni[0] ? conn->proxy->tls_sni : connect_host;
+    if (conn->proxy->tls_ca_file[0]) {
+      tls_cfg.ca_file = conn->proxy->tls_ca_file;
+    }
+    opts.tls = &tls_cfg;
+  }
+
+  conn->state = TUNNEL_PROXY_STATE_CONNECTING;
+  rc = cnet_connect(&conn->proxy->tunnel->cnet, &opts, &conn->conn);
+  if (rc != SALTS_OK) {
+    return TUNNEL_ERR_NETWORK;
+  }
+  conn->conn_open = 1;
+  conn->cnet_active = 1;
+  return TUNNEL_OK;
 }
 
 /* =============================================================================
@@ -99,6 +173,9 @@ tunnel_proxy_t *tunnel_proxy_create(tunnel_t *tunnel, const tunnel_proxy_config_
     strncpy(proxy->tls_sni, config->tls_sni, sizeof(proxy->tls_sni) - 1);
   }
   proxy->tls_verify = config->tls_verify;
+  if (config->tls_ca_file) {
+    strncpy(proxy->tls_ca_file, config->tls_ca_file, sizeof(proxy->tls_ca_file) - 1);
+  }
 
   switch (config->type) {
   case TUNNEL_PROXY_SHADOWSOCKS:
@@ -136,11 +213,12 @@ void tunnel_proxy_destroy(tunnel_proxy_t *proxy) {
     return;
   }
 
-  for (int i = 0; i < proxy->pool_count; i++) {
-    if (proxy->pool[i]) {
-      turbo_stream_close(proxy->pool[i]);
-      turbo_stream_destroy(proxy->pool[i]);
-      proxy->pool[i] = NULL;
+  if (proxy->tunnel && proxy->tunnel->cnet_initialized) {
+    for (int i = 0; i < proxy->pool_count; i++) {
+      if (proxy->pool[i].slot != 0u || proxy->pool[i].generation != 0u) {
+        (void)cnet_close(&proxy->tunnel->cnet, proxy->pool[i]);
+        memset(&proxy->pool[i], 0, sizeof(proxy->pool[i]));
+      }
     }
   }
 
@@ -152,11 +230,12 @@ int tunnel_proxy_set_config(tunnel_proxy_t *proxy, const tunnel_proxy_config_t *
     return TUNNEL_ERR_INVALID_ARG;
   }
 
-  for (int i = 0; i < proxy->pool_count; i++) {
-    if (proxy->pool[i]) {
-      turbo_stream_close(proxy->pool[i]);
-      turbo_stream_destroy(proxy->pool[i]);
-      proxy->pool[i] = NULL;
+  if (proxy->tunnel && proxy->tunnel->cnet_initialized) {
+    for (int i = 0; i < proxy->pool_count; i++) {
+      if (proxy->pool[i].slot != 0u || proxy->pool[i].generation != 0u) {
+        (void)cnet_close(&proxy->tunnel->cnet, proxy->pool[i]);
+        memset(&proxy->pool[i], 0, sizeof(proxy->pool[i]));
+      }
     }
   }
   proxy->pool_count = 0;
@@ -187,6 +266,11 @@ int tunnel_proxy_set_config(tunnel_proxy_t *proxy, const tunnel_proxy_config_t *
   } else {
     proxy->tls_sni[0] = '\0';
   }
+  if (config->tls_ca_file) {
+    strncpy(proxy->tls_ca_file, config->tls_ca_file, sizeof(proxy->tls_ca_file) - 1);
+  } else {
+    proxy->tls_ca_file[0] = '\0';
+  }
 
   return TUNNEL_OK;
 }
@@ -212,38 +296,47 @@ static void proxy_conn_destroy(tunnel_proxy_conn_t *conn) {
     return;
   }
 
-  if (conn->stream) {
-    turbo_stream_set_user_data(conn->stream, NULL);
-    turbo_stream_destroy(conn->stream);
-    conn->stream = NULL;
+  conn->connect_cb = NULL;
+  conn->data_cb = NULL;
+  conn->close_cb = NULL;
+  conn->user_data = NULL;
+  conn->session = NULL;
+  conn->state = TUNNEL_PROXY_STATE_CLOSED;
+
+  if (conn->conn_open && conn->proxy && conn->proxy->tunnel &&
+      conn->proxy->tunnel->cnet_initialized) {
+    (void)cnet_close(&conn->proxy->tunnel->cnet, conn->conn);
+    conn->conn_open = 0;
+  }
+
+  conn->proxy = NULL;
+  if (conn->cnet_active) {
+    /* Retain until CNet delivers terminal CLOSED/FAILED observer callback. */
+    conn->destroyed = 1;
+    return;
   }
 
   free(conn);
 }
 
 /* =============================================================================
- * CoroNet Callbacks
+ * CNet Callbacks
  * ============================================================================= */
 
-static void proxy_conn_on_connect(void *handle, int status, void *peer) {
-  turbo_stream_t *stream = (turbo_stream_t *)handle;
-  tunnel_proxy_conn_t *conn = (tunnel_proxy_conn_t *)turbo_stream_get_user_data(stream);
-  (void)peer;
-
-  if (!conn) {
+static void proxy_conn_on_connected(tunnel_proxy_conn_t *conn, cnet_connection connection) {
+  if (!conn || conn->destroyed || !conn->proxy || !conn->proxy->tunnel ||
+      !conn->proxy->tunnel->cnet_initialized) {
     return;
   }
 
-  if (status != 0) {
-    conn->state = TUNNEL_PROXY_STATE_ERROR;
-    proxy_conn_notify_connect(conn, TUNNEL_ERR_NETWORK);
-    return;
-  }
+  conn->conn = connection;
+  conn->conn_open = 1;
 
-  if (turbo_stream_recv_start(stream, proxy_conn_on_recv) != 0) {
+  if (cnet_receive(&conn->proxy->tunnel->cnet, connection, 1u) != SALTS_OK) {
     conn->state = TUNNEL_PROXY_STATE_ERROR;
     proxy_conn_notify_connect(conn, TUNNEL_ERR_NETWORK);
-    turbo_stream_close(stream);
+    (void)cnet_close(&conn->proxy->tunnel->cnet, connection);
+    conn->conn_open = 0;
     return;
   }
 
@@ -271,35 +364,74 @@ static void proxy_conn_on_connect(void *handle, int status, void *peer) {
   }
 }
 
-static int proxy_conn_on_recv(void *handle, const mem_slice_t *slice, void *peer) {
-  tunnel_proxy_conn_t *conn =
-      (tunnel_proxy_conn_t *)turbo_stream_get_user_data((turbo_stream_t *)handle);
-  (void)peer;
-
-  if (!conn || !slice) {
-    return 0;
-  }
-
-  if (conn->state == TUNNEL_PROXY_STATE_ESTABLISHED) {
-    if (conn->data_cb) {
-      conn->data_cb(conn, (const uint8_t *)slice->data, slice->length, conn->user_data);
-    }
-  } else {
-    proxy_conn_process_handshake(conn, (const uint8_t *)slice->data, slice->length);
-  }
-
-  return 0;
-}
-
-static void proxy_conn_on_close(void *handle) {
-  tunnel_proxy_conn_t *conn =
-      (tunnel_proxy_conn_t *)turbo_stream_get_user_data((turbo_stream_t *)handle);
+static void proxy_conn_on_state(void *user, cnet_connection connection,
+                                cnet_connection_state state, const cnet_error *error) {
+  tunnel_proxy_conn_t *conn = (tunnel_proxy_conn_t *)user;
+  (void)error;
 
   if (!conn) {
     return;
   }
 
-  conn->stream = NULL;
+  if (conn->destroyed) {
+    if (state == CNET_CONNECTION_CLOSED || state == CNET_CONNECTION_FAILED) {
+      conn->conn_open = 0;
+      conn->cnet_active = 0;
+      free(conn);
+    }
+    return;
+  }
+
+  if (state == CNET_CONNECTION_CONNECTED) {
+    proxy_conn_on_connected(conn, connection);
+  } else if (state == CNET_CONNECTION_FAILED) {
+    conn->conn_open = 0;
+    conn->cnet_active = 0;
+    if (!conn->connect_notified) {
+      conn->state = TUNNEL_PROXY_STATE_ERROR;
+      proxy_conn_notify_connect(conn, TUNNEL_ERR_NETWORK);
+    } else {
+      conn->state = TUNNEL_PROXY_STATE_CLOSED;
+      proxy_conn_notify_close(conn);
+    }
+  } else if (state == CNET_CONNECTION_CLOSED) {
+    conn->conn_open = 0;
+    conn->cnet_active = 0;
+    proxy_conn_on_close_internal(conn);
+  }
+}
+
+static void proxy_conn_on_receive(void *user, cnet_connection connection,
+                                  const cnet_receive_view *view) {
+  tunnel_proxy_conn_t *conn = (tunnel_proxy_conn_t *)user;
+
+  if (!conn || conn->destroyed || !view) {
+    return;
+  }
+
+  if (view->data && view->size > 0u) {
+    if (conn->state == TUNNEL_PROXY_STATE_ESTABLISHED) {
+      if (conn->data_cb) {
+        conn->data_cb(conn, (const uint8_t *)view->data, view->size, conn->user_data);
+      }
+    } else {
+      proxy_conn_process_handshake(conn, (const uint8_t *)view->data, view->size);
+    }
+  }
+
+  if (!conn->destroyed && conn->conn_open && conn->state != TUNNEL_PROXY_STATE_CLOSED &&
+      conn->state != TUNNEL_PROXY_STATE_ERROR && conn->proxy && conn->proxy->tunnel &&
+      conn->proxy->tunnel->cnet_initialized) {
+    (void)cnet_receive(&conn->proxy->tunnel->cnet, connection, 1u);
+  }
+}
+
+static void proxy_conn_on_close_internal(tunnel_proxy_conn_t *conn) {
+  if (!conn) {
+    return;
+  }
+
+  conn->conn_open = 0;
 
   if (!conn->connect_notified &&
       (conn->state == TUNNEL_PROXY_STATE_CONNECTING ||
@@ -522,9 +654,9 @@ tunnel_proxy_conn_t *tunnel_proxy_connect_tcp(tunnel_proxy_t *proxy, const char 
                                               tunnel_proxy_close_cb close_cb, void *user_data) {
   const char *connect_host;
   int connect_port;
-  turbo_stream_kind_t kind;
+  int use_tls;
 
-  if (!proxy || !target_host || !proxy->tunnel || !proxy->tunnel->ctx) {
+  if (!proxy || !target_host || !proxy->tunnel || !proxy->tunnel->cnet_initialized) {
     return NULL;
   }
 
@@ -544,28 +676,14 @@ tunnel_proxy_conn_t *tunnel_proxy_connect_tcp(tunnel_proxy_t *proxy, const char 
   if (proxy->type == TUNNEL_PROXY_NONE) {
     connect_host = target_host;
     connect_port = target_port;
-    kind = proxy_stream_kind_for_host(target_host, 0);
+    use_tls = 0;
   } else {
     connect_host = proxy->host;
     connect_port = proxy->port;
-    kind = proxy_stream_kind_for_host(proxy->host, proxy->use_tls);
+    use_tls = proxy->use_tls;
   }
 
-  conn->stream = turbo_stream_create(proxy->tunnel->ctx, kind);
-  if (!conn->stream) {
-    proxy_conn_destroy(conn);
-    return NULL;
-  }
-
-  turbo_stream_set_user_data(conn->stream, conn);
-  if (kind == TURBO_STREAM_TLS) {
-    const char *sni = proxy->tls_sni[0] ? proxy->tls_sni : connect_host;
-    turbo_stream_tls_set_sni(conn->stream, sni);
-  }
-
-  conn->state = TUNNEL_PROXY_STATE_CONNECTING;
-  if (turbo_stream_connect(conn->stream, connect_host, (unsigned short)connect_port,
-                           proxy_conn_on_connect, proxy_conn_on_close) != 0) {
+  if (proxy_conn_connect_cnet(conn, connect_host, connect_port, use_tls) != TUNNEL_OK) {
     proxy_conn_destroy(conn);
     return NULL;
   }
@@ -581,9 +699,7 @@ tunnel_proxy_conn_t *tunnel_proxy_connect_udp(tunnel_proxy_t *proxy,
                                               tunnel_proxy_connect_cb connect_cb,
                                               tunnel_proxy_data_cb data_cb,
                                               tunnel_proxy_close_cb close_cb, void *user_data) {
-  turbo_stream_kind_t kind;
-
-  if (!proxy || !proxy->tunnel || !proxy->tunnel->ctx) {
+  if (!proxy || !proxy->tunnel || !proxy->tunnel->cnet_initialized) {
     return NULL;
   }
 
@@ -603,22 +719,7 @@ tunnel_proxy_conn_t *tunnel_proxy_connect_udp(tunnel_proxy_t *proxy,
     return conn;
   }
 
-  kind = proxy_stream_kind_for_host(proxy->host, proxy->use_tls);
-  conn->stream = turbo_stream_create(proxy->tunnel->ctx, kind);
-  if (!conn->stream) {
-    proxy_conn_destroy(conn);
-    return NULL;
-  }
-
-  turbo_stream_set_user_data(conn->stream, conn);
-  if (kind == TURBO_STREAM_TLS) {
-    const char *sni = proxy->tls_sni[0] ? proxy->tls_sni : proxy->host;
-    turbo_stream_tls_set_sni(conn->stream, sni);
-  }
-
-  conn->state = TUNNEL_PROXY_STATE_CONNECTING;
-  if (turbo_stream_connect(conn->stream, proxy->host, (unsigned short)proxy->port,
-                           proxy_conn_on_connect, proxy_conn_on_close) != 0) {
+  if (proxy_conn_connect_cnet(conn, proxy->host, proxy->port, proxy->use_tls) != TUNNEL_OK) {
     proxy_conn_destroy(conn);
     return NULL;
   }
@@ -669,8 +770,10 @@ void tunnel_proxy_conn_close(tunnel_proxy_conn_t *conn) {
   }
 
   conn->state = TUNNEL_PROXY_STATE_CLOSED;
-  if (conn->stream) {
-    turbo_stream_close(conn->stream);
+  if (conn->conn_open && conn->proxy && conn->proxy->tunnel &&
+      conn->proxy->tunnel->cnet_initialized) {
+    (void)cnet_close(&conn->proxy->tunnel->cnet, conn->conn);
+    conn->conn_open = 0;
   }
 }
 

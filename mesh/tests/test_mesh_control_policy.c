@@ -37,18 +37,18 @@ static void test_default_policy_runs_only_builtins(void) {
   uint64_t effective = 0u;
 
   mesh_control_node_policy_default_v1(&policy);
-  check_int_eq(mesh_control_node_policy_validate_v1(&policy),
+  check_equal(mesh_control_node_policy_validate_v1(&policy),
                MESH_CONTROL_OK);
   make_spec(&spec, MESH_CONTROL_FUNCTION_BUILTIN);
-  check_int_eq(mesh_control_node_policy_authorize_function_v1(
+  check_equal(mesh_control_node_policy_authorize_function_v1(
                    &policy, &spec, grant, &effective),
                MESH_CONTROL_OK);
   make_spec(&spec, MESH_CONTROL_FUNCTION_NATIVE);
-  check_int_eq(mesh_control_node_policy_authorize_function_v1(
+  check_equal(mesh_control_node_policy_authorize_function_v1(
                    &policy, &spec, grant, &effective),
                MESH_CONTROL_CONFLICT);
   make_spec(&spec, MESH_CONTROL_FUNCTION_WASM);
-  check_int_eq(mesh_control_node_policy_authorize_function_v1(
+  check_equal(mesh_control_node_policy_authorize_function_v1(
                    &policy, &spec, grant, &effective),
                MESH_CONTROL_CONFLICT);
 }
@@ -64,31 +64,31 @@ static void test_native_and_wasm_are_independent_opt_ins(void) {
   mesh_control_node_policy_default_v1(&policy);
   policy.local_permissions |= MESH_CONTROL_PERMISSION_RUN_NATIVE;
   policy.available_runtimes |= MESH_CONTROL_RUNTIME_AVAILABLE_NATIVE;
-  check_int_eq(mesh_control_node_policy_validate_v1(&policy),
+  check_equal(mesh_control_node_policy_validate_v1(&policy),
                MESH_CONTROL_OK);
   make_spec(&spec, MESH_CONTROL_FUNCTION_NATIVE);
-  check_int_eq(mesh_control_node_policy_authorize_function_v1(
+  check_equal(mesh_control_node_policy_authorize_function_v1(
                    &policy, &spec, grant, &effective),
                MESH_CONTROL_OK);
   check_bits(effective, MESH_CONTROL_PERMISSION_RUN_NATIVE);
 
   policy.local_permissions |= MESH_CONTROL_PERMISSION_RUN_WASM;
-  check_int_eq(mesh_control_node_policy_validate_v1(&policy),
+  check_equal(mesh_control_node_policy_validate_v1(&policy),
                MESH_CONTROL_INVALID_ARG);
   policy.available_runtimes |= MESH_CONTROL_RUNTIME_AVAILABLE_WASM;
-  check_int_eq(mesh_control_node_policy_validate_v1(&policy),
+  check_equal(mesh_control_node_policy_validate_v1(&policy),
                MESH_CONTROL_OK);
   make_spec(&spec, MESH_CONTROL_FUNCTION_WASM);
-  check_int_eq(mesh_control_node_policy_authorize_function_v1(
+  check_equal(mesh_control_node_policy_authorize_function_v1(
                    &policy, &spec, grant, &effective),
                MESH_CONTROL_OK);
   check_bits(effective, MESH_CONTROL_PERMISSION_RUN_WASM);
   spec.desired_state = MESH_CONTROL_FUNCTION_STAGED;
-  check_int_eq(mesh_control_node_policy_authorize_function_v1(
+  check_equal(mesh_control_node_policy_authorize_function_v1(
                    &policy, &spec, grant, &effective),
                MESH_CONTROL_OK);
   spec.desired_state = MESH_CONTROL_FUNCTION_STOPPED;
-  check_int_eq(mesh_control_node_policy_authorize_function_v1(
+  check_equal(mesh_control_node_policy_authorize_function_v1(
                    &policy, &spec, grant, &effective),
                MESH_CONTROL_OK);
 }
@@ -109,11 +109,11 @@ static size_t make_function_intent(
   envelope->resource_id[0] = 1u;
   envelope->epoch = 1u;
   if (action == MESH_CONTROL_DESIRED_APPLY) {
-    check_int_eq(mesh_control_function_document_encode_v1(
+    check_equal(mesh_control_function_document_encode_v1(
                      spec, document, sizeof(document), &document_size),
                  MESH_CONTROL_OK);
   }
-  check_int_eq(mesh_control_intent_encode_v1(
+  check_equal(mesh_control_intent_encode_v1(
                    action, document_size == 0u ? NULL : document,
                    document_size, payload, payload_capacity, &payload_size),
                MESH_CONTROL_OK);
@@ -136,7 +136,7 @@ static void test_function_intent_binds_schema_identity_and_permission(void) {
   payload_size = make_function_intent(
       &envelope, &spec, MESH_CONTROL_DESIRED_APPLY, payload,
       sizeof(payload));
-  check_int_eq(mesh_control_node_policy_authorize_function_intent_v1(
+  check_equal(mesh_control_node_policy_authorize_function_intent_v1(
                    &policy, &envelope, payload, payload_size,
                    MESH_CONTROL_PERMISSION_MANAGE |
                        MESH_CONTROL_PERMISSION_RUN_NATIVE,
@@ -145,15 +145,15 @@ static void test_function_intent_binds_schema_identity_and_permission(void) {
 
   policy.local_permissions |= MESH_CONTROL_PERMISSION_RUN_NATIVE;
   policy.available_runtimes |= MESH_CONTROL_RUNTIME_AVAILABLE_NATIVE;
-  check_int_eq(mesh_control_node_policy_authorize_function_intent_v1(
+  check_equal(mesh_control_node_policy_authorize_function_intent_v1(
                    &policy, &envelope, payload, payload_size,
                    MESH_CONTROL_PERMISSION_MANAGE |
                        MESH_CONTROL_PERMISSION_RUN_NATIVE,
                    &effective, &decoded),
                MESH_CONTROL_OK);
-  check_mem_eq(&decoded, &spec, sizeof(spec));
+  check_equal(&decoded, &spec, sizeof(spec));
   envelope.epoch = 2u;
-  check_int_eq(mesh_control_node_policy_authorize_function_intent_v1(
+  check_equal(mesh_control_node_policy_authorize_function_intent_v1(
                    &policy, &envelope, payload, payload_size,
                    MESH_CONTROL_PERMISSION_MANAGE |
                        MESH_CONTROL_PERMISSION_RUN_NATIVE,
@@ -174,20 +174,20 @@ static void test_function_delete_requires_manage_and_empty_document(void) {
   payload_size = make_function_intent(
       &envelope, NULL, MESH_CONTROL_DESIRED_DELETE, payload,
       sizeof(payload));
-  check_int_eq(mesh_control_node_policy_authorize_function_intent_v1(
+  check_equal(mesh_control_node_policy_authorize_function_intent_v1(
                    &policy, &envelope, payload, payload_size,
                    MESH_CONTROL_PERMISSION_MANAGE, &effective, &decoded),
                MESH_CONTROL_OK);
   check_bits(effective, MESH_CONTROL_PERMISSION_MANAGE);
   payload[payload_size++] = 1u;
-  check_int_eq(mesh_control_node_policy_authorize_function_intent_v1(
+  check_equal(mesh_control_node_policy_authorize_function_intent_v1(
                    &policy, &envelope, payload, payload_size,
                    MESH_CONTROL_PERMISSION_MANAGE, &effective, &decoded),
                MESH_CONTROL_INVALID_ARG);
   payload_size = make_function_intent(
       &envelope, NULL, MESH_CONTROL_DESIRED_DELETE, payload,
       sizeof(payload));
-  check_int_eq(mesh_control_node_policy_authorize_function_intent_v1(
+  check_equal(mesh_control_node_policy_authorize_function_intent_v1(
                    &policy, &envelope, payload, payload_size,
                    MESH_CONTROL_PERMISSION_OBSERVE, &effective, &decoded),
                MESH_CONTROL_CONFLICT);

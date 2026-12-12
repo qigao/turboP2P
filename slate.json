@@ -1,0 +1,179 @@
+{
+  "version": "0.1.0",
+  "include": [
+    "slates/Platforms.json"
+  ],
+  "env": [
+    "LLVM_MINGW_ROOT",
+    "VCPKG_INSTALLED_DIR",
+    "SALTS_BASE_ROOT",
+    "CMETA_ROOT",
+    "SALTS_UTILS_ROOT",
+    "SALTS_CNET_ROOT",
+    "CHTTP_ROOT",
+    "TURBOWASM_ROOT"
+  ],
+  "libraries": [
+    "${envPath:SALTS_BASE_ROOT}/share/slate/salts/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/asn1/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/cmd_parser/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/cserde/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/csv_parser/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/cyaml_json_adapter/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/datetime_parser/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/json_cserde_adapter/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/json_parser/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/native_io/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/query_vm/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/salts_parser_regex/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/selector/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/simd/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/tinytest/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/unicode/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/uri_parser/pkg.json",
+    "${envPath:SALTS_BASE_ROOT}/share/slate/xml_parser/pkg.json",
+    "${envPath:CMETA_ROOT}/share/slate/cmeta_ace/pkg.json",
+    "${envPath:CMETA_ROOT}/share/slate/cmeta_cflow/pkg.json",
+    "${envPath:CMETA_ROOT}/share/slate/cmeta_cmeta/pkg.json",
+    "${envPath:CMETA_ROOT}/share/slate/cmeta_cstl/pkg.json",
+    "${envPath:CMETA_ROOT}/share/slate/cmeta_plugin/pkg.json",
+    "${envPath:CMETA_ROOT}/share/slate/cmeta_plugin_abi/pkg.json",
+    "${envPath:SALTS_UTILS_ROOT}/share/slate/data_bind/pkg.json",
+    "${envPath:SALTS_UTILS_ROOT}/share/slate/jinja/pkg.json",
+    "${envPath:SALTS_UTILS_ROOT}/share/slate/mustache/pkg.json",
+    "${envPath:SALTS_CNET_ROOT}/share/slate/salts_crypto/pkg.json",
+    "${envPath:SALTS_CNET_ROOT}/share/slate/cnet/pkg.json",
+    "${envPath:CHTTP_ROOT}/share/slate/chttp_client/pkg.json",
+    "${envPath:CHTTP_ROOT}/share/slate/chttp_app/pkg.json",
+    "${envPath:CHTTP_ROOT}/share/slate/chttp_server/pkg.json",
+    "${envPath:CHTTP_ROOT}/share/slate/chttp_s3/pkg.json"
+  ],
+  "modules": [
+    "slates",
+    "vendor",
+    "p2p",
+    "tunnel",
+    "mesh",
+    "apps"
+  ],
+  "defaultPreset": "release-mingw",
+  "presets": {
+    "release": {
+      "config": "release",
+      "cStd": "c11",
+      "cxxStd": "c++17",
+      "defines": {
+        "NDEBUG": null
+      },
+      "options": {
+        "optimization": "speed",
+        "exceptions": true,
+        "rtti": true,
+        "runtimeLib": "dynamic"
+      }
+    },
+    "release-mingw": {
+      "inherits": "release",
+      "targetPlatform": "windows-x64",
+      "toolchain": "llvm-mingw-x64"
+    },
+    "debug-mingw": {
+      "config": "debug",
+      "targetPlatform": "windows-x64",
+      "toolchain": "llvm-mingw-x64",
+      "cStd": "c11",
+      "cxxStd": "c++17",
+      "options": {
+        "optimization": "none",
+        "debugInfo": "full",
+        "exceptions": true,
+        "rtti": true,
+        "runtimeLib": "dynamic"
+      }
+    }
+  },
+  "tools": {
+    "restore-sdks": {
+      "program": "python",
+      "args": [
+        "$root/tools/slate/restore_sdks.py",
+        "--platform",
+        "windows-llvm-mingw-x64"
+      ],
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "linux",
+              "macos"
+            ]
+          },
+          "program": "python3"
+        }
+      ],
+      "description": "Restore pinned Salts/CMeta/CNET/CHttp/TurboWasm GitHub Release SDKs"
+    },
+    "restore-vcpkg": {
+      "program": "python",
+      "args": [
+        "$root/tools/slate/restore_vcpkg_cache.py",
+        "--lock",
+        "$root/slates/dependencies/qigao-x64-windows-llvm-mingw.lock.json",
+        "--destination",
+        "$root/build/vcpkg-mingw"
+      ],
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "linux",
+              "macos"
+            ]
+          },
+          "program": "python3"
+        }
+      ],
+      "description": "Restore pinned qigao/vcpkg-cache llvm-mingw installed tree"
+    },
+    "restore-noise-c": {
+      "program": "python",
+      "args": [
+        "$root/tools/slate/restore_noise_c.py",
+        "--destination",
+        "$root/build/vendor/noise-c"
+      ],
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "linux",
+              "macos"
+            ]
+          },
+          "program": "python3"
+        }
+      ],
+      "description": "Restore pinned rweather/noise-c commit (cfe25410979a87391bb9ac8d4d4bef64e9f268c6)"
+    },
+    "salts-idlc": {
+      "program": "${envPath:SALTS_UTILS_ROOT}/bin/salts-idlc${host:exe}",
+      "envPrepend": {
+        "PATH": [
+          "${envPath:SALTS_UTILS_ROOT}/bin",
+          "${envPath:CMETA_ROOT}/bin",
+          "${envPath:SALTS_BASE_ROOT}/bin"
+        ],
+        "LD_LIBRARY_PATH": [
+          "${envPath:SALTS_UTILS_ROOT}/lib",
+          "${envPath:CMETA_ROOT}/lib",
+          "${envPath:SALTS_BASE_ROOT}/lib"
+        ],
+        "DYLD_LIBRARY_PATH": [
+          "${envPath:SALTS_UTILS_ROOT}/lib",
+          "${envPath:CMETA_ROOT}/lib",
+          "${envPath:SALTS_BASE_ROOT}/lib"
+        ]
+      }
+    }
+  }
+}

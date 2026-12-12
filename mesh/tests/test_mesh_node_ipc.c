@@ -30,7 +30,7 @@ static size_t make_command_frame(uint8_t *frame, size_t capacity) {
   memcpy(command.document_digest, SHA256_ABC, sizeof(SHA256_ABC));
   command.document = document;
   command.document_size = sizeof(document);
-  check_int_eq(mesh_node_ipc_command_encode_v1(
+  check_equal(mesh_node_ipc_command_encode_v1(
                    &command, body, sizeof(body), &body_size),
                MESH_CONTROL_OK);
 
@@ -43,7 +43,7 @@ static size_t make_command_frame(uint8_t *frame, size_t capacity) {
   envelope.desired_epoch = 7u;
   envelope.body = body;
   envelope.body_size = body_size;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &envelope, frame, capacity, &frame_size),
                MESH_CONTROL_OK);
   return frame_size;
@@ -63,7 +63,7 @@ static size_t make_delete_frame(uint8_t *frame, size_t capacity) {
   command.mesh_id[0] = 0x11u;
   command.resource_id[0] = 0x22u;
   command.provider_id[0] = 0x33u;
-  check_int_eq(mesh_node_ipc_command_encode_v1(
+  check_equal(mesh_node_ipc_command_encode_v1(
                    &command, body, sizeof(body), &body_size),
                MESH_CONTROL_OK);
 
@@ -76,7 +76,7 @@ static size_t make_delete_frame(uint8_t *frame, size_t capacity) {
   envelope.desired_epoch = 7u;
   envelope.body = body;
   envelope.body_size = body_size;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &envelope, frame, capacity, &frame_size),
                MESH_CONTROL_OK);
   return frame_size;
@@ -91,7 +91,7 @@ static size_t make_ack_frame(uint8_t *frame, size_t capacity) {
   envelope.operation_id[0] = 2u;
   envelope.sender_incarnation[0] = 9u;
   envelope.sequence = 1u;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &envelope, frame, capacity, &frame_size),
                MESH_CONTROL_OK);
   return frame_size;
@@ -103,24 +103,24 @@ static void test_command_and_envelope_round_trip(void) {
   uint8_t frame[512];
   size_t frame_size = make_command_frame(frame, sizeof(frame));
 
-  check_int_eq(mesh_node_ipc_envelope_decode_v1(frame, frame_size, &envelope),
+  check_equal(mesh_node_ipc_envelope_decode_v1(frame, frame_size, &envelope),
                MESH_CONTROL_OK);
-  check_uint_eq(envelope.kind, MESH_NODE_IPC_COMMAND_V1);
-  check_uint_eq(envelope.desired_epoch, 7u);
-  check_int_eq(mesh_node_ipc_command_decode_v1(
+  check_equal(envelope.kind, MESH_NODE_IPC_COMMAND_V1);
+  check_equal(envelope.desired_epoch, 7u);
+  check_equal(mesh_node_ipc_command_decode_v1(
                    envelope.body, envelope.body_size, &command),
                MESH_CONTROL_OK);
-  check_uint_eq(command.resource_kind, MESH_CONTROL_RESOURCE_NETWORK);
-  check_uint_eq(command.precondition_epoch, 6u);
-  check_uint_eq(command.mesh_id[0], 0x11u);
-  check_uint_eq(command.resource_id[0], 0x22u);
-  check_size_eq(command.document_size, 3u);
-  check_int_eq(memcmp(command.document, "abc", 3u), 0);
+  check_equal(command.resource_kind, MESH_CONTROL_RESOURCE_NETWORK);
+  check_equal(command.precondition_epoch, 6u);
+  check_equal(command.mesh_id[0], 0x11u);
+  check_equal(command.resource_id[0], 0x22u);
+  check_equal(command.document_size, 3u);
+  check_equal(memcmp(command.document, "abc", 3u), 0);
 
   /* These offsets are a compatibility vector, not a native struct layout. */
-  check_uint_eq(envelope.body[20u], 0x11u);
-  check_uint_eq(envelope.body[52u], 0x22u);
-  check_uint_eq(envelope.body[84u], 0x33u);
+  check_equal(envelope.body[20u], 0x11u);
+  check_equal(envelope.body[52u], 0x22u);
+  check_equal(envelope.body[84u], 0x33u);
 }
 
 static void test_tampering_and_shape_fail_closed(void) {
@@ -134,17 +134,17 @@ static void test_tampering_and_shape_fail_closed(void) {
   memcpy(command_body, frame + MESH_NODE_IPC_HEADER_SIZE_V1, command_size);
   command_body[command_size - 1u] ^= 1u;
   memset(&command, 0xa5, sizeof(command));
-  check_int_eq(mesh_node_ipc_command_decode_v1(
+  check_equal(mesh_node_ipc_command_decode_v1(
                    command_body, command_size, &command),
                MESH_CONTROL_INVALID_ARG);
-  check_size_eq(command.document_size, 0u);
+  check_equal(command.document_size, 0u);
 
   frame[frame_size - 1u] ^= 1u;
   memset(&envelope, 0xa5, sizeof(envelope));
-  check_int_eq(mesh_node_ipc_envelope_decode_v1(frame, frame_size, &envelope),
+  check_equal(mesh_node_ipc_envelope_decode_v1(frame, frame_size, &envelope),
                MESH_CONTROL_INVALID_ARG);
-  check_size_eq(envelope.body_size, 0u);
-  check_int_eq(mesh_node_ipc_envelope_decode_v1(frame, frame_size - 1u,
+  check_equal(envelope.body_size, 0u);
+  check_equal(mesh_node_ipc_envelope_decode_v1(frame, frame_size - 1u,
                                                 &envelope),
                MESH_CONTROL_INVALID_ARG);
 }
@@ -160,19 +160,19 @@ static void test_envelope_identity_and_scope_rules(void) {
   envelope.sender_incarnation[0] = 2u;
   envelope.sequence = 1u;
   envelope.desired_epoch = 1u;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &envelope, frame, sizeof(frame), &frame_size),
                MESH_CONTROL_INVALID_ARG);
 
   envelope.kind = MESH_NODE_IPC_QUERY_V1;
   envelope.operation_id[0] = 3u;
   envelope.desired_epoch = 4u;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &envelope, frame, sizeof(frame), &frame_size),
                MESH_CONTROL_OK);
 
   envelope.kind = MESH_NODE_IPC_DRAIN_V1;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &envelope, frame, sizeof(frame), &frame_size),
                MESH_CONTROL_INVALID_ARG);
 }
@@ -184,20 +184,21 @@ static void test_result_round_trip_and_invariants(void) {
 
   memset(&result, 0, sizeof(result));
   result.outcome = MESH_NODE_IPC_OUTCOME_SUCCEEDED_V1;
-  result.resource_kind = MESH_CONTROL_RESOURCE_NETWORK;
+  result.resource_kind = MESH_CONTROL_RESOURCE_DEPLOYMENT;
   result.action = MESH_CONTROL_DESIRED_APPLY;
   result.applied_epoch = 9u;
   result.resource_id[0] = 1u;
   result.observed_digest[0] = 2u;
-  check_int_eq(mesh_node_ipc_result_encode_v1(&result, body),
+  check_equal(mesh_node_ipc_result_encode_v1(&result, body),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_result_decode_v1(body, sizeof(body), &decoded),
+  check_equal(mesh_node_ipc_result_decode_v1(body, sizeof(body), &decoded),
                MESH_CONTROL_OK);
-  check_uint_eq(decoded.applied_epoch, 9u);
-  check_uint_eq(decoded.observed_digest[0], 2u);
+  check_equal(decoded.resource_kind, MESH_CONTROL_RESOURCE_DEPLOYMENT);
+  check_equal(decoded.applied_epoch, 9u);
+  check_equal(decoded.observed_digest[0], 2u);
 
   result.stable_error = MESH_NODE_IPC_ERROR_INTERNAL_V1;
-  check_int_eq(mesh_node_ipc_result_encode_v1(&result, body),
+  check_equal(mesh_node_ipc_result_encode_v1(&result, body),
                MESH_CONTROL_INVALID_ARG);
 
   memset(&result, 0, sizeof(result));
@@ -207,7 +208,7 @@ static void test_result_round_trip_and_invariants(void) {
   result.resource_kind = MESH_CONTROL_RESOURCE_NETWORK;
   result.action = MESH_CONTROL_DESIRED_DELETE;
   result.resource_id[0] = 1u;
-  check_int_eq(mesh_node_ipc_result_encode_v1(&result, body),
+  check_equal(mesh_node_ipc_result_encode_v1(&result, body),
                MESH_CONTROL_OK);
 }
 
@@ -219,41 +220,41 @@ static void test_channel_copies_bounds_and_drains(void) {
   uint8_t original_magic;
   size_t frame_size = make_command_frame(frame, sizeof(frame));
 
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &channel, 2u, 4096u, sizeof(frame)),
                MESH_CONTROL_OK);
   original_magic = frame[0];
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &channel, frame, frame_size),
                MESH_CONTROL_OK);
   frame[0] = 0u;
-  check_int_eq(mesh_node_ipc_channel_peek_v1(&channel, &view),
+  check_equal(mesh_node_ipc_channel_peek_v1(&channel, &view),
                MESH_CONTROL_OK);
-  check_uint_eq(view.frame[0], original_magic);
-  check_uint_eq(view.envelope.kind, MESH_NODE_IPC_COMMAND_V1);
+  check_equal(view.frame[0], original_magic);
+  check_equal(view.envelope.kind, MESH_NODE_IPC_COMMAND_V1);
 
   frame[0] = original_magic;
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &channel, frame, frame_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &channel, frame, frame_size),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
-  check_int_eq(mesh_node_ipc_channel_close_v1(&channel), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_close_v1(&channel), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &channel, frame, frame_size),
                MESH_CONTROL_CLOSED);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&channel), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&channel), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&channel), MESH_CONTROL_EMPTY);
-  check_int_eq(mesh_node_ipc_channel_get_stats_v1(&channel, &stats),
+  check_equal(mesh_node_ipc_channel_consume_v1(&channel), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_consume_v1(&channel), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_consume_v1(&channel), MESH_CONTROL_EMPTY);
+  check_equal(mesh_node_ipc_channel_get_stats_v1(&channel, &stats),
                MESH_CONTROL_OK);
-  check_size_eq(stats.pending, 0u);
-  check_size_eq(stats.retained_bytes, 0u);
-  check_uint_eq(stats.published, 2u);
-  check_uint_eq(stats.consumed, 2u);
-  check_uint_eq(stats.rejected_full, 1u);
-  check_uint_eq(stats.rejected_closed, 1u);
+  check_equal(stats.pending, 0u);
+  check_equal(stats.retained_bytes, 0u);
+  check_equal(stats.published, 2u);
+  check_equal(stats.consumed, 2u);
+  check_equal(stats.rejected_full, 1u);
+  check_equal(stats.rejected_closed, 1u);
   mesh_node_ipc_channel_destroy_v1(&channel);
 }
 
@@ -263,23 +264,23 @@ static void test_channel_rejects_invalid_and_byte_exhaustion(void) {
   uint8_t frame[512];
   size_t frame_size = make_command_frame(frame, sizeof(frame));
 
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &channel, 2u, frame_size, sizeof(frame)),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &channel, frame, frame_size),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
   frame[0] = 0u;
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &channel, frame, frame_size),
                MESH_CONTROL_INVALID_ARG);
-  check_int_eq(mesh_node_ipc_channel_get_stats_v1(&channel, &stats),
+  check_equal(mesh_node_ipc_channel_get_stats_v1(&channel, &stats),
                MESH_CONTROL_OK);
-  check_uint_eq(stats.rejected_bytes, 1u);
-  check_uint_eq(stats.rejected_invalid, 1u);
+  check_equal(stats.rejected_bytes, 1u);
+  check_equal(stats.rejected_invalid, 1u);
   mesh_node_ipc_channel_destroy_v1(&channel);
 
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    &channel, 3u, 4096u, sizeof(frame)),
                MESH_CONTROL_INVALID_ARG);
 }
@@ -312,10 +313,10 @@ static void init_owner_fixture(mesh_node_ipc_owner_v1_t *owner,
   mesh_node_ipc_owner_config_v1_t config;
   memset(owner, 0, sizeof(*owner));
   memset(&config, 0, sizeof(config));
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    inbound, 4u, 8192u, MESH_NODE_IPC_MAX_FRAME_SIZE_V1),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_init_v1(
+  check_equal(mesh_node_ipc_channel_init_v1(
                    outbound, 4u, 8192u, MESH_NODE_IPC_MAX_FRAME_SIZE_V1),
                MESH_CONTROL_OK);
   config.inbound = inbound;
@@ -328,7 +329,7 @@ static void init_owner_fixture(mesh_node_ipc_owner_v1_t *owner,
   config.allowed_resource_mask =
       UINT64_C(1) << MESH_CONTROL_RESOURCE_NETWORK;
   config.operation_capacity = operation_capacity;
-  check_int_eq(mesh_node_ipc_owner_init_v1(owner, &config),
+  check_equal(mesh_node_ipc_owner_init_v1(owner, &config),
                MESH_CONTROL_OK);
 }
 
@@ -355,45 +356,45 @@ static void test_owner_executes_once_and_releases_exact_ack(void) {
   size_t processed = 0u;
 
   init_owner_fixture(&owner, &inbound, &outbound, &executor, 0x11u, 4u);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &inbound, command, command_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_size_eq(processed, 1u);
-  check_size_eq(executor.calls, 1u);
+  check_equal(processed, 1u);
+  check_equal(executor.calls, 1u);
 
-  check_int_eq(mesh_node_ipc_channel_peek_v1(&outbound, &view),
+  check_equal(mesh_node_ipc_channel_peek_v1(&outbound, &view),
                MESH_CONTROL_OK);
-  check_uint_eq(view.envelope.kind, MESH_NODE_IPC_ACCEPTED_V1);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_peek_v1(&outbound, &view),
+  check_equal(view.envelope.kind, MESH_NODE_IPC_ACCEPTED_V1);
+  check_equal(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_peek_v1(&outbound, &view),
                MESH_CONTROL_OK);
-  check_uint_eq(view.envelope.kind, MESH_NODE_IPC_RESULT_V1);
-  check_int_eq(mesh_node_ipc_result_decode_v1(
+  check_equal(view.envelope.kind, MESH_NODE_IPC_RESULT_V1);
+  check_equal(mesh_node_ipc_result_decode_v1(
                    view.envelope.body, view.envelope.body_size, &result),
                MESH_CONTROL_OK);
-  check_uint_eq(result.outcome, MESH_NODE_IPC_OUTCOME_SUCCEEDED_V1);
-  check_uint_eq(result.applied_epoch, 7u);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
+  check_equal(result.outcome, MESH_NODE_IPC_OUTCOME_SUCCEEDED_V1);
+  check_equal(result.applied_epoch, 7u);
+  check_equal(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
 
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &inbound, command, command_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_size_eq(executor.calls, 1u);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
+  check_equal(executor.calls, 1u);
+  check_equal(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
 
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(&inbound, ack, ack_size),
+  check_equal(mesh_node_ipc_channel_try_push_v1(&inbound, ack, ack_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_get_stats_v1(&owner, &stats),
+  check_equal(mesh_node_ipc_owner_get_stats_v1(&owner, &stats),
                MESH_CONTROL_OK);
-  check_size_eq(stats.retained_operations, 0u);
-  check_uint_eq(stats.duplicate_commands, 1u);
-  check_uint_eq(stats.results_acked, 1u);
+  check_equal(stats.retained_operations, 0u);
+  check_equal(stats.duplicate_commands, 1u);
+  check_equal(stats.results_acked, 1u);
   destroy_owner_fixture(&owner, &inbound, &outbound);
 }
 
@@ -412,44 +413,44 @@ static void test_owner_rejects_cross_mesh_and_operation_collision(void) {
   size_t processed = 0u;
 
   init_owner_fixture(&owner, &inbound, &outbound, &executor, 0x55u, 4u);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(&inbound, apply, apply_size),
+  check_equal(mesh_node_ipc_channel_try_push_v1(&inbound, apply, apply_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_size_eq(executor.calls, 0u);
-  check_int_eq(mesh_node_ipc_channel_peek_v1(&outbound, &view),
+  check_equal(executor.calls, 0u);
+  check_equal(mesh_node_ipc_channel_peek_v1(&outbound, &view),
                MESH_CONTROL_OK);
-  check_uint_eq(view.envelope.kind, MESH_NODE_IPC_RESULT_V1);
-  check_int_eq(mesh_node_ipc_result_decode_v1(
+  check_equal(view.envelope.kind, MESH_NODE_IPC_RESULT_V1);
+  check_equal(mesh_node_ipc_result_decode_v1(
                    view.envelope.body, view.envelope.body_size, &result),
                MESH_CONTROL_OK);
-  check_uint_eq(result.stable_error,
+  check_equal(result.stable_error,
                 MESH_NODE_IPC_ERROR_PERMISSION_DENIED_V1);
   destroy_owner_fixture(&owner, &inbound, &outbound);
 
   executor.calls = 0u;
   init_owner_fixture(&owner, &inbound, &outbound, &executor, 0x11u, 4u);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(&inbound, apply, apply_size),
+  check_equal(mesh_node_ipc_channel_try_push_v1(&inbound, apply, apply_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &inbound, delete_frame, delete_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_size_eq(executor.calls, 1u);
-  check_int_eq(mesh_node_ipc_channel_peek_v1(&outbound, &view),
+  check_equal(executor.calls, 1u);
+  check_equal(mesh_node_ipc_channel_peek_v1(&outbound, &view),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_result_decode_v1(
+  check_equal(mesh_node_ipc_result_decode_v1(
                    view.envelope.body, view.envelope.body_size, &result),
                MESH_CONTROL_OK);
-  check_uint_eq(result.stable_error, MESH_NODE_IPC_ERROR_CONFLICT_V1);
-  check_int_eq(mesh_node_ipc_owner_get_stats_v1(&owner, &stats),
+  check_equal(result.stable_error, MESH_NODE_IPC_ERROR_CONFLICT_V1);
+  check_equal(mesh_node_ipc_owner_get_stats_v1(&owner, &stats),
                MESH_CONTROL_OK);
-  check_uint_eq(stats.operation_collisions, 1u);
+  check_equal(stats.operation_collisions, 1u);
   destroy_owner_fixture(&owner, &inbound, &outbound);
 }
 
@@ -471,49 +472,49 @@ static void test_owner_capacity_rejection_does_not_block_ack(void) {
   size_t ack_size = make_ack_frame(ack, sizeof(ack));
   size_t processed = 0u;
 
-  check_int_eq(mesh_node_ipc_envelope_decode_v1(
+  check_equal(mesh_node_ipc_envelope_decode_v1(
                    first, first_size, &decoded),
                MESH_CONTROL_OK);
   second_envelope = decoded;
   second_envelope.request_id[0] = 8u;
   second_envelope.operation_id[0] = 9u;
   second_envelope.sequence = 6u;
-  check_int_eq(mesh_node_ipc_envelope_encode_v1(
+  check_equal(mesh_node_ipc_envelope_encode_v1(
                    &second_envelope, second, sizeof(second), &second_size),
                MESH_CONTROL_OK);
 
   init_owner_fixture(&owner, &inbound, &outbound, &executor, 0x11u, 1u);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &inbound, first, first_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
 
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(
+  check_equal(mesh_node_ipc_channel_try_push_v1(
                    &inbound, second, second_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_try_push_v1(&inbound, ack, ack_size),
+  check_equal(mesh_node_ipc_channel_try_push_v1(&inbound, ack, ack_size),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_channel_peek_v1(&outbound, &view),
+  check_equal(mesh_node_ipc_channel_peek_v1(&outbound, &view),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_result_decode_v1(
+  check_equal(mesh_node_ipc_result_decode_v1(
                    view.envelope.body, view.envelope.body_size, &result),
                MESH_CONTROL_OK);
-  check_uint_eq(result.stable_error,
+  check_equal(result.stable_error,
                 MESH_NODE_IPC_ERROR_RESOURCE_EXHAUSTED_V1);
-  check_int_eq(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
+  check_equal(mesh_node_ipc_channel_consume_v1(&outbound), MESH_CONTROL_OK);
 
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_get_stats_v1(&owner, &stats),
+  check_equal(mesh_node_ipc_owner_get_stats_v1(&owner, &stats),
                MESH_CONTROL_OK);
-  check_size_eq(stats.retained_operations, 0u);
-  check_uint_eq(stats.results_acked, 1u);
-  check_size_eq(executor.calls, 1u);
+  check_equal(stats.retained_operations, 0u);
+  check_equal(stats.results_acked, 1u);
+  check_equal(executor.calls, 1u);
   destroy_owner_fixture(&owner, &inbound, &outbound);
 }
 
@@ -550,7 +551,7 @@ static void test_client_submits_retains_and_acks_terminal_result(void) {
   client_config.provider_id[0] = 0x33u;
   client_config.sender_incarnation[0] = 0x55u;
   client_config.operation_capacity = 2u;
-  check_int_eq(mesh_node_ipc_client_init_v1(&client, &client_config),
+  check_equal(mesh_node_ipc_client_init_v1(&client, &client_config),
                MESH_CONTROL_OK);
 
   memset(&command, 0, sizeof(command));
@@ -566,64 +567,64 @@ static void test_client_submits_retains_and_acks_terminal_result(void) {
   request_id[0] = 0x61u;
   operation_id[0] = 0x62u;
 
-  check_int_eq(mesh_node_ipc_client_submit_v1(
+  check_equal(mesh_node_ipc_client_submit_v1(
                    &client, request_id, operation_id, 7u, &command),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_client_submit_v1(
+  check_equal(mesh_node_ipc_client_submit_v1(
                    &client, request_id, operation_id, 7u, &command),
                MESH_CONTROL_OK);
   command.resource_id[0] = 0x23u;
-  check_int_eq(mesh_node_ipc_client_submit_v1(
+  check_equal(mesh_node_ipc_client_submit_v1(
                    &client, request_id, operation_id, 7u, &command),
                MESH_CONTROL_CONFLICT);
   command.resource_id[0] = 0x22u;
 
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_size_eq(processed, 1u);
-  check_size_eq(executor.calls, 1u);
-  check_int_eq(mesh_node_ipc_client_poll_v1(&client, 2u, &processed),
+  check_equal(processed, 1u);
+  check_equal(executor.calls, 1u);
+  check_equal(mesh_node_ipc_client_poll_v1(&client, 2u, &processed),
                MESH_CONTROL_OK);
-  check_size_eq(processed, 2u);
-  check_int_eq(mesh_node_ipc_client_peek_result_v1(
+  check_equal(processed, 2u);
+  check_equal(mesh_node_ipc_client_peek_result_v1(
                    &client, result_operation_id, &result),
                MESH_CONTROL_OK);
-  check_mem_eq(result_operation_id, operation_id, sizeof(operation_id));
-  check_uint_eq(result.outcome, MESH_NODE_IPC_OUTCOME_SUCCEEDED_V1);
-  check_uint_eq(result.applied_epoch, 7u);
+  check_equal(result_operation_id, operation_id, sizeof(operation_id));
+  check_equal(result.outcome, MESH_NODE_IPC_OUTCOME_SUCCEEDED_V1);
+  check_equal(result.applied_epoch, 7u);
 
   filler_size = make_command_frame(filler, sizeof(filler));
   for (filler_index = 0u; filler_index < 4u; ++filler_index)
-    check_int_eq(mesh_node_ipc_channel_try_push_v1(
+    check_equal(mesh_node_ipc_channel_try_push_v1(
                      &to_owner, filler, filler_size),
                  MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_client_ack_result_v1(&client, operation_id),
+  check_equal(mesh_node_ipc_client_ack_result_v1(&client, operation_id),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
-  check_int_eq(mesh_node_ipc_client_peek_result_v1(
+  check_equal(mesh_node_ipc_client_peek_result_v1(
                    &client, result_operation_id, &result),
                MESH_CONTROL_OK);
   for (filler_index = 0u; filler_index < 4u; ++filler_index)
-    check_int_eq(mesh_node_ipc_channel_consume_v1(&to_owner),
+    check_equal(mesh_node_ipc_channel_consume_v1(&to_owner),
                  MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_client_ack_result_v1(&client, operation_id),
+  check_equal(mesh_node_ipc_client_ack_result_v1(&client, operation_id),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_client_peek_result_v1(
+  check_equal(mesh_node_ipc_client_peek_result_v1(
                    &client, result_operation_id, &result),
                MESH_CONTROL_EMPTY);
-  check_int_eq(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
+  check_equal(mesh_node_ipc_owner_poll_v1(&owner, 1u, &processed),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_client_get_stats_v1(&client, &client_stats),
+  check_equal(mesh_node_ipc_client_get_stats_v1(&client, &client_stats),
                MESH_CONTROL_OK);
-  check_int_eq(mesh_node_ipc_owner_get_stats_v1(&owner, &owner_stats),
+  check_equal(mesh_node_ipc_owner_get_stats_v1(&owner, &owner_stats),
                MESH_CONTROL_OK);
-  check_size_eq(client_stats.retained_operations, 0u);
-  check_uint_eq(client_stats.commands_submitted, 1u);
-  check_uint_eq(client_stats.accepted_received, 1u);
-  check_uint_eq(client_stats.results_received, 1u);
-  check_uint_eq(client_stats.results_acked, 1u);
-  check_size_eq(owner_stats.retained_operations, 0u);
-  check_uint_eq(owner_stats.results_acked, 1u);
-  check_int_eq(mesh_node_ipc_client_begin_drain_v1(&client),
+  check_equal(client_stats.retained_operations, 0u);
+  check_equal(client_stats.commands_submitted, 1u);
+  check_equal(client_stats.accepted_received, 1u);
+  check_equal(client_stats.results_received, 1u);
+  check_equal(client_stats.results_acked, 1u);
+  check_equal(owner_stats.retained_operations, 0u);
+  check_equal(owner_stats.results_acked, 1u);
+  check_equal(mesh_node_ipc_client_begin_drain_v1(&client),
                MESH_CONTROL_OK);
   check_true(mesh_node_ipc_client_is_drained_v1(&client));
 

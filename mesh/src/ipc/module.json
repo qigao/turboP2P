@@ -1,0 +1,243 @@
+{
+  "targets": {
+    "mesh_node_ipc": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_primitives"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto",
+          "mesh_mgmt_codec"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_ipc.c"
+        ]
+      }
+    },
+    "mesh_node_ipc_channel": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_node_ipc",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_ipc_channel.c"
+        ]
+      }
+    },
+    "mesh_node_ipc_client": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_node_ipc_channel"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_ipc_client.c"
+        ]
+      }
+    },
+    "mesh_node_ipc_owner": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_node_ipc_channel"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_ipc_owner.c"
+        ]
+      }
+    },
+    "mesh_node_ipc_network_executor": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_network_reconciler",
+          "mesh_node_ipc",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_ipc_network_executor.c"
+        ]
+      }
+    },
+    "mesh_node_ipc_flowmq": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "defines": {
+          "TURBOP2P_ENABLE_FLOWMQ_IPC": "1"
+        },
+        "deps": [
+          "mesh_node_ipc_channel",
+          "flowmq",
+          "cnet",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_ipc_flowmq.c"
+        ]
+      }
+    },
+    "mesh_node_control_runtime": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_node_ipc_flowmq",
+          "mesh_node_ipc_owner"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_control_runtime.c"
+        ]
+      }
+    },
+    "mesh_node_control_client_runtime": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_node_ipc_flowmq",
+          "mesh_node_ipc_client"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_control_client_runtime.c"
+        ]
+      }
+    },
+    "mesh_node_control_flowmq_provider": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_agent",
+          "mesh_node_control_client_runtime"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_control_flowmq_provider.c"
+        ]
+      }
+    },
+    "mesh_node_control_flowmq_network_provider": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_control_agent",
+          "mesh_node_control_client_runtime"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_control_flowmq_network_provider.c"
+        ]
+      }
+    },
+    "mesh_node_network_control_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_node_control_runtime",
+          "mesh_node_ipc_network_executor"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_node_network_control_service.c"
+        ]
+      }
+    },
+    "meshd_network_control": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_config",
+          "mesh_node_network_control_service"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "meshd_network_control.c"
+        ]
+      }
+    }
+  }
+}

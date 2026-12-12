@@ -1,0 +1,28 @@
+{
+  "tests": {
+    "test_p2p_primitives": {
+      "name": "test_p2p_primitives",
+      "labels": ["p2p"],
+      "timeout": 30,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["p2p_primitives", "salts", "salts_crypto", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_p2p_primitives.c"]
+      }
+    },
+    "test_p2p": {
+      "name": "test_p2p",
+      "labels": ["p2p"],
+      "timeout": 120,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["p2p", "salts", "salts_crypto", "cnet", "monocypher", "noise_protocol", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_p2p.c"]
+      }
+    }
+  }
+}
