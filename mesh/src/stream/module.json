@@ -316,6 +316,25 @@
           "mesh_stream_kcp_adapter.c"
         ]
       }
+    },
+    "mesh_stream_cnet_adapter": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_stream_bind",
+          "mesh_stream_registry",
+          "cnet",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_stream_cnet_adapter.c"
+        ]
+      }
     }
   }
 }

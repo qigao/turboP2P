@@ -8,6 +8,7 @@
 #include "../src/nat/tunnel_nat.h"
 #include "../src/session/tunnel_session.h"
 #include <stdlib.h>
+#include "../src/proxy/tunnel_proxy.h"
 
 static tunnel_t *mock_tunnel = NULL;
 
@@ -27,11 +28,9 @@ static const uint8_t ipv4_tcp_syn[] = {
 void setUp(void)
 {
     mock_tunnel = (tunnel_t *)calloc(1, sizeof(tunnel_t));
-    check_equal(TUNNEL_OK, tunnel_cnet_init(mock_tunnel));
     mock_tunnel->nat = tunnel_nat_create(mock_tunnel);
-    mock_tunnel->proxy = (tunnel_proxy_t *)calloc(1, sizeof(tunnel_proxy_t));
-    mock_tunnel->proxy->tunnel = mock_tunnel;
-    mock_tunnel->proxy->type = TUNNEL_PROXY_NONE;
+    tunnel_proxy_config_t config = {0};
+    mock_tunnel->proxy = tunnel_proxy_create(mock_tunnel, &config);
 }
 
 void tearDown(void)
@@ -43,8 +42,7 @@ void tearDown(void)
     if (mock_tunnel->nat) {
         tunnel_nat_destroy(mock_tunnel->nat);
     }
-    tunnel_cnet_destroy(mock_tunnel);
-    free(mock_tunnel->proxy);
+    tunnel_proxy_destroy(mock_tunnel->proxy);
     free(mock_tunnel);
     mock_tunnel = NULL;
 }

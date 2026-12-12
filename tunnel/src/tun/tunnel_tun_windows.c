@@ -170,11 +170,6 @@ tunnel_tun_t* tunnel_tun_create(tunnel_t *tunnel, const tunnel_tun_config_t *con
 {
     if (!tunnel) return NULL;
 
-    /* Load Wintun library */
-    if (load_wintun() != TUNNEL_OK) {
-        return NULL;
-    }
-
     tunnel_tun_t *tun = calloc(1, sizeof(tunnel_tun_t));
     if (!tun) return NULL;
 
@@ -234,6 +229,10 @@ void tunnel_tun_destroy(tunnel_tun_t *tun)
 int tunnel_tun_open(tunnel_tun_t *tun)
 {
     if (!tun || !tun->handle) return TUNNEL_ERR_INVALID_ARG;
+
+    if (load_wintun() != TUNNEL_OK) {
+        return TUNNEL_ERR_TUN_OPEN;
+    }
 
     tun_windows_t *win = (tun_windows_t *)tun->handle;
 

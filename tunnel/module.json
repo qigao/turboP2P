@@ -10,7 +10,8 @@
         "deps": ["salts", "cnet"]
       },
       "private": {
-        "includeDirs": ["src"]
+        "includeDirs": ["src"],
+        "deps": ["salts_crypto"]
       },
       "sources": {
         "files": [

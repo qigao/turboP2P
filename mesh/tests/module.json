@@ -2930,6 +2930,170 @@
           "test_m3_raft_tls_handshake.c"
         ]
       }
+    },
+    "test_mesh_stream_cnet": {
+      "name": "test_mesh_stream_cnet",
+      "labels": [
+        "mesh",
+        "stream",
+        "cnet"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_TLS_CA_FILE": "\"$root/mesh/tests/data/cnet-ca-cert.pem\"",
+          "MESH_TEST_TLS_CERT_FILE": "\"$root/mesh/tests/data/cnet-server-cert.pem\"",
+          "MESH_TEST_TLS_KEY_FILE": "\"$root/mesh/tests/data/cnet-server-key.pem\""
+        },
+        "deps": [
+          "mesh_stream_transport",
+          "cnet",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_cnet.c"
+        ]
+      }
+    },
+    "test_mesh_stream_cnet_bind": {
+      "name": "test_mesh_stream_cnet_bind",
+      "labels": [
+        "mesh",
+        "stream",
+        "cnet"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_TLS_CA_FILE": "\"$root/mesh/tests/data/cnet-ca-cert.pem\"",
+          "MESH_TEST_TLS_CERT_FILE": "\"$root/mesh/tests/data/cnet-server-cert.pem\"",
+          "MESH_TEST_TLS_KEY_FILE": "\"$root/mesh/tests/data/cnet-server-key.pem\""
+        },
+        "deps": [
+          "mesh_stream_cnet_adapter",
+          "cnet",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_cnet_bind.c"
+        ]
+      }
+    },
+    "test_mesh_stream_cnet_channel": {
+      "name": "test_mesh_stream_cnet_channel",
+      "labels": [
+        "mesh",
+        "stream",
+        "cnet"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_TLS_CA_FILE": "\"$root/mesh/tests/data/cnet-ca-cert.pem\"",
+          "MESH_TEST_TLS_CERT_FILE": "\"$root/mesh/tests/data/cnet-server-cert.pem\"",
+          "MESH_TEST_TLS_KEY_FILE": "\"$root/mesh/tests/data/cnet-server-key.pem\""
+        },
+        "deps": [
+          "mesh_stream_cnet_adapter",
+          "cnet",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_cnet_channel.c"
+        ]
+      }
+    },
+    "test_mesh_stream_cnet_registry": {
+      "name": "test_mesh_stream_cnet_registry",
+      "labels": [
+        "mesh",
+        "stream",
+        "cnet"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_TLS_CA_FILE": "\"$root/mesh/tests/data/cnet-ca-cert.pem\"",
+          "MESH_TEST_TLS_CERT_FILE": "\"$root/mesh/tests/data/cnet-server-cert.pem\"",
+          "MESH_TEST_TLS_KEY_FILE": "\"$root/mesh/tests/data/cnet-server-key.pem\""
+        },
+        "deps": [
+          "mesh_stream_cnet_adapter",
+          "cnet",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_stream_cnet_registry.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_cnet_peer": {
+      "name": "test_mesh_mgmt_cnet_peer",
+      "labels": [
+        "mesh",
+        "mgmt",
+        "cnet"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_TLS_CA_FILE": "\"$root/mesh/tests/data/cnet-ca-cert.pem\"",
+          "MESH_TEST_TLS_CERT_FILE": "\"$root/mesh/tests/data/cnet-server-cert.pem\"",
+          "MESH_TEST_TLS_KEY_FILE": "\"$root/mesh/tests/data/cnet-server-key.pem\""
+        },
+        "deps": [
+          "mesh_mgmt_cnet_peer",
+          "mesh_mgmt_crypto",
+          "cnet",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_cnet_peer.c"
+        ]
+      }
+    },
+    "test_mesh_mgmt_cnet_tls_policy": {
+      "name": "test_mesh_mgmt_cnet_tls_policy",
+      "labels": [
+        "mesh",
+        "mgmt",
+        "cnet"
+      ],
+      "timeout": 60,
+      "private": {
+        "defines": {
+          "MESH_TEST_TLS_CA_FILE": "\"$root/mesh/tests/data/cnet-ca-cert.pem\"",
+          "MESH_TEST_TLS_CERT_FILE": "\"$root/mesh/tests/data/cnet-server-cert.pem\"",
+          "MESH_TEST_TLS_KEY_FILE": "\"$root/mesh/tests/data/cnet-server-key.pem\""
+        },
+        "deps": [
+          "mesh_mgmt_cnet_peer",
+          "mesh_stream_cnet_adapter",
+          "cnet",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_mgmt_cnet_tls_policy.c"
+        ]
+      }
     }
   }
 }

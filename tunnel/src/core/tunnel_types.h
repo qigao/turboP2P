@@ -8,9 +8,9 @@
 
 #include "turbo_tunnel.h"
 #include <cnet/cnet.h>
+#include <threads/threads.h>
 #include <core/clock.h>
 #include <core/fmt.h>
-#include <threads/threads.h>
 
 /* =============================================================================
  * Internal Markers
@@ -178,8 +178,6 @@ TUNNEL_INTERNAL int tunnel_config_parse_fake_dns_range(const char *range,
                                                        uint32_t *mask);
 TUNNEL_INTERNAL void tunnel_config_clear_parsed_refs(tunnel_config_t *config);
 TUNNEL_INTERNAL void tunnel_config_free_parsed_strings(tunnel_config_t *config);
-TUNNEL_INTERNAL int tunnel_cnet_init(tunnel_t *tunnel);
-TUNNEL_INTERNAL void tunnel_cnet_destroy(tunnel_t *tunnel);
 
 /* =============================================================================
  * Proxy Client Structure
@@ -196,7 +194,6 @@ struct tunnel_proxy_s {
     int use_tls;
     char tls_sni[256];
     int tls_verify;
-    char tls_ca_file[256];
 
     /* Protocol-specific */
     union {
@@ -217,9 +214,13 @@ struct tunnel_proxy_s {
         } trojan;
     };
 
-    /* Connection pool */
-    cnet_connection pool[8];
-    int pool_count;
+    /* One progress owner; observers live until terminal callbacks are drained. */
+    cnet_tls_client tls_client;
+    cnet_client client;
+    tunnel_proxy_conn_t *connections;
+    size_t connection_count;
+    int polling;
+    int stop_requested;
 
     /* Back-reference */
     tunnel_t *tunnel;
@@ -328,8 +329,8 @@ struct tunnel_s {
     tunnel_route_rule_t *include_rules;
     tunnel_route_rule_t *exclude_rules;
 
-    cnet_client cnet;
-    int cnet_initialized;
+    int polling;
+    int destroy_requested;
 
     /* Callbacks */
     tunnel_log_cb log_cb;
@@ -351,7 +352,6 @@ struct tunnel_s {
 
     /* Thread safety */
     sync_mutex_t mutex;
-    int mutex_initialized;
 };
 
 /* =============================================================================

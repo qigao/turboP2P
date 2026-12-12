@@ -580,7 +580,6 @@ static void test_secure_router_dealer_and_runtime(void) {
   check_equal(flowmq_tls_identity_map_generation(client.identity_map),
                 TEST_IDENTITY_POLICY_GENERATION);
   check_equal(mesh_node_ipc_flowmq_start_v1(&server), MESH_CONTROL_OK);
-  check_equal(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
 
   frame_size = command_frame(frame, sizeof(frame));
   check_equal(mesh_node_ipc_channel_try_push_v1(
@@ -598,6 +597,7 @@ static void test_secure_router_dealer_and_runtime(void) {
   check_equal(mesh_node_ipc_flowmq_stop_v1(&server),
                MESH_CONTROL_RESOURCE_EXHAUSTED);
 
+  check_equal(mesh_node_ipc_flowmq_start_v1(&client), MESH_CONTROL_OK);
   check_equal(mesh_node_ipc_channel_try_push_v1(
                    &client_outbound, frame, frame_size), MESH_CONTROL_OK);
   check_equal(pump_until_sent(&client), MESH_CONTROL_OK);

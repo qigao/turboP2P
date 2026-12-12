@@ -71,6 +71,23 @@
       "sources": {
         "files": ["test_tunnel.c"]
       }
+    },
+    "test_tunnel_proxy_cnet": {
+      "name": "test_tunnel_proxy_cnet",
+      "labels": ["tunnel", "cnet"],
+      "timeout": 60,
+      "private": {
+        "includeDirs": ["../src"],
+        "defines": {
+          "TUNNEL_TEST_TLS_CA_FILE": "\"$root/mesh/tests/data/cnet-ca-cert.pem\"",
+          "TUNNEL_TEST_TLS_CERT_FILE": "\"$root/mesh/tests/data/cnet-server-cert.pem\"",
+          "TUNNEL_TEST_TLS_KEY_FILE": "\"$root/mesh/tests/data/cnet-server-key.pem\""
+        },
+        "deps": ["turbo_tunnel", "salts", "cnet", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_proxy_cnet.c"]
+      }
     }
   }
 }

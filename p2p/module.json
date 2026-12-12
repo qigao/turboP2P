@@ -106,6 +106,7 @@
           "src/api/p2p_api.c",
           "src/cache/p2p_cache.c",
           "src/core/cleanup.c",
+          "src/core/cnet_transport.c",
           "src/core/connection.c",
           "src/core/file.c",
           "src/core/node.c",

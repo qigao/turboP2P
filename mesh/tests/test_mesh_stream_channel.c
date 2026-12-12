@@ -110,6 +110,11 @@ static int accept_event(void *context, const mesh_stream_receive_event_v1_t *eve
   return 0;
 }
 
+static int admit_async(void *context, const uint8_t *bytes, size_t len, uint64_t token) {
+  (void)context;
+  return bytes && len != 0u && token != 0u ? 0 : TEST_IO_CONFIG_ERROR;
+}
+
 static void test_rejects_invalid_admission_binding(void) {
   mesh_stream_channel_v1_t channel;
   mesh_stream_channel_admission_v1_t admission = test_admission();
@@ -288,6 +293,41 @@ static void test_init_failure_preserves_transport_error(void) {
 }
 
 spec("mesh stream channel") {
+  it("requires explicit asynchronous admission and rejects mixed synchronous IO") {
+    mesh_stream_channel_v1_t channel = {0};
+    mesh_stream_channel_admission_v1_t admission = test_admission();
+    mesh_stream_transport_config_v1_t config = test_config();
+    fake_io_t fake = {0};
+    mesh_stream_transport_io_v1_t io = test_io(&fake);
+    check_equal(mesh_stream_channel_init_async_v1(&channel, &admission, &config, &io,
+                    NULL, accept_event, NULL), MESH_STREAM_CHANNEL_INVALID_ARG);
+    check_equal(mesh_stream_channel_init_async_v1(&channel, &admission, &config, &io,
+                    admit_async, accept_event, NULL), MESH_STREAM_CHANNEL_TRANSPORT_ERROR);
+    check_equal(channel.last_transport_result, MESH_STREAM_TRANSPORT_INVALID_ARG);
+    check_null(channel.transport.buffer);
+    mesh_stream_channel_destroy_v1(&channel);
+  }
+
+  it("rejects synchronous pumping of an asynchronous channel without destroying it") {
+    mesh_stream_channel_v1_t channel = {0};
+    mesh_stream_channel_admission_v1_t admission = test_admission();
+    mesh_stream_transport_config_v1_t config = test_config();
+    fake_io_t fake = {0};
+    mesh_stream_transport_io_v1_t io = test_io(&fake);
+    size_t frames = 99u;
+    io.recv = NULL; io.release_recv = NULL; io.send = NULL;
+    check_equal(mesh_stream_channel_init_async_v1(&channel, &admission, &config, &io,
+                    admit_async, accept_event, NULL), MESH_STREAM_CHANNEL_OK);
+    check_equal(mesh_stream_channel_pump_once_v1(&channel, admission.generation, &frames),
+                MESH_STREAM_CHANNEL_INVALID_STATE);
+    check_equal(frames, 0u);
+    check_equal(mesh_stream_channel_complete_send_v1(&channel, admission.generation, 1u,
+                    0, MESH_STREAM_FIXED_HEADER_SIZE, &frames), MESH_STREAM_CHANNEL_INVALID_STATE);
+    check_equal(channel.state, MESH_STREAM_CHANNEL_READY);
+    check_not_null(channel.transport.buffer);
+    mesh_stream_channel_destroy_v1(&channel);
+  }
+
   describe("authenticated lifecycle ownership") {
     it("rejects an invalid peer or epoch binding") { test_rejects_invalid_admission_binding(); }
     it("does not let stale disconnect work touch a live channel") {

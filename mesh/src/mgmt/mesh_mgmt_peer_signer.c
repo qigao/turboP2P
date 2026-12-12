@@ -301,7 +301,8 @@ mesh_mgmt_peer_signer_result_t mesh_mgmt_peer_signer_build_targeted_v1(
     case MESH_MGMT_KIND_COMMAND_STATUS:
       break;
     default:
-      return MESH_MGMT_PEER_SIGNER_INVALID_ARG;
+      if (!mesh_mgmt_dispatch_kind_is_observer_safe_v1(kind))
+        return MESH_MGMT_PEER_SIGNER_INVALID_ARG;
   }
   return signer_build_frame(signer, kind, target_node_id, payload,
                             payload_len, out_frame, out_frame_len);

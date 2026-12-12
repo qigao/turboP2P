@@ -23,6 +23,30 @@
       "sources": {
         "files": ["test_p2p.c"]
       }
+    },
+    "test_p2p_security": {
+      "name": "test_p2p_security",
+      "labels": ["p2p", "security"],
+      "timeout": 60,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["p2p", "salts", "salts_crypto", "monocypher", "noise_protocol", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_p2p_security.c"]
+      }
+    },
+    "test_p2p_cnet_transport": {
+      "name": "test_p2p_cnet_transport",
+      "labels": ["p2p", "cnet"],
+      "timeout": 60,
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["p2p", "salts", "salts_crypto", "cnet", "monocypher", "noise_protocol", "tinytest"]
+      },
+      "sources": {
+        "files": ["test_p2p_cnet_transport.c"]
+      }
     }
   }
 }

@@ -7,6 +7,7 @@
 #include "../internal.h"
 #include <crypto/symmetric.h>
 #include <monocypher.h>
+#include <limits.h>
 #include <string.h>
 
 static int p2p_bytes_are_zero(const uint8_t *bytes, size_t len) {
@@ -45,11 +46,15 @@ int p2p_crypto_hmac_sha256(const uint8_t *key, size_t key_len,
                            const uint8_t *data, size_t data_len,
                            uint8_t output[32]) {
     size_t out_len = 0u;
+    static const uint8_t empty = 0u;
 
-    if ((!key && key_len != 0) || (!data && data_len != 0) || !output) {
+    if ((!key && key_len != 0) || (!data && data_len != 0) || !output ||
+        key_len > INT_MAX) {
         return P2P_ERR_INVALID_ARG;
     }
-    if (salts_crypto_hmac(SALTS_CRYPTO_SHA256, key, key_len, data, data_len,
+    if (salts_crypto_hmac(SALTS_CRYPTO_SHA256,
+                          key ? key : &empty, key_len,
+                          data ? data : &empty, data_len,
                           output, 32u, &out_len) != SALTS_CRYPTO_OK ||
         out_len != 32u) {
         p2p_crypto_wipe(output, 32);

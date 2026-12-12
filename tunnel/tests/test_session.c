@@ -9,6 +9,7 @@
 #include "../src/nat/tunnel_nat.h"
 #include <string.h>
 #include <stdlib.h>
+#include "../src/proxy/tunnel_proxy.h"
 
 /* Mock tunnel */
 static tunnel_t *mock_tunnel = NULL;
@@ -16,11 +17,9 @@ static tunnel_t *mock_tunnel = NULL;
 void setUp(void)
 {
     mock_tunnel = (tunnel_t *)calloc(1, sizeof(tunnel_t));
-    check_equal(TUNNEL_OK, tunnel_cnet_init(mock_tunnel));
     mock_tunnel->nat = tunnel_nat_create(mock_tunnel);
-    mock_tunnel->proxy = (tunnel_proxy_t *)calloc(1, sizeof(tunnel_proxy_t));
-    mock_tunnel->proxy->tunnel = mock_tunnel;
-    mock_tunnel->proxy->type = TUNNEL_PROXY_NONE; /* Direct */
+    tunnel_proxy_config_t config = {0};
+    mock_tunnel->proxy = tunnel_proxy_create(mock_tunnel, &config);
 }
 
 void tearDown(void)
@@ -29,9 +28,8 @@ void tearDown(void)
         if (mock_tunnel->nat) {
             tunnel_nat_destroy(mock_tunnel->nat);
         }
-        tunnel_cnet_destroy(mock_tunnel);
         if (mock_tunnel->proxy) {
-            free(mock_tunnel->proxy);
+            tunnel_proxy_destroy(mock_tunnel->proxy);
         }
         free(mock_tunnel);
         mock_tunnel = NULL;
@@ -89,7 +87,7 @@ void test_session_create(void)
     check_equal(TUNNEL_SESSION_INIT, session->state);
     check_equal(0, session->bytes_rx);
     check_equal(0, session->bytes_tx);
-    check_equal((const void *)mock_tunnel, (const void *)session->tunnel);
+    check_true((mock_tunnel) == (session->tunnel));
 
     tunnel_session_destroy(session);
 }
@@ -128,7 +126,7 @@ void test_session_find(void)
 
     tunnel_session_t *found = tunnel_session_find(mock_tunnel, &key);
     check_not_null(found);
-    check_equal((const void *)created, (const void *)found);
+    check_true((created) == (found));
 
     tunnel_session_destroy(created);
 }
@@ -154,7 +152,7 @@ void test_session_find_or_create_existing(void)
     tunnel_session_t *found = tunnel_session_find_or_create(mock_tunnel, &key, &was_created);
 
     check_not_null(found);
-    check_equal((const void *)created, (const void *)found);
+    check_true((created) == (found));
     check_equal(0, was_created);
 
     tunnel_session_destroy(created);

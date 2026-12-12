@@ -801,6 +801,29 @@
           "mesh_mgmt_execution_node.c"
         ]
       }
+    },
+    "mesh_mgmt_cnet_peer": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_mgmt_peer_signer",
+          "cnet",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_mgmt_cnet_peer.c"
+        ]
+      }
     }
   }
 }

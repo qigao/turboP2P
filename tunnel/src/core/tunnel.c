@@ -14,10 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <core/clock.h>
 #include <core/fmt.h>
 #include <core/tlog.h>
-#include <threads/threads.h>
 
 /* =============================================================================
  * Version
@@ -80,73 +78,6 @@ static int tunnel_route_config_apply(tunnel_t *tunnel, const tunnel_route_config
     return TUNNEL_OK;
 }
 
-static native_io_backend_kind tunnel_default_io_backend(void)
-{
-#ifdef _WIN32
-    return NATIVE_IO_BACKEND_IOCP;
-#elif defined(__APPLE__)
-    return NATIVE_IO_BACKEND_KQUEUE;
-#else
-    return NATIVE_IO_BACKEND_EPOLL;
-#endif
-}
-
-int tunnel_cnet_init(tunnel_t *tunnel)
-{
-    cnet_client_config cfg;
-
-    if (!tunnel) {
-        return TUNNEL_ERR_INVALID_ARG;
-    }
-    if (tunnel->cnet_initialized) {
-        return TUNNEL_OK;
-    }
-
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.backend = tunnel_default_io_backend();
-    cfg.connection_capacity = 256u;
-    cfg.command_capacity = 256u;
-    cfg.request_capacity = 256u;
-    cfg.completion_batch_capacity = 64u;
-    cfg.event_capacity = 256u;
-    cfg.max_send_bytes = 65536u;
-    cfg.receive_buffer_bytes = 65536u;
-    cfg.connect_timeout_ms = 10000u;
-    cfg.tls_io_buffer_bytes = 65536u;
-    cfg.tls_handshake_timeout_ms = 10000u;
-
-    if (cnet_client_init(&tunnel->cnet, &cfg) != SALTS_OK) {
-        return TUNNEL_ERR_NETWORK;
-    }
-
-    tunnel->cnet_initialized = 1;
-    return TUNNEL_OK;
-}
-
-void tunnel_cnet_destroy(tunnel_t *tunnel)
-{
-    if (!tunnel || !tunnel->cnet_initialized) {
-        return;
-    }
-
-    (void)cnet_client_stop(&tunnel->cnet, 1000u);
-    cnet_client_destroy(&tunnel->cnet);
-    memset(&tunnel->cnet, 0, sizeof(tunnel->cnet));
-    tunnel->cnet_initialized = 0;
-}
-
-static int tunnel_poll_cnet(tunnel_t *tunnel)
-{
-    size_t events = 0u;
-
-    if (!tunnel || !tunnel->cnet_initialized) {
-        return 0;
-    }
-
-    (void)cnet_client_poll(&tunnel->cnet, 0u, &events);
-    return (int)events;
-}
-
 static void tunnel_destroy_allocated(tunnel_t *tunnel, int stop_running)
 {
     if (!tunnel) return;
@@ -156,18 +87,19 @@ static void tunnel_destroy_allocated(tunnel_t *tunnel, int stop_running)
     }
 
     tunnel_fake_dns_destroy(tunnel->fake_dns);
-    tunnel_proxy_destroy(tunnel->proxy);
+    tunnel->fake_dns = NULL;
     tunnel_nat_destroy(tunnel->nat);
+    tunnel->nat = NULL;
+    if (tunnel_proxy_destroy(tunnel->proxy) != TUNNEL_OK) {
+        TLOG_ERROR("CNet teardown is not quiescent; tunnel ownership retained");
+        return;
+    }
     tunnel_tun_destroy(tunnel->tun);
 
     tunnel_route_rules_free(tunnel->include_rules);
     tunnel_route_rules_free(tunnel->exclude_rules);
 
-    tunnel_cnet_destroy(tunnel);
-    if (tunnel->mutex_initialized) {
-        sync_mutex_destroy(&tunnel->mutex);
-        tunnel->mutex_initialized = 0;
-    }
+    sync_mutex_destroy(&tunnel->mutex);
     free(tunnel);
 }
 
@@ -214,7 +146,9 @@ void tunnel_shutdown(void)
 
 tunnel_t* tunnel_create(const tunnel_config_t *config)
 {
-    if (!config) return NULL;
+    if (!config || (config->mode != TUNNEL_MODE_PROXY && config->mode != TUNNEL_MODE_PACKET) ||
+        config->session_timeout < 0 || (unsigned)config->session_timeout > UINT32_MAX / 1000u)
+        return NULL;
 
     tunnel_t *tunnel = calloc(1, sizeof(tunnel_t));
     if (!tunnel) return NULL;
@@ -222,16 +156,7 @@ tunnel_t* tunnel_create(const tunnel_config_t *config)
     /* Copy configuration */
     memcpy(&tunnel->config, config, sizeof(tunnel_config_t));
 
-    if (config->mode != TUNNEL_MODE_PACKET) {
-        if (tunnel_cnet_init(tunnel) != TUNNEL_OK) {
-            free(tunnel);
-            return NULL;
-        }
-    }
-
-    /* Initialize mutex */
     sync_mutex_init(&tunnel->mutex);
-    tunnel->mutex_initialized = 1;
 
     if (tunnel_route_config_apply(tunnel, &config->route) != TUNNEL_OK) {
         tunnel_destroy_allocated(tunnel, 0);
@@ -303,6 +228,10 @@ tunnel_t* tunnel_create_from_yaml(const char *config_yaml)
 
 void tunnel_destroy(tunnel_t *tunnel)
 {
+    if (tunnel && tunnel->polling) {
+        tunnel->destroy_requested = 1;
+        return;
+    }
     tunnel_destroy_allocated(tunnel, 1);
 }
 
@@ -422,9 +351,7 @@ static int tunnel_should_tunnel(tunnel_t *tunnel, tunnel_packet_t *pkt)
 {
     int should_tunnel = 1;
 
-    if (tunnel->mutex_initialized) {
-        sync_mutex_lock(&tunnel->mutex);
-    }
+    sync_mutex_lock(&tunnel->mutex);
 
     /* Check exclude rules first */
     tunnel_route_rule_t *rule = tunnel->exclude_rules;
@@ -441,18 +368,14 @@ static int tunnel_should_tunnel(tunnel_t *tunnel, tunnel_packet_t *pkt)
     }
 
     if (!should_tunnel) {
-        if (tunnel->mutex_initialized) {
-            sync_mutex_unlock(&tunnel->mutex);
-        }
+        sync_mutex_unlock(&tunnel->mutex);
         return 0;  /* Excluded */
     }
 
     /* Check include rules */
     rule = tunnel->include_rules;
     if (!rule) {
-        if (tunnel->mutex_initialized) {
-            sync_mutex_unlock(&tunnel->mutex);
-        }
+        sync_mutex_unlock(&tunnel->mutex);
         return 1;  /* No include rules = tunnel all */
     }
 
@@ -469,9 +392,7 @@ static int tunnel_should_tunnel(tunnel_t *tunnel, tunnel_packet_t *pkt)
         rule = rule->next;
     }
 
-    if (tunnel->mutex_initialized) {
-        sync_mutex_unlock(&tunnel->mutex);
-    }
+    sync_mutex_unlock(&tunnel->mutex);
     return should_tunnel;
 }
 
@@ -557,10 +478,10 @@ static void tunnel_run_maintenance(tunnel_t *tunnel)
         return;
     }
 
-    now_ms = hrtime() / 1000000;
+    now_ms = monotonic_ms();
 
     if (now_ms - tunnel->last_session_maintenance_ms >= 1000) {
-        tcp_timeout = tunnel->config.session_timeout * 1000;
+        tcp_timeout = (uint32_t)tunnel->config.session_timeout * 1000u;
         udp_timeout = TUNNEL_UDP_TIMEOUT_MS;
         if (tcp_timeout == 0) {
             tcp_timeout = TUNNEL_SESSION_TIMEOUT_MS;
@@ -602,8 +523,11 @@ int tunnel_start(tunnel_t *tunnel)
     if (!tunnel) return TUNNEL_ERR_INVALID_ARG;
     if (tunnel->running) return TUNNEL_OK;
 
+    int ret = tunnel_proxy_start(tunnel->proxy);
+    if (ret != TUNNEL_OK) return ret;
+
     /* Open TUN device */
-    int ret = tunnel_tun_open(tunnel->tun);
+    ret = tunnel_tun_open(tunnel->tun);
     if (ret != TUNNEL_OK) {
         TLOG_ERRORF("Failed to open TUN device: {}", ret);
         return ret;
@@ -629,7 +553,7 @@ int tunnel_start(tunnel_t *tunnel)
 
     /* Set TUN read callback */
     tunnel_tun_set_read_cb(tunnel->tun, on_tun_read);
-    tunnel->start_time = hrtime() / 1000000;
+    tunnel->start_time = monotonic_ms();
     tunnel->last_session_maintenance_ms = tunnel->start_time;
     tunnel->last_stats_update_ms = tunnel->start_time;
     tunnel->running = 1;
@@ -642,7 +566,10 @@ int tunnel_start(tunnel_t *tunnel)
 void tunnel_stop(tunnel_t *tunnel)
 {
     if (!tunnel || !tunnel->running) return;
-
+    if (tunnel->polling) {
+        tunnel->stopping = 1;
+        return;
+    }
     tunnel->stopping = 1;
 
     /* Stop TUN */
@@ -651,6 +578,8 @@ void tunnel_stop(tunnel_t *tunnel)
 
     /* Close all sessions */
     tunnel_nat_clear(tunnel->nat);
+    if (tunnel_proxy_stop(tunnel->proxy) != TUNNEL_OK)
+        TLOG_ERROR("CNet stop is not quiescent; transport ownership retained");
 
     tunnel->running = 0;
     tunnel->stopping = 0;
@@ -660,9 +589,6 @@ void tunnel_stop(tunnel_t *tunnel)
 
 int tunnel_run(tunnel_t *tunnel)
 {
-    int coro_active;
-    int tun_active;
-
     if (!tunnel) return TUNNEL_ERR_INVALID_ARG;
 
     if (!tunnel->running) {
@@ -672,31 +598,31 @@ int tunnel_run(tunnel_t *tunnel)
         }
     }
 
-    /* Run event loop */
     while (tunnel->running && !tunnel->stopping) {
-        tun_active = tunnel_tun_poll(tunnel->tun);
-        coro_active = tunnel_poll_cnet(tunnel);
-        tunnel_run_maintenance(tunnel);
-
-        if (!tun_active && !coro_active) {
-            sleep_ms(1u);
-        }
+        int active = tunnel_poll(tunnel, 0);
+        if (active < 0) return active;
+        if (!active) sleep_ms(1);
     }
-
     return TUNNEL_OK;
 }
 
 int tunnel_poll(tunnel_t *tunnel, int timeout_ms)
 {
-    int active;
-
+    int active, network_active;
     if (!tunnel || !tunnel->running) return 0;
-
+    if (tunnel->polling) return TUNNEL_ERR_INVALID_ARG;
     (void)timeout_ms;
+    tunnel->polling = 1;
     active = tunnel_tun_poll(tunnel->tun);
-    active += tunnel_poll_cnet(tunnel);
-    tunnel_run_maintenance(tunnel);
-    return active;
+    network_active = tunnel_proxy_poll(tunnel->proxy);
+    if (!tunnel->destroy_requested && !tunnel->stopping) tunnel_run_maintenance(tunnel);
+    tunnel->polling = 0;
+    if (tunnel->destroy_requested) {
+        tunnel_destroy_allocated(tunnel, 1);
+        return TUNNEL_ERR_CLOSED;
+    }
+    if (tunnel->stopping) tunnel_stop(tunnel);
+    return network_active < 0 ? network_active : active + network_active;
 }
 
 int tunnel_write_packet(tunnel_t *tunnel, const uint8_t *data, size_t len)
@@ -769,9 +695,7 @@ int tunnel_set_routes(tunnel_t *tunnel, const tunnel_route_config_t *route)
         return ret;
     }
 
-    if (tunnel->mutex_initialized) {
-        sync_mutex_lock(&tunnel->mutex);
-    }
+    sync_mutex_lock(&tunnel->mutex);
     tunnel_route_rule_t *old_include = tunnel->include_rules;
     tunnel_route_rule_t *old_exclude = tunnel->exclude_rules;
     tunnel->include_rules = parsed.include_rules;
@@ -779,9 +703,7 @@ int tunnel_set_routes(tunnel_t *tunnel, const tunnel_route_config_t *route)
     tunnel->config.route = *route;
     tunnel_route_rules_free(old_include);
     tunnel_route_rules_free(old_exclude);
-    if (tunnel->mutex_initialized) {
-        sync_mutex_unlock(&tunnel->mutex);
-    }
+    sync_mutex_unlock(&tunnel->mutex);
 
     return TUNNEL_OK;
 }
@@ -794,13 +716,9 @@ int tunnel_get_stats(tunnel_t *tunnel, tunnel_stats_t *stats)
 {
     if (!tunnel || !stats) return TUNNEL_ERR_INVALID_ARG;
 
-    if (tunnel->mutex_initialized) {
-        sync_mutex_lock(&tunnel->mutex);
-    }
+    sync_mutex_lock(&tunnel->mutex);
     memcpy(stats, &tunnel->stats, sizeof(tunnel_stats_t));
-    if (tunnel->mutex_initialized) {
-        sync_mutex_unlock(&tunnel->mutex);
-    }
+    sync_mutex_unlock(&tunnel->mutex);
 
     return TUNNEL_OK;
 }
@@ -809,16 +727,12 @@ void tunnel_reset_stats(tunnel_t *tunnel)
 {
     if (!tunnel) return;
 
-    if (tunnel->mutex_initialized) {
-        sync_mutex_lock(&tunnel->mutex);
-    }
+    sync_mutex_lock(&tunnel->mutex);
     memset(&tunnel->stats, 0, sizeof(tunnel_stats_t));
-    tunnel->start_time = hrtime() / 1000000;
+    tunnel->start_time = monotonic_ms();
     tunnel->last_session_maintenance_ms = tunnel->start_time;
     tunnel->last_stats_update_ms = tunnel->start_time;
-    if (tunnel->mutex_initialized) {
-        sync_mutex_unlock(&tunnel->mutex);
-    }
+    sync_mutex_unlock(&tunnel->mutex);
 }
 
 /* =============================================================================
@@ -949,6 +863,7 @@ void tunnel_config_init(tunnel_config_t *config)
     config->tun.mtu = 1500;
     config->mode = TUNNEL_MODE_PROXY;
     config->udp_mode = TUNNEL_UDP_OVER_TCP;
+    config->proxy.tls_verify = 1;
     config->tcp_keep_alive = 60;
     config->session_timeout = 300;
     config->log_level = 2;  /* INFO */
