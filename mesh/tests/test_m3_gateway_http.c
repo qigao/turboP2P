@@ -84,7 +84,7 @@ static void client_sign(const char *method, const char *uri, const char *query,
   date[8] = '\0';
 
   snprintf(canonical_request, sizeof(canonical_request),
-           "%s\n%s\n%s\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n"
+           "%s\n%s\n%s\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n\n"
            "host;x-amz-content-sha256;x-amz-date\n%s",
            method, uri, query ? query : "", host, payload_hash, amzdate,
            payload_hash);
@@ -273,7 +273,7 @@ static void test_gateway_http_roundtrip(void) {
   app_cfg.http.max_response_body_bytes = 256u * 1024u;
   app_cfg.http.network.max_send_bytes = 512u * 1024u;
   app_cfg.workers.reply_bytes = 512u * 1024u;
-  app_cfg.workers.retained_bytes = app_cfg.workers.reply_bytes * 2u;
+  app_cfg.workers.retained_bytes = app_cfg.workers.reply_bytes * 8u;
   app_cfg.components = &deployment;
   app_cfg.component_count = 1u;
   app_cfg.controllers = &controller;

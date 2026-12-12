@@ -1281,6 +1281,20 @@ static int mesh_packet_policy_allows(mesh_network_t *mesh,
     return direction_has_rules ? 0 : 1;
 }
 
+static int mesh_is_self_endpoint(const mesh_network_t *mesh, const char *ip, int port) {
+    if (!mesh || !ip || ip[0] == '\0' || port <= 0 || port != mesh->listen_port) {
+        return 0;
+    }
+    if (mesh->advertise_ip[0] != '\0' && strcmp(ip, mesh->advertise_ip) == 0) {
+        return 1;
+    }
+    if (strcmp(ip, "127.0.0.1") == 0 || strcmp(ip, "::1") == 0 ||
+        strcmp(ip, "localhost") == 0) {
+        return 1;
+    }
+    return 0;
+}
+
 static void mesh_connect_bootstrap_peers(mesh_network_t *mesh, int is_retry) {
     int ret = 0;
 
@@ -1314,6 +1328,10 @@ static void mesh_connect_bootstrap_peers(mesh_network_t *mesh, int is_retry) {
             strncpy(ip, peer_addr, sizeof(ip) - 1);
         }
 
+        if (mesh_is_self_endpoint(mesh, ip, port)) {
+            TLOG_DEBUGF("Skipping self bootstrap endpoint {}:{}", ip, port);
+            continue;
+        }
         TLOG_INFOF("Connecting to bootstrap peer: {}:{}", ip, port);
         mesh->bootstrap_connect_attempts++;
         ret = p2p_connect(mesh->p2p_node, ip, port);
@@ -2603,7 +2621,8 @@ static int mesh_try_direct_connect(mesh_network_t *mesh, const char *virtual_ip,
                                                      sizeof(endpoint_ip), &endpoint_port)) {
         return 0;
     }
-    if (mesh_ip_is_unspecified(endpoint_ip)) {
+    if (mesh_ip_is_unspecified(endpoint_ip) ||
+        mesh_is_self_endpoint(mesh, endpoint_ip, endpoint_port)) {
         return 0;
     }
 
@@ -5091,7 +5110,8 @@ int mesh_send_packet(mesh_network_t *mesh, const uint8_t *data, size_t len) {
             char peer_ip[64];
             int peer_port;
 
-            if (sscanf(dht_value, "%63[^:]:%d", peer_ip, &peer_port) == 2) {
+            if (sscanf(dht_value, "%63[^:]:%d", peer_ip, &peer_port) == 2 &&
+                !mesh_is_self_endpoint(mesh, peer_ip, peer_port)) {
                 p2p_connect(mesh->p2p_node, peer_ip, peer_port);
             }
         }
@@ -5636,6 +5656,9 @@ int mesh_connect_peer(mesh_network_t *mesh, const char *virtual_ip) {
     char peer_ip[64];
     int peer_port;
     if (sscanf(dht_value, "%63[^:]:%d", peer_ip, &peer_port) != 2) {
+        return MESH_ERR_INVALID_ARG;
+    }
+    if (mesh_is_self_endpoint(mesh, peer_ip, peer_port)) {
         return MESH_ERR_INVALID_ARG;
     }
 

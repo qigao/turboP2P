@@ -911,8 +911,13 @@ int m3_raft_node_poll(m3_raft_node_t *node) {
   }
 
   now = monotonic_ms();
-  if (now - node->last_raft_poll_ms < M3_RAFT_NODE_RAFT_POLL_INTERVAL_MS) {
-    return SALTS_OK;
+  {
+    uint32_t poll_interval_ms = node->config.raft_poll_interval_ms > 0u
+                                    ? node->config.raft_poll_interval_ms
+                                    : M3_RAFT_NODE_RAFT_POLL_INTERVAL_MS;
+    if (now - node->last_raft_poll_ms < poll_interval_ms) {
+      return SALTS_OK;
+    }
   }
   node->last_raft_poll_ms = now;
   return m3_gateway_raft_poll_v1(node->raft, &completed);

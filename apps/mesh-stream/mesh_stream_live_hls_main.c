@@ -339,9 +339,11 @@ int main(int argc, char **argv) {
   live_server_t srv;
   mesh_stream_live_hls_config_v1_t config;
   sync_thread_t producer = NULL;
+  const char *bind_host = "127.0.0.1";
   uint16_t port = 0u;
   sock_t listener = INVALID_SOCK;
   struct sockaddr_in addr;
+  int reuse = 1;
 
   memset(&srv, 0, sizeof(srv));
   memset(&config, 0, sizeof(config));
@@ -352,7 +354,9 @@ int main(int argc, char **argv) {
   srv.interval_ms = 300u;
   srv.block_size = DEFAULT_BLOCK;
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
+    if (strcmp(argv[i], "--host") == 0 && i + 1 < argc)
+      bind_host = argv[++i];
+    else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
       port = (uint16_t)strtoul(argv[++i], NULL, 10);
     else if (strcmp(argv[i], "--segments") == 0 && i + 1 < argc)
       srv.segments = strtoull(argv[++i], NULL, 10);
@@ -394,16 +398,22 @@ int main(int argc, char **argv) {
   listener = (sock_t)socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (listener == INVALID_SOCK)
     return 1;
+  (void)setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse,
+                   sizeof(reuse));
   memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (inet_pton(AF_INET, bind_host, &addr.sin_addr) != 1) {
+    fprintf(stderr, "invalid --host IPv4 address: %s\n", bind_host);
+    CLOSE_SOCK(listener);
+    return 1;
+  }
   addr.sin_port = htons(port);
   if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
       listen(listener, 4) != 0) {
     return 1;
   }
-  printf("LIVE READY port=%u window=%llu segments=%llu\n", (unsigned)port,
-         (unsigned long long)config.window,
+  printf("LIVE READY host=%s port=%u window=%llu segments=%llu\n", bind_host,
+         (unsigned)port, (unsigned long long)config.window,
          (unsigned long long)srv.segments);
   fflush(stdout);
   while (!srv.stop) {

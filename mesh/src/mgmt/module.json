@@ -142,6 +142,7 @@
         ],
         "deps": [
           "mesh_mgmt_execution_result",
+          "mesh_mgmt_codec",
           "mesh_mgmt_crypto"
         ]
       },

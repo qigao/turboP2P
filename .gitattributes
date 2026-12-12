@@ -35,3 +35,6 @@
 
 # Other
 #*.exe filter=lfs diff=lfs merge=lfs -text
+*.pem text eol=lf
+*.crt text eol=lf
+*.key text eol=lf

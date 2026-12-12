@@ -9,6 +9,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
+
+static int try_lock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+  return fs_lock(fd, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK, 0, 1u);
+#else
+  return flock((int)fd, LOCK_EX | LOCK_NB) == 0 ? 0 : -1;
+#endif
+}
+
+static void unlock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+  (void)fs_unlock(fd, 0, 1u);
+#else
+  (void)flock((int)fd, LOCK_UN);
+#endif
+}
 
 #define WAL_FILE_MODE 0600
 #define WAL_HEADER_SIZE 256u
@@ -444,7 +463,7 @@ mesh_control_wal_result_t mesh_control_wal_open_v1(mesh_control_wal_v1_t *wal,
     result = MESH_CONTROL_WAL_IO;
     goto failed;
   }
-  if (fs_lock(wal->lock_file, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK, 0, 1u) != 0) {
+  if (try_lock_exclusive_file(wal->lock_file) != 0) {
     result = MESH_CONTROL_WAL_LOCKED;
     goto failed;
   }
@@ -760,7 +779,7 @@ void mesh_control_wal_close_v1(mesh_control_wal_v1_t *wal) {
     return;
   if (wal->lock_file != SALTS_INVALID_FILE) {
     if (wal->open)
-      (void)fs_unlock(wal->lock_file, 0, 1u);
+      unlock_exclusive_file(wal->lock_file);
     (void)fs_close(wal->lock_file);
   }
   mesh_mgmt_crypto_wipe(wal, sizeof(*wal));

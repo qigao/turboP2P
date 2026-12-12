@@ -77,6 +77,31 @@
       "targetPlatform": "windows-x64",
       "toolchain": "llvm-mingw-x64"
     },
+    "release-linux": {
+      "inherits": "release",
+      "targetPlatform": "linux-x64",
+      "toolchain": "clang",
+      "defines": {
+        "_GNU_SOURCE": "1"
+      }
+    },
+    "debug-linux": {
+      "config": "debug",
+      "targetPlatform": "linux-x64",
+      "toolchain": "clang",
+      "cStd": "c11",
+      "cxxStd": "c++17",
+      "defines": {
+        "_GNU_SOURCE": "1"
+      },
+      "options": {
+        "optimization": "none",
+        "debugInfo": "full",
+        "exceptions": true,
+        "rtti": true,
+        "runtimeLib": "dynamic"
+      }
+    },
     "debug-mingw": {
       "config": "debug",
       "targetPlatform": "windows-x64",

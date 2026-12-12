@@ -188,7 +188,7 @@ int main(int argc, char **argv) {
   app_cfg.http.max_response_body_bytes = 16u * 1024u * 1024u;
   app_cfg.http.network.max_send_bytes = 17u * 1024u * 1024u;
   app_cfg.workers.reply_bytes = 17u * 1024u * 1024u;
-  app_cfg.workers.retained_bytes = app_cfg.workers.reply_bytes * 2u;
+  app_cfg.workers.retained_bytes = app_cfg.workers.reply_bytes * 4u;
   app_cfg.components = &deployment;
   app_cfg.component_count = 1u;
   app_cfg.controllers = &controller;

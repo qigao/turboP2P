@@ -32,6 +32,25 @@
 #include <stdint.h>
 #include <time.h>
 #include <errno.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
+
+static int meshd_try_lock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+    return fs_lock(fd, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK, 0, 1u);
+#else
+    return flock((int)fd, LOCK_EX | LOCK_NB) == 0 ? 0 : -1;
+#endif
+}
+
+static void meshd_unlock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+    (void)fs_unlock(fd, 0, 1u);
+#else
+    (void)flock((int)fd, LOCK_UN);
+#endif
+}
 
 #define MESH_SNAPSHOT_VERSION 2
 
@@ -591,7 +610,7 @@ static void meshd_management_epoch_close(
         return;
     }
     if (state->lock_held) {
-        (void)fs_unlock(state->lock_file, 0, 1u);
+        meshd_unlock_exclusive_file(state->lock_file);
     }
     if (state->lock_file_open) {
         (void)fs_close(state->lock_file);
@@ -631,9 +650,7 @@ static int meshd_management_epoch_open(
         return -1;
     }
     state->lock_file_open = 1;
-    if (fs_lock(state->lock_file,
-                      SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK,
-                      0, 1u) != 0) {
+    if (meshd_try_lock_exclusive_file(state->lock_file) != 0) {
         fprintf(stderr, "Management epoch state is already in use: %s\n", path);
         meshd_management_epoch_close(state);
         return -1;

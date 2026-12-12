@@ -9,6 +9,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
+
+static int try_lock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+  return fs_lock(fd, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK, 0u, 1u);
+#else
+  return flock((int)fd, LOCK_EX | LOCK_NB) == 0 ? 0 : -1;
+#endif
+}
+
+static void unlock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+  (void)fs_unlock(fd, 0u, 1u);
+#else
+  (void)flock((int)fd, LOCK_UN);
+#endif
+}
 
 #define DURABLE_OUTBOX_FILE_MODE 0600
 #define DURABLE_OUTBOX_HEADER_SIZE 64u
@@ -595,9 +614,7 @@ mesh_control_durable_outbox_result_t mesh_control_durable_outbox_open_v1(
     result = MESH_CONTROL_DURABLE_OUTBOX_IO;
     goto failed;
   }
-  if (fs_lock(outbox->lock_file,
-                    SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK,
-                    0u, 1u) != 0) {
+  if (try_lock_exclusive_file(outbox->lock_file) != 0) {
     result = MESH_CONTROL_DURABLE_OUTBOX_LOCKED;
     goto failed;
   }
@@ -650,7 +667,7 @@ void mesh_control_durable_outbox_close_v1(mesh_control_durable_outbox_v1_t *outb
     return;
   if (outbox->lock_file != SALTS_INVALID_FILE) {
     if (outbox->open)
-      (void)fs_unlock(outbox->lock_file, 0u, 1u);
+      unlock_exclusive_file(outbox->lock_file);
     (void)fs_close(outbox->lock_file);
   }
   free_entries(outbox);

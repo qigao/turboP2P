@@ -21,9 +21,9 @@
 #endif
 
 static const char k_node1_fp[] =
-    "sha256:290e39f6f252afda94ac4e7fecc9eea62771093e614c8c49a3aeb6180d5013d9";
+    "sha256:11c0853faa8a07687488fef5a144c0186cb119993e9ec5a746857959960167b6";
 static const char k_node2_fp[] =
-    "sha256:23dff65c978254df149516a081250a6a9c8506358bd8cf9e1190bc1d87042368";
+    "sha256:55f7ec0868bd21e5c17723f1bd6854ef3ae3314f72c6e0ffa460f4ef8caa9a77";
 
 typedef struct {
   cnet_client *client;

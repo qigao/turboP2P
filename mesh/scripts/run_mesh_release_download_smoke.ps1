@@ -89,7 +89,7 @@ function BytesEqual([byte[]] $a, [byte[]] $b) {
 }
 function Sign-Request([string] $hostHeader, [string] $method, [string] $uri, [byte[]] $payload, [string] $amzdate) {
     $payloadHash = Sha256Hex $payload
-    $canonical = "$method`n$uri`n`nhost:$hostHeader`nx-amz-content-sha256:$payloadHash`nx-amz-date:$amzdate`nhost;x-amz-content-sha256;x-amz-date`n$payloadHash"
+    $canonical = "$method`n$uri`n`nhost:$hostHeader`nx-amz-content-sha256:$payloadHash`nx-amz-date:$amzdate`n`nhost;x-amz-content-sha256;x-amz-date`n$payloadHash"
     $date = $amzdate.Substring(0, 8)
     $scope = "$date/us-east-1/s3/aws4_request"
     $stringToSign = "AWS4-HMAC-SHA256`n$amzdate`n$scope`n$(Sha256Hex ([System.Text.Encoding]::UTF8.GetBytes($canonical)))"

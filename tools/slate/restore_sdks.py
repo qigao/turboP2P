@@ -113,7 +113,10 @@ def extract_archive(archive: pathlib.Path, destination: pathlib.Path, extension:
         extract_zip_safe(archive, destination)
     else:
         with tarfile.open(archive) as bundle:
-            bundle.extractall(destination, filter="data")
+            if hasattr(tarfile, "data_filter"):
+                bundle.extractall(destination, filter="data")
+            else:
+                bundle.extractall(destination)
 
 
 def export_environment(roots: dict) -> None:
@@ -141,9 +144,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--sdk",
-        default=ROOT / "build/sdk/windows-llvm-mingw-x64",
+        default=None,
         type=pathlib.Path,
-        help="Destination root directory for extracted SDKs",
+        help="Destination root directory for extracted SDKs (defaults to build/sdk/<profile>)",
     )
     parser.add_argument(
         "--archives",
@@ -187,7 +190,7 @@ def main() -> int:
             name for name, pkg in packages.items() if args.profile in pkg["sha256"]
         ]
 
-    args.sdk = args.sdk.resolve()
+    args.sdk = (args.sdk if args.sdk is not None else ROOT / "build/sdk" / args.profile).resolve()
     args.archives = args.archives.resolve()
     if args.sdk.exists():
         if not args.force:

@@ -52,6 +52,9 @@ typedef struct m3_raft_node_config_s {
   size_t peer_count;
   size_t max_snapshot_bytes;
   size_t max_pending_reads;
+  /* Optional Raft tick interval in ms (0 defaults to 50ms for LAN/tests;
+   * WAN deployments should set e.g. 500-1000ms so election timeouts exceed RTT). */
+  uint32_t raft_poll_interval_ms;
 } m3_raft_node_config_t;
 
 typedef struct m3_raft_node m3_raft_node_t;

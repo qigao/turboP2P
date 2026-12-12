@@ -6,6 +6,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
+
+static int try_lock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+  return fs_lock(fd, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK, 0, 1u);
+#else
+  return flock((int)fd, LOCK_EX | LOCK_NB) == 0 ? 0 : -1;
+#endif
+}
+
+static void unlock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+  (void)fs_unlock(fd, 0, 1u);
+#else
+  (void)flock((int)fd, LOCK_UN);
+#endif
+}
 
 #define EXECUTION_STORE_HEADER_SIZE 64u
 #define EXECUTION_STORE_RECORD_SIZE_V1 64u
@@ -472,9 +491,7 @@ mesh_mgmt_execution_store_result_t mesh_mgmt_execution_store_open_v1(
     result = MESH_MGMT_EXECUTION_STORE_IO;
     goto failed;
   }
-  if (fs_lock(store->lock_file,
-              SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK,
-              0, 1u) != 0) {
+  if (try_lock_exclusive_file(store->lock_file) != 0) {
     result = MESH_MGMT_EXECUTION_STORE_LOCKED;
     goto failed;
   }
@@ -515,8 +532,11 @@ void mesh_mgmt_execution_store_close_v1(
     mesh_mgmt_execution_store_v1_t *store) {
   if (!store)
     return;
-  if (store->lock_file != SALTS_INVALID_FILE)
+  if (store->lock_file != SALTS_INVALID_FILE) {
+    if (store->open)
+      unlock_exclusive_file(store->lock_file);
     (void)fs_close(store->lock_file);
+  }
   free(store->rollback_entries);
   free(store->results);
   free(store->rollback_results);

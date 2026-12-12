@@ -26,11 +26,11 @@
 #endif
 
 static const char k_node1_fingerprint[] =
-    "sha256:290e39f6f252afda94ac4e7fecc9eea62771093e614c8c49a3aeb6180d5013d9";
+    "sha256:11c0853faa8a07687488fef5a144c0186cb119993e9ec5a746857959960167b6";
 static const char k_node2_fingerprint[] =
-    "sha256:23dff65c978254df149516a081250a6a9c8506358bd8cf9e1190bc1d87042368";
+    "sha256:55f7ec0868bd21e5c17723f1bd6854ef3ae3314f72c6e0ffa460f4ef8caa9a77";
 static const char k_node3_fingerprint[] =
-    "sha256:603b02100cc88dccb6ba537b6a9bc5420a8d64c729f57bcf1e14d55a3921cd7f";
+    "sha256:2a2087a9c976d467ec516cf8ddd01848f4a1efd0e3024033f6e411c87cd66bfd";
 #endif
 
 static const uint8_t STORE_KEY_A[MESH_MGMT_ED25519_PRIVATE_KEY_SIZE] = {

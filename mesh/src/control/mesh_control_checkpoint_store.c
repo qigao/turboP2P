@@ -8,6 +8,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
+
+static int try_lock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+  return fs_lock(fd, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK, 0, 1u);
+#else
+  return flock((int)fd, LOCK_EX | LOCK_NB) == 0 ? 0 : -1;
+#endif
+}
+
+static void unlock_exclusive_file(file_t fd) {
+#ifdef _WIN32
+  (void)fs_unlock(fd, 0, 1u);
+#else
+  (void)flock((int)fd, LOCK_UN);
+#endif
+}
 
 #define CHECKPOINT_STORE_MODE 0600
 #define CHECKPOINT_STORE_MIN_FILE_SIZE 256u
@@ -138,7 +157,7 @@ static mesh_control_checkpoint_store_result_t checkpoint_store_open(
     result = MESH_CONTROL_CHECKPOINT_STORE_IO;
     goto failed;
   }
-  if (fs_lock(store->lock_file, SALTS_FS_LOCK_EXCLUSIVE | SALTS_FS_LOCK_NONBLOCK, 0, 1u) != 0) {
+  if (try_lock_exclusive_file(store->lock_file) != 0) {
     result = MESH_CONTROL_CHECKPOINT_STORE_LOCKED;
     goto failed;
   }
@@ -289,7 +308,7 @@ void mesh_control_checkpoint_store_close_v1(mesh_control_checkpoint_store_v1_t *
     return;
   if (store->lock_file != SALTS_INVALID_FILE) {
     if (store->open != 0u)
-      (void)fs_unlock(store->lock_file, 0, 1u);
+      unlock_exclusive_file(store->lock_file);
     (void)fs_close(store->lock_file);
   }
   mesh_mgmt_crypto_wipe(store, sizeof(*store));

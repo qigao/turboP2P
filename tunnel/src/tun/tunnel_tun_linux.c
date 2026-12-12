@@ -7,6 +7,7 @@
 
 #include "tunnel_tun.h"
 #include "../core/tunnel_types.h"
+#include "../stack/tunnel_ip_stack.h"
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>

@@ -85,6 +85,9 @@ projects/
 # Security - Additional protection for keys anywhere in the tree
 license_encryption.key
 *.key
+!mesh/tests/data/m3tls/node1.key
+!mesh/tests/data/m3tls/node2.key
+!mesh/tests/data/m3tls/node3.key
 **/license_encryption.key
 **/*_key.rsa
 **/*.lic

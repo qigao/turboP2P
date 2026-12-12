@@ -599,7 +599,7 @@ static m3_sigv4_result_t m3_sigv4_verify_core(const m3_sigv4_verify_context_t *c
         return M3_SIGV4_MALFORMED_AUTH;
       }
     }
-    n = snprintf(canonical_request, sizeof(canonical_request), "%s\n%s\n%s\n%s%s\n%s", ctx->method,
+    n = snprintf(canonical_request, sizeof(canonical_request), "%s\n%s\n%s\n%s\n%s\n%s", ctx->method,
                  canonical_uri_enc, canonical_query, canonical_headers, signed_headers,
                  payload_hash);
     if (n < 0 || (size_t)n >= sizeof(canonical_request)) {
@@ -702,7 +702,7 @@ m3_sigv4_result_t m3_sigv4_sign_request_v1(
                payload_hash, amzdate);
   if (n < 0 || (size_t)n >= sizeof(canonical_headers))
     return M3_SIGV4_MALFORMED_AUTH;
-  n = snprintf(canonical_request, sizeof(canonical_request), "%s\n%s\n%s\n%shost;x-amz-content-sha256;x-amz-date\n%s",
+  n = snprintf(canonical_request, sizeof(canonical_request), "%s\n%s\n%s\n%s\nhost;x-amz-content-sha256;x-amz-date\n%s",
                method, canonical_uri, raw_query ? raw_query : "", canonical_headers,
                payload_hash);
   if (n < 0 || (size_t)n >= sizeof(canonical_request))

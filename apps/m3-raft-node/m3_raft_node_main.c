@@ -20,7 +20,9 @@
 
 #include <core/clock.h>
 #include <core/error_codes.h>
+#include <threads/threads.h>
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +38,11 @@ static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
   g_stop = 1;
   return TRUE;
 }
+#else
+static void posix_signal_handler(int sig) {
+  (void)sig;
+  g_stop = 1;
+}
 #endif
 
 static void print_usage(const char *program) {
@@ -44,6 +51,7 @@ static void print_usage(const char *program) {
           "  %s --node-id <id> --listen-host <host> --listen-port <port>\n"
           "     --sqlite <path> --cert <file> --key <file> --ca <file>\n"
           "     --voter <id>... --peer <id>@<host>:<port>:<sha256:fp>...\n"
+          "     [--tick-ms <ms>] (Raft tick interval, default 50ms)\n"
           "     [--probe-put]  (leader proposes a fixed probe object once)\n"
           "  %s --self-test [--node-id <id> --sqlite <path>]\n",
           program, program);
@@ -112,6 +120,7 @@ static int run_node_mode(int argc, char **argv) {
   size_t voter_count = 0u;
   size_t peer_count = 0u;
   uint64_t last_status_ms = 0u;
+  uint32_t tick_ms = 0u;
   int probe_put = 0;
   int probe_proposed = 0;
   int probe_done = 0;
@@ -141,6 +150,8 @@ static int run_node_mode(int argc, char **argv) {
           parse_peer(argv[++i], &peers[peer_count]) == 0) {
         peer_count++;
       }
+    } else if (strcmp(argv[i], "--tick-ms") == 0 && i + 1 < argc) {
+      tick_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
     } else if (strcmp(argv[i], "--probe-put") == 0) {
       probe_put = 1;
     } else {
@@ -171,6 +182,7 @@ static int run_node_mode(int argc, char **argv) {
   config.peer_count = peer_count;
   config.max_snapshot_bytes = 4u * 1024 * 1024;
   config.max_pending_reads = 64u;
+  config.raft_poll_interval_ms = tick_ms;
 
   if (m3_raft_node_create(&config, &node) != SALTS_OK) {
     fprintf(stderr, "m3 raft node: create failed\n");
@@ -180,6 +192,9 @@ static int run_node_mode(int argc, char **argv) {
          (unsigned long long)node_id, listen_host, listen_port);
 #ifdef _WIN32
   SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+#else
+  signal(SIGINT, posix_signal_handler);
+  signal(SIGTERM, posix_signal_handler);
 #endif
 
   while (!g_stop) {
@@ -188,6 +203,7 @@ static int run_node_mode(int argc, char **argv) {
       fprintf(stderr, "m3 raft node: poll failed\n");
       break;
     }
+    sleep_ms(5u);
     if (probe_put && !probe_done) {
       (void)m3_raft_node_is_leader(node, &leader);
       if (leader && !probe_proposed) {

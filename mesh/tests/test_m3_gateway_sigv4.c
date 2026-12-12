@@ -50,7 +50,7 @@ static void client_sign(const char *method, const char *uri, const char *query, 
   date[8] = '\0';
 
   snprintf(canonical_request, sizeof(canonical_request),
-           "%s\n%s\n%s\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n"
+           "%s\n%s\n%s\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n\n"
            "host;x-amz-content-sha256;x-amz-date\n%s",
            method, uri, query ? query : "", host, payload_hash, amzdate, payload_hash);
   salts_crypto_sha256(canonical_request, strlen(canonical_request), cr_digest);
@@ -220,7 +220,7 @@ static void client_sign_presigned(const char *method, const char *uri, const cha
   canonical_query[o] = '\0';
 
   snprintf(canonical_request, sizeof(canonical_request),
-           "%s\n%s\n%s\nhost:%s\nhost\nUNSIGNED-PAYLOAD", method, uri, canonical_query, host);
+           "%s\n%s\n%s\nhost:%s\n\nhost\nUNSIGNED-PAYLOAD", method, uri, canonical_query, host);
   salts_crypto_sha256(canonical_request, strlen(canonical_request), cr_digest);
   to_hex(cr_digest, sizeof(cr_digest), cr_hex);
 
