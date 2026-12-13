@@ -8,6 +8,8 @@
 #include "mesh_config.h"
 #include "mesh_runtime_health.h"
 #include "mesh_pki.h"
+#include "mesh_auth.h"
+#include "mesh_mgmt_crypto.h"
 #include "meshctl_product.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +30,7 @@
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -3942,6 +3945,336 @@ static int meshctl_run_ca(int argc, char **argv) {
     return 1;
 }
 
+static int meshctl_run_auth(int argc, char **argv) {
+    const char *sub = NULL;
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: meshctl auth <token|register|verify> ...\n"
+                "  token    -c <mesh.yaml> [--aud <service>] [--ttl <sec>]\n"
+                "  register -c <mesh.yaml> [--node <host[:port]>] [--token <rpc-token>]\n"
+                "  verify   --token <mesh1...> (--allow-node <hex64> | --node <host[:port]> [--rpc-token <t>]) [--aud <service>]\n");
+        return 1;
+    }
+    sub = argv[0];
+    if (strcmp(sub, "token") == 0) {
+        const char *cfg_path = NULL;
+        const char *aud = "*";
+        uint32_t ttl = 0u;
+        uint8_t seed[32];
+        char name[64] = {0};
+        char vip[32] = {0};
+        mesh_auth_token_issue_v1_t req;
+        char tok[MESH_AUTH_TOKEN_MAX_BYTES];
+
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                cfg_path = argv[++i];
+            } else if (strcmp(argv[i], "--aud") == 0 && i + 1 < argc) {
+                aud = argv[++i];
+            } else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
+                ttl = (uint32_t)strtoul(argv[++i], NULL, 10);
+            } else {
+                fprintf(stderr, "Unknown auth token option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!cfg_path) {
+            fprintf(stderr, "auth token requires -c <mesh.yaml>\n");
+            return 1;
+        }
+        if (mesh_auth_load_seed_from_config(cfg_path, seed, name, sizeof(name), vip, sizeof(vip)) != MESH_AUTH_OK) {
+            fprintf(stderr, "Failed to load Ed25519 identity from %s\n", cfg_path);
+            return 1;
+        }
+        memset(&req, 0, sizeof(req));
+        req.private_key_32 = seed;
+        req.node_name = name;
+        req.virtual_ip = vip;
+        req.audience = aud;
+        req.ttl_seconds = ttl;
+        {
+            int rc = mesh_auth_issue_token(&req, tok, sizeof(tok));
+            memset(seed, 0, sizeof(seed));
+            if (rc != MESH_AUTH_OK) {
+                fprintf(stderr, "Failed to sign Ed25519 token (rc=%d)\n", rc);
+                return 1;
+            }
+            printf("%s\n", tok);
+            return 0;
+        }
+    }
+    if (strcmp(sub, "register") == 0) {
+        const char *cfg_path = NULL;
+        const char *node = "127.0.0.1:7878";
+        const char *rpc_token = NULL;
+        uint8_t seed[32];
+        char name[64] = {0};
+        char vip[32] = {0};
+        char endpoint[160] = {0};
+        int rc;
+
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                cfg_path = argv[++i];
+            } else if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--addr") == 0 || strcmp(argv[i], "--api") == 0) && i + 1 < argc) {
+                node = argv[++i];
+            } else if ((strcmp(argv[i], "--token") == 0 || strcmp(argv[i], "--rpc-token") == 0) && i + 1 < argc) {
+                rpc_token = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown auth register option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!cfg_path) {
+            fprintf(stderr, "auth register requires -c <mesh.yaml>\n");
+            return 1;
+        }
+        if (mesh_auth_load_seed_from_config(cfg_path, seed, name, sizeof(name), vip, sizeof(vip)) != MESH_AUTH_OK) {
+            fprintf(stderr, "Failed to load Ed25519 identity from %s\n", cfg_path);
+            return 1;
+        }
+        if (strncmp(node, "http://", 7u) == 0) node += 7u;
+        snprintf(endpoint, sizeof(endpoint), "%s", node);
+        if (!strchr(endpoint, ':')) {
+            snprintf(endpoint, sizeof(endpoint), "%s:%d", node, MESHD_CTL_RPC_PORT_DEFAULT);
+        }
+        rc = mesh_auth_register_identity_http(endpoint, rpc_token, seed, name, vip,
+                                              MESHD_CTL_RPC_TIMEOUT_MS);
+        memset(seed, 0, sizeof(seed));
+        if (rc != MESH_AUTH_OK) {
+            fprintf(stderr, "Failed to register Ed25519 identity with %s (rc=%d)\n", endpoint, rc);
+            return 1;
+        }
+        printf("Registered Ed25519 identity for %s (%s) at %s\n",
+               name[0] ? name : "node", vip[0] ? vip : "-", endpoint);
+        return 0;
+    }
+    if (strcmp(sub, "verify") == 0) {
+        const char *tok = NULL;
+        const char *aud = NULL;
+        const char *api_node = NULL;
+        const char *rpc_token = NULL;
+        const char *nodes[MESH_AUTH_MAX_TRUSTED_NODES];
+        char fetched[MESH_AUTH_MAX_TRUSTED_NODES][65];
+        size_t fetched_count = 0u;
+        size_t node_count = 0u;
+        mesh_auth_verify_policy_v1_t pol;
+        mesh_auth_claims_v1_t claims;
+
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+                tok = argv[++i];
+            } else if (strcmp(argv[i], "--allow-node") == 0 && i + 1 < argc) {
+                if (node_count < MESH_AUTH_MAX_TRUSTED_NODES) nodes[node_count++] = argv[++i];
+            } else if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--api") == 0) && i + 1 < argc) {
+                api_node = argv[++i];
+            } else if (strcmp(argv[i], "--rpc-token") == 0 && i + 1 < argc) {
+                rpc_token = argv[++i];
+            } else if (strcmp(argv[i], "--aud") == 0 && i + 1 < argc) {
+                aud = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown auth verify option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (api_node && api_node[0]) {
+            char endpoint[160] = {0};
+            if (strncmp(api_node, "http://", 7u) == 0) api_node += 7u;
+            snprintf(endpoint, sizeof(endpoint), "%s", api_node);
+            if (!strchr(endpoint, ':')) {
+                snprintf(endpoint, sizeof(endpoint), "%s:%d", api_node, MESHD_CTL_RPC_PORT_DEFAULT);
+            }
+            if (mesh_auth_fetch_trusted_nodes_http(endpoint, rpc_token,
+                                                   MESHD_CTL_RPC_TIMEOUT_MS,
+                                                   fetched, MESH_AUTH_MAX_TRUSTED_NODES,
+                                                   &fetched_count) != MESH_AUTH_OK) {
+                fprintf(stderr, "Failed to fetch trusted Ed25519 identities from %s\n", endpoint);
+                return 1;
+            }
+            for (size_t i = 0u; i < fetched_count && node_count < MESH_AUTH_MAX_TRUSTED_NODES; i++) {
+                nodes[node_count++] = fetched[i];
+            }
+        }
+        if (!tok || node_count == 0u) {
+            fprintf(stderr, "auth verify requires --token <tok> and (--allow-node <hex64> | --node <host[:port]>)\n");
+            return 1;
+        }
+        memset(&pol, 0, sizeof(pol));
+        pol.trusted_node_ids = nodes;
+        pol.trusted_node_id_count = node_count;
+        pol.expected_audience = aud;
+        {
+            int rc = mesh_auth_verify_token(tok, &pol, &claims);
+            if (rc != MESH_AUTH_OK) {
+                fprintf(stderr, "Token verification failed (rc=%d)\n", rc);
+                return 1;
+            }
+            printf("{\"ok\":true,\"node_name\":\"%s\",\"node_id\":\"%s\",\"virtual_ip\":\"%s\",\"audience\":\"%s\",\"expires_sec\":%llu}\n",
+                   claims.node_name, claims.node_id_hex, claims.virtual_ip,
+                   claims.audience, (unsigned long long)claims.expires_sec);
+            return 0;
+        }
+    }
+    fprintf(stderr, "Unknown auth subcommand: %s\n", sub);
+    return 1;
+}
+
+static int meshctl_run_ssh(int argc, char **argv) {
+    const char *sub = NULL;
+    const char *node = "127.0.0.1:18445";
+    const char *token = NULL;
+    char endpoint[160] = {0};
+
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: meshctl ssh <export-key|authorized-keys|sync-keys> ...\n"
+                "  export-key       -c <mesh.yaml> [--priv-out <path>] [--pub-out <path>]\n"
+                "  authorized-keys  [--node <host[:port]>] [--token <t>] [-o <path>]\n"
+                "  sync-keys        [--node <host[:port]>] [--token <t>] --target <authorized_keys>\n");
+        return 1;
+    }
+    sub = argv[0];
+
+    if (strcmp(sub, "export-key") == 0) {
+        const char *cfg_path = NULL;
+        const char *priv_out = NULL;
+        const char *pub_out = NULL;
+        uint8_t seed[32];
+        uint8_t pub32[32];
+        char name[64] = {0};
+        char vip[32] = {0};
+        char comment[128];
+        char priv_pem[2048];
+        size_t priv_len = 0u;
+        char pub_line[256];
+
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                cfg_path = argv[++i];
+            } else if (strcmp(argv[i], "--priv-out") == 0 && i + 1 < argc) {
+                priv_out = argv[++i];
+            } else if (strcmp(argv[i], "--pub-out") == 0 && i + 1 < argc) {
+                pub_out = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown ssh export-key option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!cfg_path) {
+            fprintf(stderr, "ssh export-key requires -c <mesh.yaml>\n");
+            return 1;
+        }
+        if (mesh_auth_load_seed_from_config(cfg_path, seed, name, sizeof(name), vip, sizeof(vip)) != MESH_AUTH_OK) {
+            fprintf(stderr, "Failed to load Ed25519 identity from %s\n", cfg_path);
+            return 1;
+        }
+        snprintf(comment, sizeof(comment), "turbop2p:%s%s%s",
+                 name[0] ? name : "node", vip[0] ? "@" : "", vip);
+        if (mesh_mgmt_ed25519_public_from_private(seed, pub32) != MESH_MGMT_CRYPTO_OK ||
+            mesh_auth_format_openssh_pubkey(pub32, comment, pub_line, sizeof(pub_line)) != MESH_AUTH_OK ||
+            mesh_auth_export_openssh_privkey(seed, comment, priv_pem, sizeof(priv_pem), &priv_len) != MESH_AUTH_OK) {
+            memset(seed, 0, sizeof(seed));
+            fprintf(stderr, "Failed to export OpenSSH Ed25519 key\n");
+            return 1;
+        }
+        memset(seed, 0, sizeof(seed));
+        if (priv_out) {
+            FILE *fp = fopen(priv_out, "wb");
+            if (!fp || fwrite(priv_pem, 1u, priv_len, fp) != priv_len) {
+                if (fp) fclose(fp);
+                memset(priv_pem, 0, sizeof(priv_pem));
+                fprintf(stderr, "Failed to write %s\n", priv_out);
+                return 1;
+            }
+            fclose(fp);
+#ifndef _WIN32
+            (void)chmod(priv_out, 0600);
+#endif
+            printf("Wrote OpenSSH private key: %s\n", priv_out);
+        }
+        memset(priv_pem, 0, sizeof(priv_pem));
+        if (pub_out) {
+            FILE *fp = fopen(pub_out, "wb");
+            if (!fp || fputs(pub_line, fp) == EOF) {
+                if (fp) fclose(fp);
+                fprintf(stderr, "Failed to write %s\n", pub_out);
+                return 1;
+            }
+            fclose(fp);
+            printf("Wrote OpenSSH public key: %s\n", pub_out);
+        } else {
+            fputs(pub_line, stdout);
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "authorized-keys") == 0 || strcmp(sub, "sync-keys") == 0) {
+        const char *out_path = NULL;
+        const char *target_path = NULL;
+        char text[32768];
+        size_t text_len = 0u;
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--addr") == 0 || strcmp(argv[i], "--api") == 0) && i + 1 < argc) {
+                node = argv[++i];
+            } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+                token = argv[++i];
+            } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
+                out_path = argv[++i];
+            } else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+                target_path = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown ssh %s option: %s\n", sub, argv[i]);
+                return 1;
+            }
+        }
+        if (strchr(node, ':') != NULL) snprintf(endpoint, sizeof(endpoint), "%s", node);
+        else snprintf(endpoint, sizeof(endpoint), "%s:18445", node);
+        if (mesh_auth_fetch_ssh_keys_http(endpoint, token, 5000u, text, sizeof(text), &text_len) != MESH_AUTH_OK) {
+            fprintf(stderr, "Failed to fetch SSH authorized keys from %s\n", endpoint);
+            return 1;
+        }
+        if (strcmp(sub, "sync-keys") == 0) {
+            const char *lines[MESH_AUTH_MAX_TRUSTED_NODES];
+            size_t line_count = 0u;
+            char *cur = text;
+            if (!target_path || !target_path[0]) {
+                fprintf(stderr, "ssh sync-keys requires --target <authorized_keys>\n");
+                return 1;
+            }
+            while (cur && *cur && line_count < MESH_AUTH_MAX_TRUSTED_NODES) {
+                char *nl = strchr(cur, '\n');
+                if (nl) *nl = '\0';
+                if (strncmp(cur, "ssh-ed25519 ", 12u) == 0) {
+                    lines[line_count++] = cur;
+                }
+                cur = nl ? (nl + 1) : NULL;
+            }
+            if (mesh_auth_sync_authorized_keys(target_path, lines, line_count) != MESH_AUTH_OK) {
+                fprintf(stderr, "Failed to sync authorized_keys at %s\n", target_path);
+                return 1;
+            }
+            printf("Synced %zu mesh SSH key(s) into %s\n", line_count, target_path);
+            return 0;
+        }
+        if (out_path) {
+            FILE *fp = fopen(out_path, "wb");
+            if (!fp || fwrite(text, 1u, text_len, fp) != text_len) {
+                if (fp) fclose(fp);
+                fprintf(stderr, "Failed to write %s\n", out_path);
+                return 1;
+            }
+            fclose(fp);
+            printf("Wrote authorized_keys: %s\n", out_path);
+        } else {
+            fwrite(text, 1u, text_len, stdout);
+        }
+        return 0;
+    }
+
+    fprintf(stderr, "Unknown ssh subcommand: %s\n", sub);
+    return 1;
+}
+
 #ifndef MESHCTL_NO_MAIN
 int main(int argc, char **argv) {
     const char *command = NULL;
@@ -3976,6 +4309,14 @@ int main(int argc, char **argv) {
 
     if (strcmp(command, "ca") == 0) {
         return meshctl_run_ca(argc - 2, argv + 2);
+    }
+
+    if (strcmp(command, "auth") == 0) {
+        return meshctl_run_auth(argc - 2, argv + 2);
+    }
+
+    if (strcmp(command, "ssh") == 0) {
+        return meshctl_run_ssh(argc - 2, argv + 2);
     }
 
     if (strcmp(command, "rpc") == 0) {

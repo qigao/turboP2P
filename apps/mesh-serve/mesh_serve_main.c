@@ -39,7 +39,9 @@ static void print_usage(const char *argv0) {
           "             --ca-api <host:port> --ca-token <t> --tls-cn <fqdn>\n"
           "             [--tls-san-ip <ip>] [--tls-state-dir <dir>]\n"
           "             [--tls-ttl <sec>] [--tls-renew-before <sec>])]\n"
-          "     [--control-api <host:port> --control-token <t>]\n",
+          "     [--control-api <host:port> --control-token <t>]\n"
+          "     [--sso (--sso-allow-node <hex64>... | --sso-meshd-api <host:port> [--sso-meshd-token <t>])\n"
+          "            [--sso-aud <name>] [--sso-bind-ip]]\n",
           argv0);
 }
 
@@ -51,6 +53,8 @@ int main(int argc, char **argv) {
   int listen_port = 0;
   char upstream_host[128] = {0};
   int upstream_port = 0;
+  const char *sso_nodes[64];
+  size_t sso_node_count = 0u;
   mesh_serve_proxy_t *proxy = NULL;
   uint16_t bound_port = 0u;
   int rc;
@@ -111,6 +115,20 @@ int main(int argc, char **argv) {
       cfg.control_api = argv[++i];
     } else if (strcmp(argv[i], "--control-token") == 0 && i + 1 < argc) {
       cfg.control_token = argv[++i];
+    } else if (strcmp(argv[i], "--sso") == 0) {
+      cfg.sso_enabled = 1;
+    } else if (strcmp(argv[i], "--sso-allow-node") == 0 && i + 1 < argc) {
+      cfg.sso_enabled = 1;
+      if (sso_node_count < 64u) sso_nodes[sso_node_count++] = argv[++i];
+    } else if (strcmp(argv[i], "--sso-meshd-api") == 0 && i + 1 < argc) {
+      cfg.sso_enabled = 1;
+      cfg.sso_meshd_api = argv[++i];
+    } else if (strcmp(argv[i], "--sso-meshd-token") == 0 && i + 1 < argc) {
+      cfg.sso_meshd_token = argv[++i];
+    } else if (strcmp(argv[i], "--sso-aud") == 0 && i + 1 < argc) {
+      cfg.sso_audience = argv[++i];
+    } else if (strcmp(argv[i], "--sso-bind-ip") == 0) {
+      cfg.sso_bind_source_ip = 1;
     } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
       print_usage(argv[0]);
       return 0;
@@ -133,6 +151,10 @@ int main(int argc, char **argv) {
   cfg.listen_port = (uint16_t)listen_port;
   cfg.upstream_host = upstream_host;
   cfg.upstream_port = (uint16_t)upstream_port;
+  if (sso_node_count > 0u) {
+    cfg.sso_allowed_node_ids = sso_nodes;
+    cfg.sso_allowed_node_id_count = sso_node_count;
+  }
 
   rc = mesh_serve_create(&cfg, &proxy);
   if (rc != MESH_SERVE_OK) {
@@ -144,9 +166,9 @@ int main(int argc, char **argv) {
     mesh_serve_stats_v1_t stats;
     memset(&stats, 0, sizeof(stats));
     (void)mesh_serve_stats(proxy, &stats);
-    printf("mesh-serve exposing %s:%d on %s:%u (tls=%s", upstream_host,
+    printf("mesh-serve exposing %s:%d on %s:%u (tls=%s, sso=%s", upstream_host,
            upstream_port, listen_host, (unsigned)bound_port,
-           stats.tls_enabled ? "on" : "off");
+           stats.tls_enabled ? "on" : "off", stats.sso_enabled ? "on" : "off");
     if (stats.tls_enabled) {
       printf(", serial=%llu, gen=%llu",
              (unsigned long long)stats.tls_cert_serial,
@@ -173,7 +195,7 @@ int main(int argc, char **argv) {
     mesh_serve_stats_v1_t stats;
     if (mesh_serve_stats(proxy, &stats) == MESH_SERVE_OK) {
       printf("mesh-serve stopping: conns=%llu rejected=%llu upstream_err=%llu "
-             "in=%llu out=%llu tls_ok=%llu tls_fail=%llu tls_rot=%llu\n",
+             "in=%llu out=%llu tls_ok=%llu tls_fail=%llu tls_rot=%llu sso_ok=%llu sso_deny=%llu\n",
              (unsigned long long)stats.total_connections,
              (unsigned long long)stats.rejected_connections,
              (unsigned long long)stats.upstream_errors,
@@ -181,7 +203,9 @@ int main(int argc, char **argv) {
              (unsigned long long)stats.bytes_out,
              (unsigned long long)stats.tls_handshakes_ok,
              (unsigned long long)stats.tls_handshakes_failed,
-             (unsigned long long)stats.tls_rotations);
+             (unsigned long long)stats.tls_rotations,
+             (unsigned long long)stats.sso_auth_ok,
+             (unsigned long long)stats.sso_auth_denied);
     }
   }
   mesh_serve_destroy(proxy);

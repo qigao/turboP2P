@@ -2,6 +2,7 @@
   "modules": [
     "src/core",
     "src/pki",
+    "src/auth",
     "src/dns",
     "src/share",
     "src/serve",

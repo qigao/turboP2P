@@ -70,6 +70,14 @@ typedef struct {
   /* Optional Dashboard service auto-registration (defaults to ca_api/ca_token) */
   const char *control_api;     /* "host:port" of meshd control API */
   const char *control_token;
+  /* Optional Ed25519 HTTP SSO authentication proxy */
+  int sso_enabled;
+  const char *sso_audience;    /* optional; defaults to tls_common_name/dns_name */
+  const char *const *sso_allowed_node_ids;
+  size_t sso_allowed_node_id_count;
+  const char *sso_meshd_api;   /* optional: fetch trusted node IDs from meshd */
+  const char *sso_meshd_token;
+  int sso_bind_source_ip;      /* non-zero => require client IP == token virtual_ip */
 } mesh_serve_config_v1_t;
 
 typedef struct {
@@ -87,6 +95,9 @@ typedef struct {
   uint64_t tls_cert_serial;
   uint64_t tls_cert_expires_at_ms;
   uint64_t tls_policy_generation;
+  int sso_enabled;
+  uint64_t sso_auth_ok;
+  uint64_t sso_auth_denied;
 } mesh_serve_stats_v1_t;
 
 typedef struct mesh_serve_proxy mesh_serve_proxy_t;

@@ -16,6 +16,7 @@
 #include "meshd_key_file.h"
 #include "mesh_dns_service.h"
 #include "mesh_pki.h"
+#include "mesh_auth.h"
 #include "meshd_dashboard_html.h"
 #include <json_parser.h>
 #ifdef TURBOP2P_ENABLE_FLOWMQ_IPC
@@ -464,6 +465,17 @@ typedef struct {
 } meshd_registered_service_t;
 
 static meshd_registered_service_t g_dashboard_services[MESHD_MAX_REGISTERED_SERVICES];
+
+typedef struct {
+    int in_use;
+    char node_id[65];
+    char node_name[96];
+    char virtual_ip[32];
+    uint64_t updated_at_ms;
+} meshd_auth_identity_entry_t;
+
+static char g_local_ed25519_id_hex[65] = {0};
+static meshd_auth_identity_entry_t g_auth_identities[MESH_AUTH_MAX_TRUSTED_NODES];
 static uint64_t g_dns_applied_generation = 0u;
 static mesh_mgmt_agent_runtime_v1_t g_management_runtime;
 static mesh_mgmt_peer_signer_config_v1_t g_management_signer;
@@ -1691,6 +1703,33 @@ static void meshd_classify_mgmt_task(const char *method,
         out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
         out_task->impact = "mutating";
         out_task->requires_token = 1;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/auth/identities") == 0) {
+        out_task->type = "mesh.auth.identities";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/auth/identities") == 0) {
+        out_task->type = "node.auth.identity_register";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/ssh/authorized-keys") == 0) {
+        out_task->type = "mesh.ssh.authorized_keys";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
         out_task->safe_to_retry = 1;
         return;
     }
@@ -4301,6 +4340,150 @@ static void meshd_build_policy_json(char *out, size_t out_cap) {
     meshd_buf_append_raw(out, out_cap, &pos, "]}");
 }
 
+static int meshd_auth_identities_upsert_from_json(const char *body,
+                                                  size_t body_len,
+                                                  mesh_auth_claims_v1_t *out_claims) {
+    json_value_t *doc = NULL;
+    const char *tok = NULL;
+    mesh_auth_claims_v1_t claims;
+    meshd_auth_identity_entry_t *slot = NULL;
+    uint64_t now_ms = monotonic_ms();
+
+    if (!body || body_len == 0u) return -1;
+    doc = json_parse(body, body_len);
+    if (!doc || json_type(doc) != JSON_OBJECT) {
+        if (doc) json_free(doc);
+        return -1;
+    }
+    tok = json_get_string(doc, "token");
+    if (!tok || !tok[0]) {
+        json_free(doc);
+        return -1;
+    }
+    memset(&claims, 0, sizeof(claims));
+    if (mesh_auth_verify_self_signed_token(tok, "mesh-identity-register", 0u,
+                                           &claims) != MESH_AUTH_OK) {
+        json_free(doc);
+        return -2;
+    }
+    json_free(doc);
+
+    for (size_t i = 0u; i < MESH_AUTH_MAX_TRUSTED_NODES; i++) {
+        if (g_auth_identities[i].in_use &&
+            strcmp(g_auth_identities[i].node_id, claims.node_id_hex) == 0) {
+            slot = &g_auth_identities[i];
+            break;
+        }
+    }
+    if (!slot) {
+        for (size_t i = 0u; i < MESH_AUTH_MAX_TRUSTED_NODES; i++) {
+            if (!g_auth_identities[i].in_use) {
+                slot = &g_auth_identities[i];
+                break;
+            }
+        }
+    }
+    if (!slot) return -3;
+
+    slot->in_use = 1;
+    memcpy(slot->node_id, claims.node_id_hex, 65u);
+    snprintf(slot->node_name, sizeof(slot->node_name), "%s",
+             claims.node_name[0] ? claims.node_name : "peer");
+    snprintf(slot->virtual_ip, sizeof(slot->virtual_ip), "%s",
+             claims.virtual_ip);
+    slot->updated_at_ms = now_ms;
+    if (out_claims) *out_claims = claims;
+    return 0;
+}
+
+static size_t meshd_collect_identities(char ids[][65], char names[][96],
+                                       char vips[][32], size_t cap) {
+    size_t count = 0u;
+
+    /* 1. Local node's true Ed25519 public key (derived from transport seed). */
+    if (strlen(g_local_ed25519_id_hex) == 64u && count < cap) {
+        memcpy(ids[count], g_local_ed25519_id_hex, 65u);
+        snprintf(names[count], 96u, "%s",
+                 g_config.node_name[0] ? g_config.node_name : "local");
+        snprintf(vips[count], 32u, "%s", g_config.virtual_ip);
+        count++;
+    }
+    /* 2. Peer nodes that proved Ed25519 key possession via POST /v1/auth/identities. */
+    for (size_t i = 0u; i < MESH_AUTH_MAX_TRUSTED_NODES && count < cap; i++) {
+        const meshd_auth_identity_entry_t *e = &g_auth_identities[i];
+        int dup = 0;
+        if (!e->in_use || strlen(e->node_id) != 64u) continue;
+        for (size_t j = 0u; j < count; j++) {
+            if (strcmp(ids[j], e->node_id) == 0) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+        memcpy(ids[count], e->node_id, 65u);
+        snprintf(names[count], 96u, "%s", e->node_name);
+        snprintf(vips[count], 32u, "%s", e->virtual_ip);
+        count++;
+    }
+    return count;
+}
+
+static size_t meshd_build_auth_identities_json(char *out, size_t out_cap) {
+    char ids[MESH_AUTH_MAX_TRUSTED_NODES][65];
+    char names[MESH_AUTH_MAX_TRUSTED_NODES][96];
+    char vips[MESH_AUTH_MAX_TRUSTED_NODES][32];
+    size_t n = meshd_collect_identities(ids, names, vips,
+                                        MESH_AUTH_MAX_TRUSTED_NODES);
+    size_t pos = 0u;
+
+    meshd_buf_append_raw(out, out_cap, &pos, "{\"identities\":[");
+    for (size_t i = 0u; i < n; i++) {
+        char comment[160];
+        char ssh_line[256] = {0};
+        size_t slen;
+        snprintf(comment, sizeof(comment), "turbop2p:%s%s%s", names[i],
+                 vips[i][0] ? "@" : "", vips[i]);
+        (void)mesh_auth_format_openssh_pubkey_hex(ids[i], comment, ssh_line,
+                                                  sizeof(ssh_line));
+        slen = strlen(ssh_line);
+        while (slen > 0u && (ssh_line[slen - 1u] == '\n' || ssh_line[slen - 1u] == '\r'))
+            ssh_line[--slen] = '\0';
+        if (i > 0u) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_buf_append_raw(out, out_cap, &pos, "{\"node_id\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, ids[i]);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"node_name\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, names[i]);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"virtual_ip\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, vips[i]);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"ssh_pubkey\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, ssh_line);
+        meshd_buf_append_raw(out, out_cap, &pos, "}");
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "]}");
+    return pos;
+}
+
+static size_t meshd_build_ssh_authorized_keys_text(char *out, size_t out_cap) {
+    char ids[MESH_AUTH_MAX_TRUSTED_NODES][65];
+    char names[MESH_AUTH_MAX_TRUSTED_NODES][96];
+    char vips[MESH_AUTH_MAX_TRUSTED_NODES][32];
+    size_t n = meshd_collect_identities(ids, names, vips,
+                                        MESH_AUTH_MAX_TRUSTED_NODES);
+    size_t pos = 0u;
+    out[0] = '\0';
+    for (size_t i = 0u; i < n; i++) {
+        char comment[160];
+        char ssh_line[256] = {0};
+        snprintf(comment, sizeof(comment), "turbop2p:%s%s%s", names[i],
+                 vips[i][0] ? "@" : "", vips[i]);
+        if (mesh_auth_format_openssh_pubkey_hex(ids[i], comment, ssh_line,
+                                                sizeof(ssh_line)) == MESH_AUTH_OK) {
+            meshd_buf_append_raw(out, out_cap, &pos, ssh_line);
+        }
+    }
+    return pos;
+}
+
 static void meshd_build_peer_nodes_json(char *out, size_t out_cap) {
     size_t pos = 0u;
     int count = g_mesh ? mesh_get_peer_count(g_mesh) : 0;
@@ -5037,6 +5220,67 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
             const char *err = "{\"error\":\"service_not_found\"}";
             return meshd_send_http_response(client_socket, 404, "Not Found",
                                             err, strlen(err));
+        }
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/auth/identities") == 0) {
+        char *buf = (char *)calloc(1u, 32768u);
+        if (!buf) {
+            const char *err = "{\"error\":\"oom\"}";
+            return meshd_send_http_response(client_socket, 500, "Internal Server Error",
+                                            err, strlen(err));
+        }
+        {
+            size_t len = meshd_build_auth_identities_json(buf, 32768u);
+            int send_rc = meshd_send_http_response(client_socket, 200, "OK", buf, len);
+            free(buf);
+            return send_rc;
+        }
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/auth/identities") == 0) {
+        mesh_auth_claims_v1_t claims;
+        int rc = meshd_auth_identities_upsert_from_json(
+            (const char *)request->body, request->body_size, &claims);
+        if (rc == 0) {
+            char resp[512];
+            size_t rpos = 0u;
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, "{\"ok\":true,\"node_id\":");
+            meshd_buf_append_json_str(resp, sizeof(resp), &rpos, claims.node_id_hex);
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, ",\"node_name\":");
+            meshd_buf_append_json_str(resp, sizeof(resp), &rpos, claims.node_name);
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, ",\"virtual_ip\":");
+            meshd_buf_append_json_str(resp, sizeof(resp), &rpos, claims.virtual_ip);
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, "}");
+            return meshd_send_http_response(client_socket, 200, "OK", resp, rpos);
+        }
+        if (rc == -2) {
+            const char *err = "{\"ok\":false,\"error\":\"invalid_ed25519_proof\"}";
+            return meshd_send_http_response(client_socket, 403, "Forbidden",
+                                            err, strlen(err));
+        }
+        {
+            const char *err = "{\"ok\":false,\"error\":\"invalid_identity_payload\"}";
+            return meshd_send_http_response(client_socket, 400, "Bad Request",
+                                            err, strlen(err));
+        }
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/ssh/authorized-keys") == 0) {
+        char *buf = (char *)calloc(1u, 32768u);
+        if (!buf) {
+            const char *err = "oom\n";
+            return meshd_send_http_response_typed(client_socket, 500,
+                                                  "Internal Server Error",
+                                                  "text/plain; charset=utf-8",
+                                                  err, strlen(err));
+        }
+        {
+            size_t len = meshd_build_ssh_authorized_keys_text(buf, 32768u);
+            int send_rc = meshd_send_http_response_typed(
+                client_socket, 200, "OK", "text/plain; charset=utf-8", buf, len);
+            free(buf);
+            return send_rc;
         }
     }
 
@@ -6532,9 +6776,29 @@ static int meshd_run(const char *config_path,
         }
         mesh_cfg.identity_private_key = transport_private_key;
         mesh_cfg.identity_private_key_size = sizeof(transport_private_key);
+        {
+            uint8_t ed_pub[32];
+            if (mesh_mgmt_ed25519_public_from_private(transport_private_key, ed_pub) ==
+                MESH_MGMT_CRYPTO_OK) {
+                meshd_encode_hex(ed_pub, sizeof(ed_pub), g_local_ed25519_id_hex,
+                                 sizeof(g_local_ed25519_id_hex));
+            }
+        }
     } else {
         mesh_cfg.identity_secret_hex =
             g_config.identity_secret_hex[0] ? g_config.identity_secret_hex : NULL;
+        if (g_config.identity_secret_hex[0] != '\0') {
+            uint8_t seed32[32];
+            uint8_t ed_pub[32];
+            if (meshd_decode_hex_exact(g_config.identity_secret_hex, seed32,
+                                       sizeof(seed32)) == 0 &&
+                mesh_mgmt_ed25519_public_from_private(seed32, ed_pub) ==
+                    MESH_MGMT_CRYPTO_OK) {
+                meshd_encode_hex(ed_pub, sizeof(ed_pub), g_local_ed25519_id_hex,
+                                 sizeof(g_local_ed25519_id_hex));
+            }
+            mesh_mgmt_crypto_wipe(seed32, sizeof(seed32));
+        }
     }
     mesh_cfg.network_id = g_config.network_id;
     mesh_cfg.enable_ice = g_config.ice_enabled;

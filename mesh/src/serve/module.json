@@ -11,6 +11,7 @@
           "mesh_config",
           "mesh_dns_service",
           "mesh_pki",
+          "mesh_auth",
           "salts_crypto",
           "salts"
         ]

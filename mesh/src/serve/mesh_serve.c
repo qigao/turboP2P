@@ -1,8 +1,11 @@
 #include "mesh_serve.h"
 
+#include "mesh_auth.h"
 #include "mesh_certificate_lifecycle.h"
 #include "mesh_dns_service.h"
 #include "mesh_pki.h"
+
+#include <ctype.h>
 
 #include <core/clock.h>
 #include <crypto/tls_stream.h>
@@ -70,6 +73,9 @@ typedef struct {
   uint8_t tls_wr_buf[SERVE_BUF_CAP];
   size_t tls_wr_len;
   int tls_wr_pending;
+  /* Optional Ed25519 HTTP SSO state */
+  char peer_ip[32];
+  int sso_checked; /* 0 = pending header, 1 = verified, -1 = rejected */
 } serve_conn_t;
 
 struct mesh_serve_proxy {
@@ -119,6 +125,14 @@ struct mesh_serve_proxy {
   char control_service_id[96];
   char upstream_summary[160];
   int control_registered;
+
+  /* Optional Ed25519 HTTP SSO policy */
+  int sso_enabled;
+  int sso_bind_source_ip;
+  char sso_audience[128];
+  char sso_trusted_storage[MESH_AUTH_MAX_TRUSTED_NODES][65];
+  const char *sso_trusted_ptrs[MESH_AUTH_MAX_TRUSTED_NODES];
+  size_t sso_trusted_count;
 
   mesh_serve_stats_v1_t stats;
 };
@@ -489,6 +503,181 @@ static void tls_pull_cipher_out(serve_conn_t *c) {
   }
 }
 
+static int serve_ci_prefix(const char *line, size_t line_len,
+                           const char *prefix) {
+  size_t plen = strlen(prefix);
+  if (line_len < plen) return 0;
+  for (size_t i = 0u; i < plen; i++) {
+    if (tolower((unsigned char)line[i]) != tolower((unsigned char)prefix[i]))
+      return 0;
+  }
+  return 1;
+}
+
+static int serve_process_sso(mesh_serve_proxy_t *p, serve_conn_t *c) {
+  const uint8_t *buf;
+  size_t len;
+  size_t hdr_end = 0u;
+  int found = 0;
+  char token[MESH_AUTH_TOKEN_MAX_BYTES] = {0};
+  mesh_auth_verify_policy_v1_t pol;
+  mesh_auth_claims_v1_t claims;
+  uint8_t rewritten[SERVE_BUF_CAP];
+  size_t rpos = 0u;
+  size_t pos = 0u;
+
+  if (!p->sso_enabled || c->sso_checked != 0) return 0;
+  if (c->tls && !c->tls_handshake_done) return 0;
+
+  buf = c->c2u + c->c2u_off;
+  len = c->c2u_len;
+  for (size_t i = 0u; i + 3u < len; i++) {
+    if (buf[i] == '\r' && buf[i + 1u] == '\n' && buf[i + 2u] == '\r' &&
+        buf[i + 3u] == '\n') {
+      hdr_end = i + 4u;
+      found = 1;
+      break;
+    }
+  }
+  if (!found) {
+    if (len < SERVE_BUF_CAP && !c->client_eof) return 0;
+    /* Oversized header or premature EOF -> reject */
+    goto deny;
+  }
+
+  /* Scan HTTP headers for Authorization: Mesh-Ed25519 <tok> or X-Mesh-Auth: <tok> */
+  {
+    const char *pcur = (const char *)buf;
+    const char *pend = (const char *)(buf + hdr_end - 2u);
+    /* Skip request line */
+    const char *rn = strstr(pcur, "\r\n");
+    if (!rn || rn >= pend) goto deny;
+    pcur = rn + 2u;
+    while (pcur < pend) {
+      const char *eol = strstr(pcur, "\r\n");
+      size_t llen;
+      if (!eol || eol > pend) break;
+      llen = (size_t)(eol - pcur);
+      if (llen == 0u) break;
+      if (serve_ci_prefix(pcur, llen, "authorization:")) {
+        const char *v = pcur + 14u;
+        size_t vlen = llen - 14u;
+        while (vlen > 0u && (*v == ' ' || *v == '\t')) {
+          v++;
+          vlen--;
+        }
+        if (serve_ci_prefix(v, vlen, "mesh-ed25519 ")) {
+          v += 13u;
+          vlen -= 13u;
+          while (vlen > 0u && (*v == ' ' || *v == '\t')) {
+            v++;
+            vlen--;
+          }
+          if (vlen > 0u && vlen < sizeof(token)) {
+            memcpy(token, v, vlen);
+            token[vlen] = '\0';
+          }
+        }
+      } else if (!token[0] && serve_ci_prefix(pcur, llen, "x-mesh-auth:")) {
+        const char *v = pcur + 12u;
+        size_t vlen = llen - 12u;
+        while (vlen > 0u && (*v == ' ' || *v == '\t')) {
+          v++;
+          vlen--;
+        }
+        if (vlen > 0u && vlen < sizeof(token)) {
+          memcpy(token, v, vlen);
+          token[vlen] = '\0';
+        }
+      }
+      pcur = eol + 2u;
+    }
+  }
+
+  if (!token[0]) goto deny;
+  memset(&pol, 0, sizeof(pol));
+  pol.trusted_node_ids = p->sso_trusted_ptrs;
+  pol.trusted_node_id_count = p->sso_trusted_count;
+  pol.expected_audience = p->sso_audience[0] ? p->sso_audience : NULL;
+  pol.expected_virtual_ip = p->sso_bind_source_ip ? c->peer_ip : NULL;
+  if (mesh_auth_verify_token(token, &pol, &claims) != MESH_AUTH_OK) goto deny;
+
+  /* Rewrite request headers: strip client-forged X-Mesh-* and inject verified claims. */
+  {
+    const char *pcur = (const char *)buf;
+    const char *pend = (const char *)(buf + hdr_end - 2u);
+    const char *rn = strstr(pcur, "\r\n");
+    size_t rline_len = (size_t)(rn - pcur) + 2u;
+    if (rline_len >= sizeof(rewritten)) goto deny;
+    memcpy(rewritten + rpos, pcur, rline_len);
+    rpos += rline_len;
+    pcur = rn + 2u;
+    while (pcur < pend) {
+      const char *eol = strstr(pcur, "\r\n");
+      size_t llen;
+      if (!eol || eol > pend) break;
+      llen = (size_t)(eol - pcur);
+      if (llen == 0u) break;
+      if (!serve_ci_prefix(pcur, llen, "x-mesh-")) {
+        if (rpos + llen + 2u >= sizeof(rewritten)) goto deny;
+        memcpy(rewritten + rpos, pcur, llen + 2u);
+        rpos += llen + 2u;
+      }
+      pcur = eol + 2u;
+    }
+    {
+      int n = snprintf((char *)(rewritten + rpos), sizeof(rewritten) - rpos,
+                       "X-Mesh-Node: %s\r\n"
+                       "X-Mesh-Node-Id: %s\r\n"
+                       "X-Mesh-Virtual-IP: %s\r\n\r\n",
+                       claims.node_name, claims.node_id_hex, claims.virtual_ip);
+      if (n <= 0 || rpos + (size_t)n >= sizeof(rewritten)) goto deny;
+      rpos += (size_t)n;
+    }
+    pos = hdr_end;
+    if (len > pos) {
+      size_t rem = len - pos;
+      if (rpos + rem > sizeof(rewritten)) goto deny;
+      memcpy(rewritten + rpos, buf + pos, rem);
+      rpos += rem;
+    }
+  }
+
+  memcpy(c->c2u, rewritten, rpos);
+  c->c2u_off = 0u;
+  c->c2u_len = rpos;
+  c->sso_checked = 1;
+  sync_mutex_lock(&p->lock);
+  p->stats.sso_auth_ok++;
+  sync_mutex_unlock(&p->lock);
+  return start_upstream_connect(p, c);
+
+deny:
+  {
+    static const char k_unauth[] =
+        "HTTP/1.1 401 Unauthorized\r\n"
+        "WWW-Authenticate: Mesh-Ed25519\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: 34\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"error\":\"mesh_sso_unauthorized\"}\n";
+    size_t ulen = sizeof(k_unauth) - 1u;
+    memcpy(c->u2c, k_unauth, ulen);
+    c->u2c_off = 0u;
+    c->u2c_len = ulen;
+    c->c2u_off = 0u;
+    c->c2u_len = 0u;
+    c->client_eof = 1;
+    c->upstream_eof = 1;
+    c->upstream_shut_wr = 1;
+    c->sso_checked = -1;
+    sync_mutex_lock(&p->lock);
+    p->stats.sso_auth_denied++;
+    sync_mutex_unlock(&p->lock);
+  }
+  return 0;
+}
+
 static int tls_pump_state(mesh_serve_proxy_t *p, serve_conn_t *c) {
   if (!c->tls) return 0;
 
@@ -507,7 +696,7 @@ static int tls_pump_state(mesh_serve_proxy_t *p, serve_conn_t *c) {
       sync_mutex_lock(&p->lock);
       p->stats.tls_handshakes_ok++;
       sync_mutex_unlock(&p->lock);
-      if (start_upstream_connect(p, c) != 0) return -1;
+      if (!p->sso_enabled && start_upstream_connect(p, c) != 0) return -1;
     }
     return 0;
   }
@@ -613,6 +802,8 @@ static void accept_new_client(mesh_serve_proxy_t *p, uint64_t now) {
     slot->client_fd = cfd;
     slot->upstream_fd = SERVE_INVALID_SOCK;
     slot->last_active_ms = now;
+    (void)inet_ntop(AF_INET, &peer.sin_addr, slot->peer_ip,
+                    sizeof(slot->peer_ip));
 
     if (p->tls_enabled) {
       crypto_tls_stream_context *ctx = NULL;
@@ -637,7 +828,7 @@ static void accept_new_client(mesh_serve_proxy_t *p, uint64_t now) {
         continue;
       }
       crypto_tls_stream_context_release(ctx);
-    } else {
+    } else if (!p->sso_enabled) {
       if (start_upstream_connect(p, slot) != 0) {
         serve_close_sock(cfd);
         slot->in_use = 0;
@@ -785,6 +976,12 @@ static void proxy_thread_main(void *arg) {
           conn_close(p, c);
           continue;
         }
+        if (p->sso_enabled && c->sso_checked == 0 && c->c2u_len > 0u) {
+          if (serve_process_sso(p, c) != 0 || tls_pump_state(p, c) != 0) {
+            conn_close(p, c);
+            continue;
+          }
+        }
         if (!c->client_eof &&
             crypto_tls_stream_cipher_input_capacity(c->tls) > 0u &&
             (!c->tls_handshake_done || c->c2u_len < SERVE_BUF_CAP)) {
@@ -803,7 +1000,17 @@ static void proxy_thread_main(void *arg) {
           }
         }
       } else {
-        if (!c->upstream_connecting) {
+        if (p->sso_enabled && c->sso_checked == 0 &&
+            (c->c2u_len > 0u || c->client_eof)) {
+          if (serve_process_sso(p, c) != 0) {
+            conn_close(p, c);
+            continue;
+          }
+        }
+        if (c->upstream_fd == SERVE_INVALID_SOCK) {
+          if (!c->client_eof && c->c2u_len < SERVE_BUF_CAP) cev |= POLLIN;
+          if (c->u2c_len > 0u) cev |= POLLOUT;
+        } else if (!c->upstream_connecting) {
           if (!c->client_eof && c->c2u_len < SERVE_BUF_CAP) cev |= POLLIN;
           if (c->u2c_len > 0u) cev |= POLLOUT;
           if (!c->upstream_eof && c->u2c_len < SERVE_BUF_CAP) uev |= POLLIN;
@@ -883,6 +1090,11 @@ static void proxy_thread_main(void *arg) {
               broken = 1;
             } else {
               c->last_active_ms = now;
+              if (p->sso_enabled && c->sso_checked == 0 &&
+                  (c->c2u_len > 0u || c->client_eof)) {
+                if (serve_process_sso(p, c) != 0 || tls_pump_state(p, c) != 0)
+                  broken = 1;
+              }
             }
           }
           if (!broken && (rev & POLLOUT) && c->tls_out_len > 0u) {
@@ -902,6 +1114,10 @@ static void proxy_thread_main(void *arg) {
               broken = 1;
             } else {
               c->last_active_ms = now;
+              if (p->sso_enabled && c->sso_checked == 0 &&
+                  (c->c2u_len > 0u || c->client_eof)) {
+                if (serve_process_sso(p, c) != 0) broken = 1;
+              }
             }
           }
           if (!broken && (rev & POLLOUT) && c->u2c_len > 0u) {
@@ -1012,6 +1228,52 @@ int mesh_serve_create(const mesh_serve_config_v1_t *config,
                         &p->upstream_addr) != 0) {
     mesh_serve_destroy(p);
     return MESH_SERVE_INVALID_ARG;
+  }
+
+  /* Configure optional Ed25519 HTTP SSO before opening listener. */
+  if (config->sso_enabled) {
+    p->sso_enabled = 1;
+    p->sso_bind_source_ip = config->sso_bind_source_ip;
+    if (config->sso_audience && config->sso_audience[0]) {
+      snprintf(p->sso_audience, sizeof(p->sso_audience), "%s",
+               config->sso_audience);
+    } else if (config->tls_common_name && config->tls_common_name[0]) {
+      snprintf(p->sso_audience, sizeof(p->sso_audience), "%s",
+               config->tls_common_name);
+    }
+    for (size_t i = 0u;
+         i < config->sso_allowed_node_id_count &&
+         p->sso_trusted_count < MESH_AUTH_MAX_TRUSTED_NODES;
+         i++) {
+      const char *nid =
+          config->sso_allowed_node_ids ? config->sso_allowed_node_ids[i] : NULL;
+      if (nid && strlen(nid) == 64u) {
+        memcpy(p->sso_trusted_storage[p->sso_trusted_count], nid, 65u);
+        p->sso_trusted_ptrs[p->sso_trusted_count] =
+            p->sso_trusted_storage[p->sso_trusted_count];
+        p->sso_trusted_count++;
+      }
+    }
+    if (config->sso_meshd_api && config->sso_meshd_api[0] &&
+        p->sso_trusted_count < MESH_AUTH_MAX_TRUSTED_NODES) {
+      size_t fetched = 0u;
+      if (mesh_auth_fetch_trusted_nodes_http(
+              config->sso_meshd_api, config->sso_meshd_token, 5000u,
+              p->sso_trusted_storage + p->sso_trusted_count,
+              MESH_AUTH_MAX_TRUSTED_NODES - p->sso_trusted_count,
+              &fetched) == MESH_AUTH_OK) {
+        for (size_t i = 0u; i < fetched; i++) {
+          p->sso_trusted_ptrs[p->sso_trusted_count] =
+              p->sso_trusted_storage[p->sso_trusted_count];
+          p->sso_trusted_count++;
+        }
+      }
+    }
+    if (p->sso_trusted_count == 0u) {
+      mesh_serve_destroy(p);
+      return MESH_SERVE_INVALID_ARG;
+    }
+    p->stats.sso_enabled = 1;
   }
 
   /* Configure optional TLS termination before opening listener. */

@@ -1,0 +1,43 @@
+{
+  "targets": {
+    "mesh_auth": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_config",
+          "mesh_mgmt_crypto",
+          "meshd_key_file",
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "json_parser"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_auth.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
