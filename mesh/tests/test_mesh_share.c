@@ -230,6 +230,136 @@ static void test_share_auto_dns_registration_and_cleanup(void) {
   mesh_dns_service_destroy(dns);
 }
 
+static void test_parallel_large_file_and_bidirectional_sync(void) {
+  char dir_a[260], dir_b[260], dir_out[260];
+  char f_big[300], f_big_out[300];
+  char fa1[300], fb1[300], fa_in_b[300], fb_in_a[300];
+  char fc_a[300], fc_b[300];
+  mesh_share_server_config_v1_t cfg_a, cfg_b;
+  mesh_share_server_t *srv_a = NULL, *srv_b = NULL;
+  uint16_t port_a = 0u, port_b = 0u;
+  char ep_a[64], ep_b[64];
+  const char *peers2[2];
+  mesh_share_sync_config_v1_t sync_cfg;
+  mesh_share_sync_stats_v1_t stats;
+
+  /* Part 1: Parallel 4-worker P2P transfer of a 2 MiB file (32 chunks) across 2 peers */
+  make_temp_dir(dir_a, sizeof(dir_a), "pbig");
+  make_temp_dir(dir_out, sizeof(dir_out), "pout");
+  snprintf(f_big, sizeof(f_big), "%s/model-weights.bin", dir_a);
+  write_pattern_file(f_big, 2u * 1024u * 1024u, 99u);
+
+  memset(&cfg_a, 0, sizeof(cfg_a));
+  cfg_a.root_path = dir_a;
+  cfg_a.release_name = "weights";
+  cfg_a.chunk_bytes = 64u * 1024u;
+  cfg_a.listen_host = "127.0.0.1";
+  cfg_a.listen_port = 0u;
+  check_equal(MESH_SHARE_OK, mesh_share_server_create(&cfg_a, &srv_a));
+  check_equal(MESH_SHARE_OK, mesh_share_server_create(&cfg_a, &srv_b));
+  check_equal(MESH_SHARE_OK, mesh_share_server_port(srv_a, &port_a));
+  check_equal(MESH_SHARE_OK, mesh_share_server_port(srv_b, &port_b));
+  snprintf(ep_a, sizeof(ep_a), "127.0.0.1:%u", (unsigned)port_a);
+  snprintf(ep_b, sizeof(ep_b), "127.0.0.1:%u", (unsigned)port_b);
+
+  peers2[0] = ep_a;
+  peers2[1] = ep_b;
+  memset(&sync_cfg, 0, sizeof(sync_cfg));
+  sync_cfg.peers = peers2;
+  sync_cfg.peer_count = 2u;
+  sync_cfg.output_dir = dir_out;
+  sync_cfg.concurrency = 4u;
+  check_equal(MESH_SHARE_OK, mesh_share_sync(&sync_cfg, &stats));
+  check_equal(32u, stats.chunks_fetched);
+  check_equal(2u * 1024u * 1024u, stats.bytes_fetched);
+  check_true(stats.peer_hits[0] > 0u);
+  check_true(stats.peer_hits[1] > 0u);
+  snprintf(f_big_out, sizeof(f_big_out), "%s/model-weights.bin", dir_out);
+  check_true(files_equal(f_big, f_big_out));
+  mesh_share_server_destroy(srv_a);
+  mesh_share_server_destroy(srv_b);
+  srv_a = NULL;
+  srv_b = NULL;
+
+  /* Part 2: Bidirectional 3-way directory sync + conflict preservation */
+  make_temp_dir(dir_a, sizeof(dir_a), "bidira");
+  make_temp_dir(dir_b, sizeof(dir_b), "bidirb");
+  snprintf(fa1, sizeof(fa1), "%s/from_a.txt", dir_a);
+  snprintf(fb1, sizeof(fb1), "%s/from_b.txt", dir_b);
+  write_pattern_file(fa1, 4096u, 11u);
+  write_pattern_file(fb1, 4096u, 22u);
+
+  memset(&cfg_a, 0, sizeof(cfg_a));
+  cfg_a.root_path = dir_a;
+  cfg_a.listen_host = "127.0.0.1";
+  cfg_a.listen_port = 0u;
+  memset(&cfg_b, 0, sizeof(cfg_b));
+  cfg_b.root_path = dir_b;
+  cfg_b.listen_host = "127.0.0.1";
+  cfg_b.listen_port = 0u;
+  check_equal(MESH_SHARE_OK, mesh_share_server_create(&cfg_a, &srv_a));
+  check_equal(MESH_SHARE_OK, mesh_share_server_create(&cfg_b, &srv_b));
+  check_equal(MESH_SHARE_OK, mesh_share_server_port(srv_a, &port_a));
+  check_equal(MESH_SHARE_OK, mesh_share_server_port(srv_b, &port_b));
+  snprintf(ep_a, sizeof(ep_a), "127.0.0.1:%u", (unsigned)port_a);
+  snprintf(ep_b, sizeof(ep_b), "127.0.0.1:%u", (unsigned)port_b);
+
+  {
+    mesh_share_bidir_config_v1_t ba, bb;
+    mesh_share_bidir_stats_v1_t sa, sb;
+    const char *peer_of_a[1] = {ep_b};
+    const char *peer_of_b[1] = {ep_a};
+
+    memset(&ba, 0, sizeof(ba));
+    ba.root_dir = dir_a;
+    ba.peers = peer_of_a;
+    ba.peer_count = 1u;
+    ba.conflict_policy = MESH_SYNC_CONFLICT_KEEP_BOTH;
+    ba.concurrency = 2u;
+    ba.local_server = srv_a;
+
+    memset(&bb, 0, sizeof(bb));
+    bb.root_dir = dir_b;
+    bb.peers = peer_of_b;
+    bb.peer_count = 1u;
+    bb.conflict_policy = MESH_SYNC_CONFLICT_KEEP_BOTH;
+    bb.concurrency = 2u;
+    bb.local_server = srv_b;
+
+    /* Tick 1: A pulls from_b.txt, B pulls from_a.txt */
+    check_equal(MESH_SHARE_OK, mesh_share_bidir_step(&ba, &sa));
+    check_equal(1u, sa.files_pulled);
+    check_equal(MESH_SHARE_OK, mesh_share_bidir_step(&bb, &sb));
+    check_equal(1u, sb.files_pulled);
+
+    snprintf(fb_in_a, sizeof(fb_in_a), "%s/from_b.txt", dir_a);
+    snprintf(fa_in_b, sizeof(fa_in_b), "%s/from_a.txt", dir_b);
+    check_true(files_equal(fb1, fb_in_a));
+    check_true(files_equal(fa1, fa_in_b));
+
+    /* Tick 2: Steady state pulls 0 files (no ping-pong) */
+    check_equal(MESH_SHARE_OK, mesh_share_bidir_step(&ba, &sa));
+    check_equal(0u, sa.files_pulled);
+    check_equal(MESH_SHARE_OK, mesh_share_bidir_step(&bb, &sb));
+    check_equal(0u, sb.files_pulled);
+
+    /* Concurrent conflicting edits to same file -> KEEP_BOTH detects conflict & keeps backup */
+    snprintf(fc_a, sizeof(fc_a), "%s/from_a.txt", dir_a);
+    snprintf(fc_b, sizeof(fc_b), "%s/from_a.txt", dir_b);
+    write_pattern_file(fc_a, 4096u, 33u);
+    write_pattern_file(fc_b, 4096u, 44u);
+    check_equal(MESH_SHARE_OK, mesh_share_server_rescan(srv_a, NULL));
+    check_equal(MESH_SHARE_OK, mesh_share_server_rescan(srv_b, NULL));
+    check_equal(MESH_SHARE_OK, mesh_share_bidir_step(&ba, &sa));
+    check_equal(1u, sa.conflicts);
+    check_equal(1u, sa.files_pulled);
+    check_true(files_equal(fc_a, fc_b));
+  }
+
+  mesh_share_server_destroy(srv_a);
+  mesh_share_server_destroy(srv_b);
+}
+
 spec("mesh share") {
 #ifdef _WIN32
   WSADATA wsa;
@@ -241,6 +371,9 @@ spec("mesh share") {
     }
     it("registers and cleans up its MagicDNS service record automatically") {
       test_share_auto_dns_registration_and_cleanup();
+    }
+    it("accelerates large files with parallel multi-peer workers and syncs directories bidirectionally") {
+      test_parallel_large_file_and_bidirectional_sync();
     }
   }
 }

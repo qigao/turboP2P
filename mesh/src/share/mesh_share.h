@@ -13,10 +13,15 @@
  *   GET /v1/share/chunks/:cid     raw chunk bytes (re-verified by SHA-256 on read)
  *
  * Client:
- *   - Multi-source P2P chunk fetch across 1..N peers with round-robin balancing
+ *   - Multi-source parallel P2P chunk fetch across 1..N peers with bounded
+ *     concurrency (up to 16 concurrent chunk workers), round-robin balancing,
  *     and automatic failover on transport error or digest mismatch.
+ *   - Streaming large-file support up to 4 GiB / 16384 chunks / 4 MiB chunks.
  *   - Resumable downloads & delta chunk reuse across versions via
  *     mesh_sync_engine_v1_t (LAST_WRITER_WINS or KEEP_BOTH conflict policy).
+ *   - Bidirectional 3-way real-time directory sync (`mesh_share_bidir_step` /
+ *     `mesh-share watch`) with baseline tracking, conflict preservation, and
+ *     immediate swarm re-seeding.
  *   - Optional zero-touch MagicDNS registration via mesh_dns_client_* on start
  *     and cleanup on stop.
  */
@@ -33,10 +38,11 @@ extern "C" {
 #endif
 
 #define MESH_SHARE_DEFAULT_CHUNK_BYTES (64u * 1024u)
-#define MESH_SHARE_MAX_CHUNK_BYTES (1024u * 1024u)
+#define MESH_SHARE_MAX_CHUNK_BYTES (4u * 1024u * 1024u)
 #define MESH_SHARE_MAX_PEERS 16u
-#define MESH_SHARE_MAX_OBJECT_BYTES (64ull * 1024ull * 1024ull)
-#define MESH_SHARE_MAX_CHUNKS 4096u
+#define MESH_SHARE_MAX_CONCURRENCY 16u
+#define MESH_SHARE_MAX_OBJECT_BYTES (4ull * 1024ull * 1024ull * 1024ull)
+#define MESH_SHARE_MAX_CHUNKS 16384u
 
 typedef enum {
   MESH_SHARE_OK = 0,
@@ -52,7 +58,7 @@ typedef struct {
   const char *root_path;       /* directory or single regular file to share */
   const char *release_name;    /* optional; default "share" */
   uint64_t version;            /* optional; 0 => 1 */
-  size_t chunk_bytes;          /* optional; 0 => 64 KiB, max 1 MiB */
+  size_t chunk_bytes;          /* optional; 0 => 64 KiB, max 4 MiB */
   const char *listen_host;     /* IPv4 or hostname (resolved via getaddrinfo) */
   uint16_t listen_port;        /* 0 => ephemeral */
   const char *token;           /* optional X-Meshd-Token for all routes */
@@ -85,6 +91,7 @@ typedef struct {
   const char *token;           /* optional X-Meshd-Token */
   mesh_sync_conflict_policy_v1_t conflict_policy; /* 0 => LAST_WRITER_WINS */
   uint32_t http_timeout_ms;    /* 0 => 5000ms */
+  uint32_t concurrency;        /* 0/1 => sequential; 2..16 => parallel multi-peer workers */
 } mesh_share_sync_config_v1_t;
 
 typedef struct {
@@ -98,6 +105,8 @@ typedef struct {
   size_t chunks_reused;
   size_t peer_failovers;
   size_t conflicts;
+  uint64_t bytes_fetched;
+  uint64_t elapsed_ms;
   size_t peer_hits[MESH_SHARE_MAX_PEERS];
 } mesh_share_sync_stats_v1_t;
 
@@ -108,9 +117,39 @@ int mesh_share_fetch_release(const char *const *peers, size_t peer_count,
                              size_t *out_peer_index);
 
 /* Synchronizes all files in the remote release into config->output_dir using
- * multi-source P2P chunk fetching + mesh_sync_engine_v1_t resume/delta engine. */
+ * multi-source (optionally parallel) P2P chunk fetching + mesh_sync_engine_v1_t. */
 int mesh_share_sync(const mesh_share_sync_config_v1_t *config,
                     mesh_share_sync_stats_v1_t *out_stats);
+
+/* Bidirectional real-time directory reconciliation (Syncthing-style 3-way merge
+ * using a persisted per-file SHA-256 baseline). */
+typedef struct {
+  const char *root_dir;        /* local synchronized directory */
+  const char *state_dir;       /* optional; default "<root_dir>/.mesh-share-state" */
+  const char *const *peers;    /* peer mesh-share endpoints ("host:port") */
+  size_t peer_count;
+  const char *token;
+  mesh_sync_conflict_policy_v1_t conflict_policy; /* 0 => LAST_WRITER_WINS */
+  uint32_t http_timeout_ms;    /* 0 => 5000ms */
+  uint32_t concurrency;        /* 0/1 => sequential; 2..16 => parallel fetch */
+  int propagate_deletes;       /* non-zero => delete unchanged local files removed on peer */
+  mesh_share_server_t *local_server; /* optional local server to rescan before/after */
+} mesh_share_bidir_config_v1_t;
+
+typedef struct {
+  size_t peers_polled;
+  size_t files_pulled;
+  size_t files_deleted;
+  size_t conflicts;
+  size_t chunks_fetched;
+  size_t chunks_reused;
+  uint64_t bytes_fetched;
+  int local_changed;
+  size_t peer_hits[MESH_SHARE_MAX_PEERS];
+} mesh_share_bidir_stats_v1_t;
+
+int mesh_share_bidir_step(const mesh_share_bidir_config_v1_t *config,
+                          mesh_share_bidir_stats_v1_t *out_stats);
 
 #ifdef __cplusplus
 }

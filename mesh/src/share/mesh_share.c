@@ -7,6 +7,7 @@
 #include <cmeta/component.h>
 #include <cmeta/configurator.h>
 #include <cmeta/data_reflect.h>
+#include <core/clock.h>
 #include <core/error_codes.h>
 #include <crypto/sha256.h>
 #include <http_client/http.h>
@@ -843,7 +844,10 @@ static int share_start_app(mesh_share_server_t *srv, uint16_t port) {
   app_cfg = chttp_application_config_default();
   app_cfg.http.host = srv->listen_host;
   app_cfg.http.port = port;
-  app_cfg.http.backlog = 16;
+  app_cfg.http.backlog = 32;
+  if (app_cfg.http.network.connection_capacity < 32u) {
+    app_cfg.http.network.connection_capacity = 32u;
+  }
   if (app_cfg.http.route_capacity < 16u) app_cfg.http.route_capacity = 16u;
   app_cfg.http.max_request_body_bytes = 4096u;
   if (app_cfg.http.max_response_body_bytes < min_resp) {
@@ -1109,40 +1113,49 @@ int mesh_share_fetch_release(const char *const *peers, size_t peer_count,
 }
 
 typedef struct {
-  chttp_client *client;
+  uint8_t *data;
+  size_t len;
+  size_t chunk_index;
+  int ok;
+  size_t peer_used;
+  size_t failovers;
+} share_prefetch_slot_t;
+
+typedef struct {
   const char *const *peers;
   size_t peer_count;
   const char *token;
   uint32_t timeout_ms;
   const m3_object_manifest_v2_t *manifest;
-  size_t rr_cursor;
-  mesh_share_sync_stats_v1_t *stats;
-  size_t fetched_this_file;
-} multisource_fetch_ctx_t;
+  share_prefetch_slot_t *slot;
+  size_t start_peer;
+} share_prefetch_worker_arg_t;
 
-static int multisource_fetch_chunk(void *context, size_t chunk_index,
-                                   uint8_t *out, size_t cap, size_t *out_len) {
-  multisource_fetch_ctx_t *ctx = (multisource_fetch_ctx_t *)context;
+static int fetch_chunk_single(chttp_client *client, const char *const *peers,
+                              size_t peer_count, const char *token,
+                              uint32_t timeout_ms,
+                              const m3_object_manifest_v2_t *manifest,
+                              size_t chunk_index, size_t start_peer,
+                              uint8_t *out, size_t cap, size_t *out_len,
+                              size_t *out_peer_idx, size_t *out_failovers) {
   const m3_chunk_cid_v1_t *cid;
   char cid_hex[65];
   char target[96];
-  size_t start;
 
-  if (!ctx || !out || !out_len || chunk_index >= ctx->manifest->chunk_count) {
+  if (!client || !peers || peer_count == 0u || !manifest || !out || !out_len ||
+      chunk_index >= manifest->chunk_count) {
     return -1;
   }
-  cid = &ctx->manifest->chunks[chunk_index];
+  cid = &manifest->chunks[chunk_index];
   if (cid->size > cap) return -1;
   bytes_to_hex(cid->digest, sizeof(cid->digest), cid_hex);
   snprintf(target, sizeof(target), "/v1/share/chunks/%s", cid_hex);
 
-  start = (ctx->rr_cursor++) % ctx->peer_count;
-  for (size_t attempt = 0u; attempt < ctx->peer_count; attempt++) {
-    size_t idx = (start + attempt) % ctx->peer_count;
+  for (size_t attempt = 0u; attempt < peer_count; attempt++) {
+    size_t idx = (start_peer + attempt) % peer_count;
     chttp_response resp;
-    if (attempt > 0u && ctx->stats) ctx->stats->peer_failovers++;
-    if (share_http_get(ctx->client, ctx->peers[idx], target, ctx->token,
-                       ctx->timeout_ms, &resp) == 0) {
+    if (attempt > 0u && out_failovers) (*out_failovers)++;
+    if (share_http_get(client, peers[idx], target, token, timeout_ms, &resp) == 0) {
       if (resp.status_code == 200u && resp.body_size == (size_t)cid->size) {
         m3_chunk_cid_v1_t actual;
         if (resp.body_size > 0u) memcpy(out, resp.body, resp.body_size);
@@ -1151,18 +1164,175 @@ static int multisource_fetch_chunk(void *context, size_t chunk_index,
                 M3_CHUNK_STORE_OK &&
             memcmp(actual.digest, cid->digest, sizeof(cid->digest)) == 0) {
           *out_len = (size_t)cid->size;
-          ctx->fetched_this_file++;
-          if (ctx->stats) {
-            ctx->stats->chunks_fetched++;
-            if (idx < MESH_SHARE_MAX_PEERS) ctx->stats->peer_hits[idx]++;
-          }
+          if (out_peer_idx) *out_peer_idx = idx;
           return 0;
         }
-        /* Peer served corrupt chunk bytes -> failover to next peer! */
         continue;
       }
       chttp_response_destroy(&resp);
     }
+  }
+  return -1;
+}
+
+static void share_prefetch_worker_main(void *arg) {
+  share_prefetch_worker_arg_t *w = (share_prefetch_worker_arg_t *)arg;
+  chttp_client client;
+  size_t csz;
+
+  w->slot->ok = 0;
+  w->slot->len = 0u;
+  w->slot->failovers = 0u;
+  if (w->slot->chunk_index >= w->manifest->chunk_count) return;
+  csz = (size_t)w->manifest->chunks[w->slot->chunk_index].size;
+  w->slot->data = (uint8_t *)malloc(csz ? csz : 1u);
+  if (!w->slot->data) return;
+  if (share_client_init(&client, w->timeout_ms) != 0) {
+    free(w->slot->data);
+    w->slot->data = NULL;
+    return;
+  }
+  if (fetch_chunk_single(&client, w->peers, w->peer_count, w->token,
+                         w->timeout_ms, w->manifest, w->slot->chunk_index,
+                         w->start_peer, w->slot->data, csz ? csz : 1u,
+                         &w->slot->len, &w->slot->peer_used,
+                         &w->slot->failovers) == 0) {
+    w->slot->ok = 1;
+  } else {
+    free(w->slot->data);
+    w->slot->data = NULL;
+    w->slot->len = 0u;
+  }
+  (void)chttp_client_destroy(&client, 1000u);
+}
+
+typedef struct {
+  chttp_client *client;
+  const char *const *peers;
+  size_t peer_count;
+  const char *token;
+  uint32_t timeout_ms;
+  uint32_t concurrency;
+  const m3_object_manifest_v2_t *manifest;
+  size_t rr_cursor;
+  mesh_share_sync_stats_v1_t *stats;
+  size_t fetched_this_file;
+  /* Bounded parallel prefetch window */
+  share_prefetch_slot_t prefetch[MESH_SHARE_MAX_CONCURRENCY];
+  size_t prefetch_count;
+} multisource_fetch_ctx_t;
+
+static void prefetch_clear(multisource_fetch_ctx_t *ctx) {
+  for (size_t i = 0u; i < ctx->prefetch_count; i++) {
+    free(ctx->prefetch[i].data);
+    ctx->prefetch[i].data = NULL;
+  }
+  memset(ctx->prefetch, 0, sizeof(ctx->prefetch));
+  ctx->prefetch_count = 0u;
+}
+
+static void prefetch_fill_window(multisource_fetch_ctx_t *ctx,
+                                 size_t start_chunk) {
+  size_t batch = ctx->concurrency;
+  sync_thread_t threads[MESH_SHARE_MAX_CONCURRENCY];
+  share_prefetch_worker_arg_t args[MESH_SHARE_MAX_CONCURRENCY];
+  int started[MESH_SHARE_MAX_CONCURRENCY];
+
+  prefetch_clear(ctx);
+  if (batch > MESH_SHARE_MAX_CONCURRENCY) batch = MESH_SHARE_MAX_CONCURRENCY;
+  if (start_chunk >= ctx->manifest->chunk_count) return;
+  if (start_chunk + batch > ctx->manifest->chunk_count) {
+    batch = ctx->manifest->chunk_count - start_chunk;
+  }
+  ctx->prefetch_count = batch;
+  memset(started, 0, sizeof(started));
+
+  for (size_t i = 0u; i < batch; i++) {
+    ctx->prefetch[i].chunk_index = start_chunk + i;
+    args[i].peers = ctx->peers;
+    args[i].peer_count = ctx->peer_count;
+    args[i].token = ctx->token;
+    args[i].timeout_ms = ctx->timeout_ms;
+    args[i].manifest = ctx->manifest;
+    args[i].slot = &ctx->prefetch[i];
+    args[i].start_peer = (ctx->rr_cursor++) % ctx->peer_count;
+    if (sync_thread_create(&threads[i], share_prefetch_worker_main,
+                           &args[i]) == 0) {
+      started[i] = 1;
+    } else {
+      share_prefetch_worker_main(&args[i]);
+    }
+  }
+  for (size_t i = 0u; i < batch; i++) {
+    if (started[i]) {
+      (void)sync_thread_join(&threads[i]);
+      sync_thread_destroy(&threads[i]);
+    }
+  }
+}
+
+static int multisource_fetch_chunk(void *context, size_t chunk_index,
+                                   uint8_t *out, size_t cap, size_t *out_len) {
+  multisource_fetch_ctx_t *ctx = (multisource_fetch_ctx_t *)context;
+  size_t peer_used = 0u;
+  size_t failovers = 0u;
+
+  if (!ctx || !out || !out_len || chunk_index >= ctx->manifest->chunk_count) {
+    return -1;
+  }
+
+  /* Parallel prefetch path when concurrency > 1 */
+  if (ctx->concurrency > 1u) {
+    int found = -1;
+    for (size_t i = 0u; i < ctx->prefetch_count; i++) {
+      if (ctx->prefetch[i].chunk_index == chunk_index) {
+        found = (int)i;
+        break;
+      }
+    }
+    if (found < 0) {
+      prefetch_fill_window(ctx, chunk_index);
+      for (size_t i = 0u; i < ctx->prefetch_count; i++) {
+        if (ctx->prefetch[i].chunk_index == chunk_index) {
+          found = (int)i;
+          break;
+        }
+      }
+    }
+    if (found >= 0 && ctx->prefetch[found].ok &&
+        ctx->prefetch[found].len <= cap) {
+      share_prefetch_slot_t *s = &ctx->prefetch[found];
+      if (s->len > 0u) memcpy(out, s->data, s->len);
+      *out_len = s->len;
+      free(s->data);
+      s->data = NULL;
+      s->ok = 0;
+      ctx->fetched_this_file++;
+      if (ctx->stats) {
+        ctx->stats->chunks_fetched++;
+        ctx->stats->bytes_fetched += s->len;
+        ctx->stats->peer_failovers += s->failovers;
+        if (s->peer_used < MESH_SHARE_MAX_PEERS) {
+          ctx->stats->peer_hits[s->peer_used]++;
+        }
+      }
+      return 0;
+    }
+  }
+
+  /* Sequential / fallback single-chunk fetch */
+  if (fetch_chunk_single(ctx->client, ctx->peers, ctx->peer_count, ctx->token,
+                         ctx->timeout_ms, ctx->manifest, chunk_index,
+                         (ctx->rr_cursor++) % ctx->peer_count, out, cap,
+                         out_len, &peer_used, &failovers) == 0) {
+    ctx->fetched_this_file++;
+    if (ctx->stats) {
+      ctx->stats->chunks_fetched++;
+      ctx->stats->bytes_fetched += *out_len;
+      ctx->stats->peer_failovers += failovers;
+      if (peer_used < MESH_SHARE_MAX_PEERS) ctx->stats->peer_hits[peer_used]++;
+    }
+    return 0;
   }
   return -1;
 }
@@ -1178,6 +1348,133 @@ static int ensure_parent_dirs(const char *file_path) {
   return make_dirs_recursive(buf);
 }
 
+static int sync_one_release_entry(chttp_client *client,
+                                  const char *const *peers, size_t peer_count,
+                                  const char *token, uint32_t timeout_ms,
+                                  uint32_t concurrency,
+                                  mesh_sync_conflict_policy_v1_t conflict_policy,
+                                  const char *output_dir, const char *state_dir,
+                                  const mesh_release_entry_v1_t *entry,
+                                  size_t rr_seed,
+                                  mesh_share_sync_stats_v1_t *stats) {
+  uint8_t *manifest_bytes = NULL;
+  size_t manifest_size = 0u;
+  m3_object_manifest_owned_v2_t decoded;
+  mesh_sync_config_v1_t scfg;
+  mesh_sync_engine_v1_t engine;
+  multisource_fetch_ctx_t fctx;
+  uint8_t path_hash[32];
+  char path_hash_hex[65];
+  mesh_sync_result_t sres;
+  int rc = MESH_SHARE_OK;
+
+  if (!is_safe_rel_path(entry->path)) return MESH_SHARE_INTEGRITY;
+
+  /* Fetch canonical object manifest with failover across peers. */
+  for (size_t p = 0u; p < peer_count; p++) {
+    chttp_response resp;
+    size_t idx = (rr_seed + p) % peer_count;
+    if (share_http_get(client, peers[idx], entry->object_key, token, timeout_ms,
+                       &resp) == 0) {
+      if (resp.status_code == 200u && resp.body && resp.body_size > 0u) {
+        manifest_bytes = (uint8_t *)malloc(resp.body_size);
+        if (manifest_bytes) {
+          memcpy(manifest_bytes, resp.body, resp.body_size);
+          manifest_size = resp.body_size;
+        }
+        chttp_response_destroy(&resp);
+        break;
+      }
+      chttp_response_destroy(&resp);
+    }
+    if (stats) stats->peer_failovers++;
+  }
+  if (!manifest_bytes) return MESH_SHARE_UNAVAILABLE;
+
+  memset(&decoded, 0, sizeof(decoded));
+  if (m3_object_manifest_decode_v2(manifest_bytes, manifest_size,
+                                   MESH_SHARE_MAX_OBJECT_BYTES,
+                                   MESH_SHARE_MAX_CHUNKS, 64u,
+                                   &decoded) != M3_OBJECT_MANIFEST_OK ||
+      decoded.manifest.object_cid.size != entry->size ||
+      memcmp(decoded.manifest.object_cid.digest, entry->object_cid,
+             sizeof(entry->object_cid)) != 0) {
+    m3_object_manifest_owned_destroy_v2(&decoded);
+    free(manifest_bytes);
+    return MESH_SHARE_INTEGRITY;
+  }
+
+  if (salts_crypto_sha256((const uint8_t *)entry->path, strlen(entry->path),
+                          path_hash) != SALTS_CRYPTO_OK) {
+    m3_object_manifest_owned_destroy_v2(&decoded);
+    free(manifest_bytes);
+    return MESH_SHARE_INTEGRITY;
+  }
+  bytes_to_hex(path_hash, sizeof(path_hash), path_hash_hex);
+
+  memset(&scfg, 0, sizeof(scfg));
+  memset(&engine, 0, sizeof(engine));
+  memset(&fctx, 0, sizeof(fctx));
+  fctx.client = client;
+  fctx.peers = peers;
+  fctx.peer_count = peer_count;
+  fctx.token = token;
+  fctx.timeout_ms = timeout_ms;
+  fctx.concurrency = concurrency > MESH_SHARE_MAX_CONCURRENCY
+                         ? MESH_SHARE_MAX_CONCURRENCY
+                         : concurrency;
+  fctx.manifest = &decoded.manifest;
+  fctx.rr_cursor = rr_seed;
+  fctx.stats = stats;
+
+  scfg.io.fetch_chunk = multisource_fetch_chunk;
+  scfg.io.context = &fctx;
+  scfg.conflict_policy = conflict_policy ? conflict_policy
+                                         : MESH_SYNC_CONFLICT_LAST_WRITER_WINS;
+  snprintf(scfg.state_path, sizeof(scfg.state_path), "%s/%s.state", state_dir,
+           path_hash_hex);
+  snprintf(scfg.output_path, sizeof(scfg.output_path), "%s/%s", output_dir,
+           entry->path);
+  scfg.max_object_bytes = MESH_SHARE_MAX_OBJECT_BYTES;
+  scfg.max_chunks = MESH_SHARE_MAX_CHUNKS;
+  scfg.max_chunk_bytes = MESH_SHARE_MAX_CHUNK_BYTES;
+
+  if (ensure_parent_dirs(scfg.output_path) != 0) {
+    m3_object_manifest_owned_destroy_v2(&decoded);
+    free(manifest_bytes);
+    return MESH_SHARE_IO;
+  }
+
+  sres = mesh_sync_engine_init_v1(&engine, &scfg, manifest_bytes, manifest_size);
+  if (sres != MESH_SYNC_OK) {
+    m3_object_manifest_owned_destroy_v2(&decoded);
+    free(manifest_bytes);
+    return MESH_SHARE_IO;
+  }
+  do {
+    sres = mesh_sync_engine_pump_v1(&engine);
+  } while (sres == MESH_SYNC_OK || sres == MESH_SYNC_AGAIN);
+
+  prefetch_clear(&fctx);
+  if (sres != MESH_SYNC_END || !mesh_sync_engine_complete(&engine)) {
+    rc = (sres == MESH_SYNC_INTEGRITY) ? MESH_SHARE_INTEGRITY
+                                       : MESH_SHARE_UNAVAILABLE;
+  } else if (stats) {
+    stats->chunks_total += decoded.manifest.chunk_count;
+    if (decoded.manifest.chunk_count > fctx.fetched_this_file) {
+      stats->chunks_reused +=
+          (decoded.manifest.chunk_count - fctx.fetched_this_file);
+    }
+    if (mesh_sync_engine_conflict(&engine)) stats->conflicts++;
+    stats->files_synced++;
+  }
+
+  mesh_sync_engine_destroy_v1(&engine);
+  m3_object_manifest_owned_destroy_v2(&decoded);
+  free(manifest_bytes);
+  return rc;
+}
+
 int mesh_share_sync(const mesh_share_sync_config_v1_t *config,
                     mesh_share_sync_stats_v1_t *out_stats) {
   mesh_release_v1_t release;
@@ -1186,6 +1483,7 @@ int mesh_share_sync(const mesh_share_sync_config_v1_t *config,
   chttp_client client;
   uint32_t tmo;
   uint8_t digest[32];
+  uint64_t started_ms = monotonic_ms();
   int rc;
 
   memset(&stats, 0, sizeof(stats));
@@ -1221,139 +1519,317 @@ int mesh_share_sync(const mesh_share_sync_config_v1_t *config,
   if (share_client_init(&client, tmo) != 0) return MESH_SHARE_UNAVAILABLE;
 
   for (size_t i = 0u; i < release.count; i++) {
-    const mesh_release_entry_v1_t *entry = &release.entries[i];
-    uint8_t *manifest_bytes = NULL;
-    size_t manifest_size = 0u;
-    m3_object_manifest_owned_v2_t decoded;
-    mesh_sync_config_v1_t scfg;
-    mesh_sync_engine_v1_t engine;
-    multisource_fetch_ctx_t fctx;
-    uint8_t path_hash[32];
-    char path_hash_hex[65];
-    mesh_sync_result_t sres;
-
-    if (!is_safe_rel_path(entry->path)) {
-      rc = MESH_SHARE_INTEGRITY;
-      goto fail;
-    }
-
-    /* Fetch canonical object manifest with failover across peers. */
-    for (size_t p = 0u; p < config->peer_count; p++) {
-      chttp_response resp;
-      size_t idx = (i + p) % config->peer_count;
-      if (share_http_get(&client, config->peers[idx], entry->object_key,
-                         config->token, tmo, &resp) == 0) {
-        if (resp.status_code == 200u && resp.body && resp.body_size > 0u) {
-          manifest_bytes = (uint8_t *)malloc(resp.body_size);
-          if (manifest_bytes) {
-            memcpy(manifest_bytes, resp.body, resp.body_size);
-            manifest_size = resp.body_size;
-          }
-          chttp_response_destroy(&resp);
-          break;
-        }
-        chttp_response_destroy(&resp);
-      }
-      stats.peer_failovers++;
-    }
-    if (!manifest_bytes) {
-      rc = MESH_SHARE_UNAVAILABLE;
-      goto fail;
-    }
-
-    memset(&decoded, 0, sizeof(decoded));
-    if (m3_object_manifest_decode_v2(manifest_bytes, manifest_size,
-                                     MESH_SHARE_MAX_OBJECT_BYTES,
-                                     MESH_SHARE_MAX_CHUNKS, 64u,
-                                     &decoded) != M3_OBJECT_MANIFEST_OK ||
-        decoded.manifest.object_cid.size != entry->size ||
-        memcmp(decoded.manifest.object_cid.digest, entry->object_cid,
-               sizeof(entry->object_cid)) != 0) {
-      m3_object_manifest_owned_destroy_v2(&decoded);
-      free(manifest_bytes);
-      rc = MESH_SHARE_INTEGRITY;
-      goto fail;
-    }
-
-    /* Derive stable state file path from relative path so resume & delta reuse work! */
-    if (salts_crypto_sha256((const uint8_t *)entry->path, strlen(entry->path),
-                            path_hash) != SALTS_CRYPTO_OK) {
-      m3_object_manifest_owned_destroy_v2(&decoded);
-      free(manifest_bytes);
-      rc = MESH_SHARE_INTEGRITY;
-      goto fail;
-    }
-    bytes_to_hex(path_hash, sizeof(path_hash), path_hash_hex);
-
-    memset(&scfg, 0, sizeof(scfg));
-    memset(&engine, 0, sizeof(engine));
-    memset(&fctx, 0, sizeof(fctx));
-    fctx.client = &client;
-    fctx.peers = config->peers;
-    fctx.peer_count = config->peer_count;
-    fctx.token = config->token;
-    fctx.timeout_ms = tmo;
-    fctx.manifest = &decoded.manifest;
-    fctx.rr_cursor = i;
-    fctx.stats = &stats;
-
-    scfg.io.fetch_chunk = multisource_fetch_chunk;
-    scfg.io.context = &fctx;
-    scfg.conflict_policy = config->conflict_policy
-                               ? config->conflict_policy
-                               : MESH_SYNC_CONFLICT_LAST_WRITER_WINS;
-    snprintf(scfg.state_path, sizeof(scfg.state_path), "%s/%s.state", state_dir,
-             path_hash_hex);
-    snprintf(scfg.output_path, sizeof(scfg.output_path), "%s/%s",
-             config->output_dir, entry->path);
-    scfg.max_object_bytes = MESH_SHARE_MAX_OBJECT_BYTES;
-    scfg.max_chunks = MESH_SHARE_MAX_CHUNKS;
-    scfg.max_chunk_bytes = MESH_SHARE_MAX_CHUNK_BYTES;
-
-    if (ensure_parent_dirs(scfg.output_path) != 0) {
-      m3_object_manifest_owned_destroy_v2(&decoded);
-      free(manifest_bytes);
-      rc = MESH_SHARE_IO;
-      goto fail;
-    }
-
-    sres = mesh_sync_engine_init_v1(&engine, &scfg, manifest_bytes, manifest_size);
-    if (sres != MESH_SYNC_OK) {
-      m3_object_manifest_owned_destroy_v2(&decoded);
-      free(manifest_bytes);
-      rc = MESH_SHARE_IO;
-      goto fail;
-    }
-    do {
-      sres = mesh_sync_engine_pump_v1(&engine);
-    } while (sres == MESH_SYNC_OK || sres == MESH_SYNC_AGAIN);
-
-    if (sres != MESH_SYNC_END || !mesh_sync_engine_complete(&engine)) {
-      mesh_sync_engine_destroy_v1(&engine);
-      m3_object_manifest_owned_destroy_v2(&decoded);
-      free(manifest_bytes);
-      rc = (sres == MESH_SYNC_INTEGRITY) ? MESH_SHARE_INTEGRITY : MESH_SHARE_UNAVAILABLE;
-      goto fail;
-    }
-
-    stats.chunks_total += decoded.manifest.chunk_count;
-    if (decoded.manifest.chunk_count > fctx.fetched_this_file) {
-      stats.chunks_reused += (decoded.manifest.chunk_count - fctx.fetched_this_file);
-    }
-    if (mesh_sync_engine_conflict(&engine)) stats.conflicts++;
-    stats.files_synced++;
-
-    mesh_sync_engine_destroy_v1(&engine);
-    m3_object_manifest_owned_destroy_v2(&decoded);
-    free(manifest_bytes);
+    rc = sync_one_release_entry(&client, config->peers, config->peer_count,
+                                config->token, tmo, config->concurrency,
+                                config->conflict_policy, config->output_dir,
+                                state_dir, &release.entries[i], i, &stats);
+    if (rc != MESH_SHARE_OK) goto fail;
   }
 
   (void)chttp_client_destroy(&client, 1000u);
+  stats.elapsed_ms = monotonic_ms() - started_ms;
   if (out_stats) *out_stats = stats;
   return MESH_SHARE_OK;
 
 fail:
   (void)chttp_client_destroy(&client, 1000u);
+  stats.elapsed_ms = monotonic_ms() - started_ms;
   if (out_stats) *out_stats = stats;
   return rc;
+}
+
+/* ---- Bidirectional 3-way real-time directory sync ----------------------- */
+
+typedef struct {
+  char path[MESH_RELEASE_PATH_MAX];
+  char digest_hex[65];
+} bidir_entry_t;
+
+typedef struct {
+  bidir_entry_t items[MESH_RELEASE_MAX_ENTRIES];
+  size_t count;
+} bidir_table_t;
+
+static const char *bidir_find(const bidir_table_t *tbl, const char *path) {
+  for (size_t i = 0u; i < tbl->count; i++) {
+    if (strcmp(tbl->items[i].path, path) == 0) return tbl->items[i].digest_hex;
+  }
+  return NULL;
+}
+
+static void bidir_set(bidir_table_t *tbl, const char *path,
+                      const char *digest_hex) {
+  for (size_t i = 0u; i < tbl->count; i++) {
+    if (strcmp(tbl->items[i].path, path) == 0) {
+      snprintf(tbl->items[i].digest_hex, sizeof(tbl->items[i].digest_hex),
+               "%s", digest_hex);
+      return;
+    }
+  }
+  if (tbl->count < MESH_RELEASE_MAX_ENTRIES) {
+    snprintf(tbl->items[tbl->count].path, sizeof(tbl->items[tbl->count].path),
+             "%s", path);
+    snprintf(tbl->items[tbl->count].digest_hex,
+             sizeof(tbl->items[tbl->count].digest_hex), "%s", digest_hex);
+    tbl->count++;
+  }
+}
+
+static void bidir_remove(bidir_table_t *tbl, const char *path) {
+  for (size_t i = 0u; i < tbl->count; i++) {
+    if (strcmp(tbl->items[i].path, path) == 0) {
+      if (i + 1u < tbl->count) {
+        memmove(&tbl->items[i], &tbl->items[i + 1u],
+                (tbl->count - 1u - i) * sizeof(tbl->items[0]));
+      }
+      tbl->count--;
+      return;
+    }
+  }
+}
+
+static void bidir_load_baseline(const char *path, bidir_table_t *out) {
+  FILE *fp = fopen(path, "rb");
+  char line[MESH_RELEASE_PATH_MAX + 96];
+  memset(out, 0, sizeof(*out));
+  if (!fp) return;
+  while (fgets(line, (int)sizeof(line), fp)) {
+    char *tab = strchr(line, '\t');
+    char *nl;
+    if (!tab) continue;
+    *tab = '\0';
+    tab++;
+    nl = strpbrk(tab, "\r\n");
+    if (nl) *nl = '\0';
+    if (line[0] && strlen(tab) == 64u) bidir_set(out, line, tab);
+  }
+  fclose(fp);
+}
+
+static void bidir_save_baseline(const char *path, const bidir_table_t *tbl) {
+  char tmp[SALTS_FS_MAX_PATH];
+  FILE *fp;
+  if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) return;
+  fp = fopen(tmp, "wb");
+  if (!fp) return;
+  for (size_t i = 0u; i < tbl->count; i++) {
+    fprintf(fp, "%s\t%s\n", tbl->items[i].path, tbl->items[i].digest_hex);
+  }
+  fclose(fp);
+  (void)remove(path);
+  (void)rename(tmp, path);
+}
+
+static int copy_file_backup(const char *src_path, const char *dst_path) {
+  FILE *in = fopen(src_path, "rb");
+  FILE *out = NULL;
+  uint8_t buf[16384];
+  size_t n;
+  if (!in) return -1;
+  out = fopen(dst_path, "wb");
+  if (!out) {
+    fclose(in);
+    return -1;
+  }
+  while ((n = fread(buf, 1u, sizeof(buf), in)) > 0u) {
+    if (fwrite(buf, 1u, n, out) != n) {
+      fclose(in);
+      fclose(out);
+      (void)remove(dst_path);
+      return -1;
+    }
+  }
+  fclose(in);
+  fclose(out);
+  return 0;
+}
+
+int mesh_share_bidir_step(const mesh_share_bidir_config_v1_t *config,
+                          mesh_share_bidir_stats_v1_t *out_stats) {
+  char state_dir[SALTS_FS_MAX_PATH];
+  char baseline_path[SALTS_FS_MAX_PATH];
+  bidir_table_t baseline;
+  bidir_table_t local_tbl;
+  mesh_release_v1_t local_rel;
+  mesh_share_bidir_stats_v1_t stats;
+  uint32_t tmo;
+  chttp_client client;
+  int disk_mutated = 0;
+
+  memset(&stats, 0, sizeof(stats));
+  if (out_stats) memset(out_stats, 0, sizeof(*out_stats));
+  if (!config || !config->root_dir || !config->root_dir[0] || !config->peers ||
+      config->peer_count == 0u || config->peer_count > MESH_SHARE_MAX_PEERS) {
+    return MESH_SHARE_INVALID_ARG;
+  }
+  tmo = config->http_timeout_ms ? config->http_timeout_ms
+                                : MESH_SHARE_DEFAULT_TIMEOUT_MS;
+  if (config->state_dir && config->state_dir[0]) {
+    snprintf(state_dir, sizeof(state_dir), "%s", config->state_dir);
+  } else {
+    snprintf(state_dir, sizeof(state_dir), "%s/.mesh-share-state",
+             config->root_dir);
+  }
+  if (make_dirs_recursive(config->root_dir) != 0 ||
+      make_dirs_recursive(state_dir) != 0) {
+    return MESH_SHARE_IO;
+  }
+  snprintf(baseline_path, sizeof(baseline_path), "%s/bidir-baseline.txt",
+           state_dir);
+  bidir_load_baseline(baseline_path, &baseline);
+
+  /* 1. Snapshot local files (rescan local server if attached). */
+  memset(&local_rel, 0, sizeof(local_rel));
+  memset(&local_tbl, 0, sizeof(local_tbl));
+  if (config->local_server) {
+    int changed = 0;
+    if (mesh_share_server_rescan(config->local_server, &changed) ==
+        MESH_SHARE_OK) {
+      stats.local_changed = changed;
+    }
+    (void)mesh_share_server_snapshot_release(config->local_server, &local_rel);
+  } else {
+    share_catalog_t tmp_cat;
+    memset(&tmp_cat, 0, sizeof(tmp_cat));
+    if (catalog_build(&tmp_cat, config->root_dir, "local", 1u,
+                      MESH_SHARE_DEFAULT_CHUNK_BYTES) == MESH_SHARE_OK) {
+      local_rel = tmp_cat.release;
+    }
+    catalog_destroy(&tmp_cat);
+  }
+  for (size_t i = 0u; i < local_rel.count; i++) {
+    char hex[65];
+    bytes_to_hex(local_rel.entries[i].object_cid,
+                 sizeof(local_rel.entries[i].object_cid), hex);
+    bidir_set(&local_tbl, local_rel.entries[i].path, hex);
+  }
+
+  if (share_client_init(&client, tmo) != 0) return MESH_SHARE_UNAVAILABLE;
+
+  /* 2. Reconcile against each reachable peer. */
+  for (size_t p = 0u; p < config->peer_count; p++) {
+    const char *single_peer[1];
+    mesh_release_v1_t peer_rel;
+    bidir_table_t peer_seen;
+
+    single_peer[0] = config->peers[p];
+    memset(&peer_rel, 0, sizeof(peer_rel));
+    if (mesh_share_fetch_release(single_peer, 1u, config->token, tmo, &peer_rel,
+                                 NULL) != MESH_SHARE_OK) {
+      continue;
+    }
+    stats.peers_polled++;
+    memset(&peer_seen, 0, sizeof(peer_seen));
+
+    for (size_t i = 0u; i < peer_rel.count; i++) {
+      const mesh_release_entry_v1_t *re = &peer_rel.entries[i];
+      char remote_hex[65];
+      const char *local_hex;
+      const char *base_hex;
+      int should_pull = 0;
+
+      if (!is_safe_rel_path(re->path)) continue;
+      bytes_to_hex(re->object_cid, sizeof(re->object_cid), remote_hex);
+      bidir_set(&peer_seen, re->path, remote_hex);
+
+      local_hex = bidir_find(&local_tbl, re->path);
+      base_hex = bidir_find(&baseline, re->path);
+
+      if (local_hex && strcmp(local_hex, remote_hex) == 0) {
+        bidir_set(&baseline, re->path, remote_hex);
+        continue;
+      }
+      if (!local_hex) {
+        if (base_hex && strcmp(base_hex, remote_hex) == 0 &&
+            config->propagate_deletes) {
+          /* Deleted locally since last sync; let peer remove it. */
+          continue;
+        }
+        should_pull = 1;
+      } else if (base_hex && strcmp(local_hex, base_hex) == 0) {
+        /* Local unchanged, remote updated -> fast-forward pull! */
+        should_pull = 1;
+      } else if (base_hex && strcmp(remote_hex, base_hex) == 0) {
+        /* Remote unchanged, local updated -> keep local for peer to pull! */
+        should_pull = 0;
+      } else {
+        /* Concurrent conflicting modifications on both nodes! */
+        stats.conflicts++;
+        if (config->conflict_policy == MESH_SYNC_CONFLICT_KEEP_BOTH) {
+          char src_full[SALTS_FS_MAX_PATH];
+          char bak_full[SALTS_FS_MAX_PATH];
+          snprintf(src_full, sizeof(src_full), "%s/%s", config->root_dir,
+                   re->path);
+          snprintf(bak_full, sizeof(bak_full), "%s/%s.conflict-%llu",
+                   config->root_dir, re->path,
+                   (unsigned long long)monotonic_ms());
+          (void)copy_file_backup(src_full, bak_full);
+          should_pull = 1;
+        } else {
+          /* Deterministic convergence without clock skew: higher digest wins. */
+          should_pull = (strcmp(remote_hex, local_hex) > 0) ? 1 : 0;
+        }
+      }
+
+      if (should_pull) {
+        mesh_share_sync_stats_v1_t fstats;
+        memset(&fstats, 0, sizeof(fstats));
+        /* Use all peers for chunk fetching (multi-source swarm acceleration) with
+         * current peer prioritized first! */
+        if (sync_one_release_entry(&client, single_peer, 1u, config->token, tmo,
+                                   config->concurrency,
+                                   MESH_SYNC_CONFLICT_LAST_WRITER_WINS,
+                                   config->root_dir, state_dir, re, 0u,
+                                   &fstats) == MESH_SHARE_OK) {
+          stats.files_pulled++;
+          stats.chunks_fetched += fstats.chunks_fetched;
+          stats.chunks_reused += fstats.chunks_reused;
+          stats.bytes_fetched += fstats.bytes_fetched;
+          if (p < MESH_SHARE_MAX_PEERS) {
+            stats.peer_hits[p] += fstats.chunks_fetched;
+          }
+          bidir_set(&local_tbl, re->path, remote_hex);
+          bidir_set(&baseline, re->path, remote_hex);
+          disk_mutated = 1;
+        }
+      }
+    }
+
+    /* Optional delete propagation for files unchanged locally and removed on peer. */
+    if (config->propagate_deletes) {
+      size_t idx = 0u;
+      while (idx < baseline.count) {
+        const char *bpath = baseline.items[idx].path;
+        const char *bhex = baseline.items[idx].digest_hex;
+        const char *lhex = bidir_find(&local_tbl, bpath);
+        const char *phex = bidir_find(&peer_seen, bpath);
+        if (!phex && lhex && strcmp(lhex, bhex) == 0) {
+          char full[SALTS_FS_MAX_PATH];
+          snprintf(full, sizeof(full), "%s/%s", config->root_dir, bpath);
+          if (remove(full) == 0) {
+            stats.files_deleted++;
+            bidir_remove(&local_tbl, bpath);
+            bidir_remove(&baseline, bpath);
+            disk_mutated = 1;
+            continue;
+          }
+        }
+        idx++;
+      }
+    }
+  }
+
+  (void)chttp_client_destroy(&client, 1000u);
+
+  if (disk_mutated && config->local_server) {
+    int changed = 0;
+    if (mesh_share_server_rescan(config->local_server, &changed) ==
+            MESH_SHARE_OK &&
+        changed) {
+      stats.local_changed = 1;
+    }
+  }
+  bidir_save_baseline(baseline_path, &baseline);
+  if (out_stats) *out_stats = stats;
+  return MESH_SHARE_OK;
 }
