@@ -67,6 +67,9 @@ typedef struct {
   const char *tls_state_dir;   /* dir for auto-issued PEM files (absolute path) */
   uint32_t tls_cert_ttl_seconds;    /* 0 => CA default */
   uint32_t tls_renew_before_seconds;/* 0 => 20% of TTL (min 5s) */
+  /* Optional Dashboard service auto-registration (defaults to ca_api/ca_token) */
+  const char *control_api;     /* "host:port" of meshd control API */
+  const char *control_token;
 } mesh_serve_config_v1_t;
 
 typedef struct {

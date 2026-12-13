@@ -16,6 +16,7 @@
 #include "meshd_key_file.h"
 #include "mesh_dns_service.h"
 #include "mesh_pki.h"
+#include "meshd_dashboard_html.h"
 #include <json_parser.h>
 #ifdef TURBOP2P_ENABLE_FLOWMQ_IPC
 #include "meshd_network_control.h"
@@ -440,6 +441,29 @@ static meshd_magic_dns_server_t g_magic_dns_server;
  * loop-thread copy applied from service snapshots; never mutated elsewhere. */
 static mesh_dns_service_t *g_dns_service = NULL;
 static mesh_pki_authority_t *g_pki_authority = NULL;
+
+#define MESHD_MAX_REGISTERED_SERVICES 64u
+#define MESHD_SERVICE_DEFAULT_TTL_MS 120000u
+
+typedef struct {
+    int in_use;
+    char id[96];
+    char kind[24];       /* "serve" | "share" | "exit" | custom */
+    char name[96];
+    char fqdn[160];
+    char node_name[64];
+    char virtual_ip[32];
+    uint16_t port;
+    char protocol[32];   /* "tcp" | "https" | "http" | "socks5+http" */
+    int tls_enabled;
+    uint64_t tls_cert_serial;
+    uint64_t tls_cert_expires_at_ms;
+    char summary[256];
+    uint64_t updated_at_ms;
+    uint64_t ttl_ms;
+} meshd_registered_service_t;
+
+static meshd_registered_service_t g_dashboard_services[MESHD_MAX_REGISTERED_SERVICES];
 static uint64_t g_dns_applied_generation = 0u;
 static mesh_mgmt_agent_runtime_v1_t g_management_runtime;
 static mesh_mgmt_peer_signer_config_v1_t g_management_signer;
@@ -1610,6 +1634,60 @@ static void meshd_classify_mgmt_task(const char *method,
 
     if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/ca/revoke") == 0) {
         out_task->type = "node.ca.revoke";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/ui") == 0) {
+        out_task->type = "mesh.ui.dashboard";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/cluster/overview") == 0) {
+        out_task->type = "mesh.cluster.overview";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/policy") == 0) {
+        out_task->type = "mesh.policy.query";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/services") == 0) {
+        out_task->type = "mesh.services.query";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/services") == 0) {
+        out_task->type = "node.services.register";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "DELETE") == 0 && strncmp(path, "/v1/services/", 13u) == 0) {
+        out_task->type = "node.services.remove";
         out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
         out_task->impact = "mutating";
         out_task->requires_token = 1;
@@ -3989,6 +4067,319 @@ static void meshd_build_exit_node_json(char *out, size_t out_cap) {
     meshd_buf_append_raw(out, out_cap, &pos, "]}");
 }
 
+static void meshd_services_prune_expired(uint64_t now_ms) {
+    for (size_t i = 0u; i < MESHD_MAX_REGISTERED_SERVICES; i++) {
+        meshd_registered_service_t *s = &g_dashboard_services[i];
+        if (!s->in_use) continue;
+        if (s->ttl_ms > 0u && now_ms > s->updated_at_ms &&
+            now_ms - s->updated_at_ms >= s->ttl_ms) {
+            memset(s, 0, sizeof(*s));
+        }
+    }
+}
+
+static int meshd_services_upsert_from_json(const char *body, size_t body_len) {
+    json_value_t *doc = NULL;
+    const char *id = NULL;
+    const char *kind = NULL;
+    const char *name = NULL;
+    const char *fqdn = NULL;
+    const char *node_name = NULL;
+    const char *vip = NULL;
+    const char *proto = NULL;
+    const char *summary = NULL;
+    int port_i = 0;
+    int ttl_ms_i = 0;
+    int tls_on = 0;
+    uint64_t cert_serial = 0u;
+    uint64_t cert_exp = 0u;
+    meshd_registered_service_t *slot = NULL;
+    uint64_t now_ms = meshd_now_ms();
+
+    if (!body || body_len == 0u) return -1;
+    doc = json_parse(body, body_len);
+    if (!doc || json_type(doc) != JSON_OBJECT) {
+        if (doc) json_free(doc);
+        return -1;
+    }
+    id = json_get_string(doc, "id");
+    kind = json_get_string(doc, "kind");
+    name = json_get_string(doc, "name");
+    fqdn = json_get_string(doc, "fqdn");
+    node_name = json_get_string(doc, "node_name");
+    vip = json_get_string(doc, "virtual_ip");
+    proto = json_get_string(doc, "protocol");
+    summary = json_get_string(doc, "summary");
+    port_i = json_get_int(doc, "port", 0);
+    ttl_ms_i = json_get_int(doc, "ttl_ms", 0);
+    tls_on = json_get_bool(doc, "tls_enabled", false) ? 1 : 0;
+    {
+        json_value_t *sv = json_object_get(doc, "tls_cert_serial");
+        if (sv && json_type(sv) == JSON_NUMBER) {
+            size_t nlen = 0u;
+            const char *ntxt = json_number_text(sv, &nlen);
+            cert_serial = (ntxt && nlen > 0u) ? strtoull(ntxt, NULL, 10)
+                                              : (uint64_t)json_number(sv);
+        }
+        sv = json_object_get(doc, "tls_cert_expires_at_ms");
+        if (sv && json_type(sv) == JSON_NUMBER) {
+            size_t nlen = 0u;
+            const char *ntxt = json_number_text(sv, &nlen);
+            cert_exp = (ntxt && nlen > 0u) ? strtoull(ntxt, NULL, 10)
+                                           : (uint64_t)json_number(sv);
+        }
+    }
+    if (!id || !id[0] || !kind || !kind[0]) {
+        json_free(doc);
+        return -1;
+    }
+
+    meshd_services_prune_expired(now_ms);
+    for (size_t i = 0u; i < MESHD_MAX_REGISTERED_SERVICES; i++) {
+        if (g_dashboard_services[i].in_use &&
+            strcmp(g_dashboard_services[i].id, id) == 0) {
+            slot = &g_dashboard_services[i];
+            break;
+        }
+    }
+    if (!slot) {
+        for (size_t i = 0u; i < MESHD_MAX_REGISTERED_SERVICES; i++) {
+            if (!g_dashboard_services[i].in_use) {
+                slot = &g_dashboard_services[i];
+                break;
+            }
+        }
+    }
+    if (!slot) {
+        json_free(doc);
+        return -2;
+    }
+
+    memset(slot, 0, sizeof(*slot));
+    slot->in_use = 1;
+    snprintf(slot->id, sizeof(slot->id), "%s", id);
+    snprintf(slot->kind, sizeof(slot->kind), "%s", kind);
+    snprintf(slot->name, sizeof(slot->name), "%s", (name && name[0]) ? name : id);
+    snprintf(slot->fqdn, sizeof(slot->fqdn), "%s", (fqdn && fqdn[0]) ? fqdn : slot->name);
+    snprintf(slot->node_name, sizeof(slot->node_name), "%s",
+             (node_name && node_name[0]) ? node_name : g_config.node_name);
+    snprintf(slot->virtual_ip, sizeof(slot->virtual_ip), "%s",
+             (vip && vip[0]) ? vip : g_config.virtual_ip);
+    slot->port = (port_i > 0 && port_i <= 65535) ? (uint16_t)port_i : 0u;
+    snprintf(slot->protocol, sizeof(slot->protocol), "%s",
+             (proto && proto[0]) ? proto : (tls_on ? "https" : "tcp"));
+    slot->tls_enabled = tls_on;
+    slot->tls_cert_serial = cert_serial;
+    slot->tls_cert_expires_at_ms = cert_exp;
+    if (summary && summary[0]) {
+        snprintf(slot->summary, sizeof(slot->summary), "%s", summary);
+    }
+    slot->updated_at_ms = now_ms;
+    slot->ttl_ms = (ttl_ms_i > 0) ? (uint64_t)ttl_ms_i : MESHD_SERVICE_DEFAULT_TTL_MS;
+    json_free(doc);
+    return 0;
+}
+
+static int meshd_services_remove_by_id(const char *id) {
+    if (!id || !id[0]) return -1;
+    for (size_t i = 0u; i < MESHD_MAX_REGISTERED_SERVICES; i++) {
+        if (g_dashboard_services[i].in_use &&
+            strcmp(g_dashboard_services[i].id, id) == 0) {
+            memset(&g_dashboard_services[i], 0, sizeof(g_dashboard_services[i]));
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void meshd_build_services_json(char *out, size_t out_cap) {
+    size_t pos = 0u;
+    size_t emitted = 0u;
+    uint64_t now_ms = meshd_now_ms();
+    char num[160];
+
+    meshd_services_prune_expired(now_ms);
+    meshd_buf_append_raw(out, out_cap, &pos, "[");
+    for (size_t i = 0u; i < MESHD_MAX_REGISTERED_SERVICES; i++) {
+        const meshd_registered_service_t *s = &g_dashboard_services[i];
+        if (!s->in_use) continue;
+        if (emitted > 0u) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_buf_append_raw(out, out_cap, &pos, "{\"id\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, s->id);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"kind\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, s->kind);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"name\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, s->name);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"fqdn\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, s->fqdn);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"node_name\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, s->node_name);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"virtual_ip\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, s->virtual_ip);
+        snprintf(num, sizeof(num), ",\"port\":%u,\"protocol\":", (unsigned)s->port);
+        meshd_buf_append_raw(out, out_cap, &pos, num);
+        meshd_buf_append_json_str(out, out_cap, &pos, s->protocol);
+        snprintf(num, sizeof(num),
+                 ",\"tls_enabled\":%s,\"tls_cert_serial\":%llu,\"tls_cert_expires_at_ms\":%llu,\"summary\":",
+                 s->tls_enabled ? "true" : "false",
+                 (unsigned long long)s->tls_cert_serial,
+                 (unsigned long long)s->tls_cert_expires_at_ms);
+        meshd_buf_append_raw(out, out_cap, &pos, num);
+        meshd_buf_append_json_str(out, out_cap, &pos, s->summary);
+        meshd_buf_append_raw(out, out_cap, &pos, "}");
+        emitted++;
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "]");
+}
+
+static void meshd_format_policy_dirs(uint32_t dirs, char *out, size_t cap) {
+    size_t pos = 0u;
+    out[0] = '\0';
+    if (dirs == MESH_PACKET_POLICY_ANY || dirs == 0u) {
+        snprintf(out, cap, "any");
+        return;
+    }
+    if (dirs & MESH_PACKET_POLICY_IN)
+        pos += (size_t)snprintf(out + pos, cap - pos, "%sin", pos ? "," : "");
+    if (dirs & MESH_PACKET_POLICY_OUT)
+        pos += (size_t)snprintf(out + pos, cap - pos, "%sout", pos ? "," : "");
+    if (dirs & MESH_PACKET_POLICY_FORWARD)
+        pos += (size_t)snprintf(out + pos, cap - pos, "%sfwd", pos ? "," : "");
+    if (dirs & MESH_PACKET_POLICY_LOCAL_EGRESS)
+        pos += (size_t)snprintf(out + pos, cap - pos, "%segress", pos ? "," : "");
+}
+
+static void meshd_build_policy_json(char *out, size_t out_cap) {
+    size_t pos = 0u;
+    meshd_buf_append_raw(out, out_cap, &pos, "{\"packet_policy\":[");
+    for (int i = 0; i < g_config.packet_policy_rule_count; i++) {
+        const mesh_packet_policy_rule_t *r = &g_config.packet_policy_rules[i];
+        char dirs[48] = {0};
+        char proto[16] = {0};
+        char dport[32] = {0};
+        if (i > 0) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_format_policy_dirs(r->directions, dirs, sizeof(dirs));
+        if (r->ip_proto == 1) snprintf(proto, sizeof(proto), "icmp");
+        else if (r->ip_proto == 6) snprintf(proto, sizeof(proto), "tcp");
+        else if (r->ip_proto == 17) snprintf(proto, sizeof(proto), "udp");
+        else if (r->ip_proto == 0) snprintf(proto, sizeof(proto), "any");
+        else snprintf(proto, sizeof(proto), "%u", (unsigned)r->ip_proto);
+        if (r->dst_port_start == 0u) snprintf(dport, sizeof(dport), "any");
+        else if (r->dst_port_end > r->dst_port_start)
+            snprintf(dport, sizeof(dport), "%u-%u", (unsigned)r->dst_port_start, (unsigned)r->dst_port_end);
+        else snprintf(dport, sizeof(dport), "%u", (unsigned)r->dst_port_start);
+
+        meshd_buf_append_raw(out, out_cap, &pos, "{\"action\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, r->allow ? "allow" : "deny");
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"directions\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, dirs);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"src_cidr\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, r->src_cidr ? r->src_cidr : "");
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"dst_cidr\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, r->dst_cidr ? r->dst_cidr : "");
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"proto\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, proto);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"dport\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, dport);
+        meshd_buf_append_raw(out, out_cap, &pos, "}");
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "],\"peer_allow_cidrs\":[");
+    for (int i = 0; i < g_config.peer_allow_count; i++) {
+        if (i > 0) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_buf_append_json_str(out, out_cap, &pos, g_config.peer_allow_cidrs[i]);
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "],\"peer_allow_node_ids\":[");
+    for (int i = 0; i < g_config.peer_allow_node_id_count; i++) {
+        if (i > 0) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_buf_append_json_str(out, out_cap, &pos, g_config.peer_allow_node_ids[i]);
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "],\"local_egress_cidrs\":[");
+    for (int i = 0; i < g_config.local_egress_count; i++) {
+        if (i > 0) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_buf_append_json_str(out, out_cap, &pos, g_config.local_egress_cidrs[i]);
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "]}");
+}
+
+static void meshd_build_peer_nodes_json(char *out, size_t out_cap) {
+    size_t pos = 0u;
+    int count = g_mesh ? mesh_get_peer_count(g_mesh) : 0;
+    size_t emitted = 0u;
+    char num[160];
+
+    meshd_buf_append_raw(out, out_cap, &pos, "[");
+    for (int i = 0; i < count; i++) {
+        mesh_peer_info_t info;
+        char fqdn[160] = {0};
+        memset(&info, 0, sizeof(info));
+        if (mesh_get_peer_info(g_mesh, i, &info) != MESH_OK) continue;
+        if (info.virtual_ip[0]) {
+            (void)mesh_reverse_magic_dns(g_mesh, info.virtual_ip, fqdn, sizeof(fqdn));
+        }
+        if (emitted > 0u) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_buf_append_raw(out, out_cap, &pos, "{\"name\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, fqdn[0] ? fqdn : info.virtual_ip);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"virtual_ip\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, info.virtual_ip);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"real_ip\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, info.real_ip);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"node_id\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, info.node_id);
+        snprintf(num, sizeof(num),
+                 ",\"connected\":%s,\"direct\":true,\"tx_bytes\":%llu,\"rx_bytes\":%llu}",
+                 info.is_connected ? "true" : "false",
+                 (unsigned long long)info.bytes_tx,
+                 (unsigned long long)info.bytes_rx);
+        meshd_buf_append_raw(out, out_cap, &pos, num);
+        emitted++;
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "]");
+}
+
+static size_t meshd_build_cluster_overview_json(char *out, size_t out_cap) {
+    size_t pos = 0u;
+    char *status_buf = (char *)calloc(1u, MESHD_MGMT_RESPONSE_BUF_SIZE);
+    char peer_buf[8192] = {0};
+    char dns_buf[8192] = {0};
+    char exit_buf[2048] = {0};
+    char ca_buf[2048] = {0};
+    char pol_buf[8192] = {0};
+    char svc_buf[16384] = {0};
+    char ts_buf[64];
+
+    if (status_buf && meshd_build_status_json(status_buf, MESHD_MGMT_RESPONSE_BUF_SIZE) != 0) {
+        snprintf(status_buf, MESHD_MGMT_RESPONSE_BUF_SIZE,
+                 "{\"node_name\":\"%s\",\"virtual_ip\":\"%s\",\"network_id\":\"%s\"}",
+                 g_config.node_name, g_config.virtual_ip, g_config.network_id);
+    }
+    meshd_build_peer_nodes_json(peer_buf, sizeof(peer_buf));
+    meshd_build_magic_dns_json(dns_buf, sizeof(dns_buf));
+    meshd_build_exit_node_json(exit_buf, sizeof(exit_buf));
+    meshd_build_ca_status_json(ca_buf, sizeof(ca_buf));
+    meshd_build_policy_json(pol_buf, sizeof(pol_buf));
+    meshd_build_services_json(svc_buf, sizeof(svc_buf));
+
+    snprintf(ts_buf, sizeof(ts_buf), "{\"timestamp_ms\":%llu,\"status\":",
+             (unsigned long long)mesh_pki_wall_clock_ms());
+    meshd_buf_append_raw(out, out_cap, &pos, ts_buf);
+    meshd_buf_append_raw(out, out_cap, &pos, status_buf ? status_buf : "{}");
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"peer_nodes\":");
+    meshd_buf_append_raw(out, out_cap, &pos, peer_buf);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"dns\":");
+    meshd_buf_append_raw(out, out_cap, &pos, dns_buf);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"exit_node\":");
+    meshd_buf_append_raw(out, out_cap, &pos, exit_buf);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"ca\":");
+    meshd_buf_append_raw(out, out_cap, &pos, ca_buf);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"policy\":");
+    meshd_buf_append_raw(out, out_cap, &pos, pol_buf);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"services\":");
+    meshd_buf_append_raw(out, out_cap, &pos, svc_buf);
+    meshd_buf_append_raw(out, out_cap, &pos, "}");
+    free(status_buf);
+    return pos;
+}
+
 static int meshd_apply_exit_node(const char *target, char *err, size_t err_cap) {
     mesh_route_rule_t next_rules[MESH_NODE_MAX_ROUTE_RULES];
     char dest_storage[MESH_NODE_MAX_ROUTE_RULES][32];
@@ -4134,6 +4525,13 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
 
     if (strcmp(method, "GET") == 0 && strcmp(path, "/") == 0) {
         const char *page = meshd_rpc_ui_page(&body_len);
+        return meshd_send_http_response_typed(
+            client_socket, 200, "OK", "text/html; charset=utf-8", page,
+            body_len);
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/ui") == 0) {
+        const char *page = meshd_dashboard_ui_page(&body_len);
         return meshd_send_http_response_typed(
             client_socket, 200, "OK", "text/html; charset=utf-8", page,
             body_len);
@@ -4574,6 +4972,71 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
             meshd_build_ca_status_json(ca_json, sizeof(ca_json));
             return meshd_send_http_response(client_socket, 200, "OK", ca_json,
                                             strlen(ca_json));
+        }
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/cluster/overview") == 0) {
+        char *overview = (char *)calloc(1u, 65536u);
+        if (!overview) {
+            const char *err = "{\"error\":\"oom\"}";
+            return meshd_send_http_response(client_socket, 500, "Internal Server Error",
+                                            err, strlen(err));
+        }
+        {
+            size_t len = meshd_build_cluster_overview_json(overview, 65536u);
+            int send_rc = meshd_send_http_response(client_socket, 200, "OK",
+                                                   overview, len);
+            free(overview);
+            return send_rc;
+        }
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/policy") == 0) {
+        char pol_json[8192] = {0};
+        meshd_build_policy_json(pol_json, sizeof(pol_json));
+        return meshd_send_http_response(client_socket, 200, "OK", pol_json,
+                                        strlen(pol_json));
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/services") == 0) {
+        char svc_json[16384] = {0};
+        meshd_build_services_json(svc_json, sizeof(svc_json));
+        return meshd_send_http_response(client_socket, 200, "OK", svc_json,
+                                        strlen(svc_json));
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/services") == 0) {
+        int rc = meshd_services_upsert_from_json((const char *)request->body,
+                                                 request->body_size);
+        if (rc == 0) {
+            char svc_json[16384] = {0};
+            meshd_build_services_json(svc_json, sizeof(svc_json));
+            return meshd_send_http_response(client_socket, 200, "OK", svc_json,
+                                            strlen(svc_json));
+        }
+        {
+            const char *err = (rc == -2) ? "{\"error\":\"registry_full\"}"
+                                         : "{\"error\":\"invalid_service_payload\"}";
+            return meshd_send_http_response(client_socket,
+                                            rc == -2 ? 507 : 422,
+                                            rc == -2 ? "Insufficient Storage"
+                                                     : "Unprocessable Entity",
+                                            err, strlen(err));
+        }
+    }
+
+    if (strcmp(method, "DELETE") == 0 && strncmp(path, "/v1/services/", 13u) == 0) {
+        const char *id = path + 13u;
+        if (meshd_services_remove_by_id(id) == 0) {
+            char svc_json[16384] = {0};
+            meshd_build_services_json(svc_json, sizeof(svc_json));
+            return meshd_send_http_response(client_socket, 200, "OK", svc_json,
+                                            strlen(svc_json));
+        }
+        {
+            const char *err = "{\"error\":\"service_not_found\"}";
+            return meshd_send_http_response(client_socket, 404, "Not Found",
+                                            err, strlen(err));
         }
     }
 

@@ -2248,6 +2248,117 @@ static void test_magic_dns_sync_config_validation(void) {
     check_not_equal(0, mesh_node_config_validate(&cfg)); /* primaries on a primary */
 }
 
+static void test_dashboard_ui_services_policy_and_cluster_overview(void) {
+    meshd_mgmt_server_t server;
+    meshd_socket_t cli = MESHD_INVALID_SOCKET;
+    char resp[32768];
+    uint16_t port = 29195;
+
+    mesh_node_config_init(&g_config);
+    snprintf(g_config.node_name, sizeof(g_config.node_name), "eu-dash");
+    snprintf(g_config.network_id, sizeof(g_config.network_id), "dash-net");
+    snprintf(g_config.virtual_ip, sizeof(g_config.virtual_ip), "10.42.0.1");
+    snprintf(g_config.magic_dns_domain, sizeof(g_config.magic_dns_domain), "my-photo.xyz");
+    snprintf(g_config.packet_policy_src_storage[0], sizeof(g_config.packet_policy_src_storage[0]), "10.42.0.0/16");
+    snprintf(g_config.packet_policy_dst_storage[0], sizeof(g_config.packet_policy_dst_storage[0]), "10.42.0.2/32");
+    g_config.packet_policy_rules[0].src_cidr = g_config.packet_policy_src_storage[0];
+    g_config.packet_policy_rules[0].dst_cidr = g_config.packet_policy_dst_storage[0];
+    g_config.packet_policy_rules[0].ip_proto = 6u;
+    g_config.packet_policy_rules[0].dst_port_start = 443u;
+    g_config.packet_policy_rules[0].dst_port_end = 443u;
+    g_config.packet_policy_rules[0].directions = MESH_PACKET_POLICY_OUT;
+    g_config.packet_policy_rules[0].allow = 1;
+    g_config.packet_policy_rule_count = 1;
+    memset(g_dashboard_services, 0, sizeof(g_dashboard_services));
+
+    memset(&server, 0, sizeof(server));
+    check_equal(0, meshd_mgmt_server_start(&server, "127.0.0.1:29195", "dash-tok", NULL, "10.42.0.1"));
+
+    /* 1. GET /ui is public HTML shell with zero external CDN dependencies */
+    {
+        const char *req = "GET /ui HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        check_equal(0, meshd_test_tcp_connect(port, &cli));
+        check_true(send(cli, req, (int)strlen(req), 0) == (int)strlen(req));
+        check_equal(0, meshd_test_rpc_wait_response(&server, cli, resp, sizeof(resp)));
+        check_contains(resp, "HTTP/1.1 200 OK");
+        check_contains(resp, "text/html");
+        check_contains(resp, "TurboP2P Mesh Control Panel");
+        check_contains(resp, "/v1/cluster/overview");
+        check_true(strstr(resp, "cdn.jsdelivr.net") == NULL);
+        meshd_close_socket(cli);
+    }
+
+    /* 2. POST /v1/services without token is rejected (401) */
+    {
+        const char *body = "{\"id\":\"svc-1\",\"kind\":\"serve\",\"name\":\"app\"}";
+        char req[512];
+        snprintf(req, sizeof(req),
+                 "POST /v1/services HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                 strlen(body), body);
+        check_equal(0, meshd_test_tcp_connect(port, &cli));
+        check_true(send(cli, req, (int)strlen(req), 0) == (int)strlen(req));
+        check_equal(0, meshd_test_rpc_wait_response(&server, cli, resp, sizeof(resp)));
+        check_contains(resp, "HTTP/1.1 401");
+        meshd_close_socket(cli);
+    }
+
+    /* 3. POST /v1/services with valid token registers a live TLS service */
+    {
+        const char *body =
+            "{\"id\":\"serve-app-8443\",\"kind\":\"serve\",\"name\":\"app\","
+            "\"fqdn\":\"app.my-photo.xyz\",\"node_name\":\"bj\",\"virtual_ip\":\"10.42.0.2\","
+            "\"port\":8443,\"protocol\":\"https\",\"tls_enabled\":true,"
+            "\"tls_cert_serial\":7,\"summary\":\"upstream=127.0.0.1:9000\"}";
+        char req[1024];
+        snprintf(req, sizeof(req),
+                 "POST /v1/services HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Meshd-Token: dash-tok\r\n"
+                 "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                 strlen(body), body);
+        check_equal(0, meshd_test_tcp_connect(port, &cli));
+        check_true(send(cli, req, (int)strlen(req), 0) == (int)strlen(req));
+        check_equal(0, meshd_test_rpc_wait_response(&server, cli, resp, sizeof(resp)));
+        check_contains(resp, "HTTP/1.1 200 OK");
+        check_contains(resp, "\"id\":\"serve-app-8443\"");
+        check_contains(resp, "\"tls_cert_serial\":7");
+        meshd_close_socket(cli);
+    }
+
+    /* 4. GET /v1/cluster/overview aggregates status, dns, exit_node, ca, policy, and services */
+    {
+        const char *req =
+            "GET /v1/cluster/overview HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            "X-Meshd-Token: dash-tok\r\nConnection: close\r\n\r\n";
+        check_equal(0, meshd_test_tcp_connect(port, &cli));
+        check_true(send(cli, req, (int)strlen(req), 0) == (int)strlen(req));
+        check_equal(0, meshd_test_rpc_wait_response(&server, cli, resp, sizeof(resp)));
+        check_contains(resp, "HTTP/1.1 200 OK");
+        check_contains(resp, "\"status\":");
+        check_contains(resp, "\"dns\":");
+        check_contains(resp, "\"exit_node\":");
+        check_contains(resp, "\"ca\":");
+        check_contains(resp, "\"policy\":");
+        check_contains(resp, "\"packet_policy\":[{\"action\":\"allow\"");
+        check_contains(resp, "\"dport\":\"443\"");
+        check_contains(resp, "\"services\":[{\"id\":\"serve-app-8443\"");
+        meshd_close_socket(cli);
+    }
+
+    /* 5. DELETE /v1/services/serve-app-8443 removes it cleanly */
+    {
+        const char *req =
+            "DELETE /v1/services/serve-app-8443 HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            "X-Meshd-Token: dash-tok\r\nConnection: close\r\n\r\n";
+        check_equal(0, meshd_test_tcp_connect(port, &cli));
+        check_true(send(cli, req, (int)strlen(req), 0) == (int)strlen(req));
+        check_equal(0, meshd_test_rpc_wait_response(&server, cli, resp, sizeof(resp)));
+        check_contains(resp, "HTTP/1.1 200 OK");
+        check_contains(resp, "[]");
+        meshd_close_socket(cli);
+    }
+
+    meshd_mgmt_server_stop(&server);
+}
+
 spec("meshd runtime") {
     describe("RPC control boundary") {
         it("separates data-plane reads from node-control mutations") {
@@ -2370,6 +2481,10 @@ spec("meshd runtime") {
 
         it("hot-switches L3 exit nodes via MagicDNS while preserving subnet routes") {
             test_exit_node_live_switching_preserves_subnet_routes();
+        }
+
+        it("serves unified Web Dashboard, service registry, policy, and cluster overview") {
+            test_dashboard_ui_services_policy_and_cluster_overview();
         }
     }
 

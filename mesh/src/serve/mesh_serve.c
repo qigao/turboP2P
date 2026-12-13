@@ -113,6 +113,13 @@ struct mesh_serve_proxy {
   uint32_t tls_cert_slot;
   int tls_state_dir_owned;
 
+  /* Optional Dashboard service registration */
+  char control_api[128];
+  char control_token[129];
+  char control_service_id[96];
+  char upstream_summary[160];
+  int control_registered;
+
   mesh_serve_stats_v1_t stats;
 };
 
@@ -277,6 +284,91 @@ static int apply_tls_cert_files(mesh_serve_proxy_t *p, const char *cert_file,
 
   if (old_ctx) crypto_tls_stream_context_release(old_ctx);
   return MESH_SERVE_OK;
+}
+
+static void serve_control_http_send(const char *api, const char *token,
+                                    const char *method, const char *path,
+                                    const char *body) {
+  char host[128] = {0};
+  int port = 0;
+  struct sockaddr_in addr;
+  serve_sock_t fd;
+  char req[1536];
+  size_t body_len = body ? strlen(body) : 0u;
+  int req_len;
+
+  if (!api || !api[0] || !method || !path) return;
+  if (strncmp(api, "http://", 7u) == 0) api += 7u;
+  if (!mesh_node_parse_bootstrap_endpoint(api, host, sizeof(host), &port) ||
+      resolve_ipv4_addr(host, (uint16_t)port, &addr) != 0)
+    return;
+  fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd == SERVE_INVALID_SOCK) return;
+#ifdef _WIN32
+  {
+    DWORD tv = 2000u;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof(tv));
+  }
+#else
+  {
+    struct timeval tv = {2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  }
+#endif
+  if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    serve_close_sock(fd);
+    return;
+  }
+  req_len = snprintf(req, sizeof(req),
+                     "%s %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n"
+                     "%s%s%s"
+                     "Content-Type: application/json\r\n"
+                     "Content-Length: %zu\r\n\r\n%s",
+                     method, path, host, port,
+                     (token && token[0]) ? "X-Meshd-Token: " : "",
+                     (token && token[0]) ? token : "",
+                     (token && token[0]) ? "\r\n" : "",
+                     body_len, body ? body : "");
+  if (req_len > 0 && (size_t)req_len < sizeof(req)) {
+    char drain[256];
+    (void)send(fd, req, req_len, 0);
+    (void)recv(fd, drain, sizeof(drain), 0);
+  }
+  serve_close_sock(fd);
+}
+
+static void serve_register_dashboard(mesh_serve_proxy_t *p) {
+  char body[768];
+  const char *fqdn;
+  const char *name;
+  const char *vip;
+  uint64_t serial = 0u;
+  uint64_t exp = 0u;
+
+  if (!p || !p->control_api[0] || !p->control_service_id[0]) return;
+  sync_mutex_lock(&p->lock);
+  serial = p->stats.tls_cert_serial;
+  exp = p->stats.tls_cert_expires_at_ms;
+  sync_mutex_unlock(&p->lock);
+
+  name = p->dns_name[0] ? p->dns_name
+                        : (p->tls_common_name[0] ? p->tls_common_name : "serve");
+  fqdn = p->tls_common_name[0] ? p->tls_common_name : name;
+  vip = p->dns_ip[0] ? p->dns_ip : p->tls_san_ip;
+  snprintf(body, sizeof(body),
+           "{\"id\":\"%s\",\"kind\":\"serve\",\"name\":\"%s\",\"fqdn\":\"%s\","
+           "\"virtual_ip\":\"%s\",\"port\":%u,\"protocol\":\"%s\","
+           "\"tls_enabled\":%s,\"tls_cert_serial\":%llu,"
+           "\"tls_cert_expires_at_ms\":%llu,\"summary\":\"%s\",\"ttl_ms\":600000}",
+           p->control_service_id, name, fqdn, vip ? vip : "",
+           (unsigned)p->bound_port, p->tls_enabled ? "https" : "tcp",
+           p->tls_enabled ? "true" : "false", (unsigned long long)serial,
+           (unsigned long long)exp, p->upstream_summary);
+  serve_control_http_send(p->control_api, p->control_token, "POST",
+                          "/v1/services", body);
+  p->control_registered = 1;
 }
 
 static int issue_and_apply_from_ca(mesh_serve_proxy_t *p, int is_reload) {
@@ -657,7 +749,9 @@ static void maybe_auto_rotate_tls(mesh_serve_proxy_t *p, uint64_t mono_now) {
     return;
   }
   p->tls_last_renew_attempt_ms = mono_now;
-  (void)issue_and_apply_from_ca(p, 1);
+  if (issue_and_apply_from_ca(p, 1) == MESH_SERVE_OK) {
+    serve_register_dashboard(p);
+  }
 }
 
 static void proxy_thread_main(void *arg) {
@@ -1026,6 +1120,8 @@ int mesh_serve_create(const mesh_serve_config_v1_t *config,
     return MESH_SERVE_UNAVAILABLE;
   }
   p->bound_port = ntohs(bound_addr.sin_port);
+  snprintf(p->upstream_summary, sizeof(p->upstream_summary), "upstream=%s:%u",
+           config->upstream_host, (unsigned)config->upstream_port);
 
   if (config->dns_api && config->dns_api[0] && config->dns_token &&
       config->dns_token[0] && config->dns_name && config->dns_name[0] &&
@@ -1042,6 +1138,26 @@ int mesh_serve_create(const mesh_serve_config_v1_t *config,
     }
     p->dns_registered = 1;
     p->stats.dns_registered = 1;
+  }
+
+  {
+    const char *c_api = (config->control_api && config->control_api[0])
+                            ? config->control_api
+                            : p->ca_api;
+    const char *c_tok = (config->control_token && config->control_token[0])
+                            ? config->control_token
+                            : p->ca_token;
+    if (c_api && c_api[0]) {
+      const char *tag = p->dns_name[0]
+                            ? p->dns_name
+                            : (p->tls_common_name[0] ? p->tls_common_name : "svc");
+      snprintf(p->control_api, sizeof(p->control_api), "%s", c_api);
+      if (c_tok && c_tok[0])
+        snprintf(p->control_token, sizeof(p->control_token), "%s", c_tok);
+      snprintf(p->control_service_id, sizeof(p->control_service_id),
+               "serve-%s-%u", tag, (unsigned)p->bound_port);
+      serve_register_dashboard(p);
+    }
   }
 
   if (sync_thread_create(&p->thread, proxy_thread_main, p) != 0) {
@@ -1072,6 +1188,14 @@ void mesh_serve_destroy(mesh_serve_proxy_t *p) {
     (void)sync_thread_join(&p->thread);
     sync_thread_destroy(&p->thread);
     p->thread_started = 0;
+  }
+  if (p->control_registered && p->control_api[0] && p->control_service_id[0]) {
+    char del_path[160];
+    snprintf(del_path, sizeof(del_path), "/v1/services/%s",
+             p->control_service_id);
+    serve_control_http_send(p->control_api, p->control_token, "DELETE",
+                            del_path, NULL);
+    p->control_registered = 0;
   }
   if (p->dns_registered && !p->keep_dns) {
     (void)mesh_dns_client_delete_record(p->dns_api, p->dns_token, p->dns_name,

@@ -38,7 +38,8 @@ static void print_usage(const char *argv0) {
           "     [--tls (--tls-cert <pem> --tls-key <pem> --tls-ca <pem> |\n"
           "             --ca-api <host:port> --ca-token <t> --tls-cn <fqdn>\n"
           "             [--tls-san-ip <ip>] [--tls-state-dir <dir>]\n"
-          "             [--tls-ttl <sec>] [--tls-renew-before <sec>])]\n",
+          "             [--tls-ttl <sec>] [--tls-renew-before <sec>])]\n"
+          "     [--control-api <host:port> --control-token <t>]\n",
           argv0);
 }
 
@@ -106,6 +107,10 @@ int main(int argc, char **argv) {
       cfg.tls_cert_ttl_seconds = (uint32_t)strtoul(argv[++i], NULL, 10);
     } else if (strcmp(argv[i], "--tls-renew-before") == 0 && i + 1 < argc) {
       cfg.tls_renew_before_seconds = (uint32_t)strtoul(argv[++i], NULL, 10);
+    } else if (strcmp(argv[i], "--control-api") == 0 && i + 1 < argc) {
+      cfg.control_api = argv[++i];
+    } else if (strcmp(argv[i], "--control-token") == 0 && i + 1 < argc) {
+      cfg.control_token = argv[++i];
     } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
       print_usage(argv[0]);
       return 0;
