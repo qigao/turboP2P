@@ -111,6 +111,7 @@ typedef struct {
     const char *magic_dns_primaries[MESH_NODE_MAX_MAGIC_DNS_PRIMARIES];
     int magic_dns_primary_count;
     unsigned int magic_dns_sync_interval_ms;
+    int magic_dns_auto_register;
     char magic_dns_name_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][64];
     char magic_dns_ip_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][16];
     mesh_magic_dns_record_t magic_dns_records[MESH_NODE_MAX_MAGIC_DNS_RECORDS];

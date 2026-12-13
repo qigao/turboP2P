@@ -355,6 +355,64 @@
           "mesh-stream/mesh_stream_media_main.c"
         ]
       }
+    },
+    "mesh-share": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "mesh_share",
+          "mesh_config",
+          "salts"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "mesh-share/mesh_share_main.c"
+        ]
+      }
+    },
+    "mesh-serve": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "mesh_serve",
+          "mesh_config",
+          "salts"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "mesh-serve/mesh_serve_main.c"
+        ]
+      }
     }
   }
 }

@@ -3415,6 +3415,9 @@ static int meshd_dns_service_start(const char *token) {
     cfg.primaries = g_config.magic_dns_primaries;
     cfg.primary_count = (size_t)g_config.magic_dns_primary_count;
     cfg.sync_interval_ms = g_config.magic_dns_sync_interval_ms;
+    cfg.auto_register = g_config.magic_dns_auto_register;
+    cfg.self_name = g_config.node_name;
+    cfg.self_virtual_ip = g_config.virtual_ip;
     if (g_config.magic_dns_api_listen[0] != '\0') {
         if (!mesh_node_parse_bootstrap_endpoint(g_config.magic_dns_api_listen, api_host,
                                                 sizeof(api_host), &api_port) ||

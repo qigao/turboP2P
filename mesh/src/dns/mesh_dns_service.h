@@ -82,6 +82,13 @@ typedef struct {
    * sync (e.g. inline magic_dns_names). Never served as zone content.
    * Primary host lookup order: live zone, these hints, resolve_host, CNet. */
   const mesh_dns_zone_config_t *bootstrap_hints;
+  /* Optional node self-registration (Tailscale-like zero-touch DNS): when
+   * auto_register is non-zero, primary ensures self_name -> self_virtual_ip is
+   * present on boot, and secondary registers itself via PUT /v1/dns/records/
+   * against the reachable primary whenever its synced zone lacks the mapping. */
+  const char *self_name;
+  const char *self_virtual_ip;
+  int auto_register;
 } mesh_dns_service_config_v1_t;
 
 typedef struct mesh_dns_service mesh_dns_service_t;
@@ -117,6 +124,14 @@ int mesh_dns_service_apply_remote(mesh_dns_service_t *service, const char *text,
 int mesh_dns_service_status_json(mesh_dns_service_t *service, char *out, size_t cap);
 int mesh_dns_service_zone_text(mesh_dns_service_t *service, char *out, size_t cap,
                                size_t *out_len, uint64_t *out_serial);
+
+/* Remote primary DNS registration helpers (used by apps such as mesh-share and
+ * mesh-serve). api_endpoint is "host:port" (IPv4 or MagicDNS hostname). */
+int mesh_dns_client_set_record(const char *api_endpoint, const char *token,
+                               const char *name, const char *virtual_ip,
+                               uint32_t timeout_ms);
+int mesh_dns_client_delete_record(const char *api_endpoint, const char *token,
+                                  const char *name, uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }

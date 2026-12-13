@@ -42,10 +42,14 @@ struct mesh_dns_service {
   mesh_dns_service_resolve_fn resolve_host;
   void *resolve_context;
   mesh_dns_zone_config_t hints; /* immutable after create */
+  char self_name[64];
+  char self_virtual_ip[16];
+  int auto_register;
 
   /* Guarded by lock: the single source of truth. */
   mesh_dns_zone_config_t zone;
   uint64_t generation;
+  int auto_registered;
   uint64_t sync_attempts;
   uint64_t sync_successes;
   uint64_t sync_failures;
@@ -354,7 +358,8 @@ int mesh_dns_service_status_json(mesh_dns_service_t *svc, char *out, size_t cap)
                     svc->last_success_ms ? (long long)(now - svc->last_success_ms) : -1LL,
                     safe) == 0;
   json_safe(safe, sizeof(safe), svc->last_primary);
-  ok &= json_append(out, cap, &pos, "\"last_primary\":\"%s\"}}", safe) == 0;
+  ok &= json_append(out, cap, &pos, "\"last_primary\":\"%s\",\"auto_registered\":%s}}",
+                    safe, svc->auto_registered ? "true" : "false") == 0;
   sync_mutex_unlock(&svc->lock);
   return ok ? MESH_DNS_SERVICE_OK : MESH_DNS_SERVICE_RESOURCE;
 }
@@ -460,6 +465,57 @@ static int sync_round(mesh_dns_service_t *svc, chttp_client *client, int *client
     }
     headers[0].name = MESH_DNS_TOKEN_HEADER;
     headers[0].value = svc->token;
+
+    /* Auto-register self_name -> self_virtual_ip on the primary when the
+     * synced zone does not yet reflect this node's virtual IP. */
+    if (svc->auto_register && svc->self_name[0] && svc->self_virtual_ip[0]) {
+      char current_ip[32] = {0};
+      int have_self = 0;
+      sync_mutex_lock(&svc->lock);
+      have_self = mesh_dns_zone_config_resolve(&svc->zone, svc->self_name,
+                                               current_ip, sizeof(current_ip)) == 0 &&
+                  strcmp(current_ip, svc->self_virtual_ip) == 0;
+      if (have_self) svc->auto_registered = 1;
+      sync_mutex_unlock(&svc->lock);
+      if (!have_self) {
+        char reg_target[96];
+        chttp_options put_opts;
+        chttp_response put_resp;
+        chttp_error put_err;
+        int put_rc;
+        unsigned put_status;
+
+        snprintf(reg_target, sizeof(reg_target), "/v1/dns/records/%s", svc->self_name);
+        memset(&put_opts, 0, sizeof(put_opts));
+        memset(&put_resp, 0, sizeof(put_resp));
+        memset(&put_err, 0, sizeof(put_err));
+        put_opts.connection_uri = uri;
+        put_opts.authority = endpoint;
+        put_opts.target = reg_target;
+        put_opts.headers = headers;
+        put_opts.header_count = 1u;
+        put_opts.body = svc->self_virtual_ip;
+        put_opts.body_size = strlen(svc->self_virtual_ip);
+        put_opts.timeout_ms = svc->http_timeout_ms;
+        put_opts.protocol = CHTTP_HTTP_1_1;
+        put_rc = chttp_put(client, &put_opts, &put_resp, &put_err);
+        put_status = put_resp.status_code;
+        chttp_response_destroy(&put_resp);
+        if (put_rc == SALTS_OK && put_status == 200u) {
+          sync_mutex_lock(&svc->lock);
+          svc->auto_registered = 1;
+          sync_mutex_unlock(&svc->lock);
+        } else if (put_status == 0u) {
+          snprintf(err_text, sizeof(err_text), "PUT %s%s failed rc=%d",
+                   endpoint, reg_target, put_rc);
+          record_attempt(svc, endpoint, 0, err_text);
+          (void)chttp_client_destroy(client, 1000u);
+          *client_ok = 0;
+          continue;
+        }
+      }
+    }
+
     memset(&opts, 0, sizeof(opts));
     memset(&resp, 0, sizeof(resp));
     memset(&err, 0, sizeof(err));
@@ -812,6 +868,16 @@ int mesh_dns_service_create(const mesh_dns_service_config_v1_t *config,
   mesh_dns_zone_config_init(&svc->zone);
   mesh_dns_zone_config_init(&svc->hints);
   if (config->bootstrap_hints) mesh_dns_zone_config_copy(&svc->hints, config->bootstrap_hints);
+  if (config->auto_register) {
+    if (!config->self_name || !config->self_name[0] || strlen(config->self_name) >= sizeof(svc->self_name) ||
+        !config->self_virtual_ip || !ip_in_network(svc, config->self_virtual_ip)) {
+      mesh_dns_service_destroy(svc);
+      return MESH_DNS_SERVICE_INVALID_ARG;
+    }
+    snprintf(svc->self_name, sizeof(svc->self_name), "%s", config->self_name);
+    snprintf(svc->self_virtual_ip, sizeof(svc->self_virtual_ip), "%s", config->self_virtual_ip);
+    svc->auto_register = 1;
+  }
 
   if (svc->zone_file[0]) {
     FILE *probe = fopen(svc->zone_file, "rb");
@@ -834,6 +900,13 @@ int mesh_dns_service_create(const mesh_dns_service_config_v1_t *config,
       mesh_dns_zone_config_copy(&seed, content);
     } else {
       mesh_dns_zone_config_init(&seed);
+    }
+    if (svc->auto_register) {
+      if (mesh_dns_zone_config_set_record(&seed, svc->self_name, svc->self_virtual_ip) != 0) {
+        mesh_dns_service_destroy(svc);
+        return MESH_DNS_SERVICE_INVALID_ARG;
+      }
+      svc->auto_registered = 1;
     }
     if (mesh_dns_zone_config_validate(&seed) != 0 || !zone_in_network(svc, &seed)) {
       mesh_dns_service_destroy(svc);
@@ -904,4 +977,97 @@ int mesh_dns_service_port(const mesh_dns_service_t *svc, uint16_t *out_port) {
 
 int mesh_dns_service_role(const mesh_dns_service_t *svc) {
   return svc ? svc->role : 0;
+}
+
+static int dns_client_call(const char *api_endpoint, const char *token,
+                           const char *method, const char *name,
+                           const char *virtual_ip, uint32_t timeout_ms) {
+  chttp_client_config cfg;
+  chttp_client client;
+  chttp_options opts;
+  chttp_response resp;
+  chttp_error err;
+  chttp_header headers[1];
+  char host[128] = {0};
+  int port = 0;
+  char uri[192];
+  char target[160];
+  int rc;
+  unsigned status;
+  uint32_t tmo = timeout_ms ? timeout_ms : MESH_DNS_DEFAULT_HTTP_TIMEOUT_MS;
+
+  if (!api_endpoint || !token || !token[0] || !name || !name[0] ||
+      strlen(name) > 120u ||
+      strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") !=
+          strlen(name) ||
+      !mesh_node_parse_bootstrap_endpoint(api_endpoint, host, sizeof(host), &port)) {
+    return MESH_DNS_SERVICE_INVALID_ARG;
+  }
+  if (strcmp(method, "PUT") == 0 && (!virtual_ip || !virtual_ip[0])) {
+    return MESH_DNS_SERVICE_INVALID_ARG;
+  }
+  memset(&client, 0, sizeof(client));
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.network.backend = mesh_dns_io_backend();
+  cfg.network.connection_capacity = 2u;
+  cfg.network.command_capacity = 16u;
+  cfg.network.request_capacity = 16u;
+  cfg.network.completion_batch_capacity = 16u;
+  cfg.network.event_capacity = 32u;
+  cfg.network.receive_buffer_bytes = 16384u;
+  cfg.network.max_send_bytes = 16384u;
+  cfg.network.connect_timeout_ms = tmo;
+  cfg.network.read_timeout_ms = tmo;
+  cfg.network.write_timeout_ms = tmo;
+  cfg.request_capacity = 2u;
+  cfg.max_start_line_bytes = 1024u;
+  cfg.max_header_count = 32u;
+  cfg.max_header_bytes = 8192u;
+  cfg.max_request_body_bytes = 1024u;
+  cfg.max_response_body_bytes = 16384u;
+  cfg.max_informational_responses = 2u;
+  if (chttp_client_init(&client, &cfg) != SALTS_OK) {
+    return MESH_DNS_SERVICE_UNAVAILABLE;
+  }
+  snprintf(uri, sizeof(uri), "tcp://%s:%d", host, port);
+  snprintf(target, sizeof(target), "/v1/dns/records/%s", name);
+  headers[0].name = MESH_DNS_TOKEN_HEADER;
+  headers[0].value = token;
+  memset(&opts, 0, sizeof(opts));
+  memset(&resp, 0, sizeof(resp));
+  memset(&err, 0, sizeof(err));
+  opts.connection_uri = uri;
+  opts.authority = api_endpoint;
+  opts.target = target;
+  opts.headers = headers;
+  opts.header_count = 1u;
+  opts.timeout_ms = tmo;
+  opts.protocol = CHTTP_HTTP_1_1;
+  if (strcmp(method, "PUT") == 0) {
+    opts.body = virtual_ip;
+    opts.body_size = strlen(virtual_ip);
+    rc = chttp_put(&client, &opts, &resp, &err);
+  } else {
+    rc = chttp_delete(&client, &opts, &resp, &err);
+  }
+  status = resp.status_code;
+  chttp_response_destroy(&resp);
+  (void)chttp_client_destroy(&client, 1000u);
+  if (rc != SALTS_OK) return MESH_DNS_SERVICE_UNAVAILABLE;
+  if (status >= 200u && status < 300u) return MESH_DNS_SERVICE_OK;
+  if (status == 404u) return MESH_DNS_SERVICE_NOT_FOUND;
+  if (status == 409u) return MESH_DNS_SERVICE_READ_ONLY;
+  if (status == 422u) return MESH_DNS_SERVICE_OUT_OF_NETWORK;
+  return MESH_DNS_SERVICE_UNAVAILABLE;
+}
+
+int mesh_dns_client_set_record(const char *api_endpoint, const char *token,
+                               const char *name, const char *virtual_ip,
+                               uint32_t timeout_ms) {
+  return dns_client_call(api_endpoint, token, "PUT", name, virtual_ip, timeout_ms);
+}
+
+int mesh_dns_client_delete_record(const char *api_endpoint, const char *token,
+                                  const char *name, uint32_t timeout_ms) {
+  return dns_client_call(api_endpoint, token, "DELETE", name, NULL, timeout_ms);
 }

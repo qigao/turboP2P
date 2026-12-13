@@ -190,22 +190,19 @@ static void bytes_to_hex(const uint8_t *bytes, size_t size, char *output) {
 /* Compute per-source-chunk local offsets: a source chunk whose digest exists
  * in the previous version can be copied from the old committed output. */
 static void compute_local_offsets(mesh_sync_engine_v1_t *engine) {
-  for (size_t i = 0u; i < engine->source.manifest.chunk_count; i++)
-    engine->local_offsets[i] = SIZE_MAX;
-  for (size_t p = 0u; p < engine->prev_count; p++) {
+  for (size_t i = 0u; i < engine->source.manifest.chunk_count; i++) {
+    const m3_chunk_cid_v1_t *cid = &engine->source.manifest.chunks[i];
     uint64_t offset = 0u;
 
-    for (size_t q = 0u; q < p; q++)
-      offset += engine->prev_chunks[q].size;
-    for (size_t i = 0u; i < engine->source.manifest.chunk_count; i++) {
-      const m3_chunk_cid_v1_t *cid = &engine->source.manifest.chunks[i];
-
+    engine->local_offsets[i] = SIZE_MAX;
+    for (size_t p = 0u; p < engine->prev_count; p++) {
       if (cid->size == engine->prev_chunks[p].size &&
           memcmp(cid->digest, engine->prev_chunks[p].digest,
                  M3_CHUNK_CID_DIGEST_SIZE) == 0) {
         engine->local_offsets[i] = offset;
         break;
       }
+      offset += engine->prev_chunks[p].size;
     }
   }
 }

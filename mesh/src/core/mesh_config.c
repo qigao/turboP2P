@@ -1070,6 +1070,9 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
                 }
             } else if (strcmp(key, "magic_dns_api_listen") == 0) {
                 strncpy(cfg->magic_dns_api_listen, value, sizeof(cfg->magic_dns_api_listen) - 1);
+            } else if (strcmp(key, "magic_dns_auto_register") == 0) {
+                cfg->magic_dns_auto_register =
+                    (strcmp(value, "true") == 0 || strcmp(value, "1") == 0) ? 1 : 0;
             } else if (strcmp(key, "magic_dns_sync_interval_ms") == 0) {
                 uint64_t interval = 0u;
                 if (!mesh_node_parse_u64(value, &interval) || interval == 0u ||

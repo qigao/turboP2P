@@ -3120,6 +3120,79 @@
           "test_mesh_mgmt_cnet_tls_policy.c"
         ]
       }
+    },
+    "test_mesh_share": {
+      "name": "test_mesh_share",
+      "labels": [
+        "mesh",
+        "share",
+        "m3",
+        "dns"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_share",
+          "mesh_dns_service",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_share.c"
+        ]
+      }
+    },
+    "test_mesh_serve": {
+      "name": "test_mesh_serve",
+      "labels": [
+        "mesh",
+        "serve",
+        "dns"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_serve",
+          "mesh_dns_service",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_serve.c"
+        ]
+      }
     }
   }
 }

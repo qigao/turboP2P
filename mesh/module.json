@@ -2,6 +2,8 @@
   "modules": [
     "src/core",
     "src/dns",
+    "src/share",
+    "src/serve",
     "src/mgmt",
     "src/control",
     "src/product",

@@ -1,0 +1,36 @@
+{
+  "targets": {
+    "mesh_serve": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_config",
+          "mesh_dns_service",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_serve.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

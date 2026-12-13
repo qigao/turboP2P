@@ -547,6 +547,9 @@ static int meshctl_write_init_config(FILE *fp,
     }
     if (cfg->magic_dns_api_listen[0]) {
         fprintf(fp, "magic_dns_api_listen: %s\n", cfg->magic_dns_api_listen);
+    }
+    if (cfg->magic_dns_auto_register) {
+        fprintf(fp, "magic_dns_auto_register: true\n");
     } else {
         fprintf(fp, "# magic_dns_api_listen: %s:18446\n", cfg->virtual_ip);
     }
@@ -2320,6 +2323,8 @@ static int meshctl_run_init(int argc, char **argv) {
             cfg.virtual_prefix = (unsigned int)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--listen-port") == 0 && i + 1 < argc) {
             cfg.listen_port = (int)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--magic-dns-auto-register") == 0) {
+            cfg.magic_dns_auto_register = 1;
         } else if (strcmp(argv[i], "--ice-enabled") == 0 && i + 1 < argc) {
             if (meshctl_parse_bool_arg(argv[++i], &cfg.ice_enabled) != 0) {
                 fprintf(stderr, "Invalid value for --ice-enabled: expected true/false/1/0\n");
@@ -2547,7 +2552,7 @@ static void meshctl_print_usage(const char *argv0) {
     printf("         [--advertise-ip <ip>] [--bootstrap <host:port>] [--stun <stun:host:port>]\n");
     printf("         [--magic-dns-domain <domain>] [--magic-dns-listen <ip:port>] [--magic-dns-file <dns.yaml>]\n");
     printf("         [--magic-dns-role <primary|secondary>] [--magic-dns-api-listen <host:port>]\n");
-    printf("         [--magic-dns-primary <host:port>...]\n");
+    printf("         [--magic-dns-primary <host:port>...] [--magic-dns-auto-register]\n");
     printf("         [--ice-enabled <true|false>] [--ice-allow-loopback <true|false>]\n");
     printf("  %s doctor -c <mesh.yaml>\n", argv0);
     printf("  %s up -c <mesh.yaml>\n", argv0);

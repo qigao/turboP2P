@@ -715,3 +715,18 @@ writable primary per zone (no multi-primary merge).
 **RPC ingress.** The legacy RPC listener no longer blocks the owner loop on a
 slow client: up to 8 partially read requests are advanced with zero-timeout
 reads each iteration and expire after 10 s; response writes are bounded to 2 s.
+
+**Zero-touch node registration & P2P apps.** Setting `magic_dns_auto_register: true`
+(or `meshctl init --magic-dns-auto-register`) causes primary nodes to ensure
+`<node_name>=<virtual_ip>` on boot and secondary nodes to self-register via
+`PUT /v1/dns/records/<node_name>` whenever the synced zone lacks their record.
+Two companion apps build directly on this Mesh + MagicDNS substrate:
+
+- `mesh-share`: P2P multi-source file/directory release server (`CHttp::App`)
+  and resumable/delta sync client (`mesh_release` + `m3_object_manifest` +
+  `mesh_sync_engine`, `--conflict overwrite|keep-both`), with optional
+  `--dns-api` service registration and automatic cleanup on shutdown.
+- `mesh-serve`: zero-config non-blocking TCP reverse proxy exposing a private
+  local upstream (`--upstream 127.0.0.1:<port>`) onto a Mesh virtual endpoint
+  (`--listen <host:port>`) with automatic MagicDNS registration on start and
+  removal on graceful stop (unless `--keep-dns` is passed).

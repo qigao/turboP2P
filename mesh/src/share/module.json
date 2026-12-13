@@ -1,0 +1,51 @@
+{
+  "targets": {
+    "mesh_share": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_config",
+          "mesh_dns_service",
+          "mesh_release",
+          "mesh_sync_engine",
+          "m3_object_manifest",
+          "m3_chunk_store",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "chttp_app",
+          "chttp_server",
+          "chttp_client",
+          "cmeta_cmeta",
+          "cmeta_ace",
+          "native_io",
+          "salts_crypto"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_share.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

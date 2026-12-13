@@ -359,6 +359,66 @@ static void test_http_api_and_primary_secondary_sync(void) {
   remove(sfile);
 }
 
+static void test_auto_register_zero_touch_dns(void) {
+  char pfile[260];
+  char sfile[260];
+  char primary_ep[32];
+  const char *primaries[1];
+  mesh_dns_service_config_v1_t pcfg;
+  mesh_dns_service_config_v1_t scfg;
+  mesh_dns_zone_config_t seed;
+  mesh_dns_zone_config_t zone;
+  mesh_dns_service_t *primary = NULL;
+  mesh_dns_service_t *secondary = NULL;
+  uint16_t pport = 0u;
+  char resolved[32];
+  char status[4096];
+
+  dns_test_path(pfile, sizeof(pfile), "autoreg-primary.yaml");
+  dns_test_path(sfile, sizeof(sfile), "autoreg-secondary.yaml");
+  mesh_dns_zone_config_init(&seed);
+  snprintf(seed.domain, sizeof(seed.domain), "my-photo.xyz");
+
+  dns_test_base(&pcfg, MESH_NODE_DNS_ROLE_PRIMARY, pfile);
+  pcfg.initial = &seed;
+  pcfg.listen_host = "127.0.0.1";
+  pcfg.listen_port = 0u;
+  pcfg.auto_register = 1;
+  pcfg.self_name = "eu";
+  pcfg.self_virtual_ip = "10.42.0.1";
+  check_equal(MESH_DNS_SERVICE_OK, mesh_dns_service_create(&pcfg, &primary));
+  check_equal(MESH_DNS_SERVICE_OK, mesh_dns_service_port(primary, &pport));
+  check_equal(1u, dns_test_serial(primary));
+  (void)mesh_dns_service_snapshot(primary, &zone, NULL);
+  check_equal(0, mesh_dns_zone_config_resolve(&zone, "eu.my-photo.xyz", resolved, sizeof(resolved)));
+  check_equal("10.42.0.1", resolved);
+
+  snprintf(primary_ep, sizeof(primary_ep), "127.0.0.1:%u", (unsigned)pport);
+  primaries[0] = primary_ep;
+  dns_test_base(&scfg, MESH_NODE_DNS_ROLE_SECONDARY, sfile);
+  scfg.primaries = primaries;
+  scfg.primary_count = 1u;
+  scfg.sync_interval_ms = 200u;
+  scfg.auto_register = 1;
+  scfg.self_name = "sh";
+  scfg.self_virtual_ip = "10.42.0.3";
+  check_equal(MESH_DNS_SERVICE_OK, mesh_dns_service_create(&scfg, &secondary));
+  check_true(dns_test_wait_serial(secondary, 2u));
+
+  (void)mesh_dns_service_snapshot(secondary, &zone, NULL);
+  check_equal(0, mesh_dns_zone_config_resolve(&zone, "eu.my-photo.xyz", resolved, sizeof(resolved)));
+  check_equal("10.42.0.1", resolved);
+  check_equal(0, mesh_dns_zone_config_resolve(&zone, "sh.my-photo.xyz", resolved, sizeof(resolved)));
+  check_equal("10.42.0.3", resolved);
+  check_equal(MESH_DNS_SERVICE_OK, mesh_dns_service_status_json(secondary, status, sizeof(status)));
+  check_true(strstr(status, "\"auto_registered\":true") != NULL);
+
+  mesh_dns_service_destroy(secondary);
+  mesh_dns_service_destroy(primary);
+  remove(pfile);
+  remove(sfile);
+}
+
 static void test_config_validation_fails_closed(void) {
   mesh_dns_service_config_v1_t cfg;
   mesh_dns_service_t *svc = NULL;
@@ -390,6 +450,9 @@ spec("mesh dns service") {
   describe("chttp management API") {
     it("serves authenticated writes and syncs secondaries by serial") {
       test_http_api_and_primary_secondary_sync();
+    }
+    it("auto-registers primary and secondary nodes into the shared zone") {
+      test_auto_register_zero_touch_dns();
     }
   }
   describe("configuration") {
