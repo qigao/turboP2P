@@ -5414,6 +5414,68 @@ int mesh_get_peer_allow_node_id_count(mesh_network_t *mesh) {
     return mesh->peer_allow_node_id_count;
 }
 
+int mesh_set_peer_allow_node_ids(mesh_network_t *mesh,
+                                 const char *const *node_ids,
+                                 size_t count) {
+    mesh_peer_identity_acl_entry_t *entries = NULL;
+    uint8_t *trusted_keys = NULL;
+    size_t trusted_count;
+    p2p_security_revalidation_result_v2_t reval;
+    int rc;
+
+    if (!mesh || !mesh->p2p_node || (count > 0u && !node_ids)) {
+        return MESH_ERR_INVALID_ARG;
+    }
+    trusted_count = count + 1u;
+    if (trusted_count > 256u) {
+        return MESH_ERR_INVALID_ARG;
+    }
+    if (count > 0u) {
+        entries = (mesh_peer_identity_acl_entry_t *)calloc(
+            count, sizeof(mesh_peer_identity_acl_entry_t));
+        if (!entries) {
+            return MESH_ERR_NO_MEMORY;
+        }
+    }
+    trusted_keys = (uint8_t *)calloc(trusted_count, P2P_KEY_SIZE);
+    if (!trusted_keys) {
+        free(entries);
+        return MESH_ERR_NO_MEMORY;
+    }
+    if (p2p_node_get_public_key(mesh->p2p_node, trusted_keys) != P2P_OK) {
+        free(trusted_keys);
+        free(entries);
+        return MESH_ERR_NETWORK;
+    }
+    for (size_t i = 0u; i < count; i++) {
+        if (!node_ids[i] || !mesh_node_id_is_valid(node_ids[i]) ||
+            !mesh_hex_to_bytes(node_ids[i],
+                               trusted_keys + (i + 1u) * P2P_KEY_SIZE,
+                               P2P_KEY_SIZE)) {
+            memset(trusted_keys, 0, trusted_count * P2P_KEY_SIZE);
+            free(trusted_keys);
+            free(entries);
+            return MESH_ERR_INVALID_ARG;
+        }
+        strncpy(entries[i].node_id, node_ids[i], sizeof(entries[i].node_id) - 1u);
+    }
+
+    memset(&reval, 0, sizeof(reval));
+    reval.struct_size = sizeof(reval);
+    rc = p2p_node_update_pinned_trust_v2(mesh->p2p_node, trusted_keys,
+                                         trusted_count, &reval);
+    memset(trusted_keys, 0, trusted_count * P2P_KEY_SIZE);
+    free(trusted_keys);
+    if (rc != P2P_OK) {
+        free(entries);
+        return MESH_ERR_NETWORK;
+    }
+    free(mesh->peer_allow_node_ids);
+    mesh->peer_allow_node_ids = entries;
+    mesh->peer_allow_node_id_count = (int)count;
+    return MESH_OK;
+}
+
 int mesh_get_peer_allow_node_info(mesh_network_t *mesh, int index,
                                   mesh_peer_allow_node_info_t *info) {
     mesh_peer_identity_acl_entry_t *entry = NULL;

@@ -3,6 +3,7 @@
     "src/core",
     "src/pki",
     "src/auth",
+    "src/netmap",
     "src/dns",
     "src/share",
     "src/serve",

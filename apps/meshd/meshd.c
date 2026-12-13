@@ -17,6 +17,7 @@
 #include "mesh_dns_service.h"
 #include "mesh_pki.h"
 #include "mesh_auth.h"
+#include "mesh_netmap.h"
 #include "meshd_dashboard_html.h"
 #include <json_parser.h>
 #ifdef TURBOP2P_ENABLE_FLOWMQ_IPC
@@ -475,6 +476,8 @@ typedef struct {
 } meshd_auth_identity_entry_t;
 
 static char g_local_ed25519_id_hex[65] = {0};
+static char g_local_x25519_id_hex[65] = {0};
+static mesh_netmap_registry_t *g_netmap_registry = NULL;
 static meshd_auth_identity_entry_t g_auth_identities[MESH_AUTH_MAX_TRUSTED_NODES];
 static uint64_t g_dns_applied_generation = 0u;
 static mesh_mgmt_agent_runtime_v1_t g_management_runtime;
@@ -1730,6 +1733,53 @@ static void meshd_classify_mgmt_task(const char *method,
         out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
         out_task->impact = "read";
         out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/enroll") == 0) {
+        out_task->type = "mesh.control.enroll";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "mutating";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/netmap") == 0) {
+        out_task->type = "mesh.control.netmap";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/dns/self") == 0) {
+        out_task->type = "mesh.control.dns_self";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "mutating";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if ((strcmp(method, "GET") == 0 || strcmp(method, "POST") == 0) &&
+        strcmp(path, "/v1/auth-keys") == 0) {
+        out_task->type = "node.control.auth_keys";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = strcmp(method, "GET") == 0 ? "read" : "mutating";
+        out_task->requires_token = 1;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "DELETE") == 0 &&
+        strncmp(path, "/v1/auth-keys/", 14u) == 0) {
+        out_task->type = "node.control.auth_key_revoke";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
         out_task->safe_to_retry = 1;
         return;
     }
@@ -4030,6 +4080,141 @@ static void meshd_pki_authority_stop(void) {
     g_pki_authority = NULL;
 }
 
+static int meshd_netmap_start(void) {
+    mesh_netmap_config_v1_t cfg;
+    char state_path[300] = {0};
+    char local_ep[128] = {0};
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.domain = g_config.magic_dns_domain[0] ? g_config.magic_dns_domain : "mesh.local";
+    cfg.network_id = g_config.network_id[0] ? g_config.network_id : "turbo-mesh";
+    cfg.subnet_ip = g_config.virtual_ip[0] ? g_config.virtual_ip : "10.42.0.1";
+    cfg.subnet_prefix = (uint8_t)(g_config.virtual_prefix > 0 ? g_config.virtual_prefix : 24);
+    cfg.ca_enabled = (g_pki_authority != NULL) ? 1 : 0;
+    if (g_config.ca_dir[0] != '\0') {
+        snprintf(state_path, sizeof(state_path), "%s/netmap-state.json", g_config.ca_dir);
+        cfg.state_file = state_path;
+    }
+    if (mesh_netmap_registry_create(&cfg, &g_netmap_registry) != MESH_NETMAP_OK) {
+        g_netmap_registry = NULL;
+        return -1;
+    }
+    if (g_config.advertise_ip[0] != '\0' && g_config.listen_port > 0) {
+        snprintf(local_ep, sizeof(local_ep), "%s:%u", g_config.advertise_ip,
+                 (unsigned)g_config.listen_port);
+    }
+    if (strlen(g_local_ed25519_id_hex) == 64u) {
+        (void)mesh_netmap_registry_upsert_local(
+            g_netmap_registry,
+            g_config.node_name[0] ? g_config.node_name : "control",
+            g_config.virtual_ip[0] ? g_config.virtual_ip : "10.42.0.1",
+            g_local_ed25519_id_hex,
+            g_local_x25519_id_hex,
+            local_ep[0] ? local_ep : NULL,
+            1);
+    }
+    return 0;
+}
+
+static void meshd_sync_netmap_trust_to_mesh(void) {
+    char merged[MESH_NETMAP_MAX_NODES][65];
+    const char *ptrs[MESH_NETMAP_MAX_NODES];
+    size_t count = 0u;
+    if (!g_mesh || !g_netmap_registry) return;
+
+    for (int i = 0; i < g_config.peer_allow_node_id_count && count < MESH_NETMAP_MAX_NODES; i++) {
+        const char *nid = g_config.peer_allow_node_ids[i];
+        if (!nid || strlen(nid) != 64u) continue;
+        memcpy(merged[count], nid, 65u);
+        ptrs[count] = merged[count];
+        count++;
+    }
+    {
+        char nm_x[MESH_NETMAP_MAX_NODES][65];
+        size_t nm_n = mesh_netmap_registry_list_x25519(
+            g_netmap_registry, nm_x, MESH_NETMAP_MAX_NODES);
+        for (size_t i = 0u; i < nm_n && count < MESH_NETMAP_MAX_NODES; i++) {
+            int dup = 0;
+            if (strcmp(nm_x[i], g_local_x25519_id_hex) == 0) continue;
+            for (size_t j = 0u; j < count; j++) {
+                if (strcmp(merged[j], nm_x[i]) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup) continue;
+            memcpy(merged[count], nm_x[i], 65u);
+            ptrs[count] = merged[count];
+            count++;
+        }
+    }
+    if (count > 0u) {
+        (void)mesh_set_peer_allow_node_ids(g_mesh, ptrs, count);
+    }
+}
+
+static void meshd_netmap_stop(void) {
+    mesh_netmap_registry_destroy(g_netmap_registry);
+    g_netmap_registry = NULL;
+}
+
+static int meshd_check_node_ed25519_auth(const char *request_text,
+                                         mesh_auth_claims_v1_t *out_claims) {
+    const char *line = NULL;
+    char tok[MESH_AUTH_TOKEN_MAX_BYTES] = {0};
+    char trusted_ids[MESH_AUTH_MAX_TRUSTED_NODES][65];
+    const char *trusted_ptrs[MESH_AUTH_MAX_TRUSTED_NODES];
+    size_t trusted_count = 0u;
+    mesh_auth_verify_policy_v1_t pol;
+
+    if (!request_text || !g_netmap_registry) return 0;
+    line = strstr(request_text, "\r\n");
+    if (!line) return 0;
+    line += 2;
+    while (*line) {
+        const char *eol = strstr(line, "\r\n");
+        size_t llen;
+        if (!eol || eol == line) break;
+        llen = (size_t)(eol - line);
+        if (llen > 14u &&
+            tolower((unsigned char)line[0]) == 'a' &&
+            tolower((unsigned char)line[1]) == 'u' &&
+            tolower((unsigned char)line[13]) == ':') {
+            const char *v = line + 14u;
+            size_t vlen = llen - 14u;
+            while (vlen > 0u && (*v == ' ' || *v == '\t')) { v++; vlen--; }
+            if (vlen > 13u &&
+                tolower((unsigned char)v[0]) == 'm' &&
+                tolower((unsigned char)v[4]) == '-' &&
+                tolower((unsigned char)v[5]) == 'e' &&
+                v[12] == ' ') {
+                v += 13u;
+                vlen -= 13u;
+                while (vlen > 0u && (*v == ' ' || *v == '\t')) { v++; vlen--; }
+                if (vlen > 0u && vlen < sizeof(tok)) {
+                    memcpy(tok, v, vlen);
+                    tok[vlen] = '\0';
+                    break;
+                }
+            }
+        }
+        line = eol + 2;
+    }
+    if (!tok[0]) return 0;
+
+    trusted_count = mesh_netmap_registry_list_ed25519(
+        g_netmap_registry, trusted_ids, NULL, NULL, MESH_AUTH_MAX_TRUSTED_NODES);
+    if (trusted_count == 0u) return 0;
+    for (size_t i = 0u; i < trusted_count; i++) {
+        trusted_ptrs[i] = trusted_ids[i];
+    }
+    memset(&pol, 0, sizeof(pol));
+    pol.trusted_node_ids = trusted_ptrs;
+    pol.trusted_node_id_count = trusted_count;
+    pol.expected_audience = "mesh-control";
+    return mesh_auth_verify_token(tok, &pol, out_claims) == MESH_AUTH_OK ? 1 : 0;
+}
+
 static void meshd_build_ca_status_json(char *out, size_t out_cap) {
     size_t pos = 0u;
     mesh_pki_authority_status_v1_t st;
@@ -4425,6 +4610,29 @@ static size_t meshd_collect_identities(char ids[][65], char names[][96],
         snprintf(vips[count], 32u, "%s", e->virtual_ip);
         count++;
     }
+    /* 3. Enrolled nodes from Tailscale-style netmap registry (auto-trusted). */
+    if (g_netmap_registry && count < cap) {
+        char nm_ids[MESH_AUTH_MAX_TRUSTED_NODES][65];
+        char nm_names[MESH_AUTH_MAX_TRUSTED_NODES][96];
+        char nm_vips[MESH_AUTH_MAX_TRUSTED_NODES][32];
+        size_t nm_n = mesh_netmap_registry_list_ed25519(
+            g_netmap_registry, nm_ids, nm_names, nm_vips,
+            MESH_AUTH_MAX_TRUSTED_NODES);
+        for (size_t i = 0u; i < nm_n && count < cap; i++) {
+            int dup = 0;
+            for (size_t j = 0u; j < count; j++) {
+                if (strcmp(ids[j], nm_ids[i]) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup) continue;
+            memcpy(ids[count], nm_ids[i], 65u);
+            snprintf(names[count], 96u, "%s", nm_names[i]);
+            snprintf(vips[count], 32u, "%s", nm_vips[i]);
+            count++;
+        }
+    }
     return count;
 }
 
@@ -4741,36 +4949,437 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
         }
     }
 
-    if (task_model.requires_token && server->token[0] == '\0') {
-        meshd_build_task_response_json(task_body,
-                                      sizeof(task_body),
-                                      task_id,
-                                      &task_model,
-                                      0,
-                                      NULL,
-                                      "node_control.requires_token",
-                                      "node-control task requires --rpc-token configured on meshd");
-        body = task_body;
-        body_len = strlen(task_body);
-        status = 501;
-        status_text = "Not Implemented";
-        return meshd_send_http_response(client_socket, status, status_text, body, body_len);
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/enroll") == 0) {
+        json_value_t *doc = NULL;
+        mesh_netmap_enroll_request_v1_t ereq;
+        mesh_netmap_node_v1_t enrolled;
+        const char *eps[MESH_NETMAP_MAX_ENDPOINTS];
+        size_t ep_count = 0u;
+        int rc;
+
+        if (!g_netmap_registry) {
+            const char *err = "{\"error\":\"control_plane_unavailable\"}";
+            return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                            err, strlen(err));
+        }
+        if (request->body_size == 0u ||
+            !(doc = json_parse((const char *)request->body, request->body_size)) ||
+            json_type(doc) != JSON_OBJECT) {
+            if (doc) json_free(doc);
+            const char *err = "{\"error\":\"invalid_json\"}";
+            return meshd_send_http_response(client_socket, 400, "Bad Request",
+                                            err, strlen(err));
+        }
+        memset(&ereq, 0, sizeof(ereq));
+        ereq.auth_key = json_get_string(doc, "auth_key");
+        ereq.node_name = json_get_string(doc, "node_name");
+        ereq.proof_token = json_get_string(doc, "proof_token");
+        ereq.x25519_pubkey_hex = json_get_string(doc, "x25519_pubkey");
+        ereq.requested_virtual_ip = json_get_string(doc, "requested_virtual_ip");
+        ereq.is_relay = json_get_bool(doc, "is_relay", false) ? 1 : 0;
+        {
+            json_value_t *arr = json_object_get(doc, "endpoints");
+            if (arr && json_type(arr) == JSON_ARRAY) {
+                size_t n = json_array_size(arr);
+                for (size_t i = 0u; i < n && ep_count < MESH_NETMAP_MAX_ENDPOINTS; i++) {
+                    json_value_t *it = json_array_get(arr, i);
+                    const char *s = (it && json_type(it) == JSON_STRING) ? json_string(it) : NULL;
+                    if (s && s[0]) eps[ep_count++] = s;
+                }
+            }
+        }
+        ereq.endpoints = eps;
+        ereq.endpoint_count = ep_count;
+        memset(&enrolled, 0, sizeof(enrolled));
+        rc = mesh_netmap_registry_enroll(g_netmap_registry, &ereq, &enrolled);
+        json_free(doc);
+        if (rc == MESH_NETMAP_OK) {
+            char resp[1024];
+            size_t rpos = 0u;
+            meshd_sync_netmap_trust_to_mesh();
+            if (g_dns_service &&
+                mesh_dns_service_role(g_dns_service) == MESH_NODE_DNS_ROLE_PRIMARY) {
+                (void)mesh_dns_service_set_record(g_dns_service, enrolled.node_name,
+                                                  enrolled.virtual_ip, NULL);
+            }
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, "{\"ok\":true,\"node_name\":");
+            meshd_buf_append_json_str(resp, sizeof(resp), &rpos, enrolled.node_name);
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, ",\"fqdn\":");
+            meshd_buf_append_json_str(resp, sizeof(resp), &rpos, enrolled.fqdn);
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, ",\"virtual_ip\":");
+            meshd_buf_append_json_str(resp, sizeof(resp), &rpos, enrolled.virtual_ip);
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, ",\"ed25519_pubkey\":");
+            meshd_buf_append_json_str(resp, sizeof(resp), &rpos, enrolled.ed25519_pubkey_hex);
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, ",\"x25519_pubkey\":");
+            meshd_buf_append_json_str(resp, sizeof(resp), &rpos, enrolled.x25519_pubkey_hex);
+            meshd_buf_append_raw(resp, sizeof(resp), &rpos, "}");
+            return meshd_send_http_response(client_socket, 200, "OK", resp, rpos);
+        }
+        if (rc == MESH_NETMAP_UNAUTHORIZED) {
+            const char *err = "{\"ok\":false,\"error\":\"invalid_auth_key_or_proof\"}";
+            return meshd_send_http_response(client_socket, 401, "Unauthorized",
+                                            err, strlen(err));
+        }
+        if (rc == MESH_NETMAP_FORBIDDEN) {
+            const char *err = "{\"ok\":false,\"error\":\"node_revoked\"}";
+            return meshd_send_http_response(client_socket, 403, "Forbidden",
+                                            err, strlen(err));
+        }
+        if (rc == MESH_NETMAP_CONFLICT) {
+            const char *err = "{\"ok\":false,\"error\":\"node_name_conflict\"}";
+            return meshd_send_http_response(client_socket, 409, "Conflict",
+                                            err, strlen(err));
+        }
+        {
+            const char *err = "{\"ok\":false,\"error\":\"enroll_failed\"}";
+            return meshd_send_http_response(client_socket, 400, "Bad Request",
+                                            err, strlen(err));
+        }
     }
 
-    if (!meshd_check_token(server, request_text)) {
-        meshd_build_task_response_json(task_body,
-                                      sizeof(task_body),
-                                      task_id,
-                                      &task_model,
-                                      0,
-                                      NULL,
-                                      "auth.unauthorized",
-                                      "missing/invalid X-Meshd-Token");
-        body = task_body;
-        body_len = strlen(task_body);
-        status = 401;
-        status_text = "Unauthorized";
-        return meshd_send_http_response(client_socket, status, status_text, body, body_len);
+    {
+        int is_admin_auth = 0;
+        int is_node_auth = 0;
+        mesh_auth_claims_v1_t node_claims;
+        int allows_node_auth =
+            (strcmp(method, "GET") == 0 && strcmp(path, "/v1/netmap") == 0) ||
+            (strcmp(method, "POST") == 0 && strcmp(path, "/v1/ca/issue") == 0) ||
+            (strcmp(method, "POST") == 0 && strcmp(path, "/v1/dns/self") == 0);
+        memset(&node_claims, 0, sizeof(node_claims));
+
+        if (allows_node_auth) {
+            is_node_auth = meshd_check_node_ed25519_auth(request_text, &node_claims);
+        }
+        if (task_model.requires_token && server->token[0] == '\0' && !is_node_auth) {
+            meshd_build_task_response_json(task_body,
+                                          sizeof(task_body),
+                                          task_id,
+                                          &task_model,
+                                          0,
+                                          NULL,
+                                          "node_control.requires_token",
+                                          "node-control task requires --rpc-token configured on meshd");
+            body = task_body;
+            body_len = strlen(task_body);
+            status = 501;
+            status_text = "Not Implemented";
+            return meshd_send_http_response(client_socket, status, status_text, body, body_len);
+        }
+        is_admin_auth = meshd_check_token(server, request_text);
+        if (is_node_auth && server->token[0] == '\0') {
+            /* Explicit node token present even when admin token is unset -> enforce node scope. */
+            is_admin_auth = 0;
+        }
+        if (!is_admin_auth && !is_node_auth) {
+            meshd_build_task_response_json(task_body,
+                                          sizeof(task_body),
+                                          task_id,
+                                          &task_model,
+                                          0,
+                                          NULL,
+                                          "auth.unauthorized",
+                                          "missing/invalid X-Meshd-Token");
+            body = task_body;
+            body_len = strlen(task_body);
+            status = 401;
+            status_text = "Unauthorized";
+            return meshd_send_http_response(client_socket, status, status_text, body, body_len);
+        }
+
+        if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/netmap") == 0) {
+            char *nm_buf;
+            size_t nm_len = 0u;
+            if (!g_netmap_registry) {
+                const char *err = "{\"error\":\"control_plane_unavailable\"}";
+                return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                                err, strlen(err));
+            }
+            nm_buf = (char *)calloc(1u, 65536u);
+            if (!nm_buf) {
+                const char *err = "{\"error\":\"oom\"}";
+                return meshd_send_http_response(client_socket, 500, "Internal Server Error",
+                                                err, strlen(err));
+            }
+            if (mesh_netmap_registry_export_json(g_netmap_registry, nm_buf, 65536u,
+                                                 &nm_len) != MESH_NETMAP_OK) {
+                free(nm_buf);
+                const char *err = "{\"error\":\"netmap_export_failed\"}";
+                return meshd_send_http_response(client_socket, 500, "Internal Server Error",
+                                                err, strlen(err));
+            }
+            {
+                int send_rc = meshd_send_http_response(client_socket, 200, "OK", nm_buf, nm_len);
+                free(nm_buf);
+                return send_rc;
+            }
+        }
+
+        if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/dns/self") == 0) {
+            json_value_t *doc = NULL;
+            const char *req_name = NULL;
+            const char *req_ip = NULL;
+            char norm_label[128] = {0};
+            char target_ip[32] = {0};
+            uint64_t serial = 0u;
+
+            if (!g_dns_service ||
+                mesh_dns_service_role(g_dns_service) != MESH_NODE_DNS_ROLE_PRIMARY) {
+                const char *err = "{\"ok\":false,\"error\":\"dns_primary_unavailable\"}";
+                return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                                err, strlen(err));
+            }
+            if (request->body_size == 0u ||
+                !(doc = json_parse((const char *)request->body, request->body_size)) ||
+                json_type(doc) != JSON_OBJECT) {
+                if (doc) json_free(doc);
+                const char *err = "{\"ok\":false,\"error\":\"invalid_json\"}";
+                return meshd_send_http_response(client_socket, 400, "Bad Request",
+                                                err, strlen(err));
+            }
+            req_name = json_get_string(doc, "name");
+            req_ip = json_get_string(doc, "virtual_ip");
+            if (!req_name || !req_name[0]) {
+                json_free(doc);
+                const char *err = "{\"ok\":false,\"error\":\"missing_name\"}";
+                return meshd_send_http_response(client_socket, 400, "Bad Request",
+                                                err, strlen(err));
+            }
+            if (!is_admin_auth) {
+                mesh_netmap_node_v1_t caller;
+                int arc = mesh_netmap_registry_authorize_dns(
+                    g_netmap_registry, node_claims.node_id_hex, req_name, req_ip,
+                    norm_label, sizeof(norm_label));
+                if (arc != MESH_NETMAP_OK ||
+                    mesh_netmap_registry_find_by_ed25519(
+                        g_netmap_registry, node_claims.node_id_hex, &caller) !=
+                        MESH_NETMAP_OK) {
+                    json_free(doc);
+                    const char *err = "{\"ok\":false,\"error\":\"forbidden_dns_scope\"}";
+                    return meshd_send_http_response(client_socket, 403, "Forbidden",
+                                                    err, strlen(err));
+                }
+                snprintf(target_ip, sizeof(target_ip), "%s", caller.virtual_ip);
+            } else {
+                snprintf(norm_label, sizeof(norm_label), "%s", req_name);
+                snprintf(target_ip, sizeof(target_ip), "%s",
+                         (req_ip && req_ip[0]) ? req_ip : g_config.virtual_ip);
+            }
+            json_free(doc);
+            if (mesh_dns_service_set_record(g_dns_service, norm_label, target_ip,
+                                            &serial) != MESH_DNS_SERVICE_OK) {
+                const char *err = "{\"ok\":false,\"error\":\"dns_set_failed\"}";
+                return meshd_send_http_response(client_socket, 422, "Unprocessable Entity",
+                                                err, strlen(err));
+            }
+            {
+                char resp[512];
+                size_t rpos = 0u;
+                char num[64];
+                meshd_buf_append_raw(resp, sizeof(resp), &rpos, "{\"ok\":true,\"name\":");
+                meshd_buf_append_json_str(resp, sizeof(resp), &rpos, norm_label);
+                meshd_buf_append_raw(resp, sizeof(resp), &rpos, ",\"virtual_ip\":");
+                meshd_buf_append_json_str(resp, sizeof(resp), &rpos, target_ip);
+                snprintf(num, sizeof(num), ",\"serial\":%llu}", (unsigned long long)serial);
+                meshd_buf_append_raw(resp, sizeof(resp), &rpos, num);
+                return meshd_send_http_response(client_socket, 200, "OK", resp, rpos);
+            }
+        }
+
+        if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/auth-keys") == 0) {
+            char buf[8192];
+            size_t len;
+            if (!g_netmap_registry) {
+                const char *err = "{\"error\":\"control_plane_unavailable\"}";
+                return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                                err, strlen(err));
+            }
+            len = mesh_netmap_registry_authkeys_json(g_netmap_registry, buf, sizeof(buf));
+            return meshd_send_http_response(client_socket, 200, "OK", buf, len);
+        }
+
+        if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/auth-keys") == 0) {
+            json_value_t *doc = NULL;
+            int reusable = 0;
+            uint32_t max_uses = 1u;
+            uint32_t ttl_sec = 3600u;
+            const char *suffixes = NULL;
+            char kid[24] = {0};
+            char secret[MESH_NETMAP_AUTHKEY_MAX_LEN] = {0};
+            if (!g_netmap_registry) {
+                const char *err = "{\"error\":\"control_plane_unavailable\"}";
+                return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                                err, strlen(err));
+            }
+            if (request->body_size > 0u) {
+                doc = json_parse((const char *)request->body, request->body_size);
+                if (doc && json_type(doc) == JSON_OBJECT) {
+                    reusable = json_get_bool(doc, "reusable", false) ? 1 : 0;
+                    {
+                        int mu = json_get_int(doc, "max_uses", 0);
+                        int tt = json_get_int(doc, "ttl_seconds", 0);
+                        if (mu > 0) max_uses = (uint32_t)mu;
+                        if (tt > 0) ttl_sec = (uint32_t)tt;
+                    }
+                    suffixes = json_get_string(doc, "allowed_dns_suffixes");
+                }
+            }
+            if (mesh_netmap_registry_create_authkey(
+                    g_netmap_registry, reusable, max_uses, ttl_sec, suffixes, 0u,
+                    kid, sizeof(kid), secret, sizeof(secret)) != MESH_NETMAP_OK) {
+                if (doc) json_free(doc);
+                const char *err = "{\"error\":\"auth_key_create_failed\"}";
+                return meshd_send_http_response(client_socket, 500, "Internal Server Error",
+                                                err, strlen(err));
+            }
+            if (doc) json_free(doc);
+            {
+                char resp[512];
+                size_t rpos = 0u;
+                char num[128];
+                meshd_buf_append_raw(resp, sizeof(resp), &rpos, "{\"id\":");
+                meshd_buf_append_json_str(resp, sizeof(resp), &rpos, kid);
+                meshd_buf_append_raw(resp, sizeof(resp), &rpos, ",\"auth_key\":");
+                meshd_buf_append_json_str(resp, sizeof(resp), &rpos, secret);
+                snprintf(num, sizeof(num), ",\"reusable\":%s,\"ttl_seconds\":%u}",
+                         reusable ? "true" : "false", (unsigned)ttl_sec);
+                meshd_buf_append_raw(resp, sizeof(resp), &rpos, num);
+                mesh_mgmt_crypto_wipe(secret, sizeof(secret));
+                {
+                    int send_rc = meshd_send_http_response(client_socket, 200, "OK", resp, rpos);
+                    mesh_mgmt_crypto_wipe(resp, sizeof(resp));
+                    return send_rc;
+                }
+            }
+        }
+
+        if (strcmp(method, "DELETE") == 0 &&
+            strncmp(path, "/v1/auth-keys/", 14u) == 0) {
+            const char *kid = path + 14u;
+            if (!g_netmap_registry) {
+                const char *err = "{\"error\":\"control_plane_unavailable\"}";
+                return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                                err, strlen(err));
+            }
+            if (mesh_netmap_registry_revoke_authkey(g_netmap_registry, kid) ==
+                MESH_NETMAP_OK) {
+                const char *ok = "{\"ok\":true}";
+                return meshd_send_http_response(client_socket, 200, "OK", ok, strlen(ok));
+            }
+            {
+                const char *err = "{\"ok\":false,\"error\":\"not_found\"}";
+                return meshd_send_http_response(client_socket, 404, "Not Found",
+                                                err, strlen(err));
+            }
+        }
+
+        if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/ca/issue") == 0 &&
+            !is_admin_auth) {
+            /* Node-authenticated least-privilege cert issuance: verify CN/SANs/IPs
+             * belong strictly to the calling node before delegating to CA. */
+            json_value_t *doc = NULL;
+            const char *cn = NULL;
+            const char *dns_sans[MESH_PKI_MAX_DNS_SANS];
+            size_t dns_count = 0u;
+            const char *ip_sans[MESH_PKI_MAX_IP_SANS];
+            size_t ip_count = 0u;
+            int include_client_auth = 0;
+            uint32_t ttl_seconds = 0u;
+            mesh_pki_bundle_v1_t leaf;
+            char ca_pem[MESH_PKI_PEM_MAX_BYTES];
+            size_t ca_pem_len = 0u;
+
+            if (!g_pki_authority) {
+                const char *err = "{\"error\":\"ca_disabled\"}";
+                return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                                err, strlen(err));
+            }
+            if (request->body_size == 0u ||
+                !(doc = json_parse((const char *)request->body, request->body_size)) ||
+                json_type(doc) != JSON_OBJECT) {
+                if (doc) json_free(doc);
+                const char *err = "{\"error\":\"invalid_json\"}";
+                return meshd_send_http_response(client_socket, 400, "Bad Request",
+                                                err, strlen(err));
+            }
+            cn = json_get_string(doc, "common_name");
+            include_client_auth = json_get_bool(doc, "include_client_auth", false) ? 1 : 0;
+            {
+                int ttl_i = json_get_int(doc, "ttl_seconds", 0);
+                if (ttl_i > 0) ttl_seconds = (uint32_t)ttl_i;
+            }
+            {
+                json_value_t *arr = json_object_get(doc, "dns_names");
+                if (arr && json_type(arr) == JSON_ARRAY) {
+                    size_t n = json_array_size(arr);
+                    for (size_t i = 0u; i < n && dns_count < MESH_PKI_MAX_DNS_SANS; i++) {
+                        json_value_t *it = json_array_get(arr, i);
+                        const char *s = (it && json_type(it) == JSON_STRING) ? json_string(it) : NULL;
+                        if (s && s[0]) dns_sans[dns_count++] = s;
+                    }
+                }
+                arr = json_object_get(doc, "ip_addresses");
+                if (arr && json_type(arr) == JSON_ARRAY) {
+                    size_t n = json_array_size(arr);
+                    for (size_t i = 0u; i < n && ip_count < MESH_PKI_MAX_IP_SANS; i++) {
+                        json_value_t *it = json_array_get(arr, i);
+                        const char *s = (it && json_type(it) == JSON_STRING) ? json_string(it) : NULL;
+                        if (s && s[0]) ip_sans[ip_count++] = s;
+                    }
+                }
+            }
+            if (!cn || !cn[0]) {
+                json_free(doc);
+                const char *err = "{\"error\":\"missing_common_name\"}";
+                return meshd_send_http_response(client_socket, 422, "Unprocessable Entity",
+                                                err, strlen(err));
+            }
+            if (mesh_netmap_registry_authorize_cert(
+                    g_netmap_registry, node_claims.node_id_hex, cn, dns_sans,
+                    dns_count, ip_sans, ip_count) != MESH_NETMAP_OK) {
+                json_free(doc);
+                const char *err = "{\"error\":\"forbidden_cert_scope\"}";
+                return meshd_send_http_response(client_socket, 403, "Forbidden",
+                                                err, strlen(err));
+            }
+            memset(&leaf, 0, sizeof(leaf));
+            if (mesh_pki_authority_issue(g_pki_authority, cn, dns_sans, dns_count,
+                                         ip_sans, ip_count, include_client_auth,
+                                         ttl_seconds, &leaf) != MESH_PKI_OK ||
+                mesh_pki_authority_root_pem(g_pki_authority, ca_pem, sizeof(ca_pem),
+                                            &ca_pem_len) != MESH_PKI_OK) {
+                json_free(doc);
+                mesh_pki_bundle_wipe(&leaf);
+                const char *err = "{\"error\":\"ca_issue_failed\"}";
+                return meshd_send_http_response(client_socket, 500, "Internal Server Error",
+                                                err, strlen(err));
+            }
+            json_free(doc);
+            {
+                size_t pos = 0u;
+                char hdr[192];
+                snprintf(hdr, sizeof(hdr),
+                         "{\"serial\":%llu,\"not_before_ms\":%llu,\"expires_at_ms\":%llu,\"sha256\":",
+                         (unsigned long long)leaf.serial,
+                         (unsigned long long)leaf.not_before_ms,
+                         (unsigned long long)leaf.expires_at_ms);
+                meshd_buf_append_raw(task_body, sizeof(task_body), &pos, hdr);
+                meshd_buf_append_json_str(task_body, sizeof(task_body), &pos, leaf.sha256_hex);
+                meshd_buf_append_raw(task_body, sizeof(task_body), &pos, ",\"certificate_pem\":");
+                meshd_buf_append_json_str(task_body, sizeof(task_body), &pos, leaf.cert_pem);
+                meshd_buf_append_raw(task_body, sizeof(task_body), &pos, ",\"private_key_pem\":");
+                meshd_buf_append_json_str(task_body, sizeof(task_body), &pos, leaf.key_pem);
+                meshd_buf_append_raw(task_body, sizeof(task_body), &pos, ",\"ca_certificate_pem\":");
+                meshd_buf_append_json_str(task_body, sizeof(task_body), &pos, ca_pem);
+                meshd_buf_append_raw(task_body, sizeof(task_body), &pos, "}");
+                mesh_pki_bundle_wipe(&leaf);
+                {
+                    int send_rc = meshd_send_http_response(client_socket, 200, "OK",
+                                                           task_body, pos);
+                    mesh_mgmt_crypto_wipe(task_body, pos);
+                    return send_rc;
+                }
+            }
+        }
     }
 
     if ((strcmp(method, "POST") == 0 &&
@@ -6776,26 +7385,19 @@ static int meshd_run(const char *config_path,
         }
         mesh_cfg.identity_private_key = transport_private_key;
         mesh_cfg.identity_private_key_size = sizeof(transport_private_key);
-        {
-            uint8_t ed_pub[32];
-            if (mesh_mgmt_ed25519_public_from_private(transport_private_key, ed_pub) ==
-                MESH_MGMT_CRYPTO_OK) {
-                meshd_encode_hex(ed_pub, sizeof(ed_pub), g_local_ed25519_id_hex,
-                                 sizeof(g_local_ed25519_id_hex));
-            }
-        }
+        (void)mesh_netmap_derive_keypair_hex(transport_private_key,
+                                             g_local_ed25519_id_hex,
+                                             g_local_x25519_id_hex);
     } else {
         mesh_cfg.identity_secret_hex =
             g_config.identity_secret_hex[0] ? g_config.identity_secret_hex : NULL;
         if (g_config.identity_secret_hex[0] != '\0') {
             uint8_t seed32[32];
-            uint8_t ed_pub[32];
             if (meshd_decode_hex_exact(g_config.identity_secret_hex, seed32,
-                                       sizeof(seed32)) == 0 &&
-                mesh_mgmt_ed25519_public_from_private(seed32, ed_pub) ==
-                    MESH_MGMT_CRYPTO_OK) {
-                meshd_encode_hex(ed_pub, sizeof(ed_pub), g_local_ed25519_id_hex,
-                                 sizeof(g_local_ed25519_id_hex));
+                                       sizeof(seed32)) == 0) {
+                (void)mesh_netmap_derive_keypair_hex(seed32,
+                                                     g_local_ed25519_id_hex,
+                                                     g_local_x25519_id_hex);
             }
             mesh_mgmt_crypto_wipe(seed32, sizeof(seed32));
         }
@@ -6978,6 +7580,9 @@ static int meshd_run(const char *config_path,
         tunnel_shutdown();
         return 1;
     }
+    if (meshd_netmap_start() == 0) {
+        meshd_sync_netmap_trust_to_mesh();
+    }
 
     meshd_write_pid_file();
     meshd_flush_status();
@@ -7030,6 +7635,7 @@ static int meshd_run(const char *config_path,
 
     meshd_flush_status();
     meshd_remove_pid_file();
+    meshd_netmap_stop();
     meshd_pki_authority_stop();
     meshd_dns_service_stop();
     meshd_magic_dns_server_stop(&g_magic_dns_server);

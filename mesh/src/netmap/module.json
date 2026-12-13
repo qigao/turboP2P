@@ -1,0 +1,46 @@
+{
+  "targets": {
+    "mesh_netmap": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_config",
+          "mesh_auth",
+          "mesh_pki",
+          "mesh_mgmt_crypto",
+          "meshd_key_file",
+          "salts_crypto",
+          "monocypher",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "json_parser"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_netmap.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

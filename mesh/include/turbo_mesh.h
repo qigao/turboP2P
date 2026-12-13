@@ -622,6 +622,9 @@ CXX_C_API int mesh_get_peer_allow_info(mesh_network_t *mesh, int index, mesh_pee
  * @return Number of configured node-id allowlist entries
  */
 CXX_C_API int mesh_get_peer_allow_node_id_count(mesh_network_t *mesh);
+CXX_C_API int mesh_set_peer_allow_node_ids(mesh_network_t *mesh,
+                                           const char *const *node_ids,
+                                           size_t count);
 
 /**
  * Get peer admission node-id allowlist entry by index

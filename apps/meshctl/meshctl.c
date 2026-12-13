@@ -9,8 +9,11 @@
 #include "mesh_runtime_health.h"
 #include "mesh_pki.h"
 #include "mesh_auth.h"
+#include "mesh_netmap.h"
 #include "mesh_mgmt_crypto.h"
 #include "meshctl_product.h"
+#include <crypto/symmetric.h>
+#include <file/fs.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2963,6 +2966,58 @@ static int meshctl_run_dns(int argc, char **argv) {
     }
     sub = argv[0];
 
+    if (strcmp(sub, "self-set") == 0) {
+        const char *api = NULL;
+        const char *cfg_path = NULL;
+        const char *name = NULL;
+        const char *vip_override = NULL;
+        uint8_t seed[32];
+        char node_name[64] = {0};
+        char vip[32] = {0};
+        int rc;
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "--api") == 0 || strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--control") == 0) && i + 1 < argc) {
+                api = argv[++i];
+            } else if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                cfg_path = argv[++i];
+            } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+                name = argv[++i];
+            } else if (strcmp(argv[i], "--ip") == 0 && i + 1 < argc) {
+                vip_override = argv[++i];
+            } else if (argv[i][0] != '-' && !name) {
+                name = argv[i];
+            } else {
+                fprintf(stderr, "Unknown dns self-set argument: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!api || !cfg_path || !name) {
+            fprintf(stderr, "dns self-set requires --node <host:port> -c <mesh.yaml> --name <label>\n");
+            return 1;
+        }
+        if (mesh_auth_load_seed_from_config(cfg_path, seed, node_name, sizeof(node_name), vip, sizeof(vip)) != MESH_AUTH_OK) {
+            fprintf(stderr, "Failed to load node Ed25519 identity from %s\n", cfg_path);
+            return 1;
+        }
+        rc = mesh_netmap_client_self_dns_set(api, seed, node_name,
+                                             vip_override ? vip_override : vip,
+                                             name, MESHD_CTL_RPC_TIMEOUT_MS);
+        memset(seed, 0, sizeof(seed));
+        if (rc == MESH_NETMAP_FORBIDDEN) {
+            fprintf(stderr, "Forbidden: node '%s' is not authorized to set DNS name '%s'\n",
+                    node_name, name);
+            return 1;
+        }
+        if (rc != MESH_NETMAP_OK) {
+            fprintf(stderr, "Failed to self-register DNS name '%s' via %s (rc=%d)\n",
+                    name, api, rc);
+            return 1;
+        }
+        printf("Registered DNS record %s -> %s via %s (node-auth)\n",
+               name, vip_override ? vip_override : vip, api);
+        return 0;
+    }
+
     if (strcmp(sub, "set") == 0 || strcmp(sub, "delete") == 0 || strcmp(sub, "zone") == 0) {
         const char *api = NULL;
         const char *token = NULL;
@@ -3848,17 +3903,24 @@ static int meshctl_run_ca(int argc, char **argv) {
     if (strcmp(sub, "issue") == 0) {
         const char *cn = NULL;
         const char *ip_san = NULL;
+        const char *cfg_path = NULL;
         const char *cert_out = NULL;
         const char *key_out = NULL;
+        const char *ca_out = NULL;
         uint32_t ttl_sec = 0u;
         mesh_pki_bundle_v1_t leaf;
         const char *ips[1];
+        char ca_pem[MESH_PKI_PEM_MAX_BYTES] = {0};
 
         for (int i = 1; i < argc; i++) {
-            if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--addr") == 0 || strcmp(argv[i], "--api") == 0) && i + 1 < argc) {
+            if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--addr") == 0 || strcmp(argv[i], "--api") == 0 || strcmp(argv[i], "--control") == 0) && i + 1 < argc) {
                 node = argv[++i];
             } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
                 token = argv[++i];
+            } else if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                cfg_path = argv[++i];
+            } else if (strcmp(argv[i], "--cn") == 0 && i + 1 < argc) {
+                cn = argv[++i];
             } else if (strcmp(argv[i], "--ip") == 0 && i + 1 < argc) {
                 ip_san = argv[++i];
             } else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
@@ -3867,6 +3929,8 @@ static int meshctl_run_ca(int argc, char **argv) {
                 cert_out = argv[++i];
             } else if (strcmp(argv[i], "--key-out") == 0 && i + 1 < argc) {
                 key_out = argv[++i];
+            } else if (strcmp(argv[i], "--ca-out") == 0 && i + 1 < argc) {
+                ca_out = argv[++i];
             } else if (argv[i][0] != '-' && !cn) {
                 cn = argv[i];
             } else {
@@ -3874,18 +3938,55 @@ static int meshctl_run_ca(int argc, char **argv) {
                 return 1;
             }
         }
-        if (!token || !token[0] || !cn || !cn[0]) {
-            fprintf(stderr, "ca issue requires --token <t> <common-name>\n");
+        if ((!token || !token[0]) && (!cfg_path || !cfg_path[0])) {
+            fprintf(stderr, "ca issue requires (--token <admin-token> | -c <mesh.yaml>) <common-name>\n");
+            return 1;
+        }
+        if (!cn || !cn[0]) {
+            fprintf(stderr, "ca issue requires <common-name>\n");
             return 1;
         }
         if (strchr(node, ':') != NULL) snprintf(endpoint, sizeof(endpoint), "%s", node);
         else snprintf(endpoint, sizeof(endpoint), "%s:18445", node);
         ips[0] = ip_san;
-        if (mesh_pki_client_issue(endpoint, token, cn, NULL, 0u,
-                                  ip_san ? ips : NULL, ip_san ? 1u : 0u,
-                                  ttl_sec, 5000u, &leaf, NULL, 0u, NULL) != MESH_PKI_OK) {
-            fprintf(stderr, "Failed to issue certificate for %s via %s\n", cn, endpoint);
-            return 1;
+        if (cfg_path && cfg_path[0] && (!token || !token[0])) {
+            uint8_t seed[32];
+            char node_name[64] = {0};
+            char vip[32] = {0};
+            int rc;
+            if (mesh_auth_load_seed_from_config(cfg_path, seed, node_name, sizeof(node_name), vip, sizeof(vip)) != MESH_AUTH_OK) {
+                fprintf(stderr, "Failed to load node Ed25519 identity from %s\n", cfg_path);
+                return 1;
+            }
+            rc = mesh_netmap_client_self_ca_issue(
+                endpoint, seed, node_name, vip, cn, NULL, 0u,
+                ip_san ? ips : NULL, ip_san ? 1u : 0u, ttl_sec, 5000u,
+                &leaf, ca_pem, sizeof(ca_pem));
+            memset(seed, 0, sizeof(seed));
+            if (rc == MESH_NETMAP_FORBIDDEN) {
+                fprintf(stderr, "Forbidden: node '%s' is not authorized to issue cert for '%s'\n",
+                        node_name, cn);
+                return 1;
+            }
+            if (rc != MESH_NETMAP_OK) {
+                fprintf(stderr, "Failed to self-issue certificate for %s via %s (rc=%d)\n",
+                        cn, endpoint, rc);
+                return 1;
+            }
+        } else {
+            if (mesh_pki_client_issue(endpoint, token, cn, NULL, 0u,
+                                      ip_san ? ips : NULL, ip_san ? 1u : 0u,
+                                      ttl_sec, 5000u, &leaf, ca_pem, sizeof(ca_pem), NULL) != MESH_PKI_OK) {
+                fprintf(stderr, "Failed to issue certificate for %s via %s\n", cn, endpoint);
+                return 1;
+            }
+        }
+        if (ca_out && ca_pem[0]) {
+            FILE *fp = fopen(ca_out, "wb");
+            if (fp) {
+                (void)fwrite(ca_pem, 1u, strlen(ca_pem), fp);
+                fclose(fp);
+            }
         }
         if (cert_out) {
             FILE *fp = fopen(cert_out, "wb");
@@ -4275,6 +4376,381 @@ static int meshctl_run_ssh(int argc, char **argv) {
     return 1;
 }
 
+static int meshctl_run_auth_key(int argc, char **argv) {
+    const char *sub = NULL;
+    const char *node = "127.0.0.1:7878";
+    const char *token = NULL;
+    char endpoint[160] = {0};
+
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: meshctl auth-key <create|list|revoke> ...\n"
+                "  create --node <host:port> --token <admin-token> [--reusable] [--max-uses <n>] [--ttl <sec>] [--allow-dns <csv>]\n"
+                "  list   --node <host:port> --token <admin-token>\n"
+                "  revoke --node <host:port> --token <admin-token> <key-id>\n");
+        return 1;
+    }
+    sub = argv[0];
+    if (strcmp(sub, "create") == 0) {
+        int reusable = 0;
+        uint32_t max_uses = 1u;
+        uint32_t ttl_sec = 3600u;
+        const char *allow_dns = NULL;
+        char kid[24] = {0};
+        char secret[MESH_NETMAP_AUTHKEY_MAX_LEN] = {0};
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--api") == 0 || strcmp(argv[i], "--control") == 0) && i + 1 < argc) {
+                node = argv[++i];
+            } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+                token = argv[++i];
+            } else if (strcmp(argv[i], "--reusable") == 0) {
+                reusable = 1;
+            } else if (strcmp(argv[i], "--max-uses") == 0 && i + 1 < argc) {
+                max_uses = (uint32_t)strtoul(argv[++i], NULL, 10);
+                if (max_uses > 1u) reusable = 1;
+            } else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
+                ttl_sec = (uint32_t)strtoul(argv[++i], NULL, 10);
+            } else if (strcmp(argv[i], "--allow-dns") == 0 && i + 1 < argc) {
+                allow_dns = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown auth-key create option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!token || !token[0]) {
+            fprintf(stderr, "auth-key create requires --token <admin-token>\n");
+            return 1;
+        }
+        if (strchr(node, ':') != NULL) snprintf(endpoint, sizeof(endpoint), "%s", node);
+        else snprintf(endpoint, sizeof(endpoint), "%s:%d", node, MESHD_CTL_RPC_PORT_DEFAULT);
+        if (mesh_netmap_client_create_authkey(endpoint, token, reusable, max_uses,
+                                              ttl_sec, allow_dns, MESHD_CTL_RPC_TIMEOUT_MS,
+                                              kid, sizeof(kid), secret, sizeof(secret)) != MESH_NETMAP_OK) {
+            fprintf(stderr, "Failed to create auth key via %s\n", endpoint);
+            return 1;
+        }
+        printf("{\"id\":\"%s\",\"auth_key\":\"%s\",\"reusable\":%s,\"ttl_seconds\":%u}\n",
+               kid, secret, reusable ? "true" : "false", (unsigned)ttl_sec);
+        memset(secret, 0, sizeof(secret));
+        return 0;
+    }
+    if (strcmp(sub, "list") == 0) {
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--api") == 0 || strcmp(argv[i], "--control") == 0) && i + 1 < argc) {
+                node = argv[++i];
+            } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+                token = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown auth-key list option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (strchr(node, ':') != NULL) snprintf(endpoint, sizeof(endpoint), "%s", node);
+        else snprintf(endpoint, sizeof(endpoint), "%s:%d", node, MESHD_CTL_RPC_PORT_DEFAULT);
+        return meshctl_dns_api_call(endpoint, "GET", "/v1/auth-keys", token, NULL);
+    }
+    if (strcmp(sub, "revoke") == 0) {
+        const char *kid = NULL;
+        char path[96];
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--api") == 0 || strcmp(argv[i], "--control") == 0) && i + 1 < argc) {
+                node = argv[++i];
+            } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+                token = argv[++i];
+            } else if (argv[i][0] != '-' && !kid) {
+                kid = argv[i];
+            } else {
+                fprintf(stderr, "Unknown auth-key revoke option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!token || !kid) {
+            fprintf(stderr, "auth-key revoke requires --token <admin-token> <key-id>\n");
+            return 1;
+        }
+        if (strchr(node, ':') != NULL) snprintf(endpoint, sizeof(endpoint), "%s", node);
+        else snprintf(endpoint, sizeof(endpoint), "%s:%d", node, MESHD_CTL_RPC_PORT_DEFAULT);
+        snprintf(path, sizeof(path), "/v1/auth-keys/%s", kid);
+        return meshctl_dns_api_call(endpoint, "DELETE", path, token, NULL);
+    }
+    fprintf(stderr, "Unknown auth-key subcommand: %s\n", sub);
+    return 1;
+}
+
+static int meshctl_load_or_create_seed_file(const char *key_path, uint8_t out_seed32[32]) {
+    FILE *fp = fopen(key_path, "rb");
+    if (fp) {
+        char raw[128] = {0};
+        size_t n = fread(raw, 1u, sizeof(raw) - 1u, fp);
+        fclose(fp);
+        while (n > 0u && isspace((unsigned char)raw[n - 1u])) raw[--n] = '\0';
+        if (n == 64u) {
+            for (size_t i = 0u; i < 32u; i++) {
+                unsigned int byte_val = 0u;
+                if (sscanf(raw + i * 2u, "%2x", &byte_val) != 1) return -1;
+                out_seed32[i] = (uint8_t)byte_val;
+            }
+            memset(raw, 0, sizeof(raw));
+            return 0;
+        }
+        memset(raw, 0, sizeof(raw));
+        return -1;
+    }
+    if (salts_crypto_random(out_seed32, 32u) != SALTS_CRYPTO_OK) return -1;
+    fp = fopen(key_path, "wb");
+    if (!fp) return -1;
+    for (size_t i = 0u; i < 32u; i++) {
+        fprintf(fp, "%02x", (unsigned)out_seed32[i]);
+    }
+    fputc('\n', fp);
+    fclose(fp);
+#ifndef _WIN32
+    (void)chmod(key_path, 0600);
+#endif
+    return 0;
+}
+
+static int meshctl_run_enroll(int argc, char **argv) {
+    const char *control = NULL;
+    const char *auth_key = NULL;
+    const char *node_name = NULL;
+    const char *state_dir = NULL;
+    const char *endpoint = NULL;
+    const char *advertise_ip = NULL;
+    const char *magic_dns_listen = NULL;
+    uint16_t listen_port = 8084u;
+    int is_relay = 0;
+    int offline = 0;
+    char key_path[320];
+    char netmap_path[320];
+    char yaml_path[320];
+    char ca_path[320];
+    uint8_t seed[32];
+    char ed_hex[65];
+    char x_hex[65];
+    mesh_netmap_node_v1_t enrolled;
+    mesh_netmap_snapshot_v1_t snap;
+    char *netmap_json = NULL;
+    size_t netmap_len = 0u;
+    char *yaml_buf = NULL;
+    size_t yaml_len = 0u;
+
+    for (int i = 0; i < argc; i++) {
+        if ((strcmp(argv[i], "--control") == 0 || strcmp(argv[i], "--node") == 0) && i + 1 < argc) {
+            control = argv[++i];
+        } else if (strcmp(argv[i], "--auth-key") == 0 && i + 1 < argc) {
+            auth_key = argv[++i];
+        } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+            node_name = argv[++i];
+        } else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
+            state_dir = argv[++i];
+        } else if (strcmp(argv[i], "--endpoint") == 0 && i + 1 < argc) {
+            endpoint = argv[++i];
+        } else if (strcmp(argv[i], "--advertise-ip") == 0 && i + 1 < argc) {
+            advertise_ip = argv[++i];
+        } else if (strcmp(argv[i], "--listen-port") == 0 && i + 1 < argc) {
+            listen_port = (uint16_t)strtoul(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--magic-dns-listen") == 0 && i + 1 < argc) {
+            magic_dns_listen = argv[++i];
+        } else if (strcmp(argv[i], "--relay") == 0) {
+            is_relay = 1;
+        } else if (strcmp(argv[i], "--offline") == 0) {
+            offline = 1;
+        } else {
+            fprintf(stderr, "Unknown enroll option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+    if (!state_dir || (!offline && !control)) {
+        fprintf(stderr,
+                "Usage: meshctl enroll --control <host:port> --dir <state-dir> [--auth-key <tskey-mesh-...>] [--name <node>]\n"
+                "                      [--endpoint <ip:port>] [--advertise-ip <ip>] [--listen-port <port>] [--magic-dns-listen <ip:port>] [--relay]\n"
+                "   or: meshctl enroll --offline --dir <state-dir>   (rebuild mesh.yaml from cached netmap.json)\n");
+        return 1;
+    }
+
+    (void)fs_mkdir(state_dir, 0755);
+    snprintf(key_path, sizeof(key_path), "%s/transport.key", state_dir);
+    snprintf(netmap_path, sizeof(netmap_path), "%s/netmap.json", state_dir);
+    snprintf(yaml_path, sizeof(yaml_path), "%s/mesh.yaml", state_dir);
+    snprintf(ca_path, sizeof(ca_path), "%s/ca-root.pem", state_dir);
+
+    if (meshctl_load_or_create_seed_file(key_path, seed) != 0 ||
+        mesh_netmap_derive_keypair_hex(seed, ed_hex, x_hex) != MESH_NETMAP_OK) {
+        fprintf(stderr, "Failed to initialize node identity key in %s\n", key_path);
+        return 1;
+    }
+
+    memset(&enrolled, 0, sizeof(enrolled));
+    if (!offline) {
+        char ep_buf[128] = {0};
+        if (endpoint && endpoint[0]) {
+            snprintf(ep_buf, sizeof(ep_buf), "%s", endpoint);
+        } else if (advertise_ip && advertise_ip[0]) {
+            snprintf(ep_buf, sizeof(ep_buf), "%s:%u", advertise_ip, (unsigned)listen_port);
+        }
+        if (auth_key || node_name) {
+            int rc;
+            if (!node_name || !node_name[0]) {
+                memset(seed, 0, sizeof(seed));
+                fprintf(stderr, "enroll requires --name <node>\n");
+                return 1;
+            }
+            rc = mesh_netmap_client_enroll(control, auth_key, seed, node_name,
+                                           ep_buf[0] ? ep_buf : NULL, is_relay,
+                                           MESHD_CTL_RPC_TIMEOUT_MS, &enrolled);
+            if (rc != MESH_NETMAP_OK) {
+                memset(seed, 0, sizeof(seed));
+                fprintf(stderr, "Enrollment failed against %s (rc=%d)\n", control, rc);
+                return 1;
+            }
+            printf("Enrolled node '%s' -> %s (%s)\n",
+                   enrolled.node_name, enrolled.virtual_ip, enrolled.fqdn);
+        }
+
+        netmap_json = (char *)calloc(1u, 65536u);
+        if (!netmap_json) {
+            memset(seed, 0, sizeof(seed));
+            return 1;
+        }
+        if (mesh_netmap_client_fetch_netmap(
+                control, seed,
+                enrolled.node_name[0] ? enrolled.node_name : (node_name ? node_name : "node"),
+                enrolled.virtual_ip, NULL, MESHD_CTL_RPC_TIMEOUT_MS,
+                netmap_json, 65536u, &netmap_len) != MESH_NETMAP_OK) {
+            free(netmap_json);
+            memset(seed, 0, sizeof(seed));
+            fprintf(stderr, "Failed to fetch Network Map from %s\n", control);
+            return 1;
+        }
+        if (mesh_netmap_snapshot_save_file(netmap_path, netmap_json, netmap_len) != MESH_NETMAP_OK ||
+            mesh_netmap_snapshot_parse_json(netmap_json, netmap_len, &snap) != MESH_NETMAP_OK) {
+            free(netmap_json);
+            memset(seed, 0, sizeof(seed));
+            fprintf(stderr, "Failed to save/parse Network Map in %s\n", netmap_path);
+            return 1;
+        }
+        free(netmap_json);
+
+        if (snap.ca_enabled) {
+            char ca_pem[MESH_PKI_PEM_MAX_BYTES];
+            size_t ca_len = 0u;
+            if (mesh_pki_client_fetch_root(control, MESHD_CTL_RPC_TIMEOUT_MS,
+                                           ca_pem, sizeof(ca_pem), &ca_len) == MESH_PKI_OK) {
+                FILE *fp = fopen(ca_path, "wb");
+                if (fp) {
+                    (void)fwrite(ca_pem, 1u, ca_len, fp);
+                    fclose(fp);
+                    printf("Saved root CA certificate: %s\n", ca_path);
+                }
+            }
+        }
+    } else {
+        if (mesh_netmap_snapshot_load_file(netmap_path, &snap) != MESH_NETMAP_OK) {
+            memset(seed, 0, sizeof(seed));
+            fprintf(stderr, "Failed to load cached Network Map from %s\n", netmap_path);
+            return 1;
+        }
+        printf("Loaded offline cached Network Map (generation=%llu, nodes=%zu)\n",
+               (unsigned long long)snap.generation, snap.node_count);
+    }
+    memset(seed, 0, sizeof(seed));
+
+    if (!advertise_ip && endpoint && endpoint[0]) {
+        static char adv_buf[96];
+        const char *colon = strchr(endpoint, ':');
+        if (colon && (size_t)(colon - endpoint) < sizeof(adv_buf)) {
+            memcpy(adv_buf, endpoint, (size_t)(colon - endpoint));
+            adv_buf[colon - endpoint] = '\0';
+            advertise_ip = adv_buf;
+        }
+    }
+
+    yaml_buf = (char *)calloc(1u, 32768u);
+    if (!yaml_buf) return 1;
+    if (mesh_netmap_generate_node_yaml(&snap, ed_hex, key_path, listen_port,
+                                       advertise_ip, magic_dns_listen, NULL,
+                                       yaml_buf, 32768u, &yaml_len) != MESH_NETMAP_OK) {
+        free(yaml_buf);
+        fprintf(stderr, "Failed to generate node mesh.yaml from Network Map\n");
+        return 1;
+    }
+    if (mesh_netmap_snapshot_save_file(yaml_path, yaml_buf, yaml_len) != MESH_NETMAP_OK) {
+        free(yaml_buf);
+        fprintf(stderr, "Failed to write %s\n", yaml_path);
+        return 1;
+    }
+    free(yaml_buf);
+    printf("Synced Network Map (generation=%llu, nodes=%zu) -> %s\n",
+           (unsigned long long)snap.generation, snap.node_count, yaml_path);
+    return 0;
+}
+
+static int meshctl_run_netmap(int argc, char **argv) {
+    const char *node = "127.0.0.1:7878";
+    const char *cfg_path = NULL;
+    const char *admin_token = NULL;
+    const char *out_path = NULL;
+    char endpoint[160];
+    char *json_buf;
+    size_t json_len = 0u;
+    uint8_t seed[32];
+    char name[64] = {0};
+    char vip[32] = {0};
+    int has_seed = 0;
+
+    for (int i = 0; i < argc; i++) {
+        if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--control") == 0 || strcmp(argv[i], "--api") == 0) && i + 1 < argc) {
+            node = argv[++i];
+        } else if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+            cfg_path = argv[++i];
+        } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+            admin_token = argv[++i];
+        } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--out") == 0) && i + 1 < argc) {
+            out_path = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown netmap option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+    if (cfg_path) {
+        if (mesh_auth_load_seed_from_config(cfg_path, seed, name, sizeof(name), vip, sizeof(vip)) != MESH_AUTH_OK) {
+            fprintf(stderr, "Failed to load node identity from %s\n", cfg_path);
+            return 1;
+        }
+        has_seed = 1;
+    }
+    if (strchr(node, ':') != NULL) snprintf(endpoint, sizeof(endpoint), "%s", node);
+    else snprintf(endpoint, sizeof(endpoint), "%s:%d", node, MESHD_CTL_RPC_PORT_DEFAULT);
+    json_buf = (char *)calloc(1u, 65536u);
+    if (!json_buf) {
+        if (has_seed) memset(seed, 0, sizeof(seed));
+        return 1;
+    }
+    if (mesh_netmap_client_fetch_netmap(endpoint, has_seed ? seed : NULL, name, vip,
+                                        admin_token, MESHD_CTL_RPC_TIMEOUT_MS,
+                                        json_buf, 65536u, &json_len) != MESH_NETMAP_OK) {
+        free(json_buf);
+        if (has_seed) memset(seed, 0, sizeof(seed));
+        fprintf(stderr, "Failed to fetch Network Map from %s\n", endpoint);
+        return 1;
+    }
+    if (has_seed) memset(seed, 0, sizeof(seed));
+    if (out_path) {
+        if (mesh_netmap_snapshot_save_file(out_path, json_buf, json_len) != MESH_NETMAP_OK) {
+            free(json_buf);
+            fprintf(stderr, "Failed to write %s\n", out_path);
+            return 1;
+        }
+        printf("Saved Network Map to %s (%zu bytes)\n", out_path, json_len);
+    } else {
+        fwrite(json_buf, 1u, json_len, stdout);
+        fputc('\n', stdout);
+    }
+    free(json_buf);
+    return 0;
+}
+
 #ifndef MESHCTL_NO_MAIN
 int main(int argc, char **argv) {
     const char *command = NULL;
@@ -4317,6 +4793,18 @@ int main(int argc, char **argv) {
 
     if (strcmp(command, "ssh") == 0) {
         return meshctl_run_ssh(argc - 2, argv + 2);
+    }
+
+    if (strcmp(command, "auth-key") == 0) {
+        return meshctl_run_auth_key(argc - 2, argv + 2);
+    }
+
+    if (strcmp(command, "enroll") == 0) {
+        return meshctl_run_enroll(argc - 2, argv + 2);
+    }
+
+    if (strcmp(command, "netmap") == 0) {
+        return meshctl_run_netmap(argc - 2, argv + 2);
     }
 
     if (strcmp(command, "rpc") == 0) {

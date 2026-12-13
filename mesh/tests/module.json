@@ -2426,6 +2426,7 @@
           "mesh_runtime_health",
           "mesh_pki",
           "mesh_auth",
+          "mesh_netmap",
           "meshctl_product",
           "p2p",
           "chttp_client",
@@ -2484,6 +2485,7 @@
           "mesh_dns_service",
           "mesh_pki",
           "mesh_auth",
+          "mesh_netmap",
           "json_parser",
           "chttp_client",
           "native_io",
@@ -3307,6 +3309,44 @@
       "sources": {
         "files": [
           "test_mesh_auth_sso.c"
+        ]
+      }
+    },
+    "test_mesh_tailscale_control": {
+      "name": "test_mesh_tailscale_control",
+      "labels": [
+        "mesh",
+        "control",
+        "netmap"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_netmap",
+          "mesh_auth",
+          "mesh_pki",
+          "mesh_mgmt_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_tailscale_control.c"
         ]
       }
     }
