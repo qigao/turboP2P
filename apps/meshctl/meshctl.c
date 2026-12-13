@@ -550,6 +550,12 @@ static int meshctl_write_init_config(FILE *fp,
     }
     if (cfg->magic_dns_auto_register) {
         fprintf(fp, "magic_dns_auto_register: true\n");
+    }
+    if (cfg->magic_dns_upstream_count > 0) {
+        fprintf(fp, "magic_dns_upstreams:\n");
+        for (i = 0; i < cfg->magic_dns_upstream_count; i++) {
+            fprintf(fp, "  - %s\n", cfg->magic_dns_upstreams[i]);
+        }
     } else {
         fprintf(fp, "# magic_dns_api_listen: %s:18446\n", cfg->virtual_ip);
     }
@@ -2325,6 +2331,32 @@ static int meshctl_run_init(int argc, char **argv) {
             cfg.listen_port = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--magic-dns-auto-register") == 0) {
             cfg.magic_dns_auto_register = 1;
+        } else if (strcmp(argv[i], "--magic-dns-upstream") == 0 && i + 1 < argc) {
+            const char *upstream = argv[++i];
+            char up_ip[64] = {0};
+            int up_port = 53;
+            if (cfg.magic_dns_upstream_count >= MESH_NODE_MAX_MAGIC_DNS_UPSTREAMS) {
+                fprintf(stderr, "Too many --magic-dns-upstream values\n");
+                return 1;
+            }
+            if (strchr(upstream, ':') != NULL) {
+                if (!mesh_node_parse_bootstrap_endpoint(upstream, up_ip, sizeof(up_ip), &up_port) ||
+                    !parse_ipv4(up_ip)) {
+                    fprintf(stderr, "Invalid --magic-dns-upstream (ip[:port]): %s\n", upstream);
+                    return 1;
+                }
+            } else {
+                if (!parse_ipv4(upstream)) {
+                    fprintf(stderr, "Invalid --magic-dns-upstream (ip[:port]): %s\n", upstream);
+                    return 1;
+                }
+                snprintf(up_ip, sizeof(up_ip), "%s", upstream);
+            }
+            snprintf(cfg.magic_dns_upstream_storage[cfg.magic_dns_upstream_count],
+                     sizeof(cfg.magic_dns_upstream_storage[0]), "%s:%d", up_ip, up_port);
+            cfg.magic_dns_upstreams[cfg.magic_dns_upstream_count] =
+                cfg.magic_dns_upstream_storage[cfg.magic_dns_upstream_count];
+            cfg.magic_dns_upstream_count++;
         } else if (strcmp(argv[i], "--ice-enabled") == 0 && i + 1 < argc) {
             if (meshctl_parse_bool_arg(argv[++i], &cfg.ice_enabled) != 0) {
                 fprintf(stderr, "Invalid value for --ice-enabled: expected true/false/1/0\n");
@@ -2552,7 +2584,7 @@ static void meshctl_print_usage(const char *argv0) {
     printf("         [--advertise-ip <ip>] [--bootstrap <host:port>] [--stun <stun:host:port>]\n");
     printf("         [--magic-dns-domain <domain>] [--magic-dns-listen <ip:port>] [--magic-dns-file <dns.yaml>]\n");
     printf("         [--magic-dns-role <primary|secondary>] [--magic-dns-api-listen <host:port>]\n");
-    printf("         [--magic-dns-primary <host:port>...] [--magic-dns-auto-register]\n");
+    printf("         [--magic-dns-primary <host:port>...] [--magic-dns-upstream <ip[:port]>...] [--magic-dns-auto-register]\n");
     printf("         [--ice-enabled <true|false>] [--ice-allow-loopback <true|false>]\n");
     printf("  %s doctor -c <mesh.yaml>\n", argv0);
     printf("  %s up -c <mesh.yaml>\n", argv0);
@@ -2562,6 +2594,8 @@ static void meshctl_print_usage(const char *argv0) {
     printf("  %s dns remove -f <dns.yaml> <name>\n", argv0);
     printf("  %s dns resolve (-f <dns.yaml> | -c <mesh.yaml> | --server <ip:port>) <name|virtual-ip>\n", argv0);
     printf("  %s dns export-resolv -c <mesh.yaml> [-o <resolv.conf>]\n", argv0);
+    printf("  %s dns export-split-dns -c <mesh.yaml> [--format resolved|nginx]\n", argv0);
+    printf("         [--public-domain <host>] [--service <name:port>] [-o <file>]\n");
     printf("  %s dns status (--api <host:port> | --node <host[:port]>) [--token <token>] [--raw]\n", argv0);
     printf("  %s dns reload (--api <host:port> | --node <host[:port]>) --token <token> [--raw]\n", argv0);
     printf("  %s dns set --api <host:port> --token <token> <name> <virtual-ip>\n", argv0);
@@ -2585,6 +2619,7 @@ static void meshctl_dns_print_usage(void) {
             "  remove        -f <dns.yaml> <name>\n"
             "  resolve       (-f <dns.yaml> | -c <mesh.yaml> | --server <ip:port>) <name|virtual-ip>\n"
             "  export-resolv -c <mesh.yaml> [-o <resolv.conf>]\n"
+            "  export-split-dns -c <mesh.yaml> [--format resolved|nginx] [--public-domain <h> --service <n:p>] [-o <file>]\n"
             "  managed DNS API (magic_dns_api_listen):\n"
             "  set           --api <host:port> --token <t> <name> <virtual-ip>   (primary)\n"
             "  delete        --api <host:port> --token <t> <name>                (primary)\n"
@@ -3227,6 +3262,113 @@ static int meshctl_run_dns(int argc, char **argv) {
             fclose(fp);
             printf("Wrote resolv.conf: %s (nameserver=%s domain=%s)\n",
                    output_path, dns_ip, cfg.magic_dns_domain[0] ? cfg.magic_dns_domain : "(unset)");
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "export-split-dns") == 0) {
+        meshctl_config_t cfg;
+        const char *config_path = NULL;
+        const char *output_path = NULL;
+        const char *format = "resolved";
+        const char *public_domain = NULL;
+        const char *service = NULL;
+        char dns_ip[64] = {0};
+        int dns_port = 0;
+        FILE *fp = stdout;
+
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+                config_path = argv[++i];
+            } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
+                output_path = argv[++i];
+            } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+                format = argv[++i];
+            } else if (strcmp(argv[i], "--public-domain") == 0 && i + 1 < argc) {
+                public_domain = argv[++i];
+            } else if (strcmp(argv[i], "--service") == 0 && i + 1 < argc) {
+                service = argv[++i];
+            } else {
+                fprintf(stderr, "Unknown dns export-split-dns option: %s\n", argv[i]);
+                return 1;
+            }
+        }
+        if (!config_path) {
+            fprintf(stderr, "dns export-split-dns requires -c <mesh.yaml>\n");
+            return 1;
+        }
+        meshctl_config_init(&cfg);
+        if (meshctl_config_load(&cfg, config_path) != 0 ||
+            meshctl_config_validate(&cfg) != 0) {
+            return 1;
+        }
+        if (cfg.magic_dns_listen[0] == '\0' || cfg.magic_dns_domain[0] == '\0' ||
+            !mesh_node_parse_bootstrap_endpoint(cfg.magic_dns_listen, dns_ip, sizeof(dns_ip), &dns_port)) {
+            fprintf(stderr, "Config must define both magic_dns_domain and magic_dns_listen\n");
+            return 1;
+        }
+        if (strcmp(format, "resolved") != 0 && strcmp(format, "nginx") != 0) {
+            fprintf(stderr, "Invalid --format (resolved|nginx): %s\n", format);
+            return 1;
+        }
+        if (strcmp(format, "nginx") == 0) {
+            char svc_name[128] = {0};
+            int svc_port = 0;
+            if (!public_domain || !public_domain[0] || !service ||
+                !mesh_node_parse_bootstrap_endpoint(service, svc_name, sizeof(svc_name), &svc_port)) {
+                fprintf(stderr, "nginx format requires --public-domain <host> and --service <name:port>\n");
+                return 1;
+            }
+            if (output_path) {
+                fp = fopen(output_path, "wb");
+                if (!fp) {
+                    fprintf(stderr, "Failed to open output file: %s\n", output_path);
+                    return 1;
+                }
+            }
+            fprintf(fp,
+                    "# Generated by meshctl dns export-split-dns --format nginx\n"
+                    "server {\n"
+                    "    listen 80;\n"
+                    "    server_name %s;\n"
+                    "    resolver %s:%d valid=5s ipv6=off;\n"
+                    "    location / {\n"
+                    "        set $mesh_upstream http://%s.%s:%d;\n"
+                    "        proxy_pass $mesh_upstream;\n"
+                    "        proxy_set_header Host $host;\n"
+                    "        proxy_set_header X-Real-IP $remote_addr;\n"
+                    "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+                    "    }\n"
+                    "}\n",
+                    public_domain, dns_ip, dns_port, svc_name, cfg.magic_dns_domain, svc_port);
+            if (output_path) {
+                fclose(fp);
+                printf("Wrote nginx gateway config: %s (%s -> %s.%s:%d)\n",
+                       output_path, public_domain, svc_name, cfg.magic_dns_domain, svc_port);
+            }
+            return 0;
+        }
+        if (output_path) {
+            fp = fopen(output_path, "wb");
+            if (!fp) {
+                fprintf(stderr, "Failed to open output file: %s\n", output_path);
+                return 1;
+            }
+        }
+        fprintf(fp,
+                "# Install to /etc/systemd/resolved.conf.d/turbop2p-magicdns.conf\n"
+                "# then run: systemctl restart systemd-resolved\n"
+                "[Resolve]\n");
+        if (dns_port == 53) {
+            fprintf(fp, "DNS=%s\n", dns_ip);
+        } else {
+            fprintf(fp, "DNS=%s:%d\n", dns_ip, dns_port);
+        }
+        fprintf(fp, "Domains=~%s\n", cfg.magic_dns_domain);
+        if (output_path) {
+            fclose(fp);
+            printf("Wrote systemd-resolved Split-DNS config: %s (domain=~%s dns=%s:%d)\n",
+                   output_path, cfg.magic_dns_domain, dns_ip, dns_port);
         }
         return 0;
     }

@@ -1,4 +1,5 @@
 #include <tinytest.h>
+#include <threads/threads.h>
 
 #define MESHD_NO_MAIN
 #include "../../apps/meshd/meshd.c"
@@ -1686,6 +1687,172 @@ static void test_magic_dns_config_validation(void) {
 
     snprintf(cfg.magic_dns_listen, sizeof(cfg.magic_dns_listen), "127.0.0.1:99999");
     check_not_equal(0, mesh_node_config_validate(&cfg));
+
+    /* Upstream self-loop and malformed upstream must fail closed. */
+    mesh_node_config_init(&cfg);
+    snprintf(cfg.magic_dns_listen, sizeof(cfg.magic_dns_listen), "127.0.0.55:53");
+    snprintf(cfg.magic_dns_upstream_storage[0], sizeof(cfg.magic_dns_upstream_storage[0]),
+             "127.0.0.55:53");
+    cfg.magic_dns_upstreams[0] = cfg.magic_dns_upstream_storage[0];
+    cfg.magic_dns_upstream_count = 1;
+    check_not_equal(0, mesh_node_config_validate(&cfg));
+
+    snprintf(cfg.magic_dns_upstream_storage[0], sizeof(cfg.magic_dns_upstream_storage[0]),
+             "8.8.8.8:53");
+    check_equal(0, mesh_node_config_validate(&cfg));
+}
+
+typedef struct {
+    meshd_socket_t fd;
+    uint16_t port;
+    volatile int stop;
+    volatile int queries_seen;
+} mock_upstream_dns_t;
+
+static void mock_upstream_dns_thread(void *arg) {
+    mock_upstream_dns_t *u = (mock_upstream_dns_t *)arg;
+    while (!u->stop) {
+        uint8_t req[512];
+        uint8_t resp[512];
+        struct sockaddr_in from;
+#ifdef _WIN32
+        int from_len = (int)sizeof(from);
+        int n;
+#else
+        socklen_t from_len = (socklen_t)sizeof(from);
+        ssize_t n;
+#endif
+        memset(&from, 0, sizeof(from));
+        n = recvfrom(u->fd, (char *)req, (int)sizeof(req), 0,
+                     (struct sockaddr *)&from, &from_len);
+        if (n < 12) {
+            meshd_sleep_ms(2);
+            continue;
+        }
+        u->queries_seen++;
+        /* Echo question and append synthetic A record 93.184.216.34. */
+        memcpy(resp, req, (size_t)n);
+        meshd_dns_write_be16(resp + 2u, 0x8180u); /* QR=1 RD=1 RA=1 NOERROR */
+        meshd_dns_write_be16(resp + 6u, 1u);      /* ANCOUNT=1 */
+        {
+            size_t pos = (size_t)n;
+            if (pos + 16u <= sizeof(resp)) {
+                resp[pos++] = 0xc0u;
+                resp[pos++] = 0x0cu;
+                meshd_dns_write_be16(resp + pos, 1u); pos += 2u;
+                meshd_dns_write_be16(resp + pos, 1u); pos += 2u;
+                meshd_dns_write_be32(resp + pos, 60u); pos += 4u;
+                meshd_dns_write_be16(resp + pos, 4u); pos += 2u;
+                resp[pos++] = 93u;
+                resp[pos++] = 184u;
+                resp[pos++] = 216u;
+                resp[pos++] = 34u;
+                (void)sendto(u->fd, (const char *)resp, (int)pos, 0,
+                             (struct sockaddr *)&from, from_len);
+            }
+        }
+    }
+}
+
+static void test_magic_dns_upstream_forwarding_and_private_isolation(void) {
+    mesh_config_t mesh_cfg;
+    mesh_magic_dns_record_t records[1];
+    mesh_network_t *mesh = NULL;
+    meshd_magic_dns_server_t server;
+    mock_upstream_dns_t mock;
+    sync_thread_t mock_thread = NULL;
+    struct sockaddr_in addr;
+#ifdef _WIN32
+    int addr_len = (int)sizeof(addr);
+#else
+    socklen_t addr_len = (socklen_t)sizeof(addr);
+#endif
+    char upstream_ep[64];
+    const char *upstreams[1];
+    uint8_t query[256];
+    uint8_t resp[512];
+    size_t query_len = 0u;
+    size_t resp_len = 0u;
+
+    memset(&mock, 0, sizeof(mock));
+    mock.fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    check_true(meshd_socket_is_valid(mock.fd));
+    check_equal(0, meshd_socket_set_nonblocking(mock.fd));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    check_equal(0, bind(mock.fd, (struct sockaddr *)&addr, sizeof(addr)));
+    check_equal(0, getsockname(mock.fd, (struct sockaddr *)&addr, &addr_len));
+    mock.port = ntohs(addr.sin_port);
+    check_equal(0, sync_thread_create(&mock_thread, mock_upstream_dns_thread, &mock));
+
+    memset(records, 0, sizeof(records));
+    records[0].name = "eu";
+    records[0].virtual_ip = "10.42.0.1";
+    mesh_config_init(&mesh_cfg);
+    mesh_cfg.virtual_ip = "10.42.0.1";
+    mesh_cfg.virtual_prefix = 16;
+    mesh_cfg.listen_port = 0;
+    mesh_cfg.network_id = "magicdns-fwd-test";
+    mesh_cfg.magic_dns_domain = "my-photo.xyz";
+    mesh_cfg.magic_dns_records = records;
+    mesh_cfg.magic_dns_record_count = 1;
+    mesh = mesh_create(&mesh_cfg);
+    check_not_null(mesh);
+
+    memset(&server, 0, sizeof(server));
+    server.socket_fd = MESHD_INVALID_SOCKET;
+    server.upstream_fd = MESHD_INVALID_SOCKET;
+    check_equal(0, meshd_magic_dns_server_start(&server, "127.0.0.1:0"));
+    snprintf(upstream_ep, sizeof(upstream_ep), "127.0.0.1:%u", (unsigned)mock.port);
+    upstreams[0] = upstream_ep;
+    check_equal(0, meshd_magic_dns_server_configure_upstreams(&server, upstreams, 1u,
+                                                              "10.42.0.1", 16u));
+
+    /* 1. Private zone miss MUST NOT leak to upstream. */
+    query_len = meshd_test_build_dns_query(0x3001u, "missing.my-photo.xyz", 1u,
+                                           query, sizeof(query));
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(3u, meshd_dns_read_be16(resp + 2u) & 0x000fu); /* NXDOMAIN */
+    check_equal(0, mock.queries_seen);
+
+    /* 2. Single-label miss & private PTR miss MUST NOT leak to upstream. */
+    query_len = meshd_test_build_dns_query(0x3002u, "unknownhost", 1u,
+                                           query, sizeof(query));
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(3u, meshd_dns_read_be16(resp + 2u) & 0x000fu);
+    query_len = meshd_test_build_dns_query(0x3003u, "99.0.42.10.in-addr.arpa", 12u,
+                                           query, sizeof(query));
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(3u, meshd_dns_read_be16(resp + 2u) & 0x000fu);
+    check_equal(0, mock.queries_seen);
+
+    /* 3. External domain forwards non-blocking to upstream and preserves TxID. */
+    query_len = meshd_test_build_dns_query(0x4567u, "example.com", 1u,
+                                           query, sizeof(query));
+    check_equal(0, meshd_test_udp_dns_roundtrip(&server, mesh, query, query_len,
+                                                resp, sizeof(resp), &resp_len));
+    check_equal(0x4567u, meshd_dns_read_be16(resp + 0u));
+    check_equal(0u, meshd_dns_read_be16(resp + 2u) & 0x000fu); /* NOERROR */
+    check_equal(1u, meshd_dns_read_be16(resp + 6u));
+    check_equal(93u, resp[resp_len - 4u]);
+    check_equal(184u, resp[resp_len - 3u]);
+    check_equal(216u, resp[resp_len - 2u]);
+    check_equal(34u, resp[resp_len - 1u]);
+    check_equal(1, mock.queries_seen);
+    check_equal(1u, server.forwarded_total);
+    check_equal(1u, server.forwarded_hits_total);
+
+    meshd_magic_dns_server_stop(&server);
+    mesh_destroy(mesh);
+    mock.stop = 1;
+    (void)sync_thread_join(&mock_thread);
+    sync_thread_destroy(&mock_thread);
+    meshd_close_socket(mock.fd);
 }
 
 static void test_magic_dns_udp_server_resolves_a_aaaa_ptr_and_errors(void) {
@@ -2132,6 +2299,10 @@ spec("meshd runtime") {
 
         it("validates primary/secondary sync configuration fail-fast") {
             test_magic_dns_sync_config_validation();
+        }
+
+        it("forwards external domains non-blocking while isolating the private zone") {
+            test_magic_dns_upstream_forwarding_and_private_isolation();
         }
     }
 

@@ -716,10 +716,16 @@ writable primary per zone (no multi-primary merge).
 slow client: up to 8 partially read requests are advanced with zero-timeout
 reads each iteration and expire after 10 s; response writes are bounded to 2 s.
 
-**Zero-touch node registration & P2P apps.** Setting `magic_dns_auto_register: true`
-(or `meshctl init --magic-dns-auto-register`) causes primary nodes to ensure
-`<node_name>=<virtual_ip>` on boot and secondary nodes to self-register via
-`PUT /v1/dns/records/<node_name>` whenever the synced zone lacks their record.
+**Zero-touch node registration, upstream forwarding & P2P apps.** Setting
+`magic_dns_auto_register: true` (or `meshctl init --magic-dns-auto-register`)
+causes primary nodes to ensure `<node_name>=<virtual_ip>` on boot and secondary
+nodes to self-register via `PUT /v1/dns/records/<node_name>` whenever the synced
+zone lacks their record. Configuring `magic_dns_upstreams:` (e.g. `8.8.8.8`,
+`223.5.5.5:53`) enables non-blocking UDP forwarding for external domains while
+keeping `magic_dns_domain`, single-label names, and mesh virtual-subnet PTR
+queries strictly local (never leaked to public DNS). `meshctl dns export-split-dns`
+exports either a `systemd-resolved` drop-in or an edge `nginx` reverse-proxy
+template referencing MagicDNS (`resolver <magic_dns_listen> valid=5s`).
 Two companion apps build directly on this Mesh + MagicDNS substrate:
 
 - `mesh-share`: P2P multi-source file/directory release server (`CHttp::App`)

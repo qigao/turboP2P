@@ -401,6 +401,33 @@ static int mesh_node_config_add_magic_dns_primary(mesh_node_config_t *cfg, const
     return 0;
 }
 
+static int mesh_node_config_add_magic_dns_upstream(mesh_node_config_t *cfg, const char *value) {
+    char ip[64] = {0};
+    int port = 53;
+
+    if (!cfg || !value || !value[0] ||
+        cfg->magic_dns_upstream_count >= MESH_NODE_MAX_MAGIC_DNS_UPSTREAMS) {
+        return -1;
+    }
+    if (strchr(value, ':') != NULL) {
+        if (!mesh_node_parse_bootstrap_endpoint(value, ip, sizeof(ip), &port) ||
+            !mesh_node_parse_ipv4(ip)) {
+            return -1;
+        }
+    } else {
+        if (!mesh_node_parse_ipv4(value)) {
+            return -1;
+        }
+        snprintf(ip, sizeof(ip), "%s", value);
+    }
+    snprintf(cfg->magic_dns_upstream_storage[cfg->magic_dns_upstream_count],
+             sizeof(cfg->magic_dns_upstream_storage[0]), "%s:%d", ip, port);
+    cfg->magic_dns_upstreams[cfg->magic_dns_upstream_count] =
+        cfg->magic_dns_upstream_storage[cfg->magic_dns_upstream_count];
+    cfg->magic_dns_upstream_count++;
+    return 0;
+}
+
 static int mesh_node_config_add_stun(mesh_node_config_t *cfg, const char *value) {
     if (cfg->stun_count >= MESH_NODE_MAX_STUN_SERVERS) {
         return -1;
@@ -773,6 +800,7 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
     int in_peer_allow_list = 0;
     int in_peer_allow_node_id_list = 0;
     int in_magic_dns_primary_list = 0;
+    int in_magic_dns_upstream_list = 0;
 
     fp = fopen(path, "r");
     if (!fp) {
@@ -897,6 +925,16 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
             continue;
         }
 
+        if (in_magic_dns_upstream_list && content[0] == '-') {
+            char *value = mesh_node_strip_quotes(mesh_node_trim(content + 1));
+            if (*value != '\0' && mesh_node_config_add_magic_dns_upstream(cfg, value) != 0) {
+                fprintf(stderr, "Invalid or too many magic_dns_upstreams: %s\n", value);
+                fclose(fp);
+                return -1;
+            }
+            continue;
+        }
+
         in_bootstrap_list = 0;
         in_stun_list = 0;
         in_route_rule_list = 0;
@@ -907,6 +945,7 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
         in_peer_allow_list = 0;
         in_peer_allow_node_id_list = 0;
         in_magic_dns_primary_list = 0;
+        in_magic_dns_upstream_list = 0;
         colon = strchr(content, ':');
         if (!colon) {
             continue;
@@ -923,6 +962,18 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
                 if (*value != '\0' && strcmp(value, "[]") != 0 &&
                     mesh_node_config_add_magic_dns_primary(cfg, value) != 0) {
                     fprintf(stderr, "Invalid or too many magic_dns_primaries: %s\n", value);
+                    fclose(fp);
+                    return -1;
+                }
+                continue;
+            }
+
+            if (strcmp(key, "magic_dns_upstreams") == 0) {
+                in_magic_dns_upstream_list = 1;
+                value = mesh_node_strip_quotes(value);
+                if (*value != '\0' && strcmp(value, "[]") != 0 &&
+                    mesh_node_config_add_magic_dns_upstream(cfg, value) != 0) {
+                    fprintf(stderr, "Invalid or too many magic_dns_upstreams: %s\n", value);
                     fclose(fp);
                     return -1;
                 }
@@ -1519,6 +1570,31 @@ int mesh_node_config_validate(const mesh_node_config_t *cfg) {
         return -1;
     }
 
+    for (int ui = 0; ui < cfg->magic_dns_upstream_count; ui++) {
+        char up_ip[64] = {0};
+        int up_port = 0;
+        if (!cfg->magic_dns_upstreams[ui] ||
+            !mesh_node_parse_bootstrap_endpoint(cfg->magic_dns_upstreams[ui],
+                                                up_ip, sizeof(up_ip), &up_port) ||
+            !mesh_node_parse_ipv4(up_ip)) {
+            fprintf(stderr, "Invalid magic_dns_upstreams entry: %s\n",
+                    cfg->magic_dns_upstreams[ui] ? cfg->magic_dns_upstreams[ui] : "");
+            return -1;
+        }
+        if (cfg->magic_dns_listen[0] != '\0') {
+            char listen_ip[64] = {0};
+            int listen_port = 0;
+            if (mesh_node_parse_bootstrap_endpoint(cfg->magic_dns_listen,
+                                                   listen_ip, sizeof(listen_ip),
+                                                   &listen_port) &&
+                strcmp(listen_ip, up_ip) == 0 && listen_port == up_port) {
+                fprintf(stderr, "magic_dns_upstreams must not point at magic_dns_listen (%s)\n",
+                        cfg->magic_dns_upstreams[ui]);
+                return -1;
+            }
+        }
+    }
+
     if (cfg->status_interval_ms == 0) {
         fprintf(stderr, "status_interval_ms must be > 0\n");
         return -1;
@@ -1632,6 +1708,9 @@ void mesh_node_config_print(const mesh_node_config_t *cfg) {
            cfg->magic_dns_api_listen[0] ? cfg->magic_dns_api_listen : "(disabled)");
     for (int pi = 0; pi < cfg->magic_dns_primary_count; pi++) {
         printf("  primary       : %s\n", cfg->magic_dns_primaries[pi]);
+    }
+    for (int ui = 0; ui < cfg->magic_dns_upstream_count; ui++) {
+        printf("  upstream      : %s\n", cfg->magic_dns_upstreams[ui]);
     }
     printf("virtual_ip     : %s/%u\n", cfg->virtual_ip, cfg->virtual_prefix);
     printf("advertise_ip   : %s\n", cfg->advertise_ip[0] ? cfg->advertise_ip : "(unset)");

@@ -18,6 +18,7 @@ extern "C" {
 #define MESH_NODE_MAX_PEER_ALLOW_NODE_IDS 16
 #define MESH_NODE_MAX_MAGIC_DNS_RECORDS 32
 #define MESH_NODE_MAX_MAGIC_DNS_PRIMARIES 4
+#define MESH_NODE_MAX_MAGIC_DNS_UPSTREAMS 4
 #define MESH_NODE_DNS_ROLE_PRIMARY 1
 #define MESH_NODE_DNS_ROLE_SECONDARY 2
 #define MESH_NODE_DNS_SYNC_INTERVAL_DEFAULT_MS 5000u
@@ -110,6 +111,9 @@ typedef struct {
     char magic_dns_primary_storage[MESH_NODE_MAX_MAGIC_DNS_PRIMARIES][128];
     const char *magic_dns_primaries[MESH_NODE_MAX_MAGIC_DNS_PRIMARIES];
     int magic_dns_primary_count;
+    char magic_dns_upstream_storage[MESH_NODE_MAX_MAGIC_DNS_UPSTREAMS][64];
+    const char *magic_dns_upstreams[MESH_NODE_MAX_MAGIC_DNS_UPSTREAMS];
+    int magic_dns_upstream_count;
     unsigned int magic_dns_sync_interval_ms;
     int magic_dns_auto_register;
     char magic_dns_name_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][64];
