@@ -653,17 +653,65 @@ rules, policy epochs, or controller-distributed policy.
 
 ## Current MagicDNS Boundary
 
-MagicDNS supports both inline configuration and a shared zone file, backed by
-the embedded RFC 1035 UDP responder (`magic_dns_listen` / `--magic-dns-listen`):
+MagicDNS is a managed, synchronized zone served by the embedded RFC 1035 UDP
+responder (`magic_dns_listen` / `--magic-dns-listen`).
 
-- `magic_dns_domain` sets the optional suffix for short records
-- `magic_dns_listen` enables the local RFC 1035 UDP `A`/`AAAA`/`PTR` responder
-- `magic_dns_file` (or `--magic-dns-file`) loads a shared zone YAML (`domain:` + `records:`)
-  and merges optional inline `magic_dns_names` overrides
-- names are normalized to lowercase; virtual IPs must fall inside the mesh prefix
-- live inspection and hot-reload are exposed over RPC (`GET /v1/dns` in
-  `mesh_data_plane` read scope; `POST /v1/dns/reload` in `node_control`
-  mutating scope, fail-closed on validation failure)
+**Zone ownership.** `meshd` runs one `mesh_dns_service` per node
+([mesh_dns_service.h](../../mesh/src/dns/mesh_dns_service.h)). It is the
+single source of truth for the node's names; the mesh resolver table used by
+the UDP responder is a copy applied on the owner loop whenever the service's
+generation changes. Every zone carries a monotonically increasing `serial`.
 
-OS search-domain installation (e.g. `meshctl dns export-resolv`) and
-control-plane-wide name distribution remain operator/deployment responsibilities.
+**Roles.**
+
+| role | writes | source | `magic_dns_file` |
+| --- | --- | --- | --- |
+| `primary` (default) | `PUT`/`DELETE` records, `reload` | seed = `magic_dns_file` + inline `magic_dns_names` | authoritative, rewritten atomically on every commit (with `serial:`) |
+| `secondary` | refused (`409`) | pulls `GET /v1/dns/zone` from `magic_dns_primaries` every `magic_dns_sync_interval_ms` (default 5000) or on `reload` | sync cache; restart serves the last good zone while primaries are down |
+
+A secondary adopts a zone only when `remote.serial > local.serial`. Every
+incoming zone (write, reload, sync) must stay inside the mesh virtual prefix;
+otherwise it is rejected and the previous zone stays live (fail closed).
+Inline `magic_dns_names` on a secondary are used only to locate primaries
+before the first sync, never served.
+
+**Managed API** (`magic_dns_api_listen: host:port`, served by an owned
+CHttp::App; host may be a numeric IP, a MagicDNS name, or a system DNS name):
+
+| route | scope | token |
+| --- | --- | --- |
+| `GET /v1/dns` | role, serial, records, sync stats | no |
+| `GET /v1/dns/zone` | zone text, `X-Mesh-DNS-Serial` header | yes |
+| `PUT /v1/dns/records/:name` (body: virtual IPv4) | primary write | yes |
+| `DELETE /v1/dns/records/:name` | primary write | yes |
+| `POST /v1/dns/reload` | primary: reload file; secondary: sync now | yes |
+
+The token is the node `--rpc-token` sent as `X-Meshd-Token`; all nodes in one
+DNS sync group must share it. Without a token every authenticated route returns
+`403` (nothing is writable or exportable). The legacy RPC listener keeps
+`GET /v1/dns` and `POST /v1/dns/reload`, both delegating to the same service.
+
+```yaml
+# primary (eu)
+magic_dns_listen: 127.0.0.55:53
+magic_dns_file: mesh-dns.yaml
+magic_dns_api_listen: eu.my-photo.xyz:18446
+# secondary (bj, sh)
+magic_dns_listen: 127.0.0.55:53
+magic_dns_role: secondary
+magic_dns_file: mesh-dns-cache.yaml
+magic_dns_primaries:
+  - 10.42.0.1:18446
+magic_dns_api_listen: bj.my-photo.xyz:18446
+```
+
+Convergence is bounded by `magic_dns_sync_interval_ms` (or immediate with
+`meshctl dns reload --api <secondary>`). The API is plain HTTP and relies on
+the Noise-encrypted, allowlisted mesh tunnel for confidentiality; bind it to
+the virtual IP, not a public address. OS search-domain installation
+(`meshctl dns export-resolv`) remains an operator step, and there is a single
+writable primary per zone (no multi-primary merge).
+
+**RPC ingress.** The legacy RPC listener no longer blocks the owner loop on a
+slow client: up to 8 partially read requests are advanced with zero-timeout
+reads each iteration and expire after 10 s; response writes are bounded to 2 s.

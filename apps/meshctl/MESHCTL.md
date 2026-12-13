@@ -311,6 +311,8 @@ Current MagicDNS format and `meshctl dns` tooling:
 - names are normalized to lowercase
 - records must point at IPv4 addresses inside the configured mesh virtual prefix
 - `meshctl dns init|list|add|remove|resolve|export-resolv|status|reload` manages shared DNS zone files, queries live MagicDNS servers over UDP (`--server`), exports `resolv.conf`, and inspects or hot-reloads running `meshd` nodes via `/v1/dns` and `/v1/dns/reload`
+- managed sync (see MESHD.md "Current MagicDNS Boundary"): `magic_dns_role: primary|secondary`, `magic_dns_primaries`, `magic_dns_sync_interval_ms`, `magic_dns_api_listen`
+- `meshctl dns set|delete --api <primary:port> --token <t> <name> [ip]` writes through the primary's managed API; secondaries converge by serial. `meshctl dns zone --api ...` prints the authoritative zone, `meshctl dns status|reload --api <node:port>` inspects a node or forces a secondary sync
 
 Current packet-policy format:
 

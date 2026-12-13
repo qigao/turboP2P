@@ -14,6 +14,7 @@
 #include "mesh_config.h"
 #include "mesh_runtime_health.h"
 #include "meshd_key_file.h"
+#include "mesh_dns_service.h"
 #ifdef TURBOP2P_ENABLE_FLOWMQ_IPC
 #include "meshd_network_control.h"
 #include <core/error_codes.h>
@@ -56,7 +57,10 @@ static void meshd_unlock_exclusive_file(file_t fd) {
 
 #define MESHD_MGMT_HTTP_HEADER_MAX_SIZE 8192u
 #define MESHD_MGMT_HTTP_RECV_CHUNK_SIZE 2048u
-#define MESHD_MGMT_HTTP_READ_TIMEOUT_MS 1000u
+#define MESHD_MGMT_HTTP_READ_TIMEOUT_MS 10000u
+/* Concurrent partially-read RPC requests progressed by the owner loop. */
+#define MESHD_MGMT_MAX_PENDING 8u
+#define MESHD_MGMT_SEND_TIMEOUT_MS 2000u
 #define MESHD_MGMT_HTTP_BODY_MAX_SIZE \
     MESH_MGMT_EXECUTION_COMMAND_REQUEST_MAX_SIZE_V1
 #define MESHD_MGMT_RESPONSE_BUF_SIZE 16384
@@ -399,11 +403,14 @@ static tunnel_t *g_tunnel = NULL;
 static meshd_network_control_t g_network_control;
 #endif
 static mesh_node_config_t g_config;
-static char g_config_path[260] = {0};
 static uint64_t g_started_ms = 0;
 static uint32_t g_mgmt_task_counter = 0;
 static meshd_mgmt_server_t g_mgmt_server;
 static meshd_magic_dns_server_t g_magic_dns_server;
+/* Managed MagicDNS zone owner (primary/secondary). The mesh table is a
+ * loop-thread copy applied from service snapshots; never mutated elsewhere. */
+static mesh_dns_service_t *g_dns_service = NULL;
+static uint64_t g_dns_applied_generation = 0u;
 static mesh_mgmt_agent_runtime_v1_t g_management_runtime;
 static mesh_mgmt_peer_signer_config_v1_t g_management_signer;
 static mesh_mgmt_dispatch_config_v1_t g_management_dispatch;
@@ -1286,6 +1293,7 @@ static int meshd_socket_set_nonblocking(meshd_socket_t socket_fd) {
 
 static int meshd_socket_send_all(meshd_socket_t socket_fd, const char *data, size_t len) {
     size_t offset = 0;
+    uint64_t deadline_ms = monotonic_ms() + MESHD_MGMT_SEND_TIMEOUT_MS;
 
     while (offset < len) {
         int sent = send(socket_fd, data + offset, (int)(len - offset), 0);
@@ -1296,13 +1304,29 @@ static int meshd_socket_send_all(meshd_socket_t socket_fd, const char *data, siz
 
 #ifdef _WIN32
         if (WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAEINPROGRESS) {
-            continue;
-        }
 #else
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
+#endif
+            /* Bounded wait: a peer that stops reading cannot stall the loop. */
+            uint64_t now_ms = monotonic_ms();
+            fd_set writefds;
+            struct timeval tv;
+            if (now_ms >= deadline_ms) {
+                return -1;
+            }
+            tv.tv_sec = (long)((deadline_ms - now_ms) / 1000u);
+            tv.tv_usec = (long)(((deadline_ms - now_ms) % 1000u) * 1000u);
+            FD_ZERO(&writefds);
+            FD_SET(socket_fd, &writefds);
+#ifdef _WIN32
+            if (select(0, NULL, &writefds, NULL, &tv) <= 0) {
+#else
+            if (select((int)socket_fd + 1, NULL, &writefds, NULL, &tv) <= 0) {
+#endif
+                return -1;
+            }
             continue;
         }
-#endif
         return -1;
     }
 
@@ -2479,11 +2503,14 @@ static int meshd_mgmt_server_start(meshd_mgmt_server_t *server,
     return 0;
 }
 
+static void meshd_mgmt_pending_close_all(void);
+
 static void meshd_mgmt_server_stop(meshd_mgmt_server_t *server) {
     if (!server) {
         return;
     }
 
+    meshd_mgmt_pending_close_all();
     meshd_close_socket(server->listen_socket);
     server->listen_socket = MESHD_INVALID_SOCKET;
     server->bind_port = 0;
@@ -3225,6 +3252,16 @@ static void meshd_build_magic_dns_json(char *out, size_t out_cap) {
     meshd_buf_append_json_str(out, out_cap, &pos, domain);
     meshd_buf_append_raw(out, out_cap, &pos, ",\"file\":");
     meshd_buf_append_json_str(out, out_cap, &pos, g_config.magic_dns_file);
+    if (g_dns_service) {
+        char role_serial[96];
+        mesh_dns_zone_config_t live;
+        (void)mesh_dns_service_snapshot(g_dns_service, &live, NULL);
+        snprintf(role_serial, sizeof(role_serial), ",\"role\":\"%s\",\"serial\":%llu",
+                 mesh_dns_service_role(g_dns_service) == MESH_NODE_DNS_ROLE_SECONDARY
+                     ? "secondary" : "primary",
+                 (unsigned long long)live.serial);
+        meshd_buf_append_raw(out, out_cap, &pos, role_serial);
+    }
     snprintf(num, sizeof(num),
              ",\"record_count\":%d,\"queries\":%llu,\"hits\":%llu,\"nxdomain\":%llu,\"errors\":%llu,\"records\":[",
              count,
@@ -3260,62 +3297,160 @@ static void meshd_build_magic_dns_json(char *out, size_t out_cap) {
     meshd_buf_append_raw(out, out_cap, &pos, "]}");
 }
 
-static int meshd_reload_magic_dns(char *err_buf, size_t err_cap) {
-    if (err_buf && err_cap > 0u) err_buf[0] = '\0';
-    if (!g_mesh) {
-        if (err_buf && err_cap > 0u) snprintf(err_buf, err_cap, "mesh runtime unavailable");
+/* Numeric IPv4 for a bind host: literal, then MagicDNS (loop thread), then
+ * system resolver. Fails closed. */
+static int meshd_resolve_ipv4_host(const char *host, char *out, size_t cap) {
+    struct in_addr addr;
+    char resolved[64] = {0};
+    struct addrinfo hints;
+    struct addrinfo *res = NULL;
+    int ok = 0;
+
+    if (!host || !host[0] || !out || cap < 16u) {
         return -1;
     }
-    if (g_config.magic_dns_file[0] != '\0') {
-        mesh_dns_zone_config_t zone;
-        const char *effective_domain;
-        mesh_dns_zone_config_init(&zone);
-        if (mesh_dns_zone_config_load(&zone, g_config.magic_dns_file) != 0) {
-            if (err_buf && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "failed to load magic_dns_file");
-            }
-            return -1;
-        }
-        effective_domain = zone.domain[0] != '\0' ? zone.domain : g_config.magic_dns_domain;
-        if (mesh_set_magic_dns_records(g_mesh, effective_domain,
-                                       zone.records, zone.record_count) != MESH_OK) {
-            if (err_buf && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "zone records failed mesh virtual prefix validation");
-            }
-            return -1;
-        }
-        snprintf(g_config.magic_dns_domain, sizeof(g_config.magic_dns_domain),
-                 "%s", effective_domain ? effective_domain : "");
-        g_config.magic_dns_record_count = zone.record_count;
+    if (inet_pton(AF_INET, host, &addr) == 1) {
+        snprintf(out, cap, "%s", host);
         return 0;
     }
-    if (g_config_path[0] != '\0') {
-        mesh_node_config_t fresh;
-        mesh_node_config_init(&fresh);
-        if (mesh_node_config_load(&fresh, g_config_path) != 0 ||
-            mesh_node_config_validate(&fresh) != 0) {
-            if (err_buf && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "failed to reload mesh config");
-            }
-            return -1;
-        }
-        if (mesh_set_magic_dns_records(g_mesh, fresh.magic_dns_domain,
-                                       fresh.magic_dns_records,
-                                       fresh.magic_dns_record_count) != MESH_OK) {
-            if (err_buf && err_cap > 0u) {
-                snprintf(err_buf, err_cap, "reloaded records failed mesh virtual prefix validation");
-            }
-            return -1;
-        }
-        snprintf(g_config.magic_dns_domain, sizeof(g_config.magic_dns_domain),
-                 "%s", fresh.magic_dns_domain);
-        g_config.magic_dns_record_count = fresh.magic_dns_record_count;
+    if (g_mesh && mesh_resolve_magic_dns(g_mesh, host, resolved, sizeof(resolved)) == MESH_OK &&
+        inet_pton(AF_INET, resolved, &addr) == 1) {
+        snprintf(out, cap, "%s", resolved);
         return 0;
     }
-    if (err_buf && err_cap > 0u) {
-        snprintf(err_buf, err_cap, "no magic_dns_file or config path configured");
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, NULL, &hints, &res) == 0 && res) {
+        for (struct addrinfo *it = res; it; it = it->ai_next) {
+            if (it->ai_family == AF_INET &&
+                inet_ntop(AF_INET, &((const struct sockaddr_in *)it->ai_addr)->sin_addr,
+                          out, (socklen_t)cap)) {
+                ok = 1;
+                break;
+            }
+        }
+        freeaddrinfo(res);
     }
-    return -1;
+    return ok ? 0 : -1;
+}
+
+/* Loop thread only: copy a newer service zone into the mesh resolver table. */
+static int meshd_dns_apply_pending(void) {
+    mesh_dns_zone_config_t zone;
+    int changed;
+
+    if (!g_dns_service || !g_mesh) {
+        return 0;
+    }
+    changed = mesh_dns_service_snapshot_if_newer(g_dns_service,
+                                                 &g_dns_applied_generation, &zone);
+    if (changed != 1) {
+        return 0;
+    }
+    if (mesh_set_magic_dns_records(g_mesh, zone.domain, zone.records,
+                                   zone.record_count) != MESH_OK) {
+        /* The service validates the same prefix, so this indicates a bug. */
+        TLOG_ERRORF("MagicDNS zone serial {} rejected by mesh resolver",
+                    (unsigned long long)zone.serial);
+        return -1;
+    }
+    snprintf(g_config.magic_dns_domain, sizeof(g_config.magic_dns_domain), "%s", zone.domain);
+    g_config.magic_dns_record_count = zone.record_count;
+    TLOG_INFOF("MagicDNS zone applied: serial={} records={}",
+               (unsigned long long)zone.serial, zone.record_count);
+    return 1;
+}
+
+static int meshd_reload_magic_dns(char *err_buf, size_t err_cap) {
+    int rc;
+    if (err_buf && err_cap > 0u) err_buf[0] = '\0';
+    if (!g_dns_service) {
+        if (err_buf && err_cap > 0u) snprintf(err_buf, err_cap, "MagicDNS is not configured");
+        return -1;
+    }
+    rc = mesh_dns_service_reload(g_dns_service, err_buf, err_cap);
+    if (rc != MESH_DNS_SERVICE_OK) {
+        return -1;
+    }
+    (void)meshd_dns_apply_pending();
+    return 0;
+}
+
+static int meshd_dns_service_start(const char *token) {
+    mesh_dns_service_config_v1_t cfg;
+    mesh_dns_zone_config_t seed;
+    char api_host[64] = {0};
+    char api_numeric[64] = {0};
+    int api_port = 0;
+    int rc;
+
+    if (g_config.magic_dns_listen[0] == '\0' && g_config.magic_dns_file[0] == '\0' &&
+        g_config.magic_dns_api_listen[0] == '\0' && g_config.magic_dns_record_count == 0) {
+        return 0; /* MagicDNS not in use */
+    }
+    mesh_dns_zone_config_init(&seed);
+    snprintf(seed.domain, sizeof(seed.domain), "%s", g_config.magic_dns_domain);
+    for (int i = 0; i < g_config.magic_dns_record_count; i++) {
+        if (mesh_dns_zone_config_set_record(&seed, g_config.magic_dns_records[i].name,
+                                            g_config.magic_dns_records[i].virtual_ip) != 0) {
+            fprintf(stderr, "Invalid MagicDNS seed record: %s\n",
+                    g_config.magic_dns_records[i].name);
+            return -1;
+        }
+    }
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.role = g_config.magic_dns_role == MESH_NODE_DNS_ROLE_SECONDARY
+                   ? MESH_NODE_DNS_ROLE_SECONDARY
+                   : MESH_NODE_DNS_ROLE_PRIMARY;
+    cfg.zone_file = g_config.magic_dns_file[0] ? g_config.magic_dns_file : NULL;
+    if (cfg.role == MESH_NODE_DNS_ROLE_PRIMARY) {
+        cfg.initial = &seed;
+    } else {
+        cfg.bootstrap_hints = &seed;
+    }
+    cfg.network_ip = g_config.virtual_ip;
+    cfg.network_prefix = g_config.virtual_prefix;
+    cfg.token = token;
+    cfg.primaries = g_config.magic_dns_primaries;
+    cfg.primary_count = (size_t)g_config.magic_dns_primary_count;
+    cfg.sync_interval_ms = g_config.magic_dns_sync_interval_ms;
+    if (g_config.magic_dns_api_listen[0] != '\0') {
+        if (!mesh_node_parse_bootstrap_endpoint(g_config.magic_dns_api_listen, api_host,
+                                                sizeof(api_host), &api_port) ||
+            meshd_resolve_ipv4_host(api_host, api_numeric, sizeof(api_numeric)) != 0) {
+            fprintf(stderr, "Invalid magic_dns_api_listen host: %s\n",
+                    g_config.magic_dns_api_listen);
+            return -1;
+        }
+        cfg.listen_host = api_numeric;
+        cfg.listen_port = (uint16_t)api_port;
+    }
+    rc = mesh_dns_service_create(&cfg, &g_dns_service);
+    if (rc != MESH_DNS_SERVICE_OK) {
+        fprintf(stderr, "Failed to start MagicDNS service (rc=%d)\n", rc);
+        g_dns_service = NULL;
+        return -1;
+    }
+    g_dns_applied_generation = 0u;
+    (void)meshd_dns_apply_pending();
+    if (cfg.listen_host) {
+        uint16_t bound = 0u;
+        (void)mesh_dns_service_port(g_dns_service, &bound);
+        fprintf(stdout, "MagicDNS %s API listening on %s:%u (%s)\n",
+                cfg.role == MESH_NODE_DNS_ROLE_SECONDARY ? "secondary" : "primary",
+                api_numeric, (unsigned)bound, g_config.magic_dns_api_listen);
+    }
+    if (!token || !token[0]) {
+        fprintf(stdout, "MagicDNS API writes/export disabled: no --rpc-token configured\n");
+    }
+    return 0;
+}
+
+static void meshd_dns_service_stop(void) {
+    mesh_dns_service_destroy(g_dns_service);
+    g_dns_service = NULL;
+    g_dns_applied_generation = 0u;
 }
 
 static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
@@ -3651,92 +3786,125 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
     return meshd_send_http_response(client_socket, status, status_text, body, body_len);
 }
 
-static int meshd_mgmt_accept_and_serve(meshd_mgmt_server_t *server) {
-    meshd_socket_t client = MESHD_INVALID_SOCKET;
-    struct sockaddr_in client_addr;
-#ifdef _WIN32
-    int client_addr_len = (int)sizeof(client_addr);
-#else
-    socklen_t client_addr_len = (socklen_t)sizeof(client_addr);
-#endif
+/* Non-blocking RPC ingress. The owner loop never waits for a slow client:
+ * each accepted connection keeps its own bounded parse state and is advanced
+ * with zero-timeout reads on every iteration until it completes, fails, or
+ * exceeds MESHD_MGMT_HTTP_READ_TIMEOUT_MS. At most MESHD_MGMT_MAX_PENDING
+ * requests are in flight; further connections wait in the kernel backlog. */
+typedef struct {
+    int in_use;
+    meshd_socket_t socket_fd;
+    uint64_t deadline_ms;
     meshd_mgmt_http_request_t request;
-    uint8_t recv_buffer[MESHD_MGMT_HTTP_RECV_CHUNK_SIZE];
-    meshd_mgmt_http_parse_result_t parse_result =
-        MESHD_MGMT_HTTP_NEED_MORE;
-    uint64_t read_deadline_ms = 0u;
-    fd_set readfds;
-    struct timeval timeout = {0, 0};
+} meshd_mgmt_pending_t;
+
+static meshd_mgmt_pending_t g_mgmt_pending[MESHD_MGMT_MAX_PENDING];
+
+static int meshd_socket_would_block(void) {
+#ifdef _WIN32
+    int err = WSAGetLastError();
+    return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK;
+#endif
+}
+
+static void meshd_mgmt_pending_release(meshd_mgmt_pending_t *slot) {
+    meshd_close_socket(slot->socket_fd);
+    slot->socket_fd = MESHD_INVALID_SOCKET;
+    slot->in_use = 0;
+}
+
+static void meshd_mgmt_pending_close_all(void) {
+    for (size_t i = 0u; i < MESHD_MGMT_MAX_PENDING; i++) {
+        if (g_mgmt_pending[i].in_use) {
+            meshd_mgmt_pending_release(&g_mgmt_pending[i]);
+        }
+    }
+}
+
+static int meshd_mgmt_accept_and_serve(meshd_mgmt_server_t *server) {
+    int progressed = 0;
+    int rc = 0;
 
     if (!server || !meshd_socket_is_valid(server->listen_socket)) {
         return 0;
     }
 
-    FD_ZERO(&readfds);
-    FD_SET(server->listen_socket, &readfds);
+    /* 1. Admit new connections into free slots (listen socket is non-blocking). */
+    for (size_t i = 0u; i < MESHD_MGMT_MAX_PENDING; i++) {
+        meshd_mgmt_pending_t *slot = &g_mgmt_pending[i];
+        struct sockaddr_in client_addr;
 #ifdef _WIN32
-    if (select(0, &readfds, NULL, NULL, &timeout) <= 0) {
+        int client_addr_len = (int)sizeof(client_addr);
 #else
-    if (select((int)server->listen_socket + 1, &readfds, NULL, NULL, &timeout) <= 0) {
+        socklen_t client_addr_len = (socklen_t)sizeof(client_addr);
 #endif
-        return 0;
+        meshd_socket_t client;
+
+        if (slot->in_use) {
+            continue;
+        }
+        client = accept(server->listen_socket, (struct sockaddr *)&client_addr, &client_addr_len);
+        if (!meshd_socket_is_valid(client)) {
+            break; /* no pending connection (or transient error) */
+        }
+        if (meshd_socket_set_nonblocking(client) != 0) {
+            meshd_close_socket(client);
+            continue;
+        }
+        memset(&slot->request, 0, sizeof(slot->request));
+        slot->socket_fd = client;
+        slot->deadline_ms = monotonic_ms() + MESHD_MGMT_HTTP_READ_TIMEOUT_MS;
+        slot->in_use = 1;
+        progressed++;
     }
 
-    client = accept(server->listen_socket, (struct sockaddr *)&client_addr, &client_addr_len);
-    if (!meshd_socket_is_valid(client)) {
-        return 0;
-    }
+    /* 2. Advance every in-flight request without blocking. */
+    for (size_t i = 0u; i < MESHD_MGMT_MAX_PENDING; i++) {
+        meshd_mgmt_pending_t *slot = &g_mgmt_pending[i];
+        meshd_mgmt_http_parse_result_t parse_result = MESHD_MGMT_HTTP_NEED_MORE;
+        uint8_t recv_buffer[MESHD_MGMT_HTTP_RECV_CHUNK_SIZE];
 
-    memset(&request, 0, sizeof(request));
-    read_deadline_ms =
-        monotonic_ms() + MESHD_MGMT_HTTP_READ_TIMEOUT_MS;
-    while (parse_result == MESHD_MGMT_HTTP_NEED_MORE) {
-        uint64_t now_ms = monotonic_ms();
-        uint64_t remaining_ms;
-        int select_result;
-        int read_len;
-
-        if (now_ms >= read_deadline_ms) {
-            parse_result = MESHD_MGMT_HTTP_INVALID;
+        if (!slot->in_use) {
+            continue;
+        }
+        for (;;) {
+            int read_len = (int)recv(slot->socket_fd, (char *)recv_buffer,
+                                     (int)sizeof(recv_buffer), 0);
+            if (read_len > 0) {
+                progressed++;
+                parse_result = meshd_mgmt_http_request_feed(&slot->request, recv_buffer,
+                                                            (size_t)read_len);
+                if (parse_result != MESHD_MGMT_HTTP_NEED_MORE) {
+                    break;
+                }
+                continue;
+            }
+            if (read_len < 0 && meshd_socket_would_block()) {
+                break; /* nothing more right now */
+            }
+            parse_result = MESHD_MGMT_HTTP_INVALID; /* peer closed or socket error */
             break;
         }
-        remaining_ms = read_deadline_ms - now_ms;
-        timeout.tv_sec = (long)(remaining_ms / 1000u);
-        timeout.tv_usec = (long)((remaining_ms % 1000u) * 1000u);
-        FD_ZERO(&readfds);
-        FD_SET(client, &readfds);
-#ifdef _WIN32
-        select_result = select(0, &readfds, NULL, NULL, &timeout);
-#else
-        select_result =
-            select((int)client + 1, &readfds, NULL, NULL, &timeout);
-#endif
-        if (select_result <= 0) {
-            parse_result = MESHD_MGMT_HTTP_INVALID;
-            break;
-        }
-        read_len =
-            (int)recv(client, (char *)recv_buffer,
-                      (int)sizeof(recv_buffer), 0);
-        if (read_len <= 0) {
-            parse_result = MESHD_MGMT_HTTP_INVALID;
-            break;
-        }
-        parse_result = meshd_mgmt_http_request_feed(
-            &request, recv_buffer, (size_t)read_len);
-    }
 
-    if (parse_result != MESHD_MGMT_HTTP_COMPLETE) {
-        (void)meshd_mgmt_handle_request(server, client, NULL);
-        meshd_close_socket(client);
-        return 0;
+        if (parse_result == MESHD_MGMT_HTTP_NEED_MORE) {
+            if (monotonic_ms() < slot->deadline_ms) {
+                continue;
+            }
+            parse_result = MESHD_MGMT_HTTP_INVALID; /* read deadline exceeded */
+        }
+        if (parse_result == MESHD_MGMT_HTTP_COMPLETE) {
+            if (meshd_mgmt_handle_request(server, slot->socket_fd, &slot->request) != 0) {
+                rc = -1;
+            }
+        } else {
+            (void)meshd_mgmt_handle_request(server, slot->socket_fd, NULL);
+        }
+        meshd_mgmt_pending_release(slot);
+        progressed++;
     }
-    if (meshd_mgmt_handle_request(server, client, &request) != 0) {
-        meshd_close_socket(client);
-        return -1;
-    }
-
-    meshd_close_socket(client);
-    return 0;
+    return rc != 0 ? rc : progressed;
 }
 
 static void meshd_json_string(FILE *fp, const char *value) {
@@ -4943,7 +5111,6 @@ static int meshd_run(const char *config_path,
     uint64_t last_status_ms = 0;
 
     mesh_node_config_init(&g_config);
-    snprintf(g_config_path, sizeof(g_config_path), "%s", config_path ? config_path : "");
     if (mesh_node_config_load(&g_config, config_path) != 0) {
         return 1;
     }
@@ -5210,6 +5377,20 @@ static int meshd_run(const char *config_path,
         return 1;
     }
 
+    if (meshd_dns_service_start(rpc_token) != 0) {
+        meshd_magic_dns_server_stop(&g_magic_dns_server);
+        meshd_mgmt_server_stop(&g_mgmt_server);
+        tunnel_stop(g_tunnel);
+        meshd_management_stop();
+        (void)meshd_mesh_stop();
+        meshd_mesh_destroy();
+        tunnel_destroy(g_tunnel);
+        g_tunnel = NULL;
+        meshd_free_tunnel_config(&tun_cfg);
+        tunnel_shutdown();
+        return 1;
+    }
+
     meshd_write_pid_file();
     meshd_flush_status();
     last_status_ms = meshd_now_ms();
@@ -5217,13 +5398,15 @@ static int meshd_run(const char *config_path,
     while (meshd_is_running()) {
         int tun_active = tunnel_poll(g_tunnel, 0);
         int dns_active = 0;
+        int rpc_active = 0;
 
         if (meshd_mesh_poll(0) != MESH_OK) {
             fprintf(stderr, "Mesh owner loop failed\n");
             ret = 1;
             break;
         }
-        meshd_mgmt_accept_and_serve(&g_mgmt_server);
+        rpc_active = meshd_mgmt_accept_and_serve(&g_mgmt_server);
+        (void)meshd_dns_apply_pending();
         dns_active = meshd_magic_dns_poll(&g_magic_dns_server, g_mesh);
 #ifdef TURBO_P2P_ENABLE_NODE_EXECUTION
         (void)meshd_execution_drain();
@@ -5252,13 +5435,14 @@ static int meshd_run(const char *config_path,
         }
 #endif
 
-        if (tun_active <= 0 && dns_active <= 0) {
+        if (tun_active <= 0 && dns_active <= 0 && rpc_active <= 0) {
             meshd_sleep_ms(5);
         }
     }
 
     meshd_flush_status();
     meshd_remove_pid_file();
+    meshd_dns_service_stop();
     meshd_magic_dns_server_stop(&g_magic_dns_server);
     meshd_mgmt_server_stop(&g_mgmt_server);
     meshd_management_stop();

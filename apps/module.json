@@ -230,6 +230,7 @@
           "meshd_execution_config",
           "meshd_network_control",
           "meshd_key_file",
+          "mesh_dns_service",
           "p2p",
           "salts_crypto",
           "salts"

@@ -1106,6 +1106,29 @@
         ]
       }
     },
+    "test_mesh_dns_service": {
+      "name": "test_mesh_dns_service",
+      "labels": [
+        "mesh",
+        "dns",
+        "chttp"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_dns_service",
+          "chttp_client",
+          "native_io",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "sources": {
+        "files": [
+          "test_mesh_dns_service.c"
+        ]
+      }
+    },
     "test_mesh_release": {
       "name": "test_mesh_release",
       "labels": [
@@ -2456,6 +2479,9 @@
           "meshd_execution_config",
           "meshd_network_control",
           "meshd_key_file",
+          "mesh_dns_service",
+          "chttp_client",
+          "native_io",
           "p2p",
           "salts_crypto",
           "salts",

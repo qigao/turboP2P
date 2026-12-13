@@ -385,6 +385,22 @@ static int mesh_node_config_add_bootstrap(mesh_node_config_t *cfg, const char *v
     return 0;
 }
 
+static int mesh_node_config_add_magic_dns_primary(mesh_node_config_t *cfg, const char *value) {
+    int port = 0;
+
+    if (!cfg || !value || cfg->magic_dns_primary_count >= MESH_NODE_MAX_MAGIC_DNS_PRIMARIES ||
+        strlen(value) >= sizeof(cfg->magic_dns_primary_storage[0]) ||
+        !mesh_node_parse_bootstrap_endpoint(value, NULL, 0, &port)) {
+        return -1;
+    }
+    snprintf(cfg->magic_dns_primary_storage[cfg->magic_dns_primary_count],
+             sizeof(cfg->magic_dns_primary_storage[0]), "%s", value);
+    cfg->magic_dns_primaries[cfg->magic_dns_primary_count] =
+        cfg->magic_dns_primary_storage[cfg->magic_dns_primary_count];
+    cfg->magic_dns_primary_count++;
+    return 0;
+}
+
 static int mesh_node_config_add_stun(mesh_node_config_t *cfg, const char *value) {
     if (cfg->stun_count >= MESH_NODE_MAX_STUN_SERVERS) {
         return -1;
@@ -717,6 +733,7 @@ void mesh_node_config_init(mesh_node_config_t *cfg) {
     cfg->stream_enabled = 0;
     cfg->ice_allow_loopback = 0;
     cfg->status_interval_ms = 1000;
+    cfg->magic_dns_sync_interval_ms = MESH_NODE_DNS_SYNC_INTERVAL_DEFAULT_MS;
     cfg->network_control_port = MESH_NODE_NETWORK_CONTROL_DEFAULT_PORT;
     cfg->network_control_identity_policy_generation = 1u;
     cfg->network_control_network_capacity =
@@ -755,6 +772,7 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
     int in_packet_policy_list = 0;
     int in_peer_allow_list = 0;
     int in_peer_allow_node_id_list = 0;
+    int in_magic_dns_primary_list = 0;
 
     fp = fopen(path, "r");
     if (!fp) {
@@ -869,6 +887,16 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
             continue;
         }
 
+        if (in_magic_dns_primary_list && content[0] == '-') {
+            char *value = mesh_node_strip_quotes(mesh_node_trim(content + 1));
+            if (*value != '\0' && mesh_node_config_add_magic_dns_primary(cfg, value) != 0) {
+                fprintf(stderr, "Invalid or too many magic_dns_primaries: %s\n", value);
+                fclose(fp);
+                return -1;
+            }
+            continue;
+        }
+
         in_bootstrap_list = 0;
         in_stun_list = 0;
         in_route_rule_list = 0;
@@ -878,6 +906,7 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
         in_packet_policy_list = 0;
         in_peer_allow_list = 0;
         in_peer_allow_node_id_list = 0;
+        in_magic_dns_primary_list = 0;
         colon = strchr(content, ':');
         if (!colon) {
             continue;
@@ -887,6 +916,18 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
         {
             char *key = mesh_node_trim(content);
             char *value = mesh_node_trim(colon + 1);
+
+            if (strcmp(key, "magic_dns_primaries") == 0) {
+                in_magic_dns_primary_list = 1;
+                value = mesh_node_strip_quotes(value);
+                if (*value != '\0' && strcmp(value, "[]") != 0 &&
+                    mesh_node_config_add_magic_dns_primary(cfg, value) != 0) {
+                    fprintf(stderr, "Invalid or too many magic_dns_primaries: %s\n", value);
+                    fclose(fp);
+                    return -1;
+                }
+                continue;
+            }
 
             if (strcmp(key, "bootstrap_peers") == 0) {
                 in_bootstrap_list = 1;
@@ -1017,6 +1058,27 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
                 strncpy(cfg->magic_dns_listen, value, sizeof(cfg->magic_dns_listen) - 1);
             } else if (strcmp(key, "magic_dns_file") == 0) {
                 strncpy(cfg->magic_dns_file, value, sizeof(cfg->magic_dns_file) - 1);
+            } else if (strcmp(key, "magic_dns_role") == 0) {
+                if (strcmp(value, "primary") == 0) {
+                    cfg->magic_dns_role = MESH_NODE_DNS_ROLE_PRIMARY;
+                } else if (strcmp(value, "secondary") == 0) {
+                    cfg->magic_dns_role = MESH_NODE_DNS_ROLE_SECONDARY;
+                } else {
+                    fprintf(stderr, "Invalid magic_dns_role (primary|secondary): %s\n", value);
+                    fclose(fp);
+                    return -1;
+                }
+            } else if (strcmp(key, "magic_dns_api_listen") == 0) {
+                strncpy(cfg->magic_dns_api_listen, value, sizeof(cfg->magic_dns_api_listen) - 1);
+            } else if (strcmp(key, "magic_dns_sync_interval_ms") == 0) {
+                uint64_t interval = 0u;
+                if (!mesh_node_parse_u64(value, &interval) || interval == 0u ||
+                    interval > 3600000u) {
+                    fprintf(stderr, "Invalid magic_dns_sync_interval_ms: %s\n", value);
+                    fclose(fp);
+                    return -1;
+                }
+                cfg->magic_dns_sync_interval_ms = (unsigned int)interval;
             } else if (strcmp(key, "virtual_ip") == 0) {
                 strncpy(cfg->virtual_ip, value, sizeof(cfg->virtual_ip) - 1);
             } else if (strcmp(key, "advertise_ip") == 0) {
@@ -1205,6 +1267,15 @@ invalid_network_control_number:
         }
 
         mesh_dns_zone_config_init(&zone);
+        if (cfg->magic_dns_role == MESH_NODE_DNS_ROLE_SECONDARY) {
+            /* A secondary's file is only its sync cache: a first boot without
+             * a cache starts empty and is filled by the primary. */
+            FILE *probe = fopen(dns_path, "rb");
+            if (!probe) {
+                return 0;
+            }
+            fclose(probe);
+        }
         if (mesh_dns_zone_config_load(&zone, dns_path) != 0) {
             fprintf(stderr, "Failed to load magic_dns_file: %s\n", dns_path);
             return -1;
@@ -1215,11 +1286,8 @@ invalid_network_control_number:
             cfg->magic_dns_domain[sizeof(cfg->magic_dns_domain) - 1] = '\0';
         }
         {
-            mesh_dns_zone_config_t merged = zone;
-            for (int i = 0; i < merged.record_count; i++) {
-                merged.records[i].name = merged.name_storage[i];
-                merged.records[i].virtual_ip = merged.ip_storage[i];
-            }
+            mesh_dns_zone_config_t merged;
+            mesh_dns_zone_config_copy(&merged, &zone);
             for (int i = 0; i < cfg->magic_dns_record_count; i++) {
                 if (mesh_dns_zone_config_set_record(&merged,
                                                     cfg->magic_dns_records[i].name,
@@ -1429,6 +1497,25 @@ int mesh_node_config_validate(const mesh_node_config_t *cfg) {
         }
     }
 
+    if (cfg->magic_dns_api_listen[0] != '\0' &&
+        !mesh_node_parse_bootstrap_endpoint(cfg->magic_dns_api_listen, NULL, 0, NULL)) {
+        fprintf(stderr, "Invalid magic_dns_api_listen: %s\n", cfg->magic_dns_api_listen);
+        return -1;
+    }
+    if (cfg->magic_dns_role == MESH_NODE_DNS_ROLE_SECONDARY) {
+        if (cfg->magic_dns_primary_count == 0) {
+            fprintf(stderr, "magic_dns_role: secondary requires magic_dns_primaries\n");
+            return -1;
+        }
+        if (cfg->magic_dns_file[0] == '\0') {
+            fprintf(stderr, "magic_dns_role: secondary requires magic_dns_file (sync cache)\n");
+            return -1;
+        }
+    } else if (cfg->magic_dns_primary_count > 0) {
+        fprintf(stderr, "magic_dns_primaries is only valid with magic_dns_role: secondary\n");
+        return -1;
+    }
+
     if (cfg->status_interval_ms == 0) {
         fprintf(stderr, "status_interval_ms must be > 0\n");
         return -1;
@@ -1536,6 +1623,13 @@ void mesh_node_config_print(const mesh_node_config_t *cfg) {
            cfg->magic_dns_listen[0] ? cfg->magic_dns_listen : "(disabled)");
     printf("magic_dns_file  : %s\n",
            cfg->magic_dns_file[0] ? cfg->magic_dns_file : "(unset)");
+    printf("magic_dns_role  : %s\n",
+           cfg->magic_dns_role == MESH_NODE_DNS_ROLE_SECONDARY ? "secondary" : "primary");
+    printf("magic_dns_api   : %s\n",
+           cfg->magic_dns_api_listen[0] ? cfg->magic_dns_api_listen : "(disabled)");
+    for (int pi = 0; pi < cfg->magic_dns_primary_count; pi++) {
+        printf("  primary       : %s\n", cfg->magic_dns_primaries[pi]);
+    }
     printf("virtual_ip     : %s/%u\n", cfg->virtual_ip, cfg->virtual_prefix);
     printf("advertise_ip   : %s\n", cfg->advertise_ip[0] ? cfg->advertise_ip : "(unset)");
     printf("identity       : %s\n",
@@ -1785,22 +1879,64 @@ static int mesh_dns_zone_add_kv(mesh_dns_zone_config_t *zone, const char *value)
     return mesh_dns_zone_config_set_record(zone, norm, ip);
 }
 
-int mesh_dns_zone_config_load(mesh_dns_zone_config_t *zone, const char *path) {
-    FILE *fp = NULL;
-    char line[512];
+void mesh_dns_zone_config_copy(mesh_dns_zone_config_t *dst,
+                               const mesh_dns_zone_config_t *src) {
+    if (!dst || !src || dst == src) {
+        return;
+    }
+    memcpy(dst, src, sizeof(*dst));
+    for (int i = 0; i < MESH_NODE_MAX_MAGIC_DNS_RECORDS; i++) {
+        if (i < dst->record_count) {
+            dst->records[i].name = dst->name_storage[i];
+            dst->records[i].virtual_ip = dst->ip_storage[i];
+        } else {
+            dst->records[i].name = NULL;
+            dst->records[i].virtual_ip = NULL;
+        }
+    }
+}
+
+int mesh_dns_zone_config_same_content(const mesh_dns_zone_config_t *a,
+                                      const mesh_dns_zone_config_t *b) {
+    if (!a || !b || a->record_count != b->record_count ||
+        strcmp(a->domain, b->domain) != 0) {
+        return 0;
+    }
+    for (int i = 0; i < a->record_count; i++) {
+        if (strcmp(a->name_storage[i], b->name_storage[i]) != 0 ||
+            strcmp(a->ip_storage[i], b->ip_storage[i]) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int mesh_dns_zone_config_parse(mesh_dns_zone_config_t *zone,
+                               const char *text, size_t len) {
+    size_t pos = 0u;
     int in_records = 0;
 
-    if (!zone || !path || path[0] == '\0') {
+    if (!zone || (!text && len > 0u) || len > MESH_DNS_ZONE_TEXT_MAX * 4u) {
         return -1;
     }
     mesh_dns_zone_config_init(zone);
-    fp = fopen(path, "r");
-    if (!fp) {
-        return -1;
-    }
-    while (fgets(line, sizeof(line), fp) != NULL) {
-        char *comment = strchr(line, '#');
+    while (pos < len) {
+        char line[512];
+        size_t line_len = 0u;
+        char *comment;
         char *content;
+
+        while (pos < len && text[pos] != '\n') {
+            if (text[pos] == '\0' || line_len + 1u >= sizeof(line)) {
+                return -1;
+            }
+            line[line_len++] = text[pos++];
+        }
+        if (pos < len) {
+            pos++; /* skip '\n' */
+        }
+        line[line_len] = '\0';
+        comment = strchr(line, '#');
         if (comment) {
             *comment = '\0';
         }
@@ -1811,7 +1947,6 @@ int mesh_dns_zone_config_load(mesh_dns_zone_config_t *zone, const char *path) {
         if (in_records && content[0] == '-') {
             char *value = mesh_node_strip_quotes(mesh_node_trim(content + 1));
             if (*value != '\0' && mesh_dns_zone_add_kv(zone, value) != 0) {
-                fclose(fp);
                 return -1;
             }
             continue;
@@ -1819,68 +1954,134 @@ int mesh_dns_zone_config_load(mesh_dns_zone_config_t *zone, const char *path) {
         in_records = 0;
         {
             char *colon = strchr(content, ':');
+            char *key;
+            char *value;
             if (!colon) {
-                fclose(fp);
                 return -1;
             }
             *colon = '\0';
-            char *key = mesh_node_trim(content);
-            char *value = mesh_node_strip_quotes(mesh_node_trim(colon + 1));
+            key = mesh_node_trim(content);
+            value = mesh_node_strip_quotes(mesh_node_trim(colon + 1));
             if (strcmp(key, "domain") == 0 || strcmp(key, "magic_dns_domain") == 0) {
                 char norm_dom[64];
                 if (*value != '\0') {
                     if (!mesh_dns_zone_normalize_name(value, norm_dom, sizeof(norm_dom))) {
-                        fclose(fp);
                         return -1;
                     }
                     snprintf(zone->domain, sizeof(zone->domain), "%s", norm_dom);
                 } else {
                     zone->domain[0] = '\0';
                 }
+            } else if (strcmp(key, "serial") == 0) {
+                if (!mesh_node_parse_u64(value, &zone->serial)) {
+                    return -1;
+                }
             } else if (strcmp(key, "records") == 0 || strcmp(key, "magic_dns_names") == 0) {
                 in_records = 1;
                 if (*value != '\0' && strcmp(value, "[]") != 0) {
                     if (mesh_dns_zone_add_kv(zone, value) != 0) {
-                        fclose(fp);
                         return -1;
                     }
                 }
             } else {
-                fprintf(stderr, "Unknown key in MagicDNS zone file %s: %s\n", path, key);
-                fclose(fp);
+                fprintf(stderr, "Unknown key in MagicDNS zone: %s\n", key);
                 return -1;
             }
         }
     }
-    fclose(fp);
     return mesh_dns_zone_config_validate(zone);
+}
+
+int mesh_dns_zone_config_load(mesh_dns_zone_config_t *zone, const char *path) {
+    FILE *fp = NULL;
+    char *text = NULL;
+    size_t cap = MESH_DNS_ZONE_TEXT_MAX * 4u;
+    size_t len;
+    int rc;
+
+    if (!zone || !path || path[0] == '\0') {
+        return -1;
+    }
+    mesh_dns_zone_config_init(zone);
+    fp = fopen(path, "rb");
+    if (!fp) {
+        return -1;
+    }
+    text = (char *)malloc(cap + 1u);
+    if (!text) {
+        fclose(fp);
+        return -1;
+    }
+    len = fread(text, 1u, cap + 1u, fp);
+    if (ferror(fp) || len > cap) {
+        /* Oversized zone files are rejected instead of silently truncated. */
+        free(text);
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+    rc = mesh_dns_zone_config_parse(zone, text, len);
+    free(text);
+    return rc;
+}
+
+int mesh_dns_zone_config_format(const mesh_dns_zone_config_t *zone,
+                                char *out, size_t cap, size_t *out_len) {
+    size_t pos = 0u;
+    int n;
+
+    if (!zone || !out || cap == 0u || mesh_dns_zone_config_validate(zone) != 0) {
+        return -1;
+    }
+#define MESH_DNS_ZONE_EMIT(...)                                              \
+    do {                                                                     \
+        n = snprintf(out + pos, cap - pos, __VA_ARGS__);                     \
+        if (n < 0 || (size_t)n >= cap - pos) {                               \
+            out[0] = '\0';                                                   \
+            return -1;                                                       \
+        }                                                                    \
+        pos += (size_t)n;                                                    \
+    } while (0)
+    if (zone->domain[0] != '\0') {
+        MESH_DNS_ZONE_EMIT("domain: %s\n", zone->domain);
+    }
+    MESH_DNS_ZONE_EMIT("serial: %llu\n", (unsigned long long)zone->serial);
+    if (zone->record_count == 0) {
+        MESH_DNS_ZONE_EMIT("records: []\n");
+    } else {
+        MESH_DNS_ZONE_EMIT("records:\n");
+        for (int i = 0; i < zone->record_count; i++) {
+            MESH_DNS_ZONE_EMIT("  - %s=%s\n", zone->name_storage[i], zone->ip_storage[i]);
+        }
+    }
+#undef MESH_DNS_ZONE_EMIT
+    if (out_len) {
+        *out_len = pos;
+    }
+    return 0;
 }
 
 int mesh_dns_zone_config_save(const mesh_dns_zone_config_t *zone, const char *path) {
     char tmp_path[320];
+    char text[MESH_DNS_ZONE_TEXT_MAX];
+    size_t text_len = 0u;
     FILE *fp = NULL;
 
     if (!zone || !path || path[0] == '\0' ||
-        mesh_dns_zone_config_validate(zone) != 0) {
+        mesh_dns_zone_config_format(zone, text, sizeof(text), &text_len) != 0) {
         return -1;
     }
     if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= (int)sizeof(tmp_path)) {
         return -1;
     }
-    fp = fopen(tmp_path, "w");
+    fp = fopen(tmp_path, "wb");
     if (!fp) {
         return -1;
     }
-    if (zone->domain[0] != '\0') {
-        fprintf(fp, "domain: %s\n", zone->domain);
-    }
-    if (zone->record_count == 0) {
-        fprintf(fp, "records: []\n");
-    } else {
-        fprintf(fp, "records:\n");
-        for (int i = 0; i < zone->record_count; i++) {
-            fprintf(fp, "  - %s=%s\n", zone->name_storage[i], zone->ip_storage[i]);
-        }
+    if (fwrite(text, 1u, text_len, fp) != text_len) {
+        fclose(fp);
+        remove(tmp_path);
+        return -1;
     }
     if (fflush(fp) != 0 || fclose(fp) != 0) {
         remove(tmp_path);

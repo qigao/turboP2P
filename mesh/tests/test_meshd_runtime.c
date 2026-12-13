@@ -1887,6 +1887,9 @@ static void test_magic_dns_zone_file_and_live_reload(void) {
     g_mesh = mesh_create(&mcfg);
     check_not_null(g_mesh);
     g_config = node_cfg;
+    check_equal(0, meshd_dns_service_start("dns-token"));
+    check_not_null(g_dns_service);
+    check_equal(MESH_NODE_DNS_ROLE_PRIMARY, mesh_dns_service_role(g_dns_service));
 
     /* Mutate zone file to add api=10.42.0.9 and remove bj */
     check_equal(0, mesh_dns_zone_config_set_record(&loaded, "api", "10.42.0.9"));
@@ -1901,6 +1904,7 @@ static void test_magic_dns_zone_file_and_live_reload(void) {
     meshd_build_magic_dns_json(dns_json, sizeof(dns_json));
     check_true(strstr(dns_json, "\"api.my-photo.xyz\"") != NULL);
     check_true(strstr(dns_json, "\"10.42.0.9\"") != NULL);
+    check_true(strstr(dns_json, "\"role\":\"primary\",\"serial\":2") != NULL);
 
     /* Fail-closed reload with out-of-prefix IP keeps live api record intact */
     check_equal(0, mesh_dns_zone_config_set_record(&loaded, "bad", "192.0.2.55"));
@@ -1909,11 +1913,109 @@ static void test_magic_dns_zone_file_and_live_reload(void) {
     check_equal(MESH_OK, mesh_resolve_magic_dns(g_mesh, "api", resolved, sizeof(resolved)));
     check_equal("10.42.0.9", resolved);
 
+    meshd_dns_service_stop();
     mesh_destroy(g_mesh);
     g_mesh = NULL;
     mesh_node_config_init(&g_config);
     remove(zone_path);
     remove(cfg_path);
+}
+
+static int meshd_test_tcp_connect(uint16_t port, meshd_socket_t *out) {
+    struct sockaddr_in dst;
+    meshd_socket_t sock = (meshd_socket_t)socket(AF_INET, SOCK_STREAM, 0);
+    if (!meshd_socket_is_valid(sock)) {
+        return -1;
+    }
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(port);
+    (void)inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+    if (connect(sock, (const struct sockaddr *)&dst, sizeof(dst)) != 0) {
+        meshd_close_socket(sock);
+        return -1;
+    }
+    *out = sock;
+    return 0;
+}
+
+/* Drive the owner loop until the client receives a full response. */
+static int meshd_test_rpc_wait_response(meshd_mgmt_server_t *server, meshd_socket_t client,
+                                        char *out, size_t cap) {
+    size_t got = 0u;
+    (void)meshd_socket_set_nonblocking(client);
+    for (int i = 0; i < 400; i++) {
+        int n;
+        (void)meshd_mgmt_accept_and_serve(server);
+        n = (int)recv(client, out + got, (int)(cap - 1u - got), 0);
+        if (n > 0) {
+            got += (size_t)n;
+            out[got] = '\0';
+            if (strstr(out, "\r\n\r\n") && got + 1u >= cap) break;
+            continue;
+        }
+        if (n == 0 && got > 0u) break; /* server closed after the response */
+        meshd_sleep_ms(5);
+    }
+    out[got] = '\0';
+    return got > 0u ? 0 : -1;
+}
+
+static void test_rpc_slow_client_does_not_block_owner_loop(void) {
+    static const char head[] = "GET /v1/task-model HTTP/1.1\r\n";
+    static const char tail[] = "Host: 127.0.0.1\r\n\r\n";
+    static const char full[] = "GET /v1/task-model HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    meshd_mgmt_server_t server;
+    meshd_socket_t slow = MESHD_INVALID_SOCKET;
+    meshd_socket_t fast = MESHD_INVALID_SOCKET;
+    char response[8192];
+    uint64_t started;
+    uint16_t port = 29193;
+
+    memset(&server, 0, sizeof(server));
+    check_equal(0, meshd_mgmt_server_start(&server, "127.0.0.1:29193", NULL, NULL, "10.42.0.9"));
+    check_equal(0, meshd_test_tcp_connect(port, &slow));
+    check_true(send(slow, head, (int)strlen(head), 0) == (int)strlen(head));
+
+    /* Partial request: one loop iteration must return immediately. */
+    started = monotonic_ms();
+    (void)meshd_mgmt_accept_and_serve(&server);
+    check_true(monotonic_ms() - started < 200u);
+
+    /* A second client is fully served while the first is still partial. */
+    check_equal(0, meshd_test_tcp_connect(port, &fast));
+    check_true(send(fast, full, (int)strlen(full), 0) == (int)strlen(full));
+    check_equal(0, meshd_test_rpc_wait_response(&server, fast, response, sizeof(response)));
+    check_contains(response, "HTTP/1.1 200");
+    check_contains(response, "node.dns.reload");
+    meshd_close_socket(fast);
+
+    /* The slow client finishes after the old 1 s window and still succeeds. */
+    meshd_sleep_ms(1500);
+    (void)meshd_mgmt_accept_and_serve(&server);
+    check_true(send(slow, tail, (int)strlen(tail), 0) == (int)strlen(tail));
+    check_equal(0, meshd_test_rpc_wait_response(&server, slow, response, sizeof(response)));
+    check_contains(response, "HTTP/1.1 200");
+    meshd_close_socket(slow);
+    meshd_mgmt_server_stop(&server);
+}
+
+static void test_magic_dns_sync_config_validation(void) {
+    mesh_node_config_t cfg;
+
+    mesh_node_config_init(&cfg);
+    check_equal(MESH_NODE_DNS_SYNC_INTERVAL_DEFAULT_MS, cfg.magic_dns_sync_interval_ms);
+    cfg.magic_dns_role = MESH_NODE_DNS_ROLE_SECONDARY;
+    check_not_equal(0, mesh_node_config_validate(&cfg)); /* no primaries */
+    snprintf(cfg.magic_dns_primary_storage[0], sizeof(cfg.magic_dns_primary_storage[0]),
+             "eu.my-photo.xyz:18446");
+    cfg.magic_dns_primaries[0] = cfg.magic_dns_primary_storage[0];
+    cfg.magic_dns_primary_count = 1;
+    check_not_equal(0, mesh_node_config_validate(&cfg)); /* no cache file */
+    snprintf(cfg.magic_dns_file, sizeof(cfg.magic_dns_file), "mesh-dns.yaml");
+    check_equal(0, mesh_node_config_validate(&cfg));
+    cfg.magic_dns_role = MESH_NODE_DNS_ROLE_PRIMARY;
+    check_not_equal(0, mesh_node_config_validate(&cfg)); /* primaries on a primary */
 }
 
 spec("meshd runtime") {
@@ -2026,6 +2128,16 @@ spec("meshd runtime") {
 
         it("loads shared magic_dns_file zone configs and hot-reloads fail-closed") {
             test_magic_dns_zone_file_and_live_reload();
+        }
+
+        it("validates primary/secondary sync configuration fail-fast") {
+            test_magic_dns_sync_config_validation();
+        }
+    }
+
+    describe("non-blocking RPC ingress") {
+        it("serves other clients while a slow client trickles its request") {
+            test_rpc_slow_client_does_not_block_owner_loop();
         }
     }
 

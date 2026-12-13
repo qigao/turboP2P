@@ -536,6 +536,20 @@ static int meshctl_write_init_config(FILE *fp,
         fprintf(fp, "# magic_dns_names:\n");
         fprintf(fp, "#   - %s=%s\n", cfg->node_name, cfg->virtual_ip);
     }
+    if (cfg->magic_dns_role == MESH_NODE_DNS_ROLE_SECONDARY) {
+        fprintf(fp, "magic_dns_role: secondary\n");
+        fprintf(fp, "magic_dns_primaries:\n");
+        for (i = 0; i < cfg->magic_dns_primary_count; i++) {
+            fprintf(fp, "  - %s\n", cfg->magic_dns_primaries[i]);
+        }
+    } else {
+        fprintf(fp, "# magic_dns_role: primary   # or secondary + magic_dns_primaries\n");
+    }
+    if (cfg->magic_dns_api_listen[0]) {
+        fprintf(fp, "magic_dns_api_listen: %s\n", cfg->magic_dns_api_listen);
+    } else {
+        fprintf(fp, "# magic_dns_api_listen: %s:18446\n", cfg->virtual_ip);
+    }
     fprintf(fp, "virtual_ip: %s\n", cfg->virtual_ip);
     if (cfg->advertise_ip[0]) {
         fprintf(fp, "advertise_ip: %s\n", cfg->advertise_ip);
@@ -2327,6 +2341,30 @@ static int meshctl_run_init(int argc, char **argv) {
             strncpy(cfg.magic_dns_listen, argv[++i], sizeof(cfg.magic_dns_listen) - 1);
         } else if (strcmp(argv[i], "--magic-dns-file") == 0 && i + 1 < argc) {
             strncpy(cfg.magic_dns_file, argv[++i], sizeof(cfg.magic_dns_file) - 1);
+        } else if (strcmp(argv[i], "--magic-dns-role") == 0 && i + 1 < argc) {
+            const char *role = argv[++i];
+            if (strcmp(role, "primary") == 0) {
+                cfg.magic_dns_role = MESH_NODE_DNS_ROLE_PRIMARY;
+            } else if (strcmp(role, "secondary") == 0) {
+                cfg.magic_dns_role = MESH_NODE_DNS_ROLE_SECONDARY;
+            } else {
+                fprintf(stderr, "Invalid --magic-dns-role (primary|secondary): %s\n", role);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--magic-dns-api-listen") == 0 && i + 1 < argc) {
+            strncpy(cfg.magic_dns_api_listen, argv[++i], sizeof(cfg.magic_dns_api_listen) - 1);
+        } else if (strcmp(argv[i], "--magic-dns-primary") == 0 && i + 1 < argc) {
+            const char *primary = argv[++i];
+            if (cfg.magic_dns_primary_count >= MESH_NODE_MAX_MAGIC_DNS_PRIMARIES ||
+                strlen(primary) >= sizeof(cfg.magic_dns_primary_storage[0])) {
+                fprintf(stderr, "Too many or too long --magic-dns-primary values\n");
+                return 1;
+            }
+            snprintf(cfg.magic_dns_primary_storage[cfg.magic_dns_primary_count],
+                     sizeof(cfg.magic_dns_primary_storage[0]), "%s", primary);
+            cfg.magic_dns_primaries[cfg.magic_dns_primary_count] =
+                cfg.magic_dns_primary_storage[cfg.magic_dns_primary_count];
+            cfg.magic_dns_primary_count++;
         } else if (strcmp(argv[i], "--stun") == 0 && i + 1 < argc) {
             if (meshctl_config_add_stun(&cfg, argv[++i]) != 0) {
                 fprintf(stderr, "Too many stun servers\n");
@@ -2508,6 +2546,8 @@ static void meshctl_print_usage(const char *argv0) {
     printf("         [--virtual-ip <ip>] [--virtual-prefix <n>] [--listen-port <port>]\n");
     printf("         [--advertise-ip <ip>] [--bootstrap <host:port>] [--stun <stun:host:port>]\n");
     printf("         [--magic-dns-domain <domain>] [--magic-dns-listen <ip:port>] [--magic-dns-file <dns.yaml>]\n");
+    printf("         [--magic-dns-role <primary|secondary>] [--magic-dns-api-listen <host:port>]\n");
+    printf("         [--magic-dns-primary <host:port>...]\n");
     printf("         [--ice-enabled <true|false>] [--ice-allow-loopback <true|false>]\n");
     printf("  %s doctor -c <mesh.yaml>\n", argv0);
     printf("  %s up -c <mesh.yaml>\n", argv0);
@@ -2517,8 +2557,11 @@ static void meshctl_print_usage(const char *argv0) {
     printf("  %s dns remove -f <dns.yaml> <name>\n", argv0);
     printf("  %s dns resolve (-f <dns.yaml> | -c <mesh.yaml> | --server <ip:port>) <name|virtual-ip>\n", argv0);
     printf("  %s dns export-resolv -c <mesh.yaml> [-o <resolv.conf>]\n", argv0);
-    printf("  %s dns status --node <magic-dns|virtual-ip>[:port] [--token <token>] [--raw]\n", argv0);
-    printf("  %s dns reload --node <magic-dns|virtual-ip>[:port] [--token <token>] [--raw]\n", argv0);
+    printf("  %s dns status (--api <host:port> | --node <host[:port]>) [--token <token>] [--raw]\n", argv0);
+    printf("  %s dns reload (--api <host:port> | --node <host[:port]>) --token <token> [--raw]\n", argv0);
+    printf("  %s dns set --api <host:port> --token <token> <name> <virtual-ip>\n", argv0);
+    printf("  %s dns delete --api <host:port> --token <token> <name>\n", argv0);
+    printf("  %s dns zone --api <host:port> --token <token>\n", argv0);
     printf("  %s rpc [--node <magic-dns|virtual-ip>[:port]] [--token <token>] [--raw]\n", argv0);
     printf("         <status|v1-status|health|dns|dns-reload|ping|task-model|v1-task-model|resolve <node-id>|shutdown>\n");
     printf("         compatibility: --addr <host:port>\n");
@@ -2529,15 +2572,117 @@ static void meshctl_print_usage(const char *argv0) {
 
 static void meshctl_dns_print_usage(void) {
     fprintf(stderr,
-            "Usage: meshctl dns <init|list|add|remove|resolve|export-resolv|status|reload> ...\n"
+            "Usage: meshctl dns <init|list|add|remove|resolve|export-resolv|status|reload|set|delete|zone> ...\n"
+            "  local zone files:\n"
             "  init          -o <dns.yaml> [--domain <domain>] [--record <name=ip>...] [--force]\n"
             "  list          (-f <dns.yaml> | -c <mesh.yaml>)\n"
             "  add           -f <dns.yaml> <name> <virtual-ip>\n"
             "  remove        -f <dns.yaml> <name>\n"
             "  resolve       (-f <dns.yaml> | -c <mesh.yaml> | --server <ip:port>) <name|virtual-ip>\n"
             "  export-resolv -c <mesh.yaml> [-o <resolv.conf>]\n"
-            "  status        --node <host[:port]> [--token <token>] [--raw]\n"
-            "  reload        --node <host[:port]> [--token <token>] [--raw]\n");
+            "  managed DNS API (magic_dns_api_listen):\n"
+            "  set           --api <host:port> --token <t> <name> <virtual-ip>   (primary)\n"
+            "  delete        --api <host:port> --token <t> <name>                (primary)\n"
+            "  zone          --api <host:port> --token <t>\n"
+            "  status        (--api <host:port> | --node <host[:port]>) [--token <t>] [--raw]\n"
+            "  reload        (--api <host:port> | --node <host[:port]>) --token <t> [--raw]\n");
+}
+
+static int meshctl_dns_load_from_node_config(const char *config_path,
+                                             mesh_dns_zone_config_t *zone);
+
+/* Managed DNS API client (meshd magic_dns_api_listen, CHttp::App). Prints the
+ * response body; returns 0 only for 2xx. */
+static int meshctl_dns_api_call(const char *api, const char *method, const char *path,
+                                const char *token, const char *body) {
+    chttp_client_config cfg;
+    chttp_client client;
+    chttp_options opts;
+    chttp_response response;
+    chttp_error err;
+    chttp_header headers[1];
+    char host[128] = {0};
+    int port = 0;
+    char uri[192];
+    int rc;
+    int result = 1;
+
+    if (!api || !mesh_node_parse_bootstrap_endpoint(api, host, sizeof(host), &port)) {
+        fprintf(stderr, "Invalid --api endpoint (host:port): %s\n", api ? api : "");
+        return 1;
+    }
+    if (!meshctl_rpc_token_is_valid(token)) {
+        fprintf(stderr, "Invalid token\n");
+        return 1;
+    }
+    memset(&client, 0, sizeof(client));
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.network.backend = meshctl_default_io_backend();
+    cfg.network.connection_capacity = 2u;
+    cfg.network.command_capacity = 16u;
+    cfg.network.request_capacity = 16u;
+    cfg.network.completion_batch_capacity = 16u;
+    cfg.network.event_capacity = 32u;
+    cfg.network.receive_buffer_bytes = 16384u;
+    cfg.network.max_send_bytes = 65536u;
+    cfg.network.connect_timeout_ms = MESHD_CTL_RPC_TIMEOUT_MS;
+    cfg.network.read_timeout_ms = MESHD_CTL_RPC_TIMEOUT_MS;
+    cfg.network.write_timeout_ms = MESHD_CTL_RPC_TIMEOUT_MS;
+    cfg.request_capacity = 2u;
+    cfg.max_start_line_bytes = 4096u;
+    cfg.max_header_count = 64u;
+    cfg.max_header_bytes = MESHD_CTL_RPC_MAX_HEADER_SIZE;
+    cfg.max_request_body_bytes = 4096u;
+    cfg.max_response_body_bytes = MESHD_CTL_RPC_MAX_RESPONSE_SIZE;
+    cfg.max_informational_responses = 4u;
+    if (chttp_client_init(&client, &cfg) != SALTS_OK) {
+        fprintf(stderr, "Failed to create DNS API HTTP client\n");
+        return 1;
+    }
+    snprintf(uri, sizeof(uri), "tcp://%s:%d", host, port);
+    headers[0].name = "X-Meshd-Token";
+    headers[0].value = token;
+    memset(&opts, 0, sizeof(opts));
+    memset(&response, 0, sizeof(response));
+    memset(&err, 0, sizeof(err));
+    opts.connection_uri = uri;
+    opts.authority = api;
+    opts.target = path;
+    opts.headers = (token && token[0]) ? headers : NULL;
+    opts.header_count = (token && token[0]) ? 1u : 0u;
+    opts.body = body;
+    opts.body_size = body ? strlen(body) : 0u;
+    opts.timeout_ms = MESHD_CTL_RPC_TIMEOUT_MS;
+    opts.protocol = CHTTP_HTTP_1_1;
+    if (strcmp(method, "PUT") == 0) {
+        rc = chttp_put(&client, &opts, &response, &err);
+    } else if (strcmp(method, "DELETE") == 0) {
+        rc = chttp_delete(&client, &opts, &response, &err);
+    } else if (strcmp(method, "POST") == 0) {
+        rc = chttp_post(&client, &opts, &response, &err);
+    } else {
+        rc = chttp_get(&client, &opts, &response, &err);
+    }
+    if (rc != SALTS_OK) {
+        fprintf(stderr, "DNS API request failed for %s: status=%d stage=%s\n", api,
+                err.status != 0 ? err.status : rc, err.stage ? err.stage : "transport");
+    } else {
+        if (response.body && response.body_size > 0u) {
+            fwrite(response.body, 1u, response.body_size, stdout);
+            if (((const char *)response.body)[response.body_size - 1u] != '\n') {
+                fputc('\n', stdout);
+            }
+        }
+        if (response.status_code >= 200u && response.status_code < 300u) {
+            result = 0;
+        } else {
+            fprintf(stderr, "DNS API %s %s -> HTTP %u\n", method, path,
+                    (unsigned)response.status_code);
+        }
+    }
+    chttp_response_destroy(&response);
+    (void)chttp_client_destroy(&client, 1000u);
+    return result;
 }
 
 static int meshctl_dns_load_from_node_config(const char *config_path,
@@ -2769,6 +2914,47 @@ static int meshctl_run_dns(int argc, char **argv) {
     }
     sub = argv[0];
 
+    if (strcmp(sub, "set") == 0 || strcmp(sub, "delete") == 0 || strcmp(sub, "zone") == 0) {
+        const char *api = NULL;
+        const char *token = NULL;
+        const char *name = NULL;
+        const char *vip = NULL;
+        char path[192];
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--api") == 0 && i + 1 < argc) {
+                api = argv[++i];
+            } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+                token = argv[++i];
+            } else if (argv[i][0] != '-' && !name) {
+                name = argv[i];
+            } else if (argv[i][0] != '-' && !vip) {
+                vip = argv[i];
+            } else {
+                fprintf(stderr, "Unknown dns %s argument: %s\n", sub, argv[i]);
+                return 1;
+            }
+        }
+        if (!api) {
+            fprintf(stderr, "dns %s requires --api <host:port>\n", sub);
+            return 1;
+        }
+        if (strcmp(sub, "zone") == 0) {
+            return meshctl_dns_api_call(api, "GET", "/v1/dns/zone", token, NULL);
+        }
+        if (!name || (strcmp(sub, "set") == 0 && !vip) || strlen(name) > 120u ||
+            strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") !=
+                strlen(name)) {
+            fprintf(stderr, "dns %s requires a valid <name>%s\n", sub,
+                    strcmp(sub, "set") == 0 ? " <virtual-ip>" : "");
+            return 1;
+        }
+        snprintf(path, sizeof(path), "/v1/dns/records/%s", name);
+        if (strcmp(sub, "set") == 0) {
+            return meshctl_dns_api_call(api, "PUT", path, token, vip);
+        }
+        return meshctl_dns_api_call(api, "DELETE", path, token, NULL);
+    }
+
     if (strcmp(sub, "init") == 0) {
         mesh_dns_zone_config_t zone;
         const char *output_path = NULL;
@@ -2808,6 +2994,7 @@ static int meshctl_run_dns(int argc, char **argv) {
             fprintf(stderr, "Refusing to overwrite existing file (pass --force): %s\n", output_path);
             return 1;
         }
+        zone.serial = 1u;
         if (mesh_dns_zone_config_save(&zone, output_path) != 0) {
             fprintf(stderr, "Failed to save MagicDNS zone file: %s\n", output_path);
             return 1;
@@ -3041,11 +3228,14 @@ static int meshctl_run_dns(int argc, char **argv) {
 
     if (strcmp(sub, "status") == 0 || strcmp(sub, "reload") == 0) {
         const char *node = MESHD_CTL_RPC_ADDR_DEFAULT;
+        const char *api = NULL;
         const char *token = NULL;
         int raw = 0;
         for (int i = 1; i < argc; i++) {
             if ((strcmp(argv[i], "--node") == 0 || strcmp(argv[i], "--addr") == 0) && i + 1 < argc) {
                 node = argv[++i];
+            } else if (strcmp(argv[i], "--api") == 0 && i + 1 < argc) {
+                api = argv[++i];
             } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
                 token = argv[++i];
             } else if (strcmp(argv[i], "--raw") == 0) {
@@ -3054,6 +3244,11 @@ static int meshctl_run_dns(int argc, char **argv) {
                 fprintf(stderr, "Unknown dns %s option: %s\n", sub, argv[i]);
                 return 1;
             }
+        }
+        if (api) {
+            return strcmp(sub, "reload") == 0
+                       ? meshctl_dns_api_call(api, "POST", "/v1/dns/reload", token, "")
+                       : meshctl_dns_api_call(api, "GET", "/v1/dns", token, NULL);
         }
         if (strcmp(sub, "reload") == 0) {
             return meshctl_rpc_send(node, "/v1/dns/reload", "POST", token, raw);

@@ -17,6 +17,10 @@ extern "C" {
 #define MESH_NODE_MAX_PEER_ALLOW_CIDRS 16
 #define MESH_NODE_MAX_PEER_ALLOW_NODE_IDS 16
 #define MESH_NODE_MAX_MAGIC_DNS_RECORDS 32
+#define MESH_NODE_MAX_MAGIC_DNS_PRIMARIES 4
+#define MESH_NODE_DNS_ROLE_PRIMARY 1
+#define MESH_NODE_DNS_ROLE_SECONDARY 2
+#define MESH_NODE_DNS_SYNC_INTERVAL_DEFAULT_MS 5000u
 #define MESH_NODE_MAX_PACKET_POLICY_RULES 32
 
 #define MESH_NODE_NETWORK_CONTROL_DEFAULT_PORT 24443
@@ -101,6 +105,12 @@ typedef struct {
     char magic_dns_domain[64];
     char magic_dns_listen[64];
     char magic_dns_file[260];
+    int magic_dns_role; /* MESH_NODE_DNS_ROLE_*; 0 = unset (primary) */
+    char magic_dns_api_listen[64];
+    char magic_dns_primary_storage[MESH_NODE_MAX_MAGIC_DNS_PRIMARIES][128];
+    const char *magic_dns_primaries[MESH_NODE_MAX_MAGIC_DNS_PRIMARIES];
+    int magic_dns_primary_count;
+    unsigned int magic_dns_sync_interval_ms;
     char magic_dns_name_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][64];
     char magic_dns_ip_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][16];
     mesh_magic_dns_record_t magic_dns_records[MESH_NODE_MAX_MAGIC_DNS_RECORDS];
@@ -127,8 +137,17 @@ int mesh_node_config_validate(const mesh_node_config_t *cfg);
 int mesh_node_config_management_enabled(const mesh_node_config_t *cfg);
 int mesh_node_config_network_control_enabled(const mesh_node_config_t *cfg);
 void mesh_node_config_print(const mesh_node_config_t *cfg);
+/*
+ * MagicDNS zone value. `records[i]` points into this object's own storage, so
+ * never copy it with plain assignment; use mesh_dns_zone_config_copy().
+ * `serial` is the monotonically increasing zone version used for sync: a
+ * secondary only adopts a zone whose serial is strictly greater than its own.
+ */
+#define MESH_DNS_ZONE_TEXT_MAX (64u + MESH_NODE_MAX_MAGIC_DNS_RECORDS * 96u + 128u)
+
 typedef struct {
     char domain[64];
+    uint64_t serial;
     char name_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][64];
     char ip_storage[MESH_NODE_MAX_MAGIC_DNS_RECORDS][16];
     mesh_magic_dns_record_t records[MESH_NODE_MAX_MAGIC_DNS_RECORDS];
@@ -136,8 +155,20 @@ typedef struct {
 } mesh_dns_zone_config_t;
 
 void mesh_dns_zone_config_init(mesh_dns_zone_config_t *zone);
+/* Deep copy that rebinds records[] to dst storage. */
+void mesh_dns_zone_config_copy(mesh_dns_zone_config_t *dst,
+                               const mesh_dns_zone_config_t *src);
+/* Content equality (domain + records in order), serial ignored. */
+int mesh_dns_zone_config_same_content(const mesh_dns_zone_config_t *a,
+                                      const mesh_dns_zone_config_t *b);
 int mesh_dns_zone_config_load(mesh_dns_zone_config_t *zone, const char *path);
 int mesh_dns_zone_config_save(const mesh_dns_zone_config_t *zone, const char *path);
+/* Parse zone YAML text of exactly `len` bytes (no NUL required). */
+int mesh_dns_zone_config_parse(mesh_dns_zone_config_t *zone,
+                               const char *text, size_t len);
+/* Format zone YAML into out (NUL-terminated). Fails if it does not fit. */
+int mesh_dns_zone_config_format(const mesh_dns_zone_config_t *zone,
+                                char *out, size_t cap, size_t *out_len);
 int mesh_dns_zone_config_validate(const mesh_dns_zone_config_t *zone);
 int mesh_dns_zone_config_set_record(mesh_dns_zone_config_t *zone,
                                     const char *name,

@@ -1,0 +1,31 @@
+{
+  "targets": {
+    "mesh_dns_service": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_config",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "chttp_app",
+          "chttp_server",
+          "chttp_client",
+          "native_io",
+          "cmeta_cmeta",
+          "cmeta_ace"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_dns_service.c"
+        ]
+      }
+    }
+  }
+}

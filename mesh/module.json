@@ -1,6 +1,7 @@
 {
   "modules": [
     "src/core",
+    "src/dns",
     "src/mgmt",
     "src/control",
     "src/product",
