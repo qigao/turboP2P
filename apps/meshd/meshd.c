@@ -18,6 +18,7 @@
 #include "mesh_pki.h"
 #include "mesh_auth.h"
 #include "mesh_netmap.h"
+#include "mesh_ws_tunnel.h"
 #include "meshd_dashboard_html.h"
 #include <json_parser.h>
 #ifdef TURBOP2P_ENABLE_FLOWMQ_IPC
@@ -478,6 +479,11 @@ typedef struct {
 static char g_local_ed25519_id_hex[65] = {0};
 static char g_local_x25519_id_hex[65] = {0};
 static mesh_netmap_registry_t *g_netmap_registry = NULL;
+static mesh_ws_server_t *g_ws_server = NULL;
+static mesh_ws_client_bridge_t *g_ws_bridges[MESH_NODE_MAX_BOOTSTRAP_PEERS];
+static size_t g_ws_bridge_count = 0u;
+static char g_ws_bridge_endpoints[MESH_NODE_MAX_BOOTSTRAP_PEERS][64];
+static const char *g_effective_bootstrap_peers[MESH_NODE_MAX_BOOTSTRAP_PEERS];
 static meshd_auth_identity_entry_t g_auth_identities[MESH_AUTH_MAX_TRUSTED_NODES];
 static uint64_t g_dns_applied_generation = 0u;
 static mesh_mgmt_agent_runtime_v1_t g_management_runtime;
@@ -4158,6 +4164,76 @@ static void meshd_netmap_stop(void) {
     g_netmap_registry = NULL;
 }
 
+static void meshd_ws_stop(void) {
+    if (g_ws_server) {
+        mesh_ws_server_destroy(g_ws_server);
+        g_ws_server = NULL;
+    }
+    for (size_t i = 0u; i < g_ws_bridge_count; i++) {
+        mesh_ws_client_bridge_destroy(g_ws_bridges[i]);
+        g_ws_bridges[i] = NULL;
+    }
+    g_ws_bridge_count = 0u;
+}
+
+static int meshd_ws_prepare_bootstraps(void) {
+    g_ws_bridge_count = 0u;
+    for (int i = 0; i < g_config.bootstrap_count && i < MESH_NODE_MAX_BOOTSTRAP_PEERS; i++) {
+        const char *bp = g_config.bootstrap_peers[i];
+        if (mesh_ws_is_url(bp)) {
+            mesh_ws_client_bridge_config_v1_t bcfg;
+            mesh_ws_client_bridge_t *bridge = NULL;
+            memset(&bcfg, 0, sizeof(bcfg));
+            bcfg.remote_url = bp;
+            bcfg.ca_file = g_config.ws_ca_file[0] ? g_config.ws_ca_file : NULL;
+            if (mesh_ws_client_bridge_create(&bcfg, &bridge) != MESH_WS_OK || !bridge) {
+                fprintf(stderr, "Failed to start WebSocket bootstrap bridge for %s\n", bp);
+                meshd_ws_stop();
+                return -1;
+            }
+            (void)mesh_ws_client_bridge_local_endpoint(
+                bridge, g_ws_bridge_endpoints[g_ws_bridge_count],
+                sizeof(g_ws_bridge_endpoints[g_ws_bridge_count]));
+            g_ws_bridges[g_ws_bridge_count] = bridge;
+            g_effective_bootstrap_peers[i] = g_ws_bridge_endpoints[g_ws_bridge_count];
+            fprintf(stdout, "WebSocket bootstrap bridge: %s -> %s\n",
+                    g_effective_bootstrap_peers[i], bp);
+            g_ws_bridge_count++;
+        } else {
+            g_effective_bootstrap_peers[i] = bp;
+        }
+    }
+    return 0;
+}
+
+static int meshd_ws_server_start(void) {
+    char host[128] = {0};
+    int port = 0;
+    mesh_ws_server_config_v1_t scfg;
+    if (g_config.ws_listen[0] == '\0') return 0;
+    if (!mesh_node_parse_bootstrap_endpoint(g_config.ws_listen, host, sizeof(host), &port)) {
+        fprintf(stderr, "Invalid ws_listen endpoint: %s\n", g_config.ws_listen);
+        return -1;
+    }
+    memset(&scfg, 0, sizeof(scfg));
+    scfg.listen_host = host;
+    scfg.listen_port = (uint16_t)port;
+    scfg.ws_path = g_config.ws_path[0] ? g_config.ws_path : "/mesh-ws";
+    scfg.target_host = "127.0.0.1";
+    scfg.target_port = (uint16_t)g_config.listen_port;
+    scfg.tls_cert_file = g_config.ws_tls_cert_file[0] ? g_config.ws_tls_cert_file : NULL;
+    scfg.tls_key_file = g_config.ws_tls_key_file[0] ? g_config.ws_tls_key_file : NULL;
+    if (mesh_ws_server_create(&scfg, &g_ws_server) != MESH_WS_OK || !g_ws_server) {
+        fprintf(stderr, "Failed to start WebSocket ingress server on %s\n", g_config.ws_listen);
+        return -1;
+    }
+    fprintf(stdout, "WebSocket P2P ingress ready: %s://%s:%u%s -> 127.0.0.1:%d\n",
+            (scfg.tls_cert_file && scfg.tls_key_file) ? "wss" : "ws",
+            host, (unsigned)mesh_ws_server_port(g_ws_server), scfg.ws_path,
+            g_config.listen_port);
+    return 0;
+}
+
 static int meshd_check_node_ed25519_auth(const char *request_text,
                                          mesh_auth_claims_v1_t *out_claims) {
     const char *line = NULL;
@@ -7299,6 +7375,31 @@ static int meshd_run(const char *config_path,
                     sizeof(g_config.magic_dns_listen) - 1);
             g_config.magic_dns_listen[sizeof(g_config.magic_dns_listen) - 1] = '\0';
         }
+        if (override_cfg->ws_listen[0] != '\0') {
+            strncpy(g_config.ws_listen, override_cfg->ws_listen,
+                    sizeof(g_config.ws_listen) - 1);
+            g_config.ws_listen[sizeof(g_config.ws_listen) - 1] = '\0';
+        }
+        if (override_cfg->ws_path[0] != '\0') {
+            strncpy(g_config.ws_path, override_cfg->ws_path,
+                    sizeof(g_config.ws_path) - 1);
+            g_config.ws_path[sizeof(g_config.ws_path) - 1] = '\0';
+        }
+        if (override_cfg->ws_tls_cert_file[0] != '\0') {
+            strncpy(g_config.ws_tls_cert_file, override_cfg->ws_tls_cert_file,
+                    sizeof(g_config.ws_tls_cert_file) - 1);
+            g_config.ws_tls_cert_file[sizeof(g_config.ws_tls_cert_file) - 1] = '\0';
+        }
+        if (override_cfg->ws_tls_key_file[0] != '\0') {
+            strncpy(g_config.ws_tls_key_file, override_cfg->ws_tls_key_file,
+                    sizeof(g_config.ws_tls_key_file) - 1);
+            g_config.ws_tls_key_file[sizeof(g_config.ws_tls_key_file) - 1] = '\0';
+        }
+        if (override_cfg->ws_ca_file[0] != '\0') {
+            strncpy(g_config.ws_ca_file, override_cfg->ws_ca_file,
+                    sizeof(g_config.ws_ca_file) - 1);
+            g_config.ws_ca_file[sizeof(g_config.ws_ca_file) - 1] = '\0';
+        }
         if (override_cfg->magic_dns_file[0] != '\0') {
             mesh_dns_zone_config_t zone;
             mesh_dns_zone_config_init(&zone);
@@ -7407,7 +7508,15 @@ static int meshd_run(const char *config_path,
     mesh_cfg.ice_stun_servers = g_config.stun_servers;
     mesh_cfg.ice_stun_count = g_config.stun_count;
     mesh_cfg.ice_allow_loopback = g_config.ice_allow_loopback;
-    mesh_cfg.bootstrap_peers = g_config.bootstrap_peers;
+    if (meshd_ws_prepare_bootstraps() != 0) {
+        mesh_mgmt_crypto_wipe(transport_private_key, sizeof(transport_private_key));
+        tunnel_destroy(g_tunnel);
+        g_tunnel = NULL;
+        meshd_free_tunnel_config(&tun_cfg);
+        tunnel_shutdown();
+        return 1;
+    }
+    mesh_cfg.bootstrap_peers = g_effective_bootstrap_peers;
     mesh_cfg.bootstrap_count = g_config.bootstrap_count;
     mesh_cfg.route_rules = g_config.route_rules;
     mesh_cfg.route_rule_count = g_config.route_rule_count;
@@ -7583,6 +7692,23 @@ static int meshd_run(const char *config_path,
     if (meshd_netmap_start() == 0) {
         meshd_sync_netmap_trust_to_mesh();
     }
+    if (meshd_ws_server_start() != 0) {
+        meshd_ws_stop();
+        meshd_netmap_stop();
+        meshd_pki_authority_stop();
+        meshd_dns_service_stop();
+        meshd_magic_dns_server_stop(&g_magic_dns_server);
+        meshd_mgmt_server_stop(&g_mgmt_server);
+        tunnel_stop(g_tunnel);
+        meshd_management_stop();
+        (void)meshd_mesh_stop();
+        meshd_mesh_destroy();
+        tunnel_destroy(g_tunnel);
+        g_tunnel = NULL;
+        meshd_free_tunnel_config(&tun_cfg);
+        tunnel_shutdown();
+        return 1;
+    }
 
     meshd_write_pid_file();
     meshd_flush_status();
@@ -7635,6 +7761,7 @@ static int meshd_run(const char *config_path,
 
     meshd_flush_status();
     meshd_remove_pid_file();
+    meshd_ws_stop();
     meshd_netmap_stop();
     meshd_pki_authority_stop();
     meshd_dns_service_stop();
@@ -7743,6 +7870,46 @@ int main(int argc, char **argv) {
             strncpy(override_cfg.magic_dns_file, argv[i + 1],
                     sizeof(override_cfg.magic_dns_file) - 1);
             override_cfg.magic_dns_file[sizeof(override_cfg.magic_dns_file) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--ws-listen") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.ws_listen, argv[i + 1],
+                    sizeof(override_cfg.ws_listen) - 1);
+            override_cfg.ws_listen[sizeof(override_cfg.ws_listen) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--ws-path") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.ws_path, argv[i + 1],
+                    sizeof(override_cfg.ws_path) - 1);
+            override_cfg.ws_path[sizeof(override_cfg.ws_path) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--ws-tls-cert") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.ws_tls_cert_file, argv[i + 1],
+                    sizeof(override_cfg.ws_tls_cert_file) - 1);
+            override_cfg.ws_tls_cert_file[sizeof(override_cfg.ws_tls_cert_file) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--ws-tls-key") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.ws_tls_key_file, argv[i + 1],
+                    sizeof(override_cfg.ws_tls_key_file) - 1);
+            override_cfg.ws_tls_key_file[sizeof(override_cfg.ws_tls_key_file) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--ws-ca-file") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.ws_ca_file, argv[i + 1],
+                    sizeof(override_cfg.ws_ca_file) - 1);
+            override_cfg.ws_ca_file[sizeof(override_cfg.ws_ca_file) - 1] = '\0';
             i++;
             continue;
         }

@@ -1,0 +1,35 @@
+{
+  "targets": {
+    "mesh_ws_tunnel": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "salts_crypto",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_ws_tunnel.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

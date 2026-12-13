@@ -2486,6 +2486,7 @@
           "mesh_pki",
           "mesh_auth",
           "mesh_netmap",
+          "mesh_ws_tunnel",
           "json_parser",
           "chttp_client",
           "native_io",
@@ -3347,6 +3348,45 @@
       "sources": {
         "files": [
           "test_mesh_tailscale_control.c"
+        ]
+      }
+    },
+    "test_mesh_ws_tunnel": {
+      "name": "test_mesh_ws_tunnel",
+      "labels": [
+        "mesh",
+        "relay",
+        "ws"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh",
+          "mesh_ws_tunnel",
+          "mesh_pki",
+          "mesh_netmap",
+          "p2p",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_ws_tunnel.c"
         ]
       }
     }

@@ -4,6 +4,7 @@
     "src/pki",
     "src/auth",
     "src/netmap",
+    "src/relay",
     "src/dns",
     "src/share",
     "src/serve",

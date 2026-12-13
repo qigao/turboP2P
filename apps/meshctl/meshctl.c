@@ -4656,7 +4656,9 @@ static int meshctl_run_enroll(int argc, char **argv) {
     }
     memset(seed, 0, sizeof(seed));
 
-    if (!advertise_ip && endpoint && endpoint[0]) {
+    if (!advertise_ip && endpoint && endpoint[0] &&
+        strncmp(endpoint, "ws://", 5u) != 0 &&
+        strncmp(endpoint, "wss://", 6u) != 0) {
         static char adv_buf[96];
         const char *colon = strchr(endpoint, ':');
         if (colon && (size_t)(colon - endpoint) < sizeof(adv_buf)) {
@@ -4751,6 +4753,62 @@ static int meshctl_run_netmap(int argc, char **argv) {
     return 0;
 }
 
+static int meshctl_run_ws(int argc, char **argv) {
+    const char *sub = NULL;
+    const char *domain = "bj.my-photo.xyz";
+    const char *ws_listen = "127.0.0.1:18444";
+    const char *ws_path = "/mesh-ws";
+    const char *control_listen = NULL;
+
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: meshctl ws nginx-snippet [--domain <host>] [--ws-listen <ip:port>] [--ws-path </path>] [--control-listen <ip:port>]\n");
+        return 1;
+    }
+    sub = argv[0];
+    if (strcmp(sub, "nginx-snippet") != 0) {
+        fprintf(stderr, "Unknown ws subcommand: %s\n", sub);
+        return 1;
+    }
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--domain") == 0 && i + 1 < argc) {
+            domain = argv[++i];
+        } else if (strcmp(argv[i], "--ws-listen") == 0 && i + 1 < argc) {
+            ws_listen = argv[++i];
+        } else if (strcmp(argv[i], "--ws-path") == 0 && i + 1 < argc) {
+            ws_path = argv[++i];
+        } else if (strcmp(argv[i], "--control-listen") == 0 && i + 1 < argc) {
+            control_listen = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown ws nginx-snippet option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+    printf("# Add inside your existing port-443 HTTPS server { server_name %s; ... } block\n"
+           "# Zero new firewall ports required: P2P Noise XX tunnels over wss://%s%s\n"
+           "location = %s {\n"
+           "    proxy_pass http://%s;\n"
+           "    proxy_http_version 1.1;\n"
+           "    proxy_set_header Upgrade $http_upgrade;\n"
+           "    proxy_set_header Connection \"upgrade\";\n"
+           "    proxy_set_header Host $host;\n"
+           "    proxy_read_timeout 3600s;\n"
+           "    proxy_send_timeout 3600s;\n"
+           "    proxy_buffering off;\n"
+           "}\n",
+           domain, domain, ws_path, ws_path, ws_listen);
+    if (control_listen && control_listen[0]) {
+        printf("\n# Optional: also expose Control Plane API over port 443\n"
+               "location /v1/ {\n"
+               "    proxy_pass http://%s;\n"
+               "    proxy_http_version 1.1;\n"
+               "    proxy_set_header Host $host;\n"
+               "}\n",
+               control_listen);
+    }
+    return 0;
+}
+
 #ifndef MESHCTL_NO_MAIN
 int main(int argc, char **argv) {
     const char *command = NULL;
@@ -4805,6 +4863,10 @@ int main(int argc, char **argv) {
 
     if (strcmp(command, "netmap") == 0) {
         return meshctl_run_netmap(argc - 2, argv + 2);
+    }
+
+    if (strcmp(command, "ws") == 0) {
+        return meshctl_run_ws(argc - 2, argv + 2);
     }
 
     if (strcmp(command, "rpc") == 0) {

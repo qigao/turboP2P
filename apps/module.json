@@ -237,6 +237,7 @@
           "mesh_pki",
           "mesh_auth",
           "mesh_netmap",
+          "mesh_ws_tunnel",
           "json_parser",
           "p2p",
           "salts_crypto",

@@ -1140,6 +1140,16 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
                     return -1;
                 }
                 cfg->ca_default_ttl_seconds = (unsigned int)ttl;
+            } else if (strcmp(key, "ws_listen") == 0) {
+                strncpy(cfg->ws_listen, value, sizeof(cfg->ws_listen) - 1);
+            } else if (strcmp(key, "ws_path") == 0) {
+                strncpy(cfg->ws_path, value, sizeof(cfg->ws_path) - 1);
+            } else if (strcmp(key, "ws_tls_cert_file") == 0) {
+                strncpy(cfg->ws_tls_cert_file, value, sizeof(cfg->ws_tls_cert_file) - 1);
+            } else if (strcmp(key, "ws_tls_key_file") == 0) {
+                strncpy(cfg->ws_tls_key_file, value, sizeof(cfg->ws_tls_key_file) - 1);
+            } else if (strcmp(key, "ws_ca_file") == 0) {
+                strncpy(cfg->ws_ca_file, value, sizeof(cfg->ws_ca_file) - 1);
             } else if (strcmp(key, "magic_dns_sync_interval_ms") == 0) {
                 uint64_t interval = 0u;
                 if (!mesh_node_parse_u64(value, &interval) || interval == 0u ||
@@ -1622,7 +1632,15 @@ int mesh_node_config_validate(const mesh_node_config_t *cfg) {
     }
 
     for (i = 0; i < cfg->bootstrap_count; i++) {
-        if (!mesh_node_parse_bootstrap_endpoint(cfg->bootstrap_peers[i], NULL, 0, NULL)) {
+        if (strncmp(cfg->bootstrap_peers[i], "ws://", 5) == 0 ||
+            strncmp(cfg->bootstrap_peers[i], "wss://", 6) == 0) {
+            const char *wp = cfg->bootstrap_peers[i] +
+                             (cfg->bootstrap_peers[i][2] == 's' ? 6 : 5);
+            if (!*wp || strpbrk(cfg->bootstrap_peers[i], " \t\r\n") != NULL) {
+                fprintf(stderr, "Invalid WebSocket bootstrap peer: %s\n", cfg->bootstrap_peers[i]);
+                return -1;
+            }
+        } else if (!mesh_node_parse_bootstrap_endpoint(cfg->bootstrap_peers[i], NULL, 0, NULL)) {
             fprintf(stderr, "Invalid bootstrap peer: %s\n", cfg->bootstrap_peers[i]);
             return -1;
         }

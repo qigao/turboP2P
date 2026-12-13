@@ -138,6 +138,11 @@ typedef struct {
     char ca_dir[260];
     char ca_common_name[128];
     unsigned int ca_default_ttl_seconds;
+    char ws_listen[128];
+    char ws_path[192];
+    char ws_tls_cert_file[260];
+    char ws_tls_key_file[260];
+    char ws_ca_file[260];
 } mesh_node_config_t;
 
 void mesh_node_config_init(mesh_node_config_t *cfg);
