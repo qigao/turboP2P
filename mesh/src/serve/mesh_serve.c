@@ -1,8 +1,12 @@
 #include "mesh_serve.h"
 
+#include "mesh_certificate_lifecycle.h"
 #include "mesh_dns_service.h"
+#include "mesh_pki.h"
 
 #include <core/clock.h>
+#include <crypto/tls_stream.h>
+#include <file/fs.h>
 #include <threads/threads.h>
 
 #include <errno.h>
@@ -11,6 +15,8 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <direct.h>
+#include <process.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef SOCKET serve_sock_t;
@@ -26,6 +32,7 @@ typedef SOCKET serve_sock_t;
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 typedef int serve_sock_t;
 #define SERVE_INVALID_SOCK (-1)
@@ -35,6 +42,7 @@ typedef int serve_sock_t;
 #endif
 
 #define SERVE_BUF_CAP 16384u
+#define SERVE_TLS_OUT_CAP 32768u
 
 typedef struct {
   int in_use;
@@ -52,6 +60,16 @@ typedef struct {
   uint8_t u2c[SERVE_BUF_CAP];
   size_t u2c_off;
   size_t u2c_len;
+  /* Optional TLS state on client-facing side */
+  crypto_tls_stream *tls;
+  int tls_handshake_done;
+  int tls_shutdown_started;
+  uint8_t tls_out[SERVE_TLS_OUT_CAP];
+  size_t tls_out_off;
+  size_t tls_out_len;
+  uint8_t tls_wr_buf[SERVE_BUF_CAP];
+  size_t tls_wr_len;
+  int tls_wr_pending;
 } serve_conn_t;
 
 struct mesh_serve_proxy {
@@ -75,6 +93,25 @@ struct mesh_serve_proxy {
   char dns_ip[32];
   int keep_dns;
   int dns_registered;
+
+  /* TLS termination & lifecycle management */
+  int tls_enabled;
+  mesh_certificate_lifecycle_v1_t cert_lifecycle;
+  crypto_tls_stream_context *tls_ctx;
+  char ca_api[128];
+  char ca_token[129];
+  char tls_common_name[128];
+  char tls_san_ip[32];
+  char tls_state_dir[SALTS_FS_MAX_PATH];
+  char tls_ca_file[SALTS_FS_MAX_PATH];
+  uint32_t tls_cert_ttl_seconds;
+  uint32_t tls_renew_before_seconds;
+  uint64_t tls_policy_generation;
+  uint64_t tls_cert_expires_at_ms;
+  uint64_t tls_last_renew_check_ms;
+  uint64_t tls_last_renew_attempt_ms;
+  uint32_t tls_cert_slot;
+  int tls_state_dir_owned;
 
   mesh_serve_stats_v1_t stats;
 };
@@ -119,8 +156,213 @@ static int resolve_ipv4_addr(const char *host, uint16_t port,
   return 0;
 }
 
+static int make_absolute_path(const char *path, char *out, size_t cap) {
+  char cwd[SALTS_FS_MAX_PATH];
+  size_t len;
+  int n;
+
+  if (!path || !path[0] || !out || cap == 0u) return -1;
+  len = strlen(path);
+  if (path[0] == '/' ||
+      (len >= 3u && path[1] == ':' && (path[2] == '/' || path[2] == '\\'))) {
+    if (len >= cap) return -1;
+    memcpy(out, path, len + 1u);
+    return 0;
+  }
+#ifdef _WIN32
+  if (!_getcwd(cwd, (int)sizeof(cwd))) return -1;
+#else
+  if (!getcwd(cwd, sizeof(cwd))) return -1;
+#endif
+  n = snprintf(out, cap, "%s/%s", cwd, path);
+  if (n < 0 || (size_t)n >= cap) return -1;
+  return 0;
+}
+
+static int write_pem_file(const char *path, const char *data, size_t len,
+                          int private_mode) {
+  FILE *fp = fopen(path, "wb");
+  if (!fp) return -1;
+  if (fwrite(data, 1u, len, fp) != len || fflush(fp) != 0) {
+    fclose(fp);
+    (void)remove(path);
+    return -1;
+  }
+  fclose(fp);
+#ifndef _WIN32
+  if (private_mode) (void)chmod(path, 0600);
+#else
+  (void)private_mode;
+#endif
+  return 0;
+}
+
+static int build_tls_context_from_files(const char *cert_file,
+                                        const char *key_file,
+                                        crypto_tls_stream_context **out_ctx) {
+  static const char *const k_alpn_protocols[] = {"http/1.1"};
+  crypto_tls_stream_server_config srv_cfg;
+  memset(&srv_cfg, 0, sizeof(srv_cfg));
+  srv_cfg.size = sizeof(srv_cfg);
+  srv_cfg.cert_file = cert_file;
+  srv_cfg.key_file = key_file;
+  srv_cfg.client_auth = CRYPTO_TLS_STREAM_CLIENT_AUTH_NONE;
+  srv_cfg.alpn_protocols = k_alpn_protocols;
+  srv_cfg.alpn_protocol_count = 1u;
+  if (crypto_tls_stream_server_context_create(&srv_cfg, out_ctx) !=
+          CRYPTO_TLS_STREAM_OK ||
+      !*out_ctx) {
+    *out_ctx = NULL;
+    return -1;
+  }
+  return 0;
+}
+
+static int apply_tls_cert_files(mesh_serve_proxy_t *p, const char *cert_file,
+                                const char *key_file, int is_reload) {
+  char abs_cert[SALTS_FS_MAX_PATH];
+  char abs_key[SALTS_FS_MAX_PATH];
+  mesh_certificate_lifecycle_config_v1_t lc_cfg;
+  crypto_tls_stream_context *new_ctx = NULL;
+  crypto_tls_stream_context *old_ctx = NULL;
+  uint64_t now_ms = mesh_pki_wall_clock_ms();
+  uint64_t next_gen;
+
+  if (make_absolute_path(cert_file, abs_cert, sizeof(abs_cert)) != 0 ||
+      make_absolute_path(key_file, abs_key, sizeof(abs_key)) != 0 ||
+      now_ms == 0u) {
+    return MESH_SERVE_INVALID_ARG;
+  }
+
+  /* Create TLS server context first (fails fast if provider rejects key/cert). */
+  if (build_tls_context_from_files(abs_cert, abs_key, &new_ctx) != 0) {
+    return MESH_SERVE_TLS;
+  }
+
+  sync_mutex_lock(&p->lock);
+  next_gen = p->tls_policy_generation + 1u;
+  memset(&lc_cfg, 0, sizeof(lc_cfg));
+  lc_cfg.ca_file = p->tls_ca_file;
+  lc_cfg.role = MESH_CERTIFICATE_ROLE_SERVER_V1;
+  lc_cfg.current.certificate_file = abs_cert;
+  lc_cfg.current.private_key_file = abs_key;
+  lc_cfg.policy_generation = next_gen;
+  lc_cfg.now_ms = now_ms;
+  lc_cfg.require_private_key_file_security = 0u;
+  lc_cfg.certificate_only = 0u;
+
+  {
+    mesh_control_result_t lc_rc =
+        is_reload ? mesh_certificate_lifecycle_reload_v1(&p->cert_lifecycle,
+                                                         &lc_cfg)
+                  : mesh_certificate_lifecycle_init_v1(&p->cert_lifecycle,
+                                                       &lc_cfg);
+    if (lc_rc != MESH_CONTROL_OK) {
+      sync_mutex_unlock(&p->lock);
+      crypto_tls_stream_context_release(new_ctx);
+      return MESH_SERVE_TLS;
+    }
+  }
+
+  old_ctx = p->tls_ctx;
+  p->tls_ctx = new_ctx;
+  p->tls_policy_generation = next_gen;
+  p->tls_cert_expires_at_ms = p->cert_lifecycle.current.expires_at_ms;
+  p->stats.tls_enabled = 1;
+  p->stats.tls_cert_serial = p->cert_lifecycle.current.serial;
+  p->stats.tls_cert_expires_at_ms = p->cert_lifecycle.current.expires_at_ms;
+  p->stats.tls_policy_generation = next_gen;
+  if (is_reload) p->stats.tls_rotations++;
+  sync_mutex_unlock(&p->lock);
+
+  if (old_ctx) crypto_tls_stream_context_release(old_ctx);
+  return MESH_SERVE_OK;
+}
+
+static int issue_and_apply_from_ca(mesh_serve_proxy_t *p, int is_reload) {
+  mesh_pki_bundle_v1_t leaf;
+  char ca_pem[MESH_PKI_PEM_MAX_BYTES];
+  size_t ca_pem_len = 0u;
+  const char *ip_sans[1];
+  size_t ip_san_count = 0u;
+  char cert_path[SALTS_FS_MAX_PATH];
+  char key_path[SALTS_FS_MAX_PATH];
+  uint32_t slot;
+  int rc;
+
+  memset(&leaf, 0, sizeof(leaf));
+  if (p->tls_san_ip[0]) {
+    ip_sans[0] = p->tls_san_ip;
+    ip_san_count = 1u;
+  }
+  rc = mesh_pki_client_issue(p->ca_api, p->ca_token, p->tls_common_name, NULL,
+                             0u, ip_san_count ? ip_sans : NULL, ip_san_count,
+                             p->tls_cert_ttl_seconds, 5000u, &leaf, ca_pem,
+                             sizeof(ca_pem), &ca_pem_len);
+  if (rc != MESH_PKI_OK) {
+    return MESH_SERVE_TLS;
+  }
+
+  if (!is_reload) {
+    snprintf(p->tls_ca_file, sizeof(p->tls_ca_file), "%s/ca.pem",
+             p->tls_state_dir);
+    if (write_pem_file(p->tls_ca_file, ca_pem, ca_pem_len, 0) != 0) {
+      mesh_pki_bundle_wipe(&leaf);
+      return MESH_SERVE_TLS;
+    }
+  }
+
+  slot = p->tls_cert_slot & 1u;
+  p->tls_cert_slot++;
+  snprintf(cert_path, sizeof(cert_path), "%s/cert-%u.pem", p->tls_state_dir,
+           (unsigned)slot);
+  snprintf(key_path, sizeof(key_path), "%s/key-%u.pem", p->tls_state_dir,
+           (unsigned)slot);
+  if (write_pem_file(cert_path, leaf.cert_pem, leaf.cert_pem_len, 0) != 0 ||
+      write_pem_file(key_path, leaf.key_pem, leaf.key_pem_len, 1) != 0) {
+    mesh_pki_bundle_wipe(&leaf);
+    return MESH_SERVE_TLS;
+  }
+  mesh_pki_bundle_wipe(&leaf);
+  return apply_tls_cert_files(p, cert_path, key_path, is_reload);
+}
+
+static int start_upstream_connect(mesh_serve_proxy_t *p, serve_conn_t *c) {
+  serve_sock_t ufd;
+  int one = 1;
+  int rc;
+
+  if (c->upstream_fd != SERVE_INVALID_SOCK) return 0;
+  ufd = socket(AF_INET, SOCK_STREAM, 0);
+  if (ufd == SERVE_INVALID_SOCK) {
+    sync_mutex_lock(&p->lock);
+    p->stats.upstream_errors++;
+    sync_mutex_unlock(&p->lock);
+    return -1;
+  }
+  (void)set_nonblocking(ufd);
+  (void)setsockopt(ufd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one,
+                   sizeof(one));
+  rc = connect(ufd, (const struct sockaddr *)&p->upstream_addr,
+               sizeof(p->upstream_addr));
+  if (rc != 0 && !sock_would_block()) {
+    serve_close_sock(ufd);
+    sync_mutex_lock(&p->lock);
+    p->stats.upstream_errors++;
+    sync_mutex_unlock(&p->lock);
+    return -1;
+  }
+  c->upstream_fd = ufd;
+  c->upstream_connecting = (rc != 0);
+  return 0;
+}
+
 static void conn_close(mesh_serve_proxy_t *p, serve_conn_t *c) {
   if (!c->in_use) return;
+  if (c->tls) {
+    crypto_tls_stream_destroy(c->tls);
+    c->tls = NULL;
+  }
   if (c->client_fd != SERVE_INVALID_SOCK) {
     serve_close_sock(c->client_fd);
     c->client_fd = SERVE_INVALID_SOCK;
@@ -135,6 +377,115 @@ static void conn_close(mesh_serve_proxy_t *p, serve_conn_t *c) {
   sync_mutex_unlock(&p->lock);
 }
 
+static void tls_pull_cipher_out(serve_conn_t *c) {
+  if (!c->tls) return;
+  if (c->tls_out_len == 0u) c->tls_out_off = 0u;
+  if (c->tls_out_off > 0u && c->tls_out_off + c->tls_out_len == SERVE_TLS_OUT_CAP) {
+    memmove(c->tls_out, c->tls_out + c->tls_out_off, c->tls_out_len);
+    c->tls_out_off = 0u;
+  }
+  while (c->tls_out_off + c->tls_out_len < SERVE_TLS_OUT_CAP) {
+    size_t space = SERVE_TLS_OUT_CAP - (c->tls_out_off + c->tls_out_len);
+    size_t got = 0u;
+    int rc = crypto_tls_stream_take_cipher(
+        c->tls, c->tls_out + c->tls_out_off + c->tls_out_len, space, &got);
+    if (rc == CRYPTO_TLS_STREAM_OK && got > 0u) {
+      c->tls_out_len += got;
+      continue;
+    }
+    break;
+  }
+}
+
+static int tls_pump_state(mesh_serve_proxy_t *p, serve_conn_t *c) {
+  if (!c->tls) return 0;
+
+  if (!c->tls_handshake_done) {
+    bool complete = false;
+    int rc = crypto_tls_stream_handshake(c->tls, &complete);
+    tls_pull_cipher_out(c);
+    if (rc != CRYPTO_TLS_STREAM_OK) {
+      sync_mutex_lock(&p->lock);
+      p->stats.tls_handshakes_failed++;
+      sync_mutex_unlock(&p->lock);
+      return -1;
+    }
+    if (complete) {
+      c->tls_handshake_done = 1;
+      sync_mutex_lock(&p->lock);
+      p->stats.tls_handshakes_ok++;
+      sync_mutex_unlock(&p->lock);
+      if (start_upstream_connect(p, c) != 0) return -1;
+    }
+    return 0;
+  }
+
+  /* 1. Resume or start pending TLS plaintext write (upstream -> client). */
+  if (!c->tls_wr_pending && c->u2c_len > 0u && !c->tls_shutdown_started) {
+    memcpy(c->tls_wr_buf, c->u2c + c->u2c_off, c->u2c_len);
+    c->tls_wr_len = c->u2c_len;
+    c->u2c_off = 0u;
+    c->u2c_len = 0u;
+    c->tls_wr_pending = 1;
+  }
+  if (c->tls_wr_pending) {
+    bool complete = false;
+    int rc = crypto_tls_stream_write(c->tls, c->tls_wr_buf, c->tls_wr_len,
+                                     &complete);
+    tls_pull_cipher_out(c);
+    if (rc != CRYPTO_TLS_STREAM_OK) return -1;
+    if (complete) {
+      c->tls_wr_pending = 0;
+      c->tls_wr_len = 0u;
+    }
+  }
+
+  /* 2. Decrypt any buffered client ciphertext into c2u. */
+  if (!c->client_eof) {
+    if (c->c2u_len == 0u) c->c2u_off = 0u;
+    if (c->c2u_off > 0u && c->c2u_off + c->c2u_len == SERVE_BUF_CAP) {
+      memmove(c->c2u, c->c2u + c->c2u_off, c->c2u_len);
+      c->c2u_off = 0u;
+    }
+    while (c->c2u_off + c->c2u_len < SERVE_BUF_CAP) {
+      size_t space = SERVE_BUF_CAP - (c->c2u_off + c->c2u_len);
+      size_t got = 0u;
+      bool peer_closed = false;
+      int rc = crypto_tls_stream_read(c->tls, c->c2u + c->c2u_off + c->c2u_len,
+                                      space, &got, &peer_closed);
+      tls_pull_cipher_out(c);
+      if (rc == CRYPTO_TLS_STREAM_EOF) {
+        c->client_eof = 1;
+        break;
+      }
+      if (rc != CRYPTO_TLS_STREAM_OK) return -1;
+      if (got > 0u) c->c2u_len += got;
+      if (peer_closed) {
+        c->client_eof = 1;
+        break;
+      }
+      if (got == 0u) break;
+    }
+  }
+
+  /* 3. Initiate TLS close_notify once upstream finished and all writes drained. */
+  if (c->upstream_eof && c->u2c_len == 0u && !c->tls_wr_pending &&
+      !c->tls_shutdown_started) {
+    bool notify_gen = false;
+    bool peer_notify = false;
+    int rc = crypto_tls_stream_shutdown(c->tls, &notify_gen, &peer_notify);
+    tls_pull_cipher_out(c);
+    if (rc == CRYPTO_TLS_STREAM_OK) {
+      c->tls_shutdown_started = 1;
+    } else if (rc != CRYPTO_TLS_STREAM_EBUSY) {
+      c->tls_shutdown_started = 1;
+    }
+  }
+
+  tls_pull_cipher_out(c);
+  return 0;
+}
+
 static void accept_new_client(mesh_serve_proxy_t *p, uint64_t now) {
   for (;;) {
     struct sockaddr_in peer;
@@ -145,9 +496,7 @@ static void accept_new_client(mesh_serve_proxy_t *p, uint64_t now) {
 #endif
     serve_sock_t cfd = accept(p->listen_fd, (struct sockaddr *)&peer, &peer_len);
     serve_conn_t *slot = NULL;
-    serve_sock_t ufd;
     int one = 1;
-    int rc;
 
     if (cfd == SERVE_INVALID_SOCK) break;
     for (uint32_t i = 0u; i < p->max_conns; i++) {
@@ -164,35 +513,47 @@ static void accept_new_client(mesh_serve_proxy_t *p, uint64_t now) {
       continue;
     }
     (void)set_nonblocking(cfd);
-    (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
-
-    ufd = socket(AF_INET, SOCK_STREAM, 0);
-    if (ufd == SERVE_INVALID_SOCK) {
-      serve_close_sock(cfd);
-      sync_mutex_lock(&p->lock);
-      p->stats.upstream_errors++;
-      sync_mutex_unlock(&p->lock);
-      continue;
-    }
-    (void)set_nonblocking(ufd);
-    (void)setsockopt(ufd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
-    rc = connect(ufd, (const struct sockaddr *)&p->upstream_addr,
-                 sizeof(p->upstream_addr));
-    if (rc != 0 && !sock_would_block()) {
-      serve_close_sock(ufd);
-      serve_close_sock(cfd);
-      sync_mutex_lock(&p->lock);
-      p->stats.upstream_errors++;
-      sync_mutex_unlock(&p->lock);
-      continue;
-    }
+    (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one,
+                     sizeof(one));
 
     memset(slot, 0, sizeof(*slot));
     slot->in_use = 1;
     slot->client_fd = cfd;
-    slot->upstream_fd = ufd;
-    slot->upstream_connecting = (rc != 0);
+    slot->upstream_fd = SERVE_INVALID_SOCK;
     slot->last_active_ms = now;
+
+    if (p->tls_enabled) {
+      crypto_tls_stream_context *ctx = NULL;
+      sync_mutex_lock(&p->lock);
+      if (p->tls_ctx) {
+        ctx = p->tls_ctx;
+        crypto_tls_stream_context_retain(ctx);
+      }
+      sync_mutex_unlock(&p->lock);
+      if (!ctx ||
+          crypto_tls_stream_create(ctx, true, NULL,
+                                   CRYPTO_TLS_STREAM_MIN_IO_BUFFER_BYTES,
+                                   &slot->tls) != CRYPTO_TLS_STREAM_OK ||
+          !slot->tls) {
+        if (ctx) crypto_tls_stream_context_release(ctx);
+        serve_close_sock(cfd);
+        slot->in_use = 0;
+        slot->client_fd = SERVE_INVALID_SOCK;
+        sync_mutex_lock(&p->lock);
+        p->stats.tls_handshakes_failed++;
+        sync_mutex_unlock(&p->lock);
+        continue;
+      }
+      crypto_tls_stream_context_release(ctx);
+    } else {
+      if (start_upstream_connect(p, slot) != 0) {
+        serve_close_sock(cfd);
+        slot->in_use = 0;
+        slot->client_fd = SERVE_INVALID_SOCK;
+        continue;
+      }
+    }
+
     sync_mutex_lock(&p->lock);
     p->stats.active_connections++;
     p->stats.total_connections++;
@@ -249,12 +610,64 @@ static int fill_buffer(serve_sock_t fd, uint8_t *buf, size_t *off, size_t *len,
   return 0;
 }
 
+static int tls_feed_from_socket(mesh_serve_proxy_t *p, serve_conn_t *c) {
+  uint8_t tmp[4096];
+  for (;;) {
+    size_t avail = crypto_tls_stream_cipher_input_capacity(c->tls);
+    int chunk;
+    int n;
+    if (avail == 0u) break;
+    chunk = (int)(avail < sizeof(tmp) ? avail : sizeof(tmp));
+    n = (int)recv(c->client_fd, (char *)tmp, chunk, 0);
+    if (n > 0) {
+      int rc = crypto_tls_stream_feed_cipher(c->tls, tmp, (size_t)n);
+      if (rc != CRYPTO_TLS_STREAM_OK) return -1;
+      if (tls_pump_state(p, c) != 0) return -1;
+      continue;
+    }
+    if (n == 0) {
+      c->client_eof = 1;
+      return 0;
+    }
+    if (sock_would_block()) return 0;
+    return -1;
+  }
+  return 0;
+}
+
+static void maybe_auto_rotate_tls(mesh_serve_proxy_t *p, uint64_t mono_now) {
+  uint64_t wall_ms;
+  uint64_t expires_ms;
+  uint64_t renew_before_ms;
+
+  if (!p->tls_enabled || !p->ca_api[0]) return;
+  if (mono_now - p->tls_last_renew_check_ms < 1000u) return;
+  p->tls_last_renew_check_ms = mono_now;
+
+  sync_mutex_lock(&p->lock);
+  expires_ms = p->tls_cert_expires_at_ms;
+  sync_mutex_unlock(&p->lock);
+
+  wall_ms = mesh_pki_wall_clock_ms();
+  if (wall_ms == 0u || expires_ms == 0u) return;
+  renew_before_ms = (uint64_t)p->tls_renew_before_seconds * 1000u;
+  if (wall_ms + renew_before_ms < expires_ms) return;
+  if (p->tls_last_renew_attempt_ms != 0u &&
+      mono_now - p->tls_last_renew_attempt_ms < 5000u) {
+    return;
+  }
+  p->tls_last_renew_attempt_ms = mono_now;
+  (void)issue_and_apply_from_ca(p, 1);
+}
+
 static void proxy_thread_main(void *arg) {
   mesh_serve_proxy_t *p = (mesh_serve_proxy_t *)arg;
 
   while (!p->stop) {
     size_t nfds = 0u;
     uint64_t now = monotonic_ms();
+
+    maybe_auto_rotate_tls(p, now);
 
     p->pfds[nfds].fd = p->listen_fd;
     p->pfds[nfds].events = POLLIN;
@@ -272,14 +685,40 @@ static void proxy_thread_main(void *arg) {
         conn_close(p, c);
         continue;
       }
-      if (!c->upstream_connecting) {
-        if (!c->client_eof && c->c2u_len < SERVE_BUF_CAP) cev |= POLLIN;
-        if (c->u2c_len > 0u) cev |= POLLOUT;
-        if (!c->upstream_eof && c->u2c_len < SERVE_BUF_CAP) uev |= POLLIN;
-        if (c->c2u_len > 0u) uev |= POLLOUT;
+
+      if (c->tls) {
+        if (tls_pump_state(p, c) != 0) {
+          conn_close(p, c);
+          continue;
+        }
+        if (!c->client_eof &&
+            crypto_tls_stream_cipher_input_capacity(c->tls) > 0u &&
+            (!c->tls_handshake_done || c->c2u_len < SERVE_BUF_CAP)) {
+          cev |= POLLIN;
+        }
+        if (c->tls_out_len > 0u) cev |= POLLOUT;
+        if (c->tls_handshake_done && c->upstream_fd != SERVE_INVALID_SOCK) {
+          if (c->upstream_connecting) {
+            uev |= POLLOUT;
+          } else {
+            if (!c->upstream_eof && c->u2c_len < SERVE_BUF_CAP &&
+                !c->tls_wr_pending) {
+              uev |= POLLIN;
+            }
+            if (c->c2u_len > 0u) uev |= POLLOUT;
+          }
+        }
       } else {
-        uev |= POLLOUT;
+        if (!c->upstream_connecting) {
+          if (!c->client_eof && c->c2u_len < SERVE_BUF_CAP) cev |= POLLIN;
+          if (c->u2c_len > 0u) cev |= POLLOUT;
+          if (!c->upstream_eof && c->u2c_len < SERVE_BUF_CAP) uev |= POLLIN;
+          if (c->c2u_len > 0u) uev |= POLLOUT;
+        } else {
+          uev |= POLLOUT;
+        }
       }
+
       if (cev) {
         p->pfds[nfds].fd = c->client_fd;
         p->pfds[nfds].events = cev;
@@ -288,7 +727,7 @@ static void proxy_thread_main(void *arg) {
         p->pfd_is_upstream[nfds] = 0;
         nfds++;
       }
-      if (uev) {
+      if (uev && c->upstream_fd != SERVE_INVALID_SOCK) {
         p->pfds[nfds].fd = c->upstream_fd;
         p->pfds[nfds].events = uev;
         p->pfds[nfds].revents = 0;
@@ -344,20 +783,40 @@ static void proxy_thread_main(void *arg) {
       }
 
       if (!is_up) {
-        if (rev & (POLLIN | POLLHUP)) {
-          if (fill_buffer(c->client_fd, c->c2u, &c->c2u_off, &c->c2u_len,
-                          &c->client_eof) != 0) {
-            broken = 1;
-          } else {
-            c->last_active_ms = now;
+        if (c->tls) {
+          if (rev & (POLLIN | POLLHUP)) {
+            if (tls_feed_from_socket(p, c) != 0) {
+              broken = 1;
+            } else {
+              c->last_active_ms = now;
+            }
           }
-        }
-        if (!broken && (rev & POLLOUT) && c->u2c_len > 0u) {
-          if (drain_buffer(c->client_fd, c->u2c, &c->u2c_off, &c->u2c_len,
-                           &p->stats.bytes_out, &p->lock) != 0) {
-            broken = 1;
-          } else {
-            c->last_active_ms = now;
+          if (!broken && (rev & POLLOUT) && c->tls_out_len > 0u) {
+            if (drain_buffer(c->client_fd, c->tls_out, &c->tls_out_off,
+                             &c->tls_out_len, &p->stats.bytes_out,
+                             &p->lock) != 0) {
+              broken = 1;
+            } else {
+              c->last_active_ms = now;
+              if (tls_pump_state(p, c) != 0) broken = 1;
+            }
+          }
+        } else {
+          if (rev & (POLLIN | POLLHUP)) {
+            if (fill_buffer(c->client_fd, c->c2u, &c->c2u_off, &c->c2u_len,
+                            &c->client_eof) != 0) {
+              broken = 1;
+            } else {
+              c->last_active_ms = now;
+            }
+          }
+          if (!broken && (rev & POLLOUT) && c->u2c_len > 0u) {
+            if (drain_buffer(c->client_fd, c->u2c, &c->u2c_off, &c->u2c_len,
+                             &p->stats.bytes_out, &p->lock) != 0) {
+              broken = 1;
+            } else {
+              c->last_active_ms = now;
+            }
           }
         }
       } else {
@@ -367,6 +826,7 @@ static void proxy_thread_main(void *arg) {
             broken = 1;
           } else {
             c->last_active_ms = now;
+            if (c->tls && tls_pump_state(p, c) != 0) broken = 1;
           }
         }
         if (!broken && (rev & POLLOUT) && c->c2u_len > 0u) {
@@ -385,13 +845,27 @@ static void proxy_thread_main(void *arg) {
       }
 
       /* Propagate half-close once buffered bytes finish draining. */
-      if (c->client_eof && c->c2u_len == 0u && !c->upstream_shut_wr) {
+      if (c->client_eof && c->c2u_len == 0u && !c->upstream_shut_wr &&
+          c->upstream_fd != SERVE_INVALID_SOCK) {
         (void)shutdown(c->upstream_fd, SERVE_SHUT_WR);
         c->upstream_shut_wr = 1;
       }
-      if (c->upstream_eof && c->u2c_len == 0u && !c->client_shut_wr) {
-        (void)shutdown(c->client_fd, SERVE_SHUT_WR);
-        c->client_shut_wr = 1;
+      if (c->tls) {
+        if (c->tls_shutdown_started && c->tls_out_len == 0u &&
+            crypto_tls_stream_cipher_output_empty(c->tls) &&
+            !c->client_shut_wr) {
+          (void)shutdown(c->client_fd, SERVE_SHUT_WR);
+          c->client_shut_wr = 1;
+        }
+        if (!c->tls_handshake_done && c->client_eof && c->tls_out_len == 0u) {
+          conn_close(p, c);
+          continue;
+        }
+      } else {
+        if (c->upstream_eof && c->u2c_len == 0u && !c->client_shut_wr) {
+          (void)shutdown(c->client_fd, SERVE_SHUT_WR);
+          c->client_shut_wr = 1;
+        }
       }
       if (c->client_shut_wr && c->upstream_shut_wr) {
         conn_close(p, c);
@@ -444,6 +918,86 @@ int mesh_serve_create(const mesh_serve_config_v1_t *config,
                         &p->upstream_addr) != 0) {
     mesh_serve_destroy(p);
     return MESH_SERVE_INVALID_ARG;
+  }
+
+  /* Configure optional TLS termination before opening listener. */
+  if (config->tls_enabled) {
+    int rc;
+    p->tls_enabled = 1;
+    if (config->ca_api && config->ca_api[0]) {
+      const char *cn = (config->tls_common_name && config->tls_common_name[0])
+                           ? config->tls_common_name
+                           : config->dns_name;
+      if (!cn || !cn[0] || !config->ca_token || !config->ca_token[0]) {
+        mesh_serve_destroy(p);
+        return MESH_SERVE_INVALID_ARG;
+      }
+      snprintf(p->ca_api, sizeof(p->ca_api), "%s", config->ca_api);
+      snprintf(p->ca_token, sizeof(p->ca_token), "%s", config->ca_token);
+      snprintf(p->tls_common_name, sizeof(p->tls_common_name), "%s", cn);
+      if (config->tls_san_ip && config->tls_san_ip[0]) {
+        snprintf(p->tls_san_ip, sizeof(p->tls_san_ip), "%s", config->tls_san_ip);
+      } else if (config->dns_ip && config->dns_ip[0]) {
+        snprintf(p->tls_san_ip, sizeof(p->tls_san_ip), "%s", config->dns_ip);
+      }
+      p->tls_cert_ttl_seconds = config->tls_cert_ttl_seconds;
+      if (config->tls_renew_before_seconds > 0u) {
+        p->tls_renew_before_seconds = config->tls_renew_before_seconds;
+      } else {
+        uint32_t ttl = config->tls_cert_ttl_seconds
+                           ? config->tls_cert_ttl_seconds
+                           : MESH_PKI_DEFAULT_LEAF_TTL_SECONDS;
+        uint32_t auto_rb = ttl / 5u;
+        p->tls_renew_before_seconds = auto_rb >= 5u ? auto_rb : 5u;
+      }
+      if (config->tls_state_dir && config->tls_state_dir[0]) {
+        if (make_absolute_path(config->tls_state_dir, p->tls_state_dir,
+                               sizeof(p->tls_state_dir)) != 0) {
+          mesh_serve_destroy(p);
+          return MESH_SERVE_INVALID_ARG;
+        }
+      } else {
+        const char *tmp = NULL;
+#ifdef _WIN32
+        tmp = getenv("TEMP");
+        if (!tmp || !tmp[0]) tmp = "C:/Windows/Temp";
+        snprintf(p->tls_state_dir, sizeof(p->tls_state_dir),
+                 "%s/mesh-serve-tls-%d-%llu", tmp, (int)_getpid(),
+                 (unsigned long long)monotonic_ms());
+#else
+        tmp = getenv("TMPDIR");
+        if (!tmp || !tmp[0]) tmp = "/tmp";
+        snprintf(p->tls_state_dir, sizeof(p->tls_state_dir),
+                 "%s/mesh-serve-tls-%ld-%llu", tmp, (long)getpid(),
+                 (unsigned long long)monotonic_ms());
+#endif
+        p->tls_state_dir_owned = 1;
+      }
+      (void)fs_mkdir(p->tls_state_dir, 0755);
+      rc = issue_and_apply_from_ca(p, 0);
+      if (rc != MESH_SERVE_OK) {
+        mesh_serve_destroy(p);
+        return rc;
+      }
+    } else {
+      if (!config->tls_cert_file || !config->tls_cert_file[0] ||
+          !config->tls_key_file || !config->tls_key_file[0] ||
+          !config->tls_ca_file || !config->tls_ca_file[0]) {
+        mesh_serve_destroy(p);
+        return MESH_SERVE_INVALID_ARG;
+      }
+      if (make_absolute_path(config->tls_ca_file, p->tls_ca_file,
+                             sizeof(p->tls_ca_file)) != 0) {
+        mesh_serve_destroy(p);
+        return MESH_SERVE_INVALID_ARG;
+      }
+      rc = apply_tls_cert_files(p, config->tls_cert_file, config->tls_key_file,
+                                0);
+      if (rc != MESH_SERVE_OK) {
+        mesh_serve_destroy(p);
+        return rc;
+      }
+    }
   }
 
   max_pfds = 1u + (size_t)max_conns * 2u;
@@ -499,6 +1053,18 @@ int mesh_serve_create(const mesh_serve_config_v1_t *config,
   return MESH_SERVE_OK;
 }
 
+int mesh_serve_reload_tls(mesh_serve_proxy_t *p, const char *cert_file,
+                          const char *key_file) {
+  if (!p || !p->tls_enabled) return MESH_SERVE_INVALID_ARG;
+  if (cert_file && cert_file[0] && key_file && key_file[0]) {
+    return apply_tls_cert_files(p, cert_file, key_file, 1);
+  }
+  if (!cert_file && !key_file && p->ca_api[0]) {
+    return issue_and_apply_from_ca(p, 1);
+  }
+  return MESH_SERVE_INVALID_ARG;
+}
+
 void mesh_serve_destroy(mesh_serve_proxy_t *p) {
   if (!p) return;
   if (p->thread_started) {
@@ -516,12 +1082,18 @@ void mesh_serve_destroy(mesh_serve_proxy_t *p) {
     serve_close_sock(p->listen_fd);
     p->listen_fd = SERVE_INVALID_SOCK;
   }
+  if (p->tls_ctx) {
+    crypto_tls_stream_context_release(p->tls_ctx);
+    p->tls_ctx = NULL;
+  }
+  mesh_certificate_lifecycle_destroy_v1(&p->cert_lifecycle);
   free(p->conns);
   free(p->pfds);
   free(p->pfd_conn_idx);
   free(p->pfd_is_upstream);
   sync_mutex_destroy(&p->lock);
   memset(p->dns_token, 0, sizeof(p->dns_token));
+  memset(p->ca_token, 0, sizeof(p->ca_token));
   free(p);
 }
 

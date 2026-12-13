@@ -1,6 +1,7 @@
 {
   "modules": [
     "src/core",
+    "src/pki",
     "src/dns",
     "src/share",
     "src/serve",

@@ -15,6 +15,8 @@
 #include "mesh_runtime_health.h"
 #include "meshd_key_file.h"
 #include "mesh_dns_service.h"
+#include "mesh_pki.h"
+#include <json_parser.h>
 #ifdef TURBOP2P_ENABLE_FLOWMQ_IPC
 #include "meshd_network_control.h"
 #include <core/error_codes.h>
@@ -437,6 +439,7 @@ static meshd_magic_dns_server_t g_magic_dns_server;
 /* Managed MagicDNS zone owner (primary/secondary). The mesh table is a
  * loop-thread copy applied from service snapshots; never mutated elsewhere. */
 static mesh_dns_service_t *g_dns_service = NULL;
+static mesh_pki_authority_t *g_pki_authority = NULL;
 static uint64_t g_dns_applied_generation = 0u;
 static mesh_mgmt_agent_runtime_v1_t g_management_runtime;
 static mesh_mgmt_peer_signer_config_v1_t g_management_signer;
@@ -1571,6 +1574,42 @@ static void meshd_classify_mgmt_task(const char *method,
 
     if (strcmp(method, "DELETE") == 0 && strcmp(path, "/v1/exit-node") == 0) {
         out_task->type = "node.exit_node.clear";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/ca/root") == 0) {
+        out_task->type = "mesh.ca.root";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/ca/status") == 0) {
+        out_task->type = "mesh.ca.status";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/ca/issue") == 0) {
+        out_task->type = "node.ca.issue";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
+        out_task->safe_to_retry = 0;
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/ca/revoke") == 0) {
+        out_task->type = "node.ca.revoke";
         out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
         out_task->impact = "mutating";
         out_task->requires_token = 1;
@@ -3565,6 +3604,21 @@ static void meshd_buf_append_json_str(char *buf, size_t cap, size_t *pos, const 
                     buf[(*pos)++] = '\\';
                     buf[(*pos)++] = (char)*p;
                 }
+            } else if (*p == '\n') {
+                if (*pos + 2u < cap) {
+                    buf[(*pos)++] = '\\';
+                    buf[(*pos)++] = 'n';
+                }
+            } else if (*p == '\r') {
+                if (*pos + 2u < cap) {
+                    buf[(*pos)++] = '\\';
+                    buf[(*pos)++] = 'r';
+                }
+            } else if (*p == '\t') {
+                if (*pos + 2u < cap) {
+                    buf[(*pos)++] = '\\';
+                    buf[(*pos)++] = 't';
+                }
             } else if (*p >= 0x20u && *p <= 0x7eu) {
                 if (*pos + 1u < cap) buf[(*pos)++] = (char)*p;
             }
@@ -3815,6 +3869,78 @@ static void meshd_dns_service_stop(void) {
     g_dns_applied_generation = 0u;
 }
 
+static int meshd_pki_authority_start(void) {
+    mesh_pki_authority_config_v1_t cfg;
+    char default_cn[128] = {0};
+    if (!g_config.ca_enabled && g_config.ca_dir[0] == '\0') {
+        return 0;
+    }
+    if (g_config.ca_dir[0] == '\0') {
+        fprintf(stderr, "ca_enabled requires ca_dir to be configured\n");
+        return -1;
+    }
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.ca_dir = g_config.ca_dir;
+    if (g_config.ca_common_name[0] != '\0') {
+        cfg.common_name = g_config.ca_common_name;
+    } else if (g_config.magic_dns_domain[0] != '\0') {
+        snprintf(default_cn, sizeof(default_cn), "TurboP2P Mesh Root CA (%s)",
+                 g_config.magic_dns_domain);
+        cfg.common_name = default_cn;
+    } else {
+        cfg.common_name = "TurboP2P Mesh Root CA";
+    }
+    cfg.default_ttl_seconds = g_config.ca_default_ttl_seconds;
+    if (mesh_pki_authority_create(&cfg, &g_pki_authority) != MESH_PKI_OK) {
+        fprintf(stderr, "Failed to initialize internal Private CA in %s\n",
+                g_config.ca_dir);
+        g_pki_authority = NULL;
+        return -1;
+    }
+    {
+        mesh_pki_authority_status_v1_t st;
+        if (mesh_pki_authority_status(g_pki_authority, &st) == MESH_PKI_OK) {
+            fprintf(stdout, "Internal Private CA ready: cn=\"%s\" sha256=%.16s... next_serial=%llu\n",
+                    st.common_name, st.ca_sha256_hex,
+                    (unsigned long long)st.next_serial);
+        }
+    }
+    return 0;
+}
+
+static void meshd_pki_authority_stop(void) {
+    mesh_pki_authority_destroy(g_pki_authority);
+    g_pki_authority = NULL;
+}
+
+static void meshd_build_ca_status_json(char *out, size_t out_cap) {
+    size_t pos = 0u;
+    mesh_pki_authority_status_v1_t st;
+    char num[160];
+
+    if (!g_pki_authority ||
+        mesh_pki_authority_status(g_pki_authority, &st) != MESH_PKI_OK) {
+        snprintf(out, out_cap, "{\"enabled\":false}");
+        return;
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "{\"enabled\":true,\"common_name\":");
+    meshd_buf_append_json_str(out, out_cap, &pos, st.common_name);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"sha256\":");
+    meshd_buf_append_json_str(out, out_cap, &pos, st.ca_sha256_hex);
+    snprintf(num, sizeof(num),
+             ",\"next_serial\":%llu,\"issued_count\":%llu,\"default_ttl_seconds\":%u,\"revoked_serials\":[",
+             (unsigned long long)st.next_serial,
+             (unsigned long long)st.issued_count,
+             (unsigned)st.default_ttl_seconds);
+    meshd_buf_append_raw(out, out_cap, &pos, num);
+    for (size_t i = 0u; i < st.revoked_serial_count; i++) {
+        snprintf(num, sizeof(num), "%s%llu", i > 0u ? "," : "",
+                 (unsigned long long)st.revoked_serials[i]);
+        meshd_buf_append_raw(out, out_cap, &pos, num);
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "]}");
+}
+
 static void meshd_build_exit_node_json(char *out, size_t out_cap) {
     size_t pos = 0u;
     int rule_count = g_mesh ? mesh_get_route_rule_count(g_mesh) : 0;
@@ -4011,6 +4137,27 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
         return meshd_send_http_response_typed(
             client_socket, 200, "OK", "text/html; charset=utf-8", page,
             body_len);
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/ca/root") == 0) {
+        if (!g_pki_authority) {
+            const char *err = "{\"error\":\"ca_disabled\",\"message\":\"internal CA is not enabled on this node\"}";
+            return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                            err, strlen(err));
+        }
+        {
+            char pem[MESH_PKI_PEM_MAX_BYTES];
+            size_t pem_len = 0u;
+            if (mesh_pki_authority_root_pem(g_pki_authority, pem, sizeof(pem),
+                                            &pem_len) != MESH_PKI_OK) {
+                const char *err = "{\"error\":\"ca_error\"}";
+                return meshd_send_http_response(client_socket, 500, "Internal Server Error",
+                                                err, strlen(err));
+            }
+            return meshd_send_http_response_typed(client_socket, 200, "OK",
+                                                  "application/x-pem-file",
+                                                  pem, pem_len);
+        }
     }
 
     if (task_model.requires_token && server->token[0] == '\0') {
@@ -4282,6 +4429,152 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
         body = task_body;
         body_len = strlen(task_body);
         return meshd_send_http_response(client_socket, status, status_text, body, body_len);
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/ca/status") == 0) {
+        char ca_json[4096] = {0};
+        meshd_build_ca_status_json(ca_json, sizeof(ca_json));
+        return meshd_send_http_response(client_socket, 200, "OK", ca_json,
+                                        strlen(ca_json));
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/ca/issue") == 0) {
+        json_value_t *doc = NULL;
+        const char *cn = NULL;
+        const char *dns_sans[MESH_PKI_MAX_DNS_SANS];
+        size_t dns_count = 0u;
+        const char *ip_sans[MESH_PKI_MAX_IP_SANS];
+        size_t ip_count = 0u;
+        int include_client_auth = 0;
+        uint32_t ttl_seconds = 0u;
+        mesh_pki_bundle_v1_t leaf;
+        char ca_pem[MESH_PKI_PEM_MAX_BYTES];
+        size_t ca_pem_len = 0u;
+
+        if (!g_pki_authority) {
+            const char *err = "{\"error\":\"ca_disabled\"}";
+            return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                            err, strlen(err));
+        }
+        if (request->body_size == 0u ||
+            !(doc = json_parse((const char *)request->body, request->body_size)) ||
+            json_type(doc) != JSON_OBJECT) {
+            if (doc) json_free(doc);
+            const char *err = "{\"error\":\"invalid_json\"}";
+            return meshd_send_http_response(client_socket, 400, "Bad Request",
+                                            err, strlen(err));
+        }
+        cn = json_get_string(doc, "common_name");
+        include_client_auth = json_get_bool(doc, "include_client_auth", false) ? 1 : 0;
+        {
+            int ttl_i = json_get_int(doc, "ttl_seconds", 0);
+            if (ttl_i > 0) ttl_seconds = (uint32_t)ttl_i;
+        }
+        {
+            json_value_t *arr = json_object_get(doc, "dns_names");
+            if (arr && json_type(arr) == JSON_ARRAY) {
+                size_t n = json_array_size(arr);
+                for (size_t i = 0u; i < n && dns_count < MESH_PKI_MAX_DNS_SANS; i++) {
+                    json_value_t *it = json_array_get(arr, i);
+                    const char *s = (it && json_type(it) == JSON_STRING) ? json_string(it) : NULL;
+                    if (s && s[0]) dns_sans[dns_count++] = s;
+                }
+            }
+            arr = json_object_get(doc, "ip_addresses");
+            if (arr && json_type(arr) == JSON_ARRAY) {
+                size_t n = json_array_size(arr);
+                for (size_t i = 0u; i < n && ip_count < MESH_PKI_MAX_IP_SANS; i++) {
+                    json_value_t *it = json_array_get(arr, i);
+                    const char *s = (it && json_type(it) == JSON_STRING) ? json_string(it) : NULL;
+                    if (s && s[0]) ip_sans[ip_count++] = s;
+                }
+            }
+        }
+        if (!cn || !cn[0]) {
+            json_free(doc);
+            const char *err = "{\"error\":\"missing_common_name\"}";
+            return meshd_send_http_response(client_socket, 422, "Unprocessable Entity",
+                                            err, strlen(err));
+        }
+        memset(&leaf, 0, sizeof(leaf));
+        if (mesh_pki_authority_issue(g_pki_authority, cn, dns_sans, dns_count,
+                                     ip_sans, ip_count, include_client_auth,
+                                     ttl_seconds, &leaf) != MESH_PKI_OK ||
+            mesh_pki_authority_root_pem(g_pki_authority, ca_pem, sizeof(ca_pem),
+                                        &ca_pem_len) != MESH_PKI_OK) {
+            json_free(doc);
+            mesh_pki_bundle_wipe(&leaf);
+            const char *err = "{\"error\":\"ca_issue_failed\"}";
+            return meshd_send_http_response(client_socket, 500, "Internal Server Error",
+                                            err, strlen(err));
+        }
+        json_free(doc);
+        {
+            size_t pos = 0u;
+            char hdr[192];
+            snprintf(hdr, sizeof(hdr),
+                     "{\"serial\":%llu,\"not_before_ms\":%llu,\"expires_at_ms\":%llu,\"sha256\":",
+                     (unsigned long long)leaf.serial,
+                     (unsigned long long)leaf.not_before_ms,
+                     (unsigned long long)leaf.expires_at_ms);
+            meshd_buf_append_raw(task_body, sizeof(task_body), &pos, hdr);
+            meshd_buf_append_json_str(task_body, sizeof(task_body), &pos, leaf.sha256_hex);
+            meshd_buf_append_raw(task_body, sizeof(task_body), &pos, ",\"certificate_pem\":");
+            meshd_buf_append_json_str(task_body, sizeof(task_body), &pos, leaf.cert_pem);
+            meshd_buf_append_raw(task_body, sizeof(task_body), &pos, ",\"private_key_pem\":");
+            meshd_buf_append_json_str(task_body, sizeof(task_body), &pos, leaf.key_pem);
+            meshd_buf_append_raw(task_body, sizeof(task_body), &pos, ",\"ca_certificate_pem\":");
+            meshd_buf_append_json_str(task_body, sizeof(task_body), &pos, ca_pem);
+            meshd_buf_append_raw(task_body, sizeof(task_body), &pos, "}");
+            mesh_pki_bundle_wipe(&leaf);
+            {
+                int send_rc = meshd_send_http_response(client_socket, 200, "OK",
+                                                       task_body, pos);
+                mesh_mgmt_crypto_wipe(task_body, pos);
+                return send_rc;
+            }
+        }
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/ca/revoke") == 0) {
+        json_value_t *doc = NULL;
+        uint64_t serial = 0u;
+        if (!g_pki_authority) {
+            const char *err = "{\"error\":\"ca_disabled\"}";
+            return meshd_send_http_response(client_socket, 503, "Service Unavailable",
+                                            err, strlen(err));
+        }
+        if (request->body_size > 0u) {
+            doc = json_parse((const char *)request->body, request->body_size);
+        }
+        if (!doc || json_type(doc) != JSON_OBJECT) {
+            if (doc) json_free(doc);
+            const char *err = "{\"error\":\"invalid_json\"}";
+            return meshd_send_http_response(client_socket, 400, "Bad Request",
+                                            err, strlen(err));
+        }
+        {
+            json_value_t *sv = json_object_get(doc, "serial");
+            if (sv && json_type(sv) == JSON_NUMBER) {
+                size_t nlen = 0u;
+                const char *ntxt = json_number_text(sv, &nlen);
+                serial = (ntxt && nlen > 0u) ? strtoull(ntxt, NULL, 10)
+                                             : (uint64_t)json_number(sv);
+            }
+        }
+        json_free(doc);
+        if (serial == 0u ||
+            mesh_pki_authority_revoke(g_pki_authority, serial) != MESH_PKI_OK) {
+            const char *err = "{\"error\":\"invalid_serial\"}";
+            return meshd_send_http_response(client_socket, 422, "Unprocessable Entity",
+                                            err, strlen(err));
+        }
+        {
+            char ca_json[4096] = {0};
+            meshd_build_ca_status_json(ca_json, sizeof(ca_json));
+            return meshd_send_http_response(client_socket, 200, "OK", ca_json,
+                                            strlen(ca_json));
+        }
     }
 
     if ((strcmp(method, "GET") == 0 && strcmp(path, "/v1/task-model") == 0)) {
@@ -5944,6 +6237,21 @@ static int meshd_run(const char *config_path,
         return 1;
     }
 
+    if (meshd_pki_authority_start() != 0) {
+        meshd_dns_service_stop();
+        meshd_magic_dns_server_stop(&g_magic_dns_server);
+        meshd_mgmt_server_stop(&g_mgmt_server);
+        tunnel_stop(g_tunnel);
+        meshd_management_stop();
+        (void)meshd_mesh_stop();
+        meshd_mesh_destroy();
+        tunnel_destroy(g_tunnel);
+        g_tunnel = NULL;
+        meshd_free_tunnel_config(&tun_cfg);
+        tunnel_shutdown();
+        return 1;
+    }
+
     meshd_write_pid_file();
     meshd_flush_status();
     last_status_ms = meshd_now_ms();
@@ -5995,6 +6303,7 @@ static int meshd_run(const char *config_path,
 
     meshd_flush_status();
     meshd_remove_pid_file();
+    meshd_pki_authority_stop();
     meshd_dns_service_stop();
     meshd_magic_dns_server_stop(&g_magic_dns_server);
     meshd_mgmt_server_stop(&g_mgmt_server);

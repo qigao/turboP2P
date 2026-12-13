@@ -2424,6 +2424,7 @@
           "mesh",
           "mesh_config",
           "mesh_runtime_health",
+          "mesh_pki",
           "meshctl_product",
           "p2p",
           "chttp_client",
@@ -2480,6 +2481,8 @@
           "meshd_network_control",
           "meshd_key_file",
           "mesh_dns_service",
+          "mesh_pki",
+          "json_parser",
           "chttp_client",
           "native_io",
           "p2p",
@@ -3227,6 +3230,44 @@
       "sources": {
         "files": [
           "test_mesh_exit.c"
+        ]
+      }
+    },
+    "test_mesh_pki_tls": {
+      "name": "test_mesh_pki_tls",
+      "labels": [
+        "mesh",
+        "pki",
+        "tls"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_pki",
+          "mesh_serve",
+          "mesh_certificate_lifecycle",
+          "salts_crypto",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_pki_tls.c"
         ]
       }
     }

@@ -134,6 +134,10 @@ typedef struct {
     char status_file[260];
     char pid_file[260];
     unsigned int status_interval_ms;
+    int ca_enabled;
+    char ca_dir[260];
+    char ca_common_name[128];
+    unsigned int ca_default_ttl_seconds;
 } mesh_node_config_t;
 
 void mesh_node_config_init(mesh_node_config_t *cfg);

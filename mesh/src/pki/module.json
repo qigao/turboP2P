@@ -1,0 +1,44 @@
+{
+  "targets": {
+    "mesh_pki": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_certificate_lifecycle",
+          "mesh_config",
+          "salts_crypto",
+          "asn1",
+          "salts"
+        ]
+      },
+      "private": {
+        "deps": [
+          "mesh_mgmt_crypto",
+          "json_parser"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_pki.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

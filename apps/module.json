@@ -183,6 +183,7 @@
           "mesh",
           "mesh_config",
           "mesh_runtime_health",
+          "mesh_pki",
           "meshctl_product",
           "p2p",
           "chttp_client",
@@ -231,6 +232,8 @@
           "meshd_network_control",
           "meshd_key_file",
           "mesh_dns_service",
+          "mesh_pki",
+          "json_parser",
           "p2p",
           "salts_crypto",
           "salts"

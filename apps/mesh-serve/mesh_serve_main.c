@@ -34,7 +34,11 @@ static void print_usage(const char *argv0) {
           "  %s --listen <host:port> --upstream <host:port>\n"
           "     [--max-conns <n>] [--idle-timeout-ms <n>]\n"
           "     [--dns-api <host:port> --dns-token <t> --dns-name <svc> --dns-ip <virtual-ip>]\n"
-          "     [--keep-dns]\n",
+          "     [--keep-dns]\n"
+          "     [--tls (--tls-cert <pem> --tls-key <pem> --tls-ca <pem> |\n"
+          "             --ca-api <host:port> --ca-token <t> --tls-cn <fqdn>\n"
+          "             [--tls-san-ip <ip>] [--tls-state-dir <dir>]\n"
+          "             [--tls-ttl <sec>] [--tls-renew-before <sec>])]\n",
           argv0);
 }
 
@@ -76,6 +80,32 @@ int main(int argc, char **argv) {
       cfg.dns_ip = argv[++i];
     } else if (strcmp(argv[i], "--keep-dns") == 0) {
       cfg.keep_dns = 1;
+    } else if (strcmp(argv[i], "--tls") == 0) {
+      cfg.tls_enabled = 1;
+    } else if (strcmp(argv[i], "--tls-cert") == 0 && i + 1 < argc) {
+      cfg.tls_enabled = 1;
+      cfg.tls_cert_file = argv[++i];
+    } else if (strcmp(argv[i], "--tls-key") == 0 && i + 1 < argc) {
+      cfg.tls_enabled = 1;
+      cfg.tls_key_file = argv[++i];
+    } else if (strcmp(argv[i], "--tls-ca") == 0 && i + 1 < argc) {
+      cfg.tls_enabled = 1;
+      cfg.tls_ca_file = argv[++i];
+    } else if (strcmp(argv[i], "--ca-api") == 0 && i + 1 < argc) {
+      cfg.tls_enabled = 1;
+      cfg.ca_api = argv[++i];
+    } else if (strcmp(argv[i], "--ca-token") == 0 && i + 1 < argc) {
+      cfg.ca_token = argv[++i];
+    } else if (strcmp(argv[i], "--tls-cn") == 0 && i + 1 < argc) {
+      cfg.tls_common_name = argv[++i];
+    } else if (strcmp(argv[i], "--tls-san-ip") == 0 && i + 1 < argc) {
+      cfg.tls_san_ip = argv[++i];
+    } else if (strcmp(argv[i], "--tls-state-dir") == 0 && i + 1 < argc) {
+      cfg.tls_state_dir = argv[++i];
+    } else if (strcmp(argv[i], "--tls-ttl") == 0 && i + 1 < argc) {
+      cfg.tls_cert_ttl_seconds = (uint32_t)strtoul(argv[++i], NULL, 10);
+    } else if (strcmp(argv[i], "--tls-renew-before") == 0 && i + 1 < argc) {
+      cfg.tls_renew_before_seconds = (uint32_t)strtoul(argv[++i], NULL, 10);
     } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
       print_usage(argv[0]);
       return 0;
@@ -105,8 +135,20 @@ int main(int argc, char **argv) {
     return 1;
   }
   (void)mesh_serve_port(proxy, &bound_port);
-  printf("mesh-serve exposing %s:%d on %s:%u\n", upstream_host, upstream_port,
-         listen_host, (unsigned)bound_port);
+  {
+    mesh_serve_stats_v1_t stats;
+    memset(&stats, 0, sizeof(stats));
+    (void)mesh_serve_stats(proxy, &stats);
+    printf("mesh-serve exposing %s:%d on %s:%u (tls=%s", upstream_host,
+           upstream_port, listen_host, (unsigned)bound_port,
+           stats.tls_enabled ? "on" : "off");
+    if (stats.tls_enabled) {
+      printf(", serial=%llu, gen=%llu",
+             (unsigned long long)stats.tls_cert_serial,
+             (unsigned long long)stats.tls_policy_generation);
+    }
+    printf(")\n");
+  }
   if (cfg.dns_name && cfg.dns_api) {
     printf("mesh-serve registered DNS %s -> %s via %s\n", cfg.dns_name,
            cfg.dns_ip, cfg.dns_api);
@@ -125,12 +167,16 @@ int main(int argc, char **argv) {
   {
     mesh_serve_stats_v1_t stats;
     if (mesh_serve_stats(proxy, &stats) == MESH_SERVE_OK) {
-      printf("mesh-serve stopping: conns=%llu rejected=%llu upstream_err=%llu in=%llu out=%llu\n",
+      printf("mesh-serve stopping: conns=%llu rejected=%llu upstream_err=%llu "
+             "in=%llu out=%llu tls_ok=%llu tls_fail=%llu tls_rot=%llu\n",
              (unsigned long long)stats.total_connections,
              (unsigned long long)stats.rejected_connections,
              (unsigned long long)stats.upstream_errors,
              (unsigned long long)stats.bytes_in,
-             (unsigned long long)stats.bytes_out);
+             (unsigned long long)stats.bytes_out,
+             (unsigned long long)stats.tls_handshakes_ok,
+             (unsigned long long)stats.tls_handshakes_failed,
+             (unsigned long long)stats.tls_rotations);
     }
   }
   mesh_serve_destroy(proxy);

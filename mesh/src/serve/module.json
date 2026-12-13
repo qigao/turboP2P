@@ -7,8 +7,11 @@
           "."
         ],
         "deps": [
+          "mesh_certificate_lifecycle",
           "mesh_config",
           "mesh_dns_service",
+          "mesh_pki",
+          "salts_crypto",
           "salts"
         ]
       },

@@ -1124,6 +1124,22 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
             } else if (strcmp(key, "magic_dns_auto_register") == 0) {
                 cfg->magic_dns_auto_register =
                     (strcmp(value, "true") == 0 || strcmp(value, "1") == 0) ? 1 : 0;
+            } else if (strcmp(key, "ca_enabled") == 0) {
+                cfg->ca_enabled =
+                    (strcmp(value, "true") == 0 || strcmp(value, "1") == 0) ? 1 : 0;
+            } else if (strcmp(key, "ca_dir") == 0) {
+                strncpy(cfg->ca_dir, value, sizeof(cfg->ca_dir) - 1);
+            } else if (strcmp(key, "ca_common_name") == 0) {
+                strncpy(cfg->ca_common_name, value, sizeof(cfg->ca_common_name) - 1);
+            } else if (strcmp(key, "ca_default_ttl_seconds") == 0) {
+                uint64_t ttl = 0u;
+                if (!mesh_node_parse_u64(value, &ttl) || ttl < 10u ||
+                    ttl > (365u * 24u * 3600u)) {
+                    fprintf(stderr, "Invalid ca_default_ttl_seconds: %s\n", value);
+                    fclose(fp);
+                    return -1;
+                }
+                cfg->ca_default_ttl_seconds = (unsigned int)ttl;
             } else if (strcmp(key, "magic_dns_sync_interval_ms") == 0) {
                 uint64_t interval = 0u;
                 if (!mesh_node_parse_u64(value, &interval) || interval == 0u ||
