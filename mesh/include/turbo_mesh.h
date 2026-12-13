@@ -572,6 +572,14 @@ CXX_C_API int mesh_get_route_rule_count(mesh_network_t *mesh);
 CXX_C_API int mesh_get_route_rule_info(mesh_network_t *mesh, int index, mesh_route_rule_info_t *info);
 
 /**
+ * Replace configured pinned route rules atomically (fail-closed on invalid input).
+ * Passing rules == NULL and rule_count == 0 clears all route rules.
+ */
+CXX_C_API int mesh_set_route_rules(mesh_network_t *mesh,
+                                   const mesh_route_rule_t *rules,
+                                   int rule_count);
+
+/**
  * Get number of configured local egress CIDRs
  */
 CXX_C_API int mesh_get_local_egress_count(mesh_network_t *mesh);

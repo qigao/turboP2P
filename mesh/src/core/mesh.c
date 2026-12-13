@@ -5303,6 +5303,44 @@ int mesh_get_route_rule_info(mesh_network_t *mesh, int index, mesh_route_rule_in
     return MESH_OK;
 }
 
+int mesh_set_route_rules(mesh_network_t *mesh,
+                         const mesh_route_rule_t *rules,
+                         int rule_count) {
+    mesh_route_rule_entry_t *next = NULL;
+
+    if (!mesh || rule_count < 0 || (rule_count > 0 && !rules)) {
+        return MESH_ERR_INVALID_ARG;
+    }
+    if (rule_count > 0) {
+        next = (mesh_route_rule_entry_t *)calloc((size_t)rule_count,
+                                                 sizeof(mesh_route_rule_entry_t));
+        if (!next) {
+            return MESH_ERR_NO_MEMORY;
+        }
+        for (int i = 0; i < rule_count; i++) {
+            const mesh_route_rule_t *src = &rules[i];
+            mesh_route_rule_entry_t *dst = &next[i];
+            if (!src->dest_cidr || !src->next_hop_virtual_ip ||
+                src->next_hop_virtual_ip[0] == '\0' ||
+                src->flags != MESH_ROUTE_RULE_PINNED ||
+                !mesh_parse_route_cidr(src->dest_cidr, &dst->network_ip,
+                                       &dst->mask, &dst->prefix_len)) {
+                free(next);
+                return MESH_ERR_INVALID_ARG;
+            }
+            strncpy(dst->dest_cidr, src->dest_cidr, sizeof(dst->dest_cidr) - 1);
+            strncpy(dst->next_hop_virtual_ip, src->next_hop_virtual_ip,
+                    sizeof(dst->next_hop_virtual_ip) - 1);
+            dst->flags = src->flags;
+        }
+    }
+
+    free(mesh->route_rules);
+    mesh->route_rules = next;
+    mesh->route_rule_count = rule_count;
+    return MESH_OK;
+}
+
 int mesh_get_local_egress_count(mesh_network_t *mesh) {
     if (!mesh) {
         return 0;

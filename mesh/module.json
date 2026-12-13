@@ -4,6 +4,7 @@
     "src/dns",
     "src/share",
     "src/serve",
+    "src/exit",
     "src/mgmt",
     "src/control",
     "src/product",

@@ -413,6 +413,35 @@
           "mesh-serve/mesh_serve_main.c"
         ]
       }
+    },
+    "mesh-exit": {
+      "kind": "executable",
+      "private": {
+        "deps": [
+          "mesh_exit",
+          "mesh_config",
+          "salts"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "mesh-exit/mesh_exit_main.c"
+        ]
+      }
     }
   }
 }

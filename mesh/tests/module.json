@@ -3193,6 +3193,42 @@
           "test_mesh_serve.c"
         ]
       }
+    },
+    "test_mesh_exit": {
+      "name": "test_mesh_exit",
+      "labels": [
+        "mesh",
+        "exit",
+        "dns"
+      ],
+      "timeout": 60,
+      "private": {
+        "deps": [
+          "mesh_exit",
+          "mesh_dns_service",
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ],
+      "sources": {
+        "files": [
+          "test_mesh_exit.c"
+        ]
+      }
     }
   }
 }

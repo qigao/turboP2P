@@ -1855,6 +1855,69 @@ static void test_magic_dns_upstream_forwarding_and_private_isolation(void) {
     meshd_close_socket(mock.fd);
 }
 
+static void test_exit_node_live_switching_preserves_subnet_routes(void) {
+    mesh_config_t mesh_cfg;
+    mesh_magic_dns_record_t records[3];
+    mesh_route_rule_t initial_rules[1];
+    mesh_route_rule_info_t info;
+    char err[128] = {0};
+    char json[1024] = {0};
+
+    memset(records, 0, sizeof(records));
+    records[0].name = "eu"; records[0].virtual_ip = "10.42.0.1";
+    records[1].name = "bj"; records[1].virtual_ip = "10.42.0.2";
+    records[2].name = "sh"; records[2].virtual_ip = "10.42.0.3";
+    initial_rules[0].dest_cidr = "198.51.100.0/24";
+    initial_rules[0].next_hop_virtual_ip = "10.42.0.3";
+    initial_rules[0].flags = MESH_ROUTE_RULE_PINNED;
+
+    mesh_node_config_init(&g_config);
+    snprintf(g_config.virtual_ip, sizeof(g_config.virtual_ip), "10.42.0.2");
+    g_config.virtual_prefix = 16;
+
+    mesh_config_init(&mesh_cfg);
+    mesh_cfg.virtual_ip = "10.42.0.2";
+    mesh_cfg.virtual_prefix = 16;
+    mesh_cfg.listen_port = 0;
+    mesh_cfg.network_id = "exit-switch-test";
+    mesh_cfg.magic_dns_domain = "my-photo.xyz";
+    mesh_cfg.magic_dns_records = records;
+    mesh_cfg.magic_dns_record_count = 3;
+    mesh_cfg.route_rules = initial_rules;
+    mesh_cfg.route_rule_count = 1;
+    g_mesh = mesh_create(&mesh_cfg);
+    check_not_null(g_mesh);
+
+    /* Reject self and out-of-network fail-closed. */
+    check_not_equal(0, meshd_apply_exit_node("bj.my-photo.xyz", err, sizeof(err)));
+    check_not_equal(0, meshd_apply_exit_node("192.0.2.1", err, sizeof(err)));
+    check_equal(1, mesh_get_route_rule_count(g_mesh));
+
+    /* Switch exit node to eu.my-photo.xyz -> preserves subnet route + adds 0.0.0.0/0 */
+    check_equal(0, meshd_apply_exit_node("eu.my-photo.xyz", err, sizeof(err)));
+    check_equal(2, mesh_get_route_rule_count(g_mesh));
+    meshd_build_exit_node_json(json, sizeof(json));
+    check_true(strstr(json, "\"active_exit_node\":\"10.42.0.1\"") != NULL);
+    check_true(strstr(json, "\"active_exit_name\":\"eu.my-photo.xyz\"") != NULL);
+    check_true(strstr(json, "198.51.100.0/24") != NULL);
+
+    /* Hot-switch to sh -> replaces 0.0.0.0/0 cleanly. */
+    check_equal(0, meshd_apply_exit_node("sh", err, sizeof(err)));
+    check_equal(2, mesh_get_route_rule_count(g_mesh));
+    meshd_build_exit_node_json(json, sizeof(json));
+    check_true(strstr(json, "\"active_exit_node\":\"10.42.0.3\"") != NULL);
+
+    /* Clear exit node -> removes 0.0.0.0/0 while keeping 198.51.100.0/24! */
+    check_equal(0, meshd_apply_exit_node(NULL, err, sizeof(err)));
+    check_equal(1, mesh_get_route_rule_count(g_mesh));
+    check_equal(MESH_OK, mesh_get_route_rule_info(g_mesh, 0, &info));
+    check_equal("198.51.100.0/24", info.dest_cidr);
+    check_equal("10.42.0.3", info.next_hop_virtual_ip);
+
+    mesh_destroy(g_mesh);
+    g_mesh = NULL;
+}
+
 static void test_magic_dns_udp_server_resolves_a_aaaa_ptr_and_errors(void) {
     mesh_config_t mesh_cfg;
     mesh_magic_dns_record_t records[2];
@@ -2303,6 +2366,10 @@ spec("meshd runtime") {
 
         it("forwards external domains non-blocking while isolating the private zone") {
             test_magic_dns_upstream_forwarding_and_private_isolation();
+        }
+
+        it("hot-switches L3 exit nodes via MagicDNS while preserving subnet routes") {
+            test_exit_node_live_switching_preserves_subnet_routes();
         }
     }
 

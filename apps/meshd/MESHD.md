@@ -736,3 +736,11 @@ Two companion apps build directly on this Mesh + MagicDNS substrate:
   local upstream (`--upstream 127.0.0.1:<port>`) onto a Mesh virtual endpoint
   (`--listen <host:port>`) with automatic MagicDNS registration on start and
   removal on graceful stop (unless `--keep-dns` is passed).
+- `mesh-exit`: single-port dual-protocol exit proxy (SOCKS5 `socks5h://` + HTTP
+  CONNECT / HTTP proxy) with optional `--auth user:pass`, default SSRF blocking
+  for loopback/cloud-metadata destinations (`--allow-private` to opt in), and
+  automatic MagicDNS lifecycle (`exit-<node>.<domain>`).
+- Dynamic L3 exit node: `GET/POST/DELETE /v1/exit-node` on `meshd` RPC and
+  `meshctl exit-node status|set|clear|export-script` hot-switch the `0.0.0.0/0`
+  pinned route rule (resolving MagicDNS names) without disturbing other subnet
+  route rules.

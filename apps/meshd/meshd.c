@@ -1551,6 +1551,33 @@ static void meshd_classify_mgmt_task(const char *method,
         return;
     }
 
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/exit-node") == 0) {
+        out_task->type = "mesh.exit_node.query";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
+        out_task->impact = "read";
+        out_task->requires_token = 0;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/v1/exit-node") == 0) {
+        out_task->type = "node.exit_node.set";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
+    if (strcmp(method, "DELETE") == 0 && strcmp(path, "/v1/exit-node") == 0) {
+        out_task->type = "node.exit_node.clear";
+        out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_NODE_CONTROL);
+        out_task->impact = "mutating";
+        out_task->requires_token = 1;
+        out_task->safe_to_retry = 1;
+        return;
+    }
+
     if (strcmp(method, "GET") == 0 && strcmp(path, "/ping") == 0) {
         out_task->type = "mesh.ping";
         out_task->layer = meshd_task_layer_name(MESHD_TASK_LAYER_MESH_DATA_PLANE);
@@ -3788,6 +3815,141 @@ static void meshd_dns_service_stop(void) {
     g_dns_applied_generation = 0u;
 }
 
+static void meshd_build_exit_node_json(char *out, size_t out_cap) {
+    size_t pos = 0u;
+    int rule_count = g_mesh ? mesh_get_route_rule_count(g_mesh) : 0;
+    int egress_count = g_mesh ? mesh_get_local_egress_count(g_mesh) : 0;
+    char active_ip[32] = {0};
+    char active_name[160] = {0};
+    int advertises_exit = 0;
+
+    for (int i = 0; i < egress_count; i++) {
+        mesh_local_egress_info_t info;
+        if (mesh_get_local_egress_info(g_mesh, i, &info) == MESH_OK &&
+            strcmp(info.cidr, "0.0.0.0/0") == 0) {
+            advertises_exit = 1;
+            break;
+        }
+    }
+    for (int i = 0; i < rule_count; i++) {
+        mesh_route_rule_info_t info;
+        if (mesh_get_route_rule_info(g_mesh, i, &info) == MESH_OK &&
+            strcmp(info.dest_cidr, "0.0.0.0/0") == 0) {
+            snprintf(active_ip, sizeof(active_ip), "%s", info.next_hop_virtual_ip);
+            break;
+        }
+    }
+    if (active_ip[0] != '\0' && g_mesh) {
+        (void)mesh_reverse_magic_dns(g_mesh, active_ip, active_name, sizeof(active_name));
+    }
+
+    meshd_buf_append_raw(out, out_cap, &pos, "{\"active_exit_node\":");
+    meshd_buf_append_json_str(out, out_cap, &pos, active_ip);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"active_exit_name\":");
+    meshd_buf_append_json_str(out, out_cap, &pos, active_name);
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"advertises_exit_node\":");
+    meshd_buf_append_raw(out, out_cap, &pos, advertises_exit ? "true" : "false");
+    meshd_buf_append_raw(out, out_cap, &pos, ",\"route_rules\":[");
+    for (int i = 0; i < rule_count; i++) {
+        mesh_route_rule_info_t info;
+        if (mesh_get_route_rule_info(g_mesh, i, &info) != MESH_OK) continue;
+        if (i > 0) meshd_buf_append_raw(out, out_cap, &pos, ",");
+        meshd_buf_append_raw(out, out_cap, &pos, "{\"dest_cidr\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, info.dest_cidr);
+        meshd_buf_append_raw(out, out_cap, &pos, ",\"next_hop\":");
+        meshd_buf_append_json_str(out, out_cap, &pos, info.next_hop_virtual_ip);
+        meshd_buf_append_raw(out, out_cap, &pos, "}");
+    }
+    meshd_buf_append_raw(out, out_cap, &pos, "]}");
+}
+
+static int meshd_apply_exit_node(const char *target, char *err, size_t err_cap) {
+    mesh_route_rule_t next_rules[MESH_NODE_MAX_ROUTE_RULES];
+    char dest_storage[MESH_NODE_MAX_ROUTE_RULES][32];
+    char hop_storage[MESH_NODE_MAX_ROUTE_RULES][16];
+    int next_count = 0;
+    int existing_count;
+    char resolved_ip[32] = {0};
+    int clearing = 0;
+
+    if (err && err_cap > 0u) err[0] = '\0';
+    if (!g_mesh) {
+        if (err && err_cap > 0u) snprintf(err, err_cap, "mesh not initialized");
+        return -1;
+    }
+    if (!target || target[0] == '\0' || strcmp(target, "none") == 0 ||
+        strcmp(target, "clear") == 0) {
+        clearing = 1;
+    } else {
+        uint32_t target_u32 = 0u;
+        uint32_t self_u32 = 0u;
+        uint32_t mask = g_config.virtual_prefix == 0u
+                            ? 0u
+                            : (0xffffffffu << (32u - g_config.virtual_prefix));
+        if (meshd_magic_dns_parse_ipv4_u32(target, &target_u32) == 0) {
+            snprintf(resolved_ip, sizeof(resolved_ip), "%s", target);
+        } else if (mesh_resolve_magic_dns(g_mesh, target, resolved_ip,
+                                          sizeof(resolved_ip)) != MESH_OK ||
+                   meshd_magic_dns_parse_ipv4_u32(resolved_ip, &target_u32) != 0) {
+            if (err && err_cap > 0u) {
+                snprintf(err, err_cap, "cannot resolve exit node '%s'", target);
+            }
+            return -1;
+        }
+        if (meshd_magic_dns_parse_ipv4_u32(g_config.virtual_ip, &self_u32) == 0) {
+            if ((target_u32 & mask) != (self_u32 & mask)) {
+                if (err && err_cap > 0u) {
+                    snprintf(err, err_cap, "exit node %s is outside mesh virtual prefix",
+                             resolved_ip);
+                }
+                return -1;
+            }
+            if (target_u32 == self_u32) {
+                if (err && err_cap > 0u) {
+                    snprintf(err, err_cap, "cannot select self (%s) as exit node",
+                             resolved_ip);
+                }
+                return -1;
+            }
+        }
+    }
+
+    existing_count = mesh_get_route_rule_count(g_mesh);
+    for (int i = 0; i < existing_count; i++) {
+        mesh_route_rule_info_t info;
+        if (mesh_get_route_rule_info(g_mesh, i, &info) != MESH_OK) continue;
+        if (strcmp(info.dest_cidr, "0.0.0.0/0") == 0) continue;
+        if (next_count >= MESH_NODE_MAX_ROUTE_RULES) {
+            if (err && err_cap > 0u) snprintf(err, err_cap, "route_rules capacity exceeded");
+            return -1;
+        }
+        snprintf(dest_storage[next_count], sizeof(dest_storage[0]), "%s", info.dest_cidr);
+        snprintf(hop_storage[next_count], sizeof(hop_storage[0]), "%s", info.next_hop_virtual_ip);
+        next_rules[next_count].dest_cidr = dest_storage[next_count];
+        next_rules[next_count].next_hop_virtual_ip = hop_storage[next_count];
+        next_rules[next_count].flags = MESH_ROUTE_RULE_PINNED;
+        next_count++;
+    }
+    if (!clearing) {
+        if (next_count >= MESH_NODE_MAX_ROUTE_RULES) {
+            if (err && err_cap > 0u) snprintf(err, err_cap, "route_rules capacity exceeded");
+            return -1;
+        }
+        snprintf(dest_storage[next_count], sizeof(dest_storage[0]), "0.0.0.0/0");
+        snprintf(hop_storage[next_count], sizeof(hop_storage[0]), "%s", resolved_ip);
+        next_rules[next_count].dest_cidr = dest_storage[next_count];
+        next_rules[next_count].next_hop_virtual_ip = hop_storage[next_count];
+        next_rules[next_count].flags = MESH_ROUTE_RULE_PINNED;
+        next_count++;
+    }
+    if (mesh_set_route_rules(g_mesh, next_count > 0 ? next_rules : NULL,
+                             next_count) != MESH_OK) {
+        if (err && err_cap > 0u) snprintf(err, err_cap, "failed to apply route rules");
+        return -1;
+    }
+    return 0;
+}
+
 static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
                                     meshd_socket_t client_socket,
                                     const meshd_mgmt_http_request_t *request) {
@@ -4075,15 +4237,62 @@ static int meshd_mgmt_handle_request(meshd_mgmt_server_t *server,
         return meshd_send_http_response(client_socket, status, status_text, body, body_len);
     }
 
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/v1/exit-node") == 0) {
+        char exit_json[2048] = {0};
+        meshd_build_exit_node_json(exit_json, sizeof(exit_json));
+        meshd_build_task_response_json(task_body, sizeof(task_body), task_id,
+                                       &task_model, 1, exit_json, NULL, NULL);
+        body = task_body;
+        body_len = strlen(task_body);
+        return meshd_send_http_response(client_socket, 200, "OK", body, body_len);
+    }
+
+    if ((strcmp(method, "POST") == 0 || strcmp(method, "DELETE") == 0) &&
+        strcmp(path, "/v1/exit-node") == 0) {
+        char target[160] = {0};
+        char exit_err[160] = {0};
+        if (strcmp(method, "POST") == 0 && request->body_size > 0u) {
+            size_t len = request->body_size < sizeof(target) - 1u
+                             ? request->body_size
+                             : sizeof(target) - 1u;
+            size_t start = 0u;
+            memcpy(target, request->body, len);
+            target[len] = '\0';
+            while (len > 0u && isspace((unsigned char)target[len - 1u])) {
+                target[--len] = '\0';
+            }
+            while (target[start] && isspace((unsigned char)target[start])) {
+                start++;
+            }
+            if (start > 0u) memmove(target, target + start, strlen(target + start) + 1u);
+        }
+        if (meshd_apply_exit_node(strcmp(method, "DELETE") == 0 ? NULL : target,
+                                  exit_err, sizeof(exit_err)) == 0) {
+            char exit_json[2048] = {0};
+            meshd_build_exit_node_json(exit_json, sizeof(exit_json));
+            meshd_build_task_response_json(task_body, sizeof(task_body), task_id,
+                                           &task_model, 1, exit_json, NULL, NULL);
+        } else {
+            meshd_build_task_response_json(task_body, sizeof(task_body), task_id,
+                                           &task_model, 0, NULL, "exit_node.invalid",
+                                           exit_err[0] ? exit_err : "invalid exit node");
+            status = 422;
+            status_text = "Unprocessable Entity";
+        }
+        body = task_body;
+        body_len = strlen(task_body);
+        return meshd_send_http_response(client_socket, status, status_text, body, body_len);
+    }
+
     if ((strcmp(method, "GET") == 0 && strcmp(path, "/v1/task-model") == 0)) {
         meshd_build_task_response_json(task_body,
                                       sizeof(task_body),
                                       task_id,
                                       &task_model,
                                       1,
-                                      "{\"data_plane\":[\"mesh.health.query\",\"mesh.status.snapshot\",\"mesh.dns.query\",\"mesh.ping\",\"mesh.task-model\",\"node.resolve\"],"
+                                      "{\"data_plane\":[\"mesh.health.query\",\"mesh.status.snapshot\",\"mesh.dns.query\",\"mesh.exit_node.query\",\"mesh.ping\",\"mesh.task-model\",\"node.resolve\"],"
                                       "\"node_execution\":[\"node.execution.submit\",\"node.execution.query\"],"
-                                      "\"node_control\":[\"node.dns.reload\",\"node.shutdown\"]}",
+                                      "\"node_control\":[\"node.dns.reload\",\"node.exit_node.set\",\"node.exit_node.clear\",\"node.shutdown\"]}",
                                       NULL,
                                       NULL);
         body = task_body;

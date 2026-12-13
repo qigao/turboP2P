@@ -1,0 +1,36 @@
+{
+  "targets": {
+    "mesh_exit": {
+      "kind": "static",
+      "public": {
+        "includeDirs": [
+          "."
+        ],
+        "deps": [
+          "mesh_config",
+          "mesh_dns_service",
+          "salts"
+        ]
+      },
+      "sources": {
+        "files": [
+          "mesh_exit.c"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": [
+              "windows"
+            ]
+          },
+          "private": {
+            "libs": [
+              "ws2_32"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
