@@ -761,6 +761,7 @@ void mesh_node_config_init(mesh_node_config_t *cfg) {
     cfg->ice_allow_loopback = 0;
     cfg->status_interval_ms = 1000;
     cfg->magic_dns_sync_interval_ms = MESH_NODE_DNS_SYNC_INTERVAL_DEFAULT_MS;
+    cfg->netmap_sync_interval_ms = 5000u;
     cfg->network_control_port = MESH_NODE_NETWORK_CONTROL_DEFAULT_PORT;
     cfg->network_control_identity_policy_generation = 1u;
     cfg->network_control_network_capacity =
@@ -1150,6 +1151,19 @@ int mesh_node_config_load(mesh_node_config_t *cfg, const char *path) {
                 strncpy(cfg->ws_tls_key_file, value, sizeof(cfg->ws_tls_key_file) - 1);
             } else if (strcmp(key, "ws_ca_file") == 0) {
                 strncpy(cfg->ws_ca_file, value, sizeof(cfg->ws_ca_file) - 1);
+            } else if (strcmp(key, "control_url") == 0) {
+                strncpy(cfg->control_url, value, sizeof(cfg->control_url) - 1);
+            } else if (strcmp(key, "netmap_cache_file") == 0) {
+                strncpy(cfg->netmap_cache_file, value, sizeof(cfg->netmap_cache_file) - 1);
+            } else if (strcmp(key, "netmap_sync_interval_ms") == 0) {
+                uint64_t interval = 0u;
+                if (!mesh_node_parse_u64(value, &interval) || interval < 250u ||
+                    interval > 3600000u) {
+                    fprintf(stderr, "Invalid netmap_sync_interval_ms: %s\n", value);
+                    fclose(fp);
+                    return -1;
+                }
+                cfg->netmap_sync_interval_ms = (unsigned int)interval;
             } else if (strcmp(key, "magic_dns_sync_interval_ms") == 0) {
                 uint64_t interval = 0u;
                 if (!mesh_node_parse_u64(value, &interval) || interval == 0u ||

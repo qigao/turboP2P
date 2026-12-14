@@ -143,6 +143,9 @@ typedef struct {
     char ws_tls_cert_file[260];
     char ws_tls_key_file[260];
     char ws_ca_file[260];
+    char control_url[192];
+    char netmap_cache_file[260];
+    unsigned int netmap_sync_interval_ms;
 } mesh_node_config_t;
 
 void mesh_node_config_init(mesh_node_config_t *cfg);

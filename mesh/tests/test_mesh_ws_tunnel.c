@@ -49,7 +49,7 @@ static size_t build_ipv4_pkt(uint8_t out[64], uint8_t src_last,
   return total;
 }
 
-static void run_mesh_over_ws(int use_tls, const char *ca_file,
+static void run_mesh_over_ws(int use_tls, int hot_dial, const char *ca_file,
                              const char *cert_file, const char *key_file,
                              const char *server_name, uint16_t port_a,
                              uint16_t port_b) {
@@ -121,7 +121,7 @@ static void run_mesh_over_ws(int use_tls, const char *ca_file,
               mesh_ws_client_bridge_local_endpoint(ws_cli, local_ep, sizeof(local_ep)));
   boot_b[0] = local_ep;
 
-  /* 4. Start Mesh Node B bootstrapping ONLY through the WS/WSS bridge */
+  /* 4. Start Mesh Node B bootstrapping (or hot-dialing) ONLY through the WS/WSS bridge */
   mesh_config_init(&cfg_b);
   cfg_b.virtual_ip = "10.42.50.2";
   cfg_b.virtual_prefix = 24u;
@@ -129,8 +129,8 @@ static void run_mesh_over_ws(int use_tls, const char *ca_file,
   cfg_b.network_id = use_tls ? "ws-tls-mesh" : "ws-plain-mesh";
   cfg_b.identity_private_key = seed_b;
   cfg_b.identity_private_key_size = sizeof(seed_b);
-  cfg_b.bootstrap_peers = boot_b;
-  cfg_b.bootstrap_count = 1;
+  cfg_b.bootstrap_peers = hot_dial ? NULL : boot_b;
+  cfg_b.bootstrap_count = hot_dial ? 0 : 1;
   cfg_b.peer_allow_node_ids = allow_b;
   cfg_b.peer_allow_node_id_count = 1;
   cfg_b.on_packet_received = on_mesh_pkt;
@@ -138,6 +138,11 @@ static void run_mesh_over_ws(int use_tls, const char *ca_file,
   mesh_b = mesh_create(&cfg_b);
   check_true(mesh_b != NULL);
   check_equal(MESH_OK, mesh_start(mesh_b));
+  if (hot_dial) {
+    /* Verify dynamic runtime hot-dialing + deduplication */
+    check_equal(MESH_OK, mesh_add_bootstrap_peer(mesh_b, local_ep));
+    check_equal(MESH_OK, mesh_add_bootstrap_peer(mesh_b, local_ep));
+  }
 
   /* 5. Poll until full Noise XX handshake + peer virtual IP exchange complete */
   {
@@ -232,7 +237,7 @@ spec("mesh websocket tunnel") {
       check_equal(MESH_WS_INVALID_ARG, mesh_ws_parse_url("wss://evil\r\n/ws", &u));
 
       /* 2. Full Noise XX mesh over plain ws:// (nginx backend mode) */
-      run_mesh_over_ws(0, NULL, NULL, NULL, NULL, 45101u, 45102u);
+      run_mesh_over_ws(0, 0, NULL, NULL, NULL, NULL, 45101u, 45102u);
 
       /* 3. Full Noise XX mesh over TLS-encrypted wss:// (direct 443 mode) */
       {
@@ -276,7 +281,7 @@ spec("mesh websocket tunnel") {
         fclose(f);
       }
 
-      run_mesh_over_ws(1, ca_file, cert_file, key_file, "relay.my-photo.xyz",
+      run_mesh_over_ws(1, 1, ca_file, cert_file, key_file, "relay.my-photo.xyz",
                        45111u, 45112u);
 
       mesh_pki_bundle_wipe(&leaf);

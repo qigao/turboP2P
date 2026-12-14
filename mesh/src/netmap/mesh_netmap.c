@@ -22,6 +22,7 @@
 
 #include <crypto/sha256.h>
 #include <crypto/symmetric.h>
+#include <crypto/tls_stream.h>
 #include <json_parser.h>
 #include <monocypher.h>
 #include <threads/threads.h>
@@ -1321,6 +1322,140 @@ typedef int nm_sock_t;
 static void nm_close_sock(nm_sock_t s) { close(s); }
 #endif
 
+static int nm_send_all_raw(nm_sock_t sock, const uint8_t *buf, size_t len) {
+  size_t off = 0u;
+  while (off < len) {
+    int n = (int)send(sock, (const char *)(buf + off), (int)(len - off), 0);
+    if (n <= 0) return -1;
+    off += (size_t)n;
+  }
+  return 0;
+}
+
+static int nm_tls_flush_cipher(nm_sock_t sock, crypto_tls_stream *tls) {
+  uint8_t out[4096];
+  for (;;) {
+    size_t got = 0u;
+    int rc = crypto_tls_stream_take_cipher(tls, out, sizeof(out), &got);
+    if (rc != CRYPTO_TLS_STREAM_OK || got == 0u) break;
+    if (nm_send_all_raw(sock, out, got) != 0) return -1;
+  }
+  return 0;
+}
+
+static int nm_tls_handshake(nm_sock_t sock, crypto_tls_stream *tls) {
+  uint8_t rx[4096];
+  for (int iter = 0; iter < 128; iter++) {
+    bool done = false;
+    int rc = crypto_tls_stream_handshake(tls, &done);
+    if (nm_tls_flush_cipher(sock, tls) != 0) return -1;
+    if (rc != CRYPTO_TLS_STREAM_OK) return -1;
+    if (done) return crypto_tls_stream_handshake_complete(tls) ? 0 : -1;
+    {
+      int n = (int)recv(sock, (char *)rx, (int)sizeof(rx), 0);
+      if (n <= 0) return -1;
+      if (crypto_tls_stream_feed_cipher(tls, rx, (size_t)n) !=
+          CRYPTO_TLS_STREAM_OK)
+        return -1;
+    }
+  }
+  return -1;
+}
+
+static int nm_tls_send_all(nm_sock_t sock, crypto_tls_stream *tls,
+                           const uint8_t *buf, size_t len) {
+  size_t off = 0u;
+  while (off < len) {
+    size_t chunk = len - off;
+    bool done = false;
+    if (chunk > 8192u) chunk = 8192u;
+    while (!done) {
+      int rc = crypto_tls_stream_write(tls, buf + off, chunk, &done);
+      if (nm_tls_flush_cipher(sock, tls) != 0) return -1;
+      if (rc != CRYPTO_TLS_STREAM_OK) return -1;
+    }
+    off += chunk;
+  }
+  return 0;
+}
+
+static size_t nm_decode_chunked_body(const char *src, size_t src_len,
+                                     char *dst, size_t dst_cap) {
+  size_t pos = 0u;
+  size_t out = 0u;
+  while (pos < src_len) {
+    size_t line_end = pos;
+    unsigned long chunk_len = 0ul;
+    char *endp = NULL;
+    char hex_buf[32];
+    size_t hlen;
+    while (line_end + 1u < src_len &&
+           !(src[line_end] == '\r' && src[line_end + 1u] == '\n'))
+      line_end++;
+    if (line_end + 1u >= src_len) break;
+    hlen = line_end - pos;
+    if (hlen == 0u || hlen >= sizeof(hex_buf)) return (size_t)-1;
+    memcpy(hex_buf, src + pos, hlen);
+    hex_buf[hlen] = '\0';
+    chunk_len = strtoul(hex_buf, &endp, 16);
+    if (endp == hex_buf) return (size_t)-1;
+    pos = line_end + 2u;
+    if (chunk_len == 0ul) break;
+    if (pos + (size_t)chunk_len > src_len) return (size_t)-1;
+    if (out + (size_t)chunk_len >= dst_cap) return (size_t)-1;
+    memcpy(dst + out, src + pos, (size_t)chunk_len);
+    out += (size_t)chunk_len;
+    pos += (size_t)chunk_len;
+    if (pos + 2u <= src_len && src[pos] == '\r' && src[pos + 1u] == '\n')
+      pos += 2u;
+  }
+  if (out < dst_cap) dst[out] = '\0';
+  return out;
+}
+
+static int nm_parse_http_endpoint(const char *api_endpoint, int *out_use_tls,
+                                  char *out_host, size_t host_cap,
+                                  int *out_port) {
+  const char *p = api_endpoint;
+  const char *slash = NULL;
+  const char *colon = NULL;
+  size_t len = 0u;
+  int use_tls = 0;
+  int default_port = 80;
+  if (!api_endpoint || !out_use_tls || !out_host || !out_port) return 0;
+  if (strncmp(p, "https://", 8u) == 0) {
+    use_tls = 1;
+    default_port = 443;
+    p += 8u;
+  } else if (strncmp(p, "http://", 7u) == 0) {
+    use_tls = 0;
+    default_port = 80;
+    p += 7u;
+  } else {
+    *out_use_tls = 0;
+    return mesh_node_parse_bootstrap_endpoint(api_endpoint, out_host, host_cap,
+                                              out_port);
+  }
+  slash = strchr(p, '/');
+  len = slash ? (size_t)(slash - p) : strlen(p);
+  if (len == 0u || len >= host_cap) return 0;
+  colon = memchr(p, ':', len);
+  if (colon) {
+    size_t hlen = (size_t)(colon - p);
+    int port = atoi(colon + 1);
+    if (hlen == 0u || hlen >= host_cap || port <= 0 || port > 65535) return 0;
+    memcpy(out_host, p, hlen);
+    out_host[hlen] = '\0';
+    *out_port = port;
+  } else {
+    memcpy(out_host, p, len);
+    out_host[len] = '\0';
+    *out_port = default_port;
+  }
+  *out_use_tls = use_tls;
+  return 1;
+}
+
 static int nm_http_call(const char *method, const char *api_endpoint,
                         const char *path, const char *admin_token,
                         const char *node_ed25519_token, const char *body,
@@ -1328,9 +1463,13 @@ static int nm_http_call(const char *method, const char *api_endpoint,
                         char *out_body, size_t out_cap, size_t *out_len) {
   char host[128] = {0};
   int port = 0;
+  int use_tls = 0;
   struct addrinfo hints;
   struct addrinfo *res = NULL;
   nm_sock_t sock = NM_INVALID_SOCK;
+  crypto_tls_stream_context *tls_ctx = NULL;
+  crypto_tls_stream *tls = NULL;
+  char host_hdr[160];
   char hdr[2048];
   int hlen;
   char *raw = NULL;
@@ -1343,9 +1482,8 @@ static int nm_http_call(const char *method, const char *api_endpoint,
   if (!method || !api_endpoint || !path || !out_status || !out_body ||
       out_cap == 0u)
     return MESH_NETMAP_INVALID_ARG;
-  if (strncmp(api_endpoint, "http://", 7u) == 0) api_endpoint += 7u;
-  if (!mesh_node_parse_bootstrap_endpoint(api_endpoint, host, sizeof(host),
-                                          &port))
+  if (!nm_parse_http_endpoint(api_endpoint, &use_tls, host, sizeof(host),
+                              &port))
     return MESH_NETMAP_INVALID_ARG;
   if (timeout_ms == 0u) timeout_ms = 5000u;
 
@@ -1385,13 +1523,41 @@ static int nm_http_call(const char *method, const char *api_endpoint,
   }
   freeaddrinfo(res);
 
+  if (use_tls) {
+    static const char *const alpn_list[1] = {"http/1.1"};
+    crypto_tls_stream_client_config tcfg;
+    memset(&tcfg, 0, sizeof(tcfg));
+    tcfg.size = sizeof(tcfg);
+    tcfg.server_name = host;
+    tcfg.alpn_protocols = alpn_list;
+    tcfg.alpn_protocol_count = 1u;
+    if (crypto_tls_stream_client_context_create(&tcfg, &tls_ctx) !=
+            CRYPTO_TLS_STREAM_OK ||
+        !tls_ctx ||
+        crypto_tls_stream_create(tls_ctx, false, host,
+                                 CRYPTO_TLS_STREAM_MIN_IO_BUFFER_BYTES, &tls) !=
+            CRYPTO_TLS_STREAM_OK ||
+        !tls || nm_tls_handshake(sock, tls) != 0) {
+      if (tls) crypto_tls_stream_destroy(tls);
+      if (tls_ctx) crypto_tls_stream_context_release(tls_ctx);
+      nm_close_sock(sock);
+      return MESH_NETMAP_UNAVAILABLE;
+    }
+  }
+
+  if ((use_tls && port == 443) || (!use_tls && port == 80)) {
+    snprintf(host_hdr, sizeof(host_hdr), "%s", host);
+  } else {
+    snprintf(host_hdr, sizeof(host_hdr), "%s:%d", host, port);
+  }
+
   hlen = snprintf(
       hdr, sizeof(hdr),
-      "%s %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n"
+      "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
       "%s%s%s"
       "%s%s%s"
       "%s",
-      method, path, host, port,
+      method, path, host_hdr,
       (admin_token && admin_token[0]) ? "X-Meshd-Token: " : "",
       (admin_token && admin_token[0]) ? admin_token : "",
       (admin_token && admin_token[0]) ? "\r\n" : "",
@@ -1402,6 +1568,8 @@ static int nm_http_call(const char *method, const char *api_endpoint,
       (node_ed25519_token && node_ed25519_token[0]) ? "\r\n" : "",
       (body && body_len > 0u) ? "Content-Type: application/json\r\n" : "");
   if (hlen <= 0 || (size_t)hlen >= sizeof(hdr) - 64u) {
+    if (tls) crypto_tls_stream_destroy(tls);
+    if (tls_ctx) crypto_tls_stream_context_release(tls_ctx);
     nm_close_sock(sock);
     return MESH_NETMAP_INVALID_ARG;
   }
@@ -1411,31 +1579,93 @@ static int nm_http_call(const char *method, const char *api_endpoint,
   } else {
     hlen += snprintf(hdr + hlen, sizeof(hdr) - (size_t)hlen, "\r\n");
   }
-  if (send(sock, hdr, hlen, 0) != hlen) {
-    nm_close_sock(sock);
-    return MESH_NETMAP_UNAVAILABLE;
-  }
-  if (body && body_len > 0u &&
-      send(sock, body, (int)body_len, 0) != (int)body_len) {
-    nm_close_sock(sock);
-    return MESH_NETMAP_UNAVAILABLE;
+  if (use_tls) {
+    if (nm_tls_send_all(sock, tls, (const uint8_t *)hdr, (size_t)hlen) != 0 ||
+        (body && body_len > 0u &&
+         nm_tls_send_all(sock, tls, (const uint8_t *)body, body_len) != 0)) {
+      crypto_tls_stream_destroy(tls);
+      crypto_tls_stream_context_release(tls_ctx);
+      nm_close_sock(sock);
+      return MESH_NETMAP_UNAVAILABLE;
+    }
+  } else {
+    if (nm_send_all_raw(sock, (const uint8_t *)hdr, (size_t)hlen) != 0 ||
+        (body && body_len > 0u &&
+         nm_send_all_raw(sock, (const uint8_t *)body, body_len) != 0)) {
+      nm_close_sock(sock);
+      return MESH_NETMAP_UNAVAILABLE;
+    }
   }
 
   raw = (char *)malloc(raw_cap);
   if (!raw) {
+    if (tls) crypto_tls_stream_destroy(tls);
+    if (tls_ctx) crypto_tls_stream_context_release(tls_ctx);
     nm_close_sock(sock);
     return MESH_NETMAP_UNAVAILABLE;
   }
-  while (raw_len + 1u < raw_cap) {
-    int n = (int)recv(sock, raw + raw_len, (int)(raw_cap - 1u - raw_len), 0);
-    if (n <= 0) break;
-    raw_len += (size_t)n;
+  if (use_tls) {
+    uint8_t cipher_rx[4096];
+    int done = 0;
+    while (!done && raw_len + 1u < raw_cap) {
+      size_t got = 0u;
+      bool peer_closed = false;
+      int trc = crypto_tls_stream_read(tls, (uint8_t *)(raw + raw_len),
+                                       raw_cap - 1u - raw_len, &got,
+                                       &peer_closed);
+      (void)nm_tls_flush_cipher(sock, tls);
+      if (trc == CRYPTO_TLS_STREAM_OK && got > 0u) {
+        raw_len += got;
+        continue;
+      }
+      if (peer_closed || trc == CRYPTO_TLS_STREAM_EOF) break;
+      if (trc == CRYPTO_TLS_STREAM_EBUSY || trc == CRYPTO_TLS_STREAM_OK) {
+        int n = (int)recv(sock, (char *)cipher_rx, (int)sizeof(cipher_rx), 0);
+        if (n <= 0) {
+          done = 1;
+          break;
+        }
+        if (crypto_tls_stream_feed_cipher(tls, cipher_rx, (size_t)n) !=
+            CRYPTO_TLS_STREAM_OK)
+          break;
+      } else {
+        break;
+      }
+    }
+  } else {
+    while (raw_len + 1u < raw_cap) {
+      int n = (int)recv(sock, raw + raw_len, (int)(raw_cap - 1u - raw_len), 0);
+      if (n <= 0) break;
+      raw_len += (size_t)n;
+    }
   }
   raw[raw_len] = '\0';
   if (sscanf(raw, "HTTP/%*d.%*d %d", &status) == 1 &&
       (body_start = strstr(raw, "\r\n\r\n")) != NULL) {
+    size_t hdr_len = (size_t)(body_start - raw);
     size_t blen = raw_len - (size_t)((body_start + 4u) - raw);
-    if (blen < out_cap) {
+    int is_chunked = 0;
+    for (size_t i = 0u; i + 7u <= hdr_len; i++) {
+      if ((raw[i] == 'c' || raw[i] == 'C') &&
+          (raw[i + 1u] == 'h' || raw[i + 1u] == 'H') &&
+          (raw[i + 2u] == 'u' || raw[i + 2u] == 'U') &&
+          (raw[i + 3u] == 'n' || raw[i + 3u] == 'N') &&
+          (raw[i + 4u] == 'k' || raw[i + 4u] == 'K') &&
+          (raw[i + 5u] == 'e' || raw[i + 5u] == 'E') &&
+          (raw[i + 6u] == 'd' || raw[i + 6u] == 'D')) {
+        is_chunked = 1;
+        break;
+      }
+    }
+    if (is_chunked) {
+      size_t dlen = nm_decode_chunked_body(body_start + 4u, blen, out_body,
+                                           out_cap);
+      if (dlen != (size_t)-1) {
+        *out_status = status;
+        if (out_len) *out_len = dlen;
+        rc = MESH_NETMAP_OK;
+      }
+    } else if (blen < out_cap) {
       memcpy(out_body, body_start + 4u, blen);
       out_body[blen] = '\0';
       *out_status = status;
@@ -1444,6 +1674,8 @@ static int nm_http_call(const char *method, const char *api_endpoint,
     }
   }
   free(raw);
+  if (tls) crypto_tls_stream_destroy(tls);
+  if (tls_ctx) crypto_tls_stream_context_release(tls_ctx);
   nm_close_sock(sock);
   return rc;
 }

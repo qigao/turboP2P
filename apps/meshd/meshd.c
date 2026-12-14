@@ -5,6 +5,7 @@
 #include <core/error_codes.h>
 #include <core/platform.h>
 #include <core/tlog.h>
+#include <threads/threads.h>
 #include "mesh_mgmt_agent_runtime.h"
 #include "mesh_mgmt_crypto.h"
 #include "mesh_mgmt_execution_rpc_control.h"
@@ -476,14 +477,37 @@ typedef struct {
     uint64_t updated_at_ms;
 } meshd_auth_identity_entry_t;
 
+#define MESHD_MAX_WS_BRIDGES 64u
+
 static char g_local_ed25519_id_hex[65] = {0};
 static char g_local_x25519_id_hex[65] = {0};
+static uint8_t g_local_identity_seed[32] = {0};
+static int g_local_identity_seed_valid = 0;
 static mesh_netmap_registry_t *g_netmap_registry = NULL;
 static mesh_ws_server_t *g_ws_server = NULL;
-static mesh_ws_client_bridge_t *g_ws_bridges[MESH_NODE_MAX_BOOTSTRAP_PEERS];
+static mesh_ws_client_bridge_t *g_ws_bridges[MESHD_MAX_WS_BRIDGES];
 static size_t g_ws_bridge_count = 0u;
-static char g_ws_bridge_endpoints[MESH_NODE_MAX_BOOTSTRAP_PEERS][64];
+static char g_ws_bridge_endpoints[MESHD_MAX_WS_BRIDGES][64];
+static char g_ws_bridge_remote_urls[MESHD_MAX_WS_BRIDGES][192];
 static const char *g_effective_bootstrap_peers[MESH_NODE_MAX_BOOTSTRAP_PEERS];
+
+typedef struct {
+    int initialized;
+    int running;
+    volatile int stop;
+    thrd_t thread;
+    int thread_started;
+    sync_mutex_t lock;
+    int has_pending;
+    mesh_netmap_snapshot_v1_t *pending_snap;
+    mesh_netmap_snapshot_v1_t *apply_snap;
+    uint64_t applied_generation;
+    uint64_t sync_ok;
+    uint64_t sync_errors;
+    uint64_t hot_dialed_peers;
+} meshd_netmap_sync_state_t;
+
+static meshd_netmap_sync_state_t g_netmap_sync;
 static meshd_auth_identity_entry_t g_auth_identities[MESH_AUTH_MAX_TRUSTED_NODES];
 static uint64_t g_dns_applied_generation = 0u;
 static mesh_mgmt_agent_runtime_v1_t g_management_runtime;
@@ -4172,8 +4196,51 @@ static void meshd_ws_stop(void) {
     for (size_t i = 0u; i < g_ws_bridge_count; i++) {
         mesh_ws_client_bridge_destroy(g_ws_bridges[i]);
         g_ws_bridges[i] = NULL;
+        g_ws_bridge_endpoints[i][0] = '\0';
+        g_ws_bridge_remote_urls[i][0] = '\0';
     }
     g_ws_bridge_count = 0u;
+}
+
+/* Returns: 0 if newly created, 1 if already bridged, -1 on error. */
+static int meshd_ws_bridge_find_or_add(const char *remote_url,
+                                       size_t *out_idx,
+                                       char *out_local_ep,
+                                       size_t out_cap) {
+    mesh_ws_client_bridge_config_v1_t bcfg;
+    mesh_ws_client_bridge_t *bridge = NULL;
+    if (!remote_url || !remote_url[0]) return -1;
+    for (size_t i = 0u; i < g_ws_bridge_count; i++) {
+        if (strcmp(g_ws_bridge_remote_urls[i], remote_url) == 0) {
+            if (out_idx) *out_idx = i;
+            if (out_local_ep && out_cap > 0u) {
+                snprintf(out_local_ep, out_cap, "%s", g_ws_bridge_endpoints[i]);
+            }
+            return 1;
+        }
+    }
+    if (g_ws_bridge_count >= MESHD_MAX_WS_BRIDGES) {
+        return -1;
+    }
+    memset(&bcfg, 0, sizeof(bcfg));
+    bcfg.remote_url = remote_url;
+    bcfg.ca_file = g_config.ws_ca_file[0] ? g_config.ws_ca_file : NULL;
+    if (mesh_ws_client_bridge_create(&bcfg, &bridge) != MESH_WS_OK || !bridge) {
+        return -1;
+    }
+    (void)mesh_ws_client_bridge_local_endpoint(
+        bridge, g_ws_bridge_endpoints[g_ws_bridge_count],
+        sizeof(g_ws_bridge_endpoints[g_ws_bridge_count]));
+    snprintf(g_ws_bridge_remote_urls[g_ws_bridge_count],
+             sizeof(g_ws_bridge_remote_urls[g_ws_bridge_count]),
+             "%s", remote_url);
+    g_ws_bridges[g_ws_bridge_count] = bridge;
+    if (out_idx) *out_idx = g_ws_bridge_count;
+    if (out_local_ep && out_cap > 0u) {
+        snprintf(out_local_ep, out_cap, "%s", g_ws_bridge_endpoints[g_ws_bridge_count]);
+    }
+    g_ws_bridge_count++;
+    return 0;
 }
 
 static int meshd_ws_prepare_bootstraps(void) {
@@ -4181,29 +4248,291 @@ static int meshd_ws_prepare_bootstraps(void) {
     for (int i = 0; i < g_config.bootstrap_count && i < MESH_NODE_MAX_BOOTSTRAP_PEERS; i++) {
         const char *bp = g_config.bootstrap_peers[i];
         if (mesh_ws_is_url(bp)) {
-            mesh_ws_client_bridge_config_v1_t bcfg;
-            mesh_ws_client_bridge_t *bridge = NULL;
-            memset(&bcfg, 0, sizeof(bcfg));
-            bcfg.remote_url = bp;
-            bcfg.ca_file = g_config.ws_ca_file[0] ? g_config.ws_ca_file : NULL;
-            if (mesh_ws_client_bridge_create(&bcfg, &bridge) != MESH_WS_OK || !bridge) {
+            size_t bidx = 0u;
+            int brc = meshd_ws_bridge_find_or_add(bp, &bidx, NULL, 0u);
+            if (brc < 0) {
                 fprintf(stderr, "Failed to start WebSocket bootstrap bridge for %s\n", bp);
                 meshd_ws_stop();
                 return -1;
             }
-            (void)mesh_ws_client_bridge_local_endpoint(
-                bridge, g_ws_bridge_endpoints[g_ws_bridge_count],
-                sizeof(g_ws_bridge_endpoints[g_ws_bridge_count]));
-            g_ws_bridges[g_ws_bridge_count] = bridge;
-            g_effective_bootstrap_peers[i] = g_ws_bridge_endpoints[g_ws_bridge_count];
-            fprintf(stdout, "WebSocket bootstrap bridge: %s -> %s\n",
-                    g_effective_bootstrap_peers[i], bp);
-            g_ws_bridge_count++;
+            g_effective_bootstrap_peers[i] = g_ws_bridge_endpoints[bidx];
+            if (brc == 0) {
+                fprintf(stdout, "WebSocket bootstrap bridge: %s -> %s\n",
+                        g_effective_bootstrap_peers[i], bp);
+            }
         } else {
             g_effective_bootstrap_peers[i] = bp;
         }
     }
     return 0;
+}
+
+static int meshd_netmap_sync_worker(void *arg) {
+    char *json_buf = NULL;
+    mesh_netmap_snapshot_v1_t *snap = NULL;
+    uint64_t last_gen = 0u;
+    int first_fetch = 1;
+    unsigned int interval_ms = g_config.netmap_sync_interval_ms >= 250u
+                                   ? g_config.netmap_sync_interval_ms
+                                   : 5000u;
+    (void)arg;
+
+    json_buf = (char *)malloc(65536u);
+    snap = (mesh_netmap_snapshot_v1_t *)malloc(sizeof(*snap));
+    if (!json_buf || !snap) {
+        free(json_buf);
+        free(snap);
+        return 0;
+    }
+
+    while (!g_netmap_sync.stop) {
+        size_t json_len = 0u;
+        int rc = mesh_netmap_client_fetch_netmap(
+            g_config.control_url,
+            g_local_identity_seed_valid ? g_local_identity_seed : NULL,
+            g_config.node_name,
+            g_config.virtual_ip,
+            NULL,
+            5000u,
+            json_buf,
+            65536u,
+            &json_len);
+        if (rc == MESH_NETMAP_OK && json_len > 0u &&
+            mesh_netmap_snapshot_parse_json(json_buf, json_len, snap) == MESH_NETMAP_OK) {
+            if (first_fetch || snap->generation > last_gen) {
+                if (g_config.netmap_cache_file[0] != '\0') {
+                    (void)mesh_netmap_snapshot_save_file(
+                        g_config.netmap_cache_file, json_buf, json_len);
+                }
+                sync_mutex_lock(&g_netmap_sync.lock);
+                if (g_netmap_sync.pending_snap) {
+                    memcpy(g_netmap_sync.pending_snap, snap, sizeof(*snap));
+                    g_netmap_sync.has_pending = 1;
+                }
+                g_netmap_sync.sync_ok++;
+                sync_mutex_unlock(&g_netmap_sync.lock);
+                last_gen = snap->generation;
+                first_fetch = 0;
+            } else {
+                sync_mutex_lock(&g_netmap_sync.lock);
+                g_netmap_sync.sync_ok++;
+                sync_mutex_unlock(&g_netmap_sync.lock);
+            }
+        } else {
+            sync_mutex_lock(&g_netmap_sync.lock);
+            g_netmap_sync.sync_errors++;
+            sync_mutex_unlock(&g_netmap_sync.lock);
+        }
+
+        for (unsigned int slept = 0u;
+             slept < interval_ms && !g_netmap_sync.stop;
+             slept += 100u) {
+            sleep_ms(100u);
+        }
+    }
+
+    free(json_buf);
+    free(snap);
+    return 0;
+}
+
+static int meshd_netmap_sync_start(void) {
+    memset(&g_netmap_sync, 0, sizeof(g_netmap_sync));
+    if (g_config.control_url[0] == '\0' && g_config.netmap_cache_file[0] == '\0') {
+        return 0;
+    }
+    g_netmap_sync.pending_snap = (mesh_netmap_snapshot_v1_t *)calloc(
+        1u, sizeof(mesh_netmap_snapshot_v1_t));
+    g_netmap_sync.apply_snap = (mesh_netmap_snapshot_v1_t *)calloc(
+        1u, sizeof(mesh_netmap_snapshot_v1_t));
+    if (!g_netmap_sync.pending_snap || !g_netmap_sync.apply_snap) {
+        free(g_netmap_sync.pending_snap);
+        free(g_netmap_sync.apply_snap);
+        memset(&g_netmap_sync, 0, sizeof(g_netmap_sync));
+        return -1;
+    }
+    sync_mutex_init(&g_netmap_sync.lock);
+    g_netmap_sync.initialized = 1;
+
+    /* Load offline netmap cache immediately for cold-boot survival without control plane. */
+    if (g_config.netmap_cache_file[0] != '\0') {
+        if (mesh_netmap_snapshot_load_file(
+                g_config.netmap_cache_file,
+                g_netmap_sync.pending_snap) == MESH_NETMAP_OK) {
+            g_netmap_sync.has_pending = 1;
+            fprintf(stdout, "Loaded offline netmap cache: %s (gen=%llu nodes=%zu)\n",
+                    g_config.netmap_cache_file,
+                    (unsigned long long)g_netmap_sync.pending_snap->generation,
+                    g_netmap_sync.pending_snap->node_count);
+        }
+    }
+
+    if (g_config.control_url[0] != '\0') {
+        g_netmap_sync.running = 1;
+        g_netmap_sync.stop = 0;
+        if (thrd_create(&g_netmap_sync.thread, meshd_netmap_sync_worker, NULL) != thrd_success) {
+            fprintf(stderr, "Failed to start netmap sync thread for %s\n",
+                    g_config.control_url);
+            g_netmap_sync.running = 0;
+            return -1;
+        }
+        g_netmap_sync.thread_started = 1;
+        fprintf(stdout, "Netmap auto-sync started: %s (interval=%ums)\n",
+                g_config.control_url, g_config.netmap_sync_interval_ms);
+    }
+    return 0;
+}
+
+static int meshd_netmap_sync_apply_pending(void) {
+    mesh_netmap_snapshot_v1_t *snap = NULL;
+    char merged_x[MESH_NETMAP_MAX_NODES][65];
+    const char *x_ptrs[MESH_NETMAP_MAX_NODES];
+    size_t x_count = 0u;
+    char dns_names[MESH_NODE_MAX_MAGIC_DNS_RECORDS][64];
+    char dns_ips[MESH_NODE_MAX_MAGIC_DNS_RECORDS][16];
+    mesh_magic_dns_record_t dns_recs[MESH_NODE_MAX_MAGIC_DNS_RECORDS];
+    int dns_count = 0;
+    const char *dns_domain = NULL;
+
+    if (!g_netmap_sync.initialized || !g_mesh) return 0;
+
+    sync_mutex_lock(&g_netmap_sync.lock);
+    if (!g_netmap_sync.has_pending || !g_netmap_sync.pending_snap || !g_netmap_sync.apply_snap) {
+        sync_mutex_unlock(&g_netmap_sync.lock);
+        return 0;
+    }
+    memcpy(g_netmap_sync.apply_snap, g_netmap_sync.pending_snap,
+           sizeof(mesh_netmap_snapshot_v1_t));
+    g_netmap_sync.has_pending = 0;
+    sync_mutex_unlock(&g_netmap_sync.lock);
+
+    snap = g_netmap_sync.apply_snap;
+
+    /* 1. Merge static + netmap X25519 Noise trust allowlist (hot update). */
+    for (int i = 0; i < g_config.peer_allow_node_id_count && x_count < MESH_NETMAP_MAX_NODES; i++) {
+        const char *nid = g_config.peer_allow_node_ids[i];
+        if (!nid || strlen(nid) != 64u) continue;
+        memcpy(merged_x[x_count], nid, 65u);
+        x_ptrs[x_count] = merged_x[x_count];
+        x_count++;
+    }
+    for (size_t i = 0u; i < snap->node_count && x_count < MESH_NETMAP_MAX_NODES; i++) {
+        const mesh_netmap_node_v1_t *n = &snap->nodes[i];
+        int dup = 0;
+        if (!n->in_use || !n->approved || n->revoked) continue;
+        if (strlen(n->x25519_pubkey_hex) != 64u) continue;
+        if (g_local_x25519_id_hex[0] &&
+            strcmp(n->x25519_pubkey_hex, g_local_x25519_id_hex) == 0) {
+            continue;
+        }
+        for (size_t j = 0u; j < x_count; j++) {
+            if (strcmp(merged_x[j], n->x25519_pubkey_hex) == 0) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+        memcpy(merged_x[x_count], n->x25519_pubkey_hex, 65u);
+        x_ptrs[x_count] = merged_x[x_count];
+        x_count++;
+    }
+    if (x_count > 0u) {
+        (void)mesh_set_peer_allow_node_ids(g_mesh, x_ptrs, x_count);
+    }
+
+    /* 2. Merge static + netmap MagicDNS records (hot update). */
+    for (int i = 0; i < g_config.magic_dns_record_count &&
+                    dns_count < MESH_NODE_MAX_MAGIC_DNS_RECORDS; i++) {
+        snprintf(dns_names[dns_count], sizeof(dns_names[dns_count]), "%s",
+                 g_config.magic_dns_records[i].name);
+        snprintf(dns_ips[dns_count], sizeof(dns_ips[dns_count]), "%s",
+                 g_config.magic_dns_records[i].virtual_ip);
+        dns_recs[dns_count].name = dns_names[dns_count];
+        dns_recs[dns_count].virtual_ip = dns_ips[dns_count];
+        dns_count++;
+    }
+    for (size_t i = 0u; i < snap->node_count &&
+                        dns_count < MESH_NODE_MAX_MAGIC_DNS_RECORDS; i++) {
+        const mesh_netmap_node_v1_t *n = &snap->nodes[i];
+        int found = -1;
+        if (!n->in_use || !n->approved || n->revoked) continue;
+        if (!n->node_name[0] || !n->virtual_ip[0]) continue;
+        for (int j = 0; j < dns_count; j++) {
+            if (strcmp(dns_names[j], n->node_name) == 0) {
+                found = j;
+                break;
+            }
+        }
+        if (found >= 0) {
+            snprintf(dns_ips[found], sizeof(dns_ips[found]), "%s", n->virtual_ip);
+        } else {
+            snprintf(dns_names[dns_count], sizeof(dns_names[dns_count]), "%s", n->node_name);
+            snprintf(dns_ips[dns_count], sizeof(dns_ips[dns_count]), "%s", n->virtual_ip);
+            dns_recs[dns_count].name = dns_names[dns_count];
+            dns_recs[dns_count].virtual_ip = dns_ips[dns_count];
+            dns_count++;
+        }
+    }
+    dns_domain = g_config.magic_dns_domain[0] ? g_config.magic_dns_domain : snap->domain;
+    if (dns_domain && dns_domain[0] && dns_count > 0) {
+        (void)mesh_set_magic_dns_records(g_mesh, dns_domain, dns_recs, dns_count);
+    }
+
+    /* 3. Hot-dial newly discovered peer direct endpoints (wss://, ws://, or host:port). */
+    for (size_t i = 0u; i < snap->node_count; i++) {
+        const mesh_netmap_node_v1_t *n = &snap->nodes[i];
+        if (!n->in_use || !n->approved || n->revoked) continue;
+        if ((g_local_ed25519_id_hex[0] &&
+             strcmp(n->ed25519_pubkey_hex, g_local_ed25519_id_hex) == 0) ||
+            (g_local_x25519_id_hex[0] &&
+             strcmp(n->x25519_pubkey_hex, g_local_x25519_id_hex) == 0)) {
+            continue;
+        }
+        for (size_t e = 0u; e < n->endpoint_count; e++) {
+            const char *ep = n->endpoints[e];
+            if (!ep || !ep[0]) continue;
+            if (mesh_ws_is_url(ep)) {
+                char local_ep[64] = {0};
+                int brc = meshd_ws_bridge_find_or_add(ep, NULL, local_ep, sizeof(local_ep));
+                if (brc == 0) {
+                    if (mesh_add_bootstrap_peer(g_mesh, local_ep) == MESH_OK) {
+                        g_netmap_sync.hot_dialed_peers++;
+                        fprintf(stdout,
+                                "Netmap hot-dial WebSocket peer: %s (%s) via %s -> %s\n",
+                                n->node_name, n->virtual_ip, local_ep, ep);
+                    }
+                } else if (brc < 0) {
+                    fprintf(stderr, "Failed to start dynamic WS bridge for %s (%s)\n",
+                            n->node_name, ep);
+                }
+            } else {
+                if (mesh_add_bootstrap_peer(g_mesh, ep) == MESH_OK) {
+                    g_netmap_sync.hot_dialed_peers++;
+                }
+            }
+        }
+    }
+
+    g_netmap_sync.applied_generation = snap->generation;
+    fprintf(stdout, "Netmap applied: gen=%llu peers=%zu trusted_x25519=%zu hot_dialed=%llu\n",
+            (unsigned long long)snap->generation, snap->node_count, x_count,
+            (unsigned long long)g_netmap_sync.hot_dialed_peers);
+    return 1;
+}
+
+static void meshd_netmap_sync_stop(void) {
+    if (!g_netmap_sync.initialized) return;
+    g_netmap_sync.stop = 1;
+    if (g_netmap_sync.thread_started) {
+        (void)thrd_join(g_netmap_sync.thread, NULL);
+        g_netmap_sync.thread_started = 0;
+    }
+    sync_mutex_destroy(&g_netmap_sync.lock);
+    free(g_netmap_sync.pending_snap);
+    free(g_netmap_sync.apply_snap);
+    memset(&g_netmap_sync, 0, sizeof(g_netmap_sync));
+    mesh_mgmt_crypto_wipe(g_local_identity_seed, sizeof(g_local_identity_seed));
+    g_local_identity_seed_valid = 0;
 }
 
 static int meshd_ws_server_start(void) {
@@ -6528,6 +6857,15 @@ static void meshd_write_status_json(FILE *fp, void *user_data) {
             (long long)wall_clock);
 
     fprintf(fp, ",\"security\":%s", security_body);
+    fputs(",\"netmap_sync\":{", fp);
+    fprintf(fp, "\"enabled\":%s,\"control_url\":",
+            g_netmap_sync.initialized ? "true" : "false");
+    meshd_json_string(fp, g_config.control_url);
+    fprintf(fp, ",\"applied_generation\":%llu,\"sync_ok\":%llu,\"sync_errors\":%llu,\"hot_dialed_peers\":%llu}",
+            (unsigned long long)g_netmap_sync.applied_generation,
+            (unsigned long long)g_netmap_sync.sync_ok,
+            (unsigned long long)g_netmap_sync.sync_errors,
+            (unsigned long long)g_netmap_sync.hot_dialed_peers);
     fputs(",\"network_control\":", fp);
     meshd_write_network_control_json(fp);
 
@@ -7400,6 +7738,19 @@ static int meshd_run(const char *config_path,
                     sizeof(g_config.ws_ca_file) - 1);
             g_config.ws_ca_file[sizeof(g_config.ws_ca_file) - 1] = '\0';
         }
+        if (override_cfg->control_url[0] != '\0') {
+            strncpy(g_config.control_url, override_cfg->control_url,
+                    sizeof(g_config.control_url) - 1);
+            g_config.control_url[sizeof(g_config.control_url) - 1] = '\0';
+        }
+        if (override_cfg->netmap_cache_file[0] != '\0') {
+            strncpy(g_config.netmap_cache_file, override_cfg->netmap_cache_file,
+                    sizeof(g_config.netmap_cache_file) - 1);
+            g_config.netmap_cache_file[sizeof(g_config.netmap_cache_file) - 1] = '\0';
+        }
+        if (override_cfg->netmap_sync_interval_ms >= 250u) {
+            g_config.netmap_sync_interval_ms = override_cfg->netmap_sync_interval_ms;
+        }
         if (override_cfg->magic_dns_file[0] != '\0') {
             mesh_dns_zone_config_t zone;
             mesh_dns_zone_config_init(&zone);
@@ -7486,6 +7837,8 @@ static int meshd_run(const char *config_path,
         }
         mesh_cfg.identity_private_key = transport_private_key;
         mesh_cfg.identity_private_key_size = sizeof(transport_private_key);
+        memcpy(g_local_identity_seed, transport_private_key, 32u);
+        g_local_identity_seed_valid = 1;
         (void)mesh_netmap_derive_keypair_hex(transport_private_key,
                                              g_local_ed25519_id_hex,
                                              g_local_x25519_id_hex);
@@ -7496,6 +7849,8 @@ static int meshd_run(const char *config_path,
             uint8_t seed32[32];
             if (meshd_decode_hex_exact(g_config.identity_secret_hex, seed32,
                                        sizeof(seed32)) == 0) {
+                memcpy(g_local_identity_seed, seed32, 32u);
+                g_local_identity_seed_valid = 1;
                 (void)mesh_netmap_derive_keypair_hex(seed32,
                                                      g_local_ed25519_id_hex,
                                                      g_local_x25519_id_hex);
@@ -7693,6 +8048,7 @@ static int meshd_run(const char *config_path,
         meshd_sync_netmap_trust_to_mesh();
     }
     if (meshd_ws_server_start() != 0) {
+        meshd_netmap_sync_stop();
         meshd_ws_stop();
         meshd_netmap_stop();
         meshd_pki_authority_stop();
@@ -7710,6 +8066,11 @@ static int meshd_run(const char *config_path,
         return 1;
     }
 
+    if (meshd_netmap_sync_start() != 0) {
+        fprintf(stderr, "Warning: failed to start runtime netmap auto-sync\n");
+    }
+    (void)meshd_netmap_sync_apply_pending();
+
     meshd_write_pid_file();
     meshd_flush_status();
     last_status_ms = meshd_now_ms();
@@ -7726,6 +8087,7 @@ static int meshd_run(const char *config_path,
         }
         rpc_active = meshd_mgmt_accept_and_serve(&g_mgmt_server);
         (void)meshd_dns_apply_pending();
+        (void)meshd_netmap_sync_apply_pending();
         dns_active = meshd_magic_dns_poll(&g_magic_dns_server, g_mesh);
 #ifdef TURBO_P2P_ENABLE_NODE_EXECUTION
         (void)meshd_execution_drain();
@@ -7761,6 +8123,7 @@ static int meshd_run(const char *config_path,
 
     meshd_flush_status();
     meshd_remove_pid_file();
+    meshd_netmap_sync_stop();
     meshd_ws_stop();
     meshd_netmap_stop();
     meshd_pki_authority_stop();
@@ -7910,6 +8273,29 @@ int main(int argc, char **argv) {
             strncpy(override_cfg.ws_ca_file, argv[i + 1],
                     sizeof(override_cfg.ws_ca_file) - 1);
             override_cfg.ws_ca_file[sizeof(override_cfg.ws_ca_file) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--control-url") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.control_url, argv[i + 1],
+                    sizeof(override_cfg.control_url) - 1);
+            override_cfg.control_url[sizeof(override_cfg.control_url) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--netmap-cache") == 0 && i + 1 < argc) {
+            strncpy(override_cfg.netmap_cache_file, argv[i + 1],
+                    sizeof(override_cfg.netmap_cache_file) - 1);
+            override_cfg.netmap_cache_file[sizeof(override_cfg.netmap_cache_file) - 1] = '\0';
+            i++;
+            continue;
+        }
+
+        if (strcmp(argv[i], "--netmap-sync-interval-ms") == 0 && i + 1 < argc) {
+            override_cfg.netmap_sync_interval_ms =
+                (unsigned int)strtoul(argv[i + 1], NULL, 10);
             i++;
             continue;
         }

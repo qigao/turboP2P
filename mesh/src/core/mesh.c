@@ -324,6 +324,7 @@ typedef struct mesh_network_s {
     uint32_t ice_last_check_local_candidate_count;
     uint32_t ice_last_check_remote_candidate_count;
     uint64_t stream_metrics_last_refresh_ms;
+    uint64_t last_bootstrap_heal_ms;
     mesh_path_observer_store_t path_observer;
     mesh_path_trace_store_t path_trace;
     uint64_t path_metric_observations;
@@ -1331,6 +1332,14 @@ static void mesh_connect_bootstrap_peers(mesh_network_t *mesh, int is_retry) {
         if (mesh_is_self_endpoint(mesh, ip, port)) {
             TLOG_DEBUGF("Skipping self bootstrap endpoint {}:{}", ip, port);
             continue;
+        }
+        {
+            char ep_key[80];
+            snprintf(ep_key, sizeof(ep_key), "%s:%d", ip, port);
+            mesh_peer_t *existing = mesh_find_peer_by_real(mesh, ep_key);
+            if (existing && existing->is_connected) {
+                continue;
+            }
         }
         TLOG_INFOF("Connecting to bootstrap peer: {}:{}", ip, port);
         mesh->bootstrap_connect_attempts++;
@@ -5159,6 +5168,27 @@ int mesh_poll(mesh_network_t *mesh, int timeout_ms) {
         }
     } else {
         mesh->reconnect_poll_count = 0;
+        if (mesh->bootstrap_count > 1) {
+            uint64_t now_ms = mesh_now_ms();
+            if (mesh->last_bootstrap_heal_ms == 0u) {
+                mesh->last_bootstrap_heal_ms = now_ms;
+            } else if (now_ms - mesh->last_bootstrap_heal_ms >= 10000u) {
+                int any_missing = 0;
+                mesh->last_bootstrap_heal_ms = now_ms;
+                for (int bi = 0; bi < mesh->bootstrap_count; bi++) {
+                    mesh_peer_t *ep = mesh_find_peer_by_real(mesh, mesh->bootstrap_peers[bi]);
+                    if (!ep || !ep->is_connected) {
+                        any_missing = 1;
+                        break;
+                    }
+                }
+                if (any_missing) {
+                    strncpy(mesh->last_reconnect_reason, "heal-bootstrap",
+                            sizeof(mesh->last_reconnect_reason) - 1);
+                    mesh_connect_bootstrap_peers(mesh, 1);
+                }
+            }
+        }
     }
 
     if (mesh->bootstrap_reconnect_pending) {
@@ -5829,6 +5859,80 @@ int mesh_connect_peer(mesh_network_t *mesh, const char *virtual_ip) {
     p2p_connect(mesh->p2p_node, peer_ip, peer_port);
 
     /* Peer will be created automatically when P2P connection succeeds */
+    return MESH_OK;
+}
+
+int mesh_add_bootstrap_peer(mesh_network_t *mesh, const char *endpoint) {
+    char ip[64] = {0};
+    int port = 9993;
+    const char *colon = NULL;
+    char normalized[80] = {0};
+    char **grown = NULL;
+    char *copy = NULL;
+
+    if (!mesh || !endpoint || endpoint[0] == '\0') {
+        return MESH_ERR_INVALID_ARG;
+    }
+    colon = strchr(endpoint, ':');
+    if (colon) {
+        size_t ip_len = (size_t)(colon - endpoint);
+        if (ip_len == 0u || ip_len >= sizeof(ip)) {
+            return MESH_ERR_INVALID_ARG;
+        }
+        memcpy(ip, endpoint, ip_len);
+        ip[ip_len] = '\0';
+        port = atoi(colon + 1);
+        if (port <= 0 || port > 65535) {
+            return MESH_ERR_INVALID_ARG;
+        }
+    } else {
+        if (strlen(endpoint) >= sizeof(ip)) {
+            return MESH_ERR_INVALID_ARG;
+        }
+        strncpy(ip, endpoint, sizeof(ip) - 1u);
+    }
+
+    if (mesh_is_self_endpoint(mesh, ip, port)) {
+        return MESH_OK;
+    }
+
+    snprintf(normalized, sizeof(normalized), "%s:%d", ip, port);
+    for (int i = 0; i < mesh->bootstrap_count; i++) {
+        if (mesh->bootstrap_peers[i] &&
+            (strcmp(mesh->bootstrap_peers[i], normalized) == 0 ||
+             strcmp(mesh->bootstrap_peers[i], endpoint) == 0)) {
+            return MESH_OK;
+        }
+    }
+    if (mesh->bootstrap_count >= 64) {
+        return MESH_ERR_NO_MEMORY;
+    }
+
+    copy = strdup(normalized);
+    if (!copy) {
+        return MESH_ERR_NO_MEMORY;
+    }
+    grown = (char **)realloc(mesh->bootstrap_peers,
+                             (size_t)(mesh->bootstrap_count + 1) * sizeof(char *));
+    if (!grown) {
+        free(copy);
+        return MESH_ERR_NO_MEMORY;
+    }
+    mesh->bootstrap_peers = grown;
+    mesh->bootstrap_peers[mesh->bootstrap_count++] = copy;
+
+    if (mesh->p2p_running && mesh->p2p_node) {
+        mesh_peer_t *existing = mesh_find_peer_by_real(mesh, normalized);
+        if (!existing || !existing->is_connected) {
+            int ret;
+            TLOG_INFOF("Hot-dialing dynamic bootstrap peer: {}", normalized);
+            mesh->bootstrap_connect_attempts++;
+            ret = p2p_connect(mesh->p2p_node, ip, port);
+            if (ret != P2P_OK) {
+                TLOG_WARNF("Failed to hot-dial {} (error {})", normalized, ret);
+            }
+        }
+    }
     return MESH_OK;
 }
 

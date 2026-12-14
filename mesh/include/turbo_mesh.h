@@ -746,6 +746,16 @@ CXX_C_API mesh_peer_t *mesh_find_peer(mesh_network_t *mesh, const char *virtual_
 CXX_C_API int mesh_connect_peer(mesh_network_t *mesh, const char *virtual_ip);
 
 /**
+ * Dynamically register a direct/bootstrap endpoint ("host:port") at runtime and
+ * immediately initiate an outbound P2P connection if running. Deduplicates
+ * existing endpoints and skips self endpoints.
+ * @param mesh Mesh handle
+ * @param endpoint Direct endpoint in "host:port" format
+ * @return MESH_OK on success, negative error on invalid arguments or capacity
+ */
+CXX_C_API int mesh_add_bootstrap_peer(mesh_network_t *mesh, const char *endpoint);
+
+/**
  * Disconnect peer
  * @param mesh Mesh handle
  * @param peer Peer handle

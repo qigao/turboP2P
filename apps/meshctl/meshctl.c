@@ -4677,6 +4677,12 @@ static int meshctl_run_enroll(int argc, char **argv) {
         fprintf(stderr, "Failed to generate node mesh.yaml from Network Map\n");
         return 1;
     }
+    if (control && control[0] && yaml_len + 512u < 32768u) {
+        int extra = snprintf(yaml_buf + yaml_len, 32768u - yaml_len,
+                             "control_url: %s\nnetmap_cache_file: %s\n",
+                             control, netmap_path);
+        if (extra > 0) yaml_len += (size_t)extra;
+    }
     if (mesh_netmap_snapshot_save_file(yaml_path, yaml_buf, yaml_len) != MESH_NETMAP_OK) {
         free(yaml_buf);
         fprintf(stderr, "Failed to write %s\n", yaml_path);
