@@ -269,10 +269,6 @@
         "includeDirs": [
           "."
         ],
-        "libs": [
-          "${envPath:TURBOWASM_ROOT}/lib/libturbowasm_wasi.a",
-          "${envPath:TURBOWASM_ROOT}/lib/libturbowasm.a"
-        ],
         "deps": [
           "mesh_mgmt_execution",
           "cmeta_cmeta",
@@ -281,13 +277,34 @@
         ]
       },
       "private": {
-        "includeDirs": [
-          "${envPath:TURBOWASM_ROOT}/include"
-        ],
         "deps": [
           "salts_crypto"
         ]
       },
+      "variants": [
+        {
+          "when": {
+            "config": [
+              "release",
+              "debug"
+            ]
+          },
+          "public": {
+            "defines": {
+              "TURBO_P2P_ENABLE_WASM_EXECUTION": "1"
+            },
+            "libs": [
+              "${envPath:TURBOWASM_ROOT}/lib/libturbowasm_wasi.a",
+              "${envPath:TURBOWASM_ROOT}/lib/libturbowasm.a"
+            ]
+          },
+          "private": {
+            "includeDirs": [
+              "${envPath:TURBOWASM_ROOT}/include"
+            ]
+          }
+        }
+      ],
       "sources": {
         "files": [
           "mesh_mgmt_execution_runner.c"

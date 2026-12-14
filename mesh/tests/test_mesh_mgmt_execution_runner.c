@@ -102,12 +102,20 @@ static void test_runs_only_the_registered_digest(void) {
                    &runner, &request, &policy, 1000u, NULL, &output),
                MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH);
   request.package_digest[0] ^= 0xffu;
-  check_equal(mesh_mgmt_execution_runner_run_v1(
-                   &runner, &request, &policy, 1000u, NULL, &output),
-               MESH_MGMT_EXECUTION_RUNNER_OK);
-  check_equal(output.runtime_code, 0);
-  check_equal(output.guest_exit_code, 7);
-  check_equal(output.invocations, 1u);
+  if (mesh_mgmt_execution_runner_wasm_enabled_v1()) {
+    check_equal(mesh_mgmt_execution_runner_run_v1(
+                     &runner, &request, &policy, 1000u, NULL, &output),
+                 MESH_MGMT_EXECUTION_RUNNER_OK);
+    check_equal(output.runtime_code, 0);
+    check_equal(output.guest_exit_code, 7);
+    check_equal(output.invocations, 1u);
+  } else {
+    check_equal(mesh_mgmt_execution_runner_run_v1(
+                     &runner, &request, &policy, 1000u, NULL, &output),
+                 MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
+    check_equal(output.error_text,
+                "wasm execution backend disabled at build time");
+  }
   mesh_mgmt_execution_runner_destroy_v1(&runner);
 }
 

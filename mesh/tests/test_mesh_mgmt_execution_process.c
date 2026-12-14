@@ -125,25 +125,30 @@ static void test_wasm_vm_runs_in_authenticated_child(void) {
     mesh_mgmt_execution_runner_result_t run_result =
         mesh_mgmt_execution_process_run_v1(
             &process, &runner, &request, &policy, 1000u, NULL, &output);
-    check_equal(process.crashed, 0u);
-    check_equal(process.timed_out, 0u);
-    check_equal(output.error_text, "");
-    check_equal(process.started, 1u);
-    check_equal(process.succeeded, 1u);
-    check_equal(run_result, MESH_MGMT_EXECUTION_RUNNER_OK);
-    check_equal(output.runtime_code, 0);
+    if (mesh_mgmt_execution_runner_wasm_enabled_v1()) {
+      check_equal(process.crashed, 0u);
+      check_equal(process.timed_out, 0u);
+      check_equal(output.error_text, "");
+      check_equal(process.started, 1u);
+      check_equal(process.succeeded, 1u);
+      check_equal(run_result, MESH_MGMT_EXECUTION_RUNNER_OK);
+      check_equal(output.runtime_code, 0);
+      check_equal(output.guest_exit_code, 7);
+      check_equal(output.invocations, 1u);
+    } else {
+      check_equal(run_result, MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED);
+      check_equal(output.error_text,
+                  "wasm execution backend disabled at build time");
+      check_equal(process.started, 0u);
+    }
   }
-  check_equal(output.runtime_code, 0);
-  check_equal(output.guest_exit_code, 7);
-  check_equal(output.invocations, 1u);
-  check_equal(process.started, 1u);
-  check_equal(process.succeeded, 1u);
   request.deadline_ms = 999u;
   check_equal(mesh_mgmt_execution_process_run_v1(
                    &process, &runner, &request, &policy, 1000u, NULL,
                    &output),
                MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG);
-  check_equal(process.started, 1u);
+  check_equal(process.started,
+              mesh_mgmt_execution_runner_wasm_enabled_v1() ? 1u : 0u);
   mesh_mgmt_execution_process_destroy_v1(&process);
   mesh_mgmt_execution_runner_destroy_v1(&runner);
 }

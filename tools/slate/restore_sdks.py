@@ -170,6 +170,11 @@ def main() -> int:
         help="Subset of packages to restore (defaults to all packages published for --profile)",
     )
     parser.add_argument(
+        "--without-wasm",
+        action="store_true",
+        help="Skip restoring the optional turbowasm SDK (for *-nowasm presets)",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Replace an existing --sdk destination directory",
@@ -189,6 +194,8 @@ def main() -> int:
         requested = [
             name for name, pkg in packages.items() if args.profile in pkg["sha256"]
         ]
+    if args.without_wasm:
+        requested = [name for name in requested if name != "turbowasm"]
 
     args.sdk = (args.sdk if args.sdk is not None else ROOT / "build/sdk" / args.profile).resolve()
     args.archives = args.archives.resolve()

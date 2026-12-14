@@ -77,6 +77,10 @@
       "targetPlatform": "windows-x64",
       "toolchain": "llvm-mingw-x64"
     },
+    "release-mingw-nowasm": {
+      "inherits": "release-mingw",
+      "config": "release-nowasm"
+    },
     "release-linux": {
       "inherits": "release",
       "targetPlatform": "linux-x64",
@@ -84,6 +88,10 @@
       "defines": {
         "_GNU_SOURCE": "1"
       }
+    },
+    "release-linux-nowasm": {
+      "inherits": "release-linux",
+      "config": "release-nowasm"
     },
     "debug-linux": {
       "config": "debug",
@@ -102,6 +110,10 @@
         "runtimeLib": "dynamic"
       }
     },
+    "debug-linux-nowasm": {
+      "inherits": "debug-linux",
+      "config": "debug-nowasm"
+    },
     "debug-mingw": {
       "config": "debug",
       "targetPlatform": "windows-x64",
@@ -115,6 +127,10 @@
         "rtti": true,
         "runtimeLib": "dynamic"
       }
+    },
+    "debug-mingw-nowasm": {
+      "inherits": "debug-mingw",
+      "config": "debug-nowasm"
     }
   },
   "tools": {

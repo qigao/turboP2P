@@ -76,6 +76,9 @@ typedef struct {
   char error_text[MESH_MGMT_EXECUTION_RUNNER_ERROR_TEXT_MAX];
 } mesh_mgmt_execution_runner_output_v1_t;
 
+/* Returns 1 when the TurboWasm execution backend is compiled in, 0 otherwise. */
+int mesh_mgmt_execution_runner_wasm_enabled_v1(void);
+
 mesh_mgmt_execution_runner_result_t
 mesh_mgmt_execution_runner_module_digest_v1(
     const char *module_path, uint32_t max_module_bytes,

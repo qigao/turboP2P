@@ -4,8 +4,10 @@
 #include <crypto/sha256.h>
 #include <crypto/symmetric.h>
 #include <file/fs.h>
+#if defined(TURBO_P2P_ENABLE_WASM_EXECUTION) && TURBO_P2P_ENABLE_WASM_EXECUTION
 #include <turbowasm.h>
 #include <wasi.h>
+#endif
 
 #include <ctype.h>
 #include <stdio.h>
@@ -23,6 +25,7 @@ struct mesh_mgmt_execution_deployment_entry_v1_s {
   uint8_t occupied;
 };
 
+#if defined(TURBO_P2P_ENABLE_WASM_EXECUTION) && TURBO_P2P_ENABLE_WASM_EXECUTION
 typedef struct {
   const mesh_mgmt_execution_runner_io_v1_t *io;
   const uint8_t *stdin_data;
@@ -43,6 +46,15 @@ typedef struct {
   uint8_t proc_exited;
   uint8_t limit_exceeded;
 } runner_io_context_t;
+#endif
+
+int mesh_mgmt_execution_runner_wasm_enabled_v1(void) {
+#if defined(TURBO_P2P_ENABLE_WASM_EXECUTION) && TURBO_P2P_ENABLE_WASM_EXECUTION
+  return 1;
+#else
+  return 0;
+#endif
+}
 
 static int bytes_are_zero(const uint8_t *bytes, size_t size) {
   size_t index;
@@ -83,6 +95,7 @@ static const mesh_mgmt_execution_deployment_entry_v1_t *find_deployment(
   return NULL;
 }
 
+#if defined(TURBO_P2P_ENABLE_WASM_EXECUTION) && TURBO_P2P_ENABLE_WASM_EXECUTION
 static void copy_status_error(turbowasm_status status, turbowasm_trap trap,
                               mesh_mgmt_execution_runner_output_v1_t *out) {
   const char *text =
@@ -275,6 +288,7 @@ cleanup:
   free(bytes);
   return result;
 }
+#endif /* TURBO_P2P_ENABLE_WASM_EXECUTION */
 
 mesh_mgmt_execution_runner_result_t
 mesh_mgmt_execution_runner_module_digest_v1(
@@ -436,6 +450,7 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_resolve_v1(
   return MESH_MGMT_EXECUTION_RUNNER_OK;
 }
 
+#if defined(TURBO_P2P_ENABLE_WASM_EXECUTION) && TURBO_P2P_ENABLE_WASM_EXECUTION
 static int find_entry_export(const turbowasm_module *module,
                              uint32_t *out_function_index) {
   size_t count = turbowasm_module_export_count(module);
@@ -666,3 +681,46 @@ cleanup:
   free(module_bytes);
   return result;
 }
+#else
+mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_runner_run_v1(
+    const mesh_mgmt_execution_runner_v1_t *runner,
+    const mesh_mgmt_execution_request_v1_t *request,
+    const mesh_mgmt_execution_effective_policy_v1_t *effective_policy,
+    uint64_t now_ms, const mesh_mgmt_execution_runner_io_v1_t *io,
+    mesh_mgmt_execution_runner_output_v1_t *out) {
+  const mesh_mgmt_execution_deployment_entry_v1_t *deployment;
+  (void)io;
+
+  if (!runner || !runner->entries || !request || !effective_policy || !out)
+    return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
+  memset(out, 0, sizeof(*out));
+  if (mesh_mgmt_execution_request_validate_v1(request, now_ms) !=
+      MESH_MGMT_EXECUTION_OK)
+    return MESH_MGMT_EXECUTION_RUNNER_INVALID_ARG;
+  if ((request->input_kind != MESH_MGMT_EXECUTION_INPUT_NONE &&
+       request->input_kind != MESH_MGMT_EXECUTION_INPUT_INLINE) ||
+      (request->output_mode != MESH_MGMT_EXECUTION_OUTPUT_NONE &&
+       request->output_mode != MESH_MGMT_EXECUTION_OUTPUT_DIGEST))
+    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  if (effective_policy->capabilities !=
+      MESH_MGMT_EXECUTION_RAW_WASM_CAPABILITIES_V1)
+    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  if (request->inline_input_size > effective_policy->limits.input_bytes)
+    return MESH_MGMT_EXECUTION_RUNNER_RESOURCE_EXHAUSTED;
+
+  deployment =
+      find_deployment(runner, request->deployment_id,
+                      request->deployment_generation);
+  if (!deployment)
+    return MESH_MGMT_EXECUTION_RUNNER_NOT_FOUND;
+  if (deployment->runtime != MESH_MGMT_EXECUTION_DEPLOYMENT_WASM_V1)
+    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  if (salts_crypto_equal(deployment->module_digest, request->package_digest,
+                         MESH_MGMT_EXECUTION_DIGEST_SIZE) != SALTS_CRYPTO_OK)
+    return MESH_MGMT_EXECUTION_RUNNER_DIGEST_MISMATCH;
+
+  (void)snprintf(out->error_text, sizeof(out->error_text),
+                 "wasm execution backend disabled at build time");
+  return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+}
+#endif /* TURBO_P2P_ENABLE_WASM_EXECUTION */

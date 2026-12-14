@@ -430,6 +430,11 @@ mesh_mgmt_execution_runner_result_t mesh_mgmt_execution_process_run_v1(
       MESH_MGMT_EXECUTION_DEPLOYMENT_NATIVE_PROCESS_V1)
     return run_native_process(process, &deployment, module_path, request,
                               policy, out);
+  if (!mesh_mgmt_execution_runner_wasm_enabled_v1()) {
+    (void)snprintf(out->error_text, sizeof(out->error_text),
+                   "wasm execution backend disabled at build time");
+    return MESH_MGMT_EXECUTION_RUNNER_POLICY_DENIED;
+  }
   if (!verify_file(process->worker_program,
                    process->config.maximum_worker_bytes,
                    process->config.worker_sha256)) {
